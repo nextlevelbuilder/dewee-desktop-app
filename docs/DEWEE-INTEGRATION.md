@@ -26,7 +26,7 @@ Emree calls Dewee's supported contracts. This document is a public-facing capabi
 - D-C: agent task/run/interaction/inbox projections and controlled routing; trace coverage and server actions.
 - D-D: attachment metadata/authorization/scan lifecycle and storage provider.
 - D-E: DevBox execution/session authority, dedicated worker, access, generation fencing, account isolation, PTY and structured adapters.
-- D-F: native device grant/command relay, revoke, current policy and local broker contract.
+- D-F: [Dewee #3235](https://github.com/nextlevelbuilder/dewee/issues/3235), [#3258](https://github.com/nextlevelbuilder/dewee/issues/3258) P0–P2 shared typed protocol, configurable governance, adaptive dispatch and local enforcement; [#3259](https://github.com/nextlevelbuilder/dewee/issues/3259) P3 isolated desktop feasibility, lifecycle and budget. Reuse existing Browser Relay and DevBox foundations; consumer Emree #12/#15–#19.
 - D-G: approved extension catalog metadata/distribution and private registry integration (later if available).
 
 DevBox upstream epic [#2696](https://github.com/nextlevelbuilder/dewee/issues/2696) and access/accounts/repositories/work/usage/extensions/storage/activity issue references [#3118](https://github.com/nextlevelbuilder/dewee/issues/3118) through [#3125](https://github.com/nextlevelbuilder/dewee/issues/3125) were seen in the reviewed UI capability map, not independently confirmed current. Reconcile with those issues; do not create duplicates or mark them done based on UI placeholders.

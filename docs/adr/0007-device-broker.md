@@ -1,5 +1,9 @@
-# ADR 0007: Attended Computer Use
+# ADR 0007: Governed cross-platform Computer Use
 
-Status: proposed baseline; D11.
+Status: owner-approved product direction (2026-11-29); D11. Provider and framework selection remain spikes; no implementation/release approval.
 
-Separate least-privilege device broker with explicit per-device/app/window/file grants, independent trusted consent and local emergency stop. Gateway and broker both check current authority. Alternative universal native shell/control plugin rejected. Browser/files first, native macOS/Windows after hardware tests, Linux capability-dependent. Providers replaceable only by trusted review; OS permission distinct from resource grant. C01–C06 prove revocation, lease fencing, held-input cleanup and local stop; disable feature per OS if tests fail. No silent provider fallback or replay of uncertain side effects.
+A collaborative background-first -> B explicit attended foreground -> C autonomous isolated desktop (not unattended personal machine). macOS/Windows/Linux from first Computer Use release, capability-based and physically verified. Separate supervised Rust broker, Dewee authority + local enforcement, typed provider-neutral protocol across local/isolated targets. Reuse Browser Relay and scoped files, semantic-first vision fallback. Adaptive hierarchical locks, serialized initial implementation, parallelism only after verified isolation, exclusive global input, human priority and independent offline stop. Configurable strict/session/adaptive governance (adaptive proposed default), deny overrides, no policy widening or self-approval. Preserve grants, revocation, no silent fallback and unknown outcome reconciliation.
+
+Cua Driver preferred P0 candidate only; compare pinned native OS APIs and computer-use-rs/verified equivalent. DSH reference, not runtime. Reject generic shell/raw driver MCP, pixel-only primary automation, unconditional parallelism. Separate process is not sandboxing. C needs separate desktop VM/worker isolation and budget feasibility, not presumed DevBox capability.
+
+Evidence: [Computer Use spec](../COMPUTER-USE.md); parent [#12](https://github.com/nextlevelbuilder/emree/issues/12), P0 #15, P1 #16/#17, P2 #18, P3 #19; upstream [#3235](https://github.com/nextlevelbuilder/dewee/issues/3235), #3258/#3259. Hard security, license, signing, target isolation and stop gates before dependency choice/release. Disable unsupported capabilities, no forced parity. [Evidence ledger](../../plans/EVIDENCE.md). Core MVP unchanged.

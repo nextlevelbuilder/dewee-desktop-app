@@ -1,6 +1,6 @@
 # Detailed implementation plan
 
-Version 0.7 | 2026-11-27 | Proposed, not started. Read [decision brief](../DECISIONS.md), [PRD](../docs/PRD.md), [onboarding](../docs/ONBOARDING.md), [federation](../docs/FEDERATION.md) and [Dewee integration](../docs/DEWEE-INTEGRATION.md).
+Version 0.8 | 2026-11-29 | Proposed, not started. Computer Use roadmap amended; other work packages retained. Read [decision brief](../DECISIONS.md), [PRD](../docs/PRD.md), [onboarding](../docs/ONBOARDING.md), [federation](../docs/FEDERATION.md) and [Dewee integration](../docs/DEWEE-INTEGRATION.md).
 
 **Initial execution order:** [MVP roadmap](MVP.md) is authoritative for staged pilot delivery; [gap audit](../docs/MVP-GAP-AUDIT.md), [evidence ledger](EVIDENCE.md), [Emree #1](https://github.com/nextlevelbuilder/emree/issues/1) and [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227) track gates. This full-scope plan remains the later product backlog and its estimates are not MVP estimates.
 
@@ -16,13 +16,13 @@ Assumed execution setup: four concurrent implementation lanes (Claude/Codex as a
 | P1 incl. onboarding, MCP core/forms/Apps, portable plugins and federation runway | 53–85 | Weeks 1–5; first useful vertical slice earlier if gates pass |
 | P2a agent-native, MCP Tasks and vendor extensions | 21–34 | Weeks 4–8 |
 | P2b DevBox Workbench | 20–32 | Weeks 4–8 |
-| P3 Computer Use and scale | 17–30 | Weeks 6–11 |
+| P3 Computer Use and scale | TBD after CU-P0 | Separate gates; old 17–30 slices exclude expanded scope |
 | P4 GA evidence, auth extensions and conformance | 16–27 | Weeks 9–15 |
-| Core through GA | 139–226 | Planning range 9–15 calendar weeks, not a release commitment |
+| Core through GA | Historical 139–226 (pre-CU expansion) | Historical 9–15 week scenario; re-estimate, not current forecast |
 | MCP beta/draft pilots | 3–5 | Separately gated, not GA blocker |
 | F1–F4 federation (separate, post-runway) | 17–29 | Schedule after partner/security gates; same-cell pilot may overlap late beta |
 
-Baseline scenario (4 implementation lanes + separate review): alpha 3–5 weeks, useful agent/DevBox and MCP Tasks beta 6–8 weeks, gated GA 9–15 weeks if dependencies and review throughput hold. These are conditional scenarios based on provisional accepted slices, not model benchmarks or measured forecast intervals. At 4 lanes, one accepted slice per active day and 5 active days/week, 139–226 slices divided by 20/week gives about 7–11.3 weeks before integration/dependency overhead; 25% adds roughly 9–14.2 weeks. Eight lanes do not guarantee half the time; reforecast after P0. Signing, physical devices, vendor and security approval, integration and quota waits may extend the range.
+Baseline scenario (4 implementation lanes + separate review): alpha 3–5 weeks, useful agent/DevBox and MCP Tasks beta 6–8 weeks, gated GA 9–15 weeks if dependencies and review throughput hold. These are historical conditional scenarios (re-estimate expanded Computer Use after CU-P0) based on provisional accepted slices, not model benchmarks or measured forecast intervals. At 4 lanes, one accepted slice per active day and 5 active days/week, 139–226 slices divided by 20/week gives about 7–11.3 weeks before integration/dependency overhead; 25% adds roughly 9–14.2 weeks. Eight lanes do not guarantee half the time; reforecast after P0. Signing, physical devices, vendor and security approval, integration and quota waits may extend the range.
 
 Calibrate after P0: record accepted slices per day and per lane, first-pass acceptance, median/p90 review cycle, retry count, blocked days, elapsed time from issue claim to verified merge, queue wait and evidence quality. Re-estimate remaining scope each wave using observed throughput and dependency critical path. Use Claude and Codex in distinct contexts; choose implementation/reviewer based on measured results, not fixed vendor assumptions. Human maintainers retain policy, security and release decisions. No fixed team size or launch date committed. [METR time-horizon caveat](https://evals.alignment.org/time-horizons/): success on benchmark tasks is not end-to-end elapsed delivery time for this project.
 
@@ -171,27 +171,29 @@ Checklist:
 
 Exit: R14–R23, R45 and R47, real terminal and at least one real structured adapter verified in isolated DevBox. Do not claim all vendors support Chat or same-session conversion. A limited internal DevBox pilot is allowed only with explicit quotas/admission and single trust domain; broad shared beta waits for P3 hardening.
 
-## 6. P3 — Computer Use and scale beta (17–30 slices)
+## 6. P3 — Computer Use and scale beta (re-estimate after CU-P0)
 
 | Package | Owner | Depends | Agent slices | Work breakdown and DoD |
 | --- | --- | --- | --- | --- |
-| C01 | E/D/S | A01,F01 | 3–5 | Separate Device Broker, secure install identity, enrollment/key rotation, scoped grant/ticket, native consent, independent emergency stop, no network inbound. |
-| C02 | E/D | C01 | 3–5 | Existing browser relay integration, scoped local file read/write, safe path handling and UI, expiry/revoke, no target fallback, file audit. |
-| C03 | E/S | C02 | 4–7 | macOS/Windows attended observe/control providers; screen/app selection, OS permission flow, exclusive input lease, lock/focus checks, stop and unknown outcome handling; real hardware tests. |
-| C04 | E/S | C03 contract | 2–4 | Linux Wayland/PipeWire/portal capability and fallback assessment; explicit unsupported states; X11 separate threat review. |
+| C00 (CU-P0) | E/D/S | F01 | TBD | #15 compare Cua Driver/native/verified alternative on three physical OS families; owner dependency gate. |
+| C01 | E/D/S | A01,F01,C00 | TBD | #16 Rust broker, scoped grants, governance, identity, consent, independent stop; upstream #3258. |
+| C02 | E/D | C01 | TBD | #16 existing Browser Relay, scoped files, revoke, audit, no fallback. |
+| C03 (CU-P1 A) | E/S/D | C02 | TBD | #17 collaborative background-first, macOS/Windows/Linux capability-based, adaptive concurrency, verified isolation, fair conflict queues. |
+| C04 (CU-P2 B) | E/S/D | C03 accepted | TBD | #18 explicit delegated foreground, global input exclusivity, human takeover and stop. |
 | C05 | D/O | A07,W06 | 3–5 | 10k CCU target, hot room/agent flood, media backlog, DevBox disk quotas and idle reconciler, worker capacity/placement, HA, queue tuning; JetStream decision only if evidence. |
-| C06 | S/E/D/O | C01–C05 | 2–4 | Fault injection across broker/queue/DB, revocation under partition, physical OS matrix, privacy and terminal/control load isolation. |
+| C06 | S/E/D/O | C00–C05 | TBD | Fault injection, physical OS matrix, privacy, revocation and concurrency evidence. |
+| C07 (CU-P3 C) | E/D/S/O | C03–C04 accepted, owner budget gate | TBD | #19 / Dewee #3259 isolated desktop feasibility, isolation, lifecycle and quotas; not A/B or core MVP blocker. |
 
 Checklist:
 - [ ] Start with browser and chosen local files, not full desktop control.
-- [ ] Run Computer Use on a synthetic test app, prove explicit permission and local stop offline.
+- [ ] Compare providers on all three OS families before dependency choice; prove scoped background isolation, adaptive concurrency, governance and offline local stop.
 - [ ] Measure p95 stop and revoke; prove no delayed action after grant expiry, no stuck key/button after disconnect.
 - [ ] Record unsupported environments and block actions by capability, not marketing copy.
 - [ ] Load-test 10k CCU per cell under declared workload if resources allow, 30% reconnect and hot-room skew; adjust target based on measured evidence.
 - [ ] Add enforced disk quota and idle policy for DevBox; test active sessions prevent sleep.
 - [ ] Independent security review before enabling desktop.control.
 
-Exit: R24–R27 gated; Computer Use can be released independently per platform, without claiming unsupported OS parity. Broad DevBox access requires actual quota/isolation/recovery evidence.
+Exit: R24–R27 gated; First Computer Use release targets three OS families with verified capability matrix and owner decision for unsupported cases; sequence A -> B -> C, independently gated; no forced parity. Broad DevBox access requires actual quota/isolation/recovery evidence.
 
 ## 7. P4 — Enterprise GA and MCP conformance (16–27 slices)
 
@@ -255,7 +257,7 @@ Create issues only after owner review and dedup upstream. No automatic labels or
 - Epic E4: agent-native orchestration/inbox/tasks (B01–B04).
 - Epic E5: DevBox worker/session foundation (W01–W02; upstream).
 - Epic E6: Emree Workbench TUI/Chat (W03–W06; joint).
-- Epic E7: device broker/Computer Use (C01–C04).
+- Epic E7: device broker/Computer Use (C00–C04, C07 later; #12).
 - Epic E8: scaling, quotas and reliability (C05–C06, G02).
 - Epic E9: secure distribution and enterprise launch (G01,G04,G05).
 - Epic E10: federation pilots (X01–X04, separately gated).

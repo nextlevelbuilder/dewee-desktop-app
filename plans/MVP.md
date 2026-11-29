@@ -64,7 +64,7 @@ First wave: review G0 and native auth/bootstrap contract together; open G0 imple
 | Follow-up | Verifiable increment | Issue |
 |---|---|---|
 | Structured DevBox Workbench | One real guest-side ACP/SDK runtime, typed approvals/artifacts; broader shared compute after quotas, worker/account isolation | [#11](https://github.com/nextlevelbuilder/emree/issues/11) |
-| Computer Use | Scoped browser/file + local stop, then attended observe/control per physical OS | [#12](https://github.com/nextlevelbuilder/emree/issues/12), [Dewee #3235](https://github.com/nextlevelbuilder/dewee/issues/3235) |
+| Computer Use | P0 technology validation; P1 broker/browser/file and collaborative background-first on macOS/Windows/Linux; P2 delegated foreground; P3 isolated desktop independently gated | [#12](https://github.com/nextlevelbuilder/emree/issues/12), [#15](https://github.com/nextlevelbuilder/emree/issues/15)–[#19](https://github.com/nextlevelbuilder/emree/issues/19), [Dewee #3235](https://github.com/nextlevelbuilder/dewee/issues/3235) |
 | Federation | Same-cell bilateral shared room/DM and scoped agent/resource, then authenticated cross-cell and separate deploy | [#13](https://github.com/nextlevelbuilder/emree/issues/13), [Dewee #3236](https://github.com/nextlevelbuilder/dewee/issues/3236) |
 | GA / MCP full conformance | Complete latest stable core and applicable stable extensions, vendor overlays, plugin distribution, reference self-hosted and supported OS release, load/recovery/security; beta/draft explicitly gated | [#14](https://github.com/nextlevelbuilder/emree/issues/14) |
 
