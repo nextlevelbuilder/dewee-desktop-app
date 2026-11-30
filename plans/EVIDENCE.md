@@ -15,5 +15,10 @@ Initial status: NOT TESTED for all gates. Planning/issue creation is not impleme
 | G5b | #8 | NOT TESTED | — |
 | G6 | #9 | NOT TESTED (independent) | — |
 | G7 | #10 | NOT TESTED | — |
+| CU-P0 | #15 | NOT TESTED (post-MVP) | — |
+| CU-P1 foundation | #16 | NOT TESTED (post-MVP) | — |
+| CU-P1 collaborative | #17 | NOT TESTED (post-MVP) | — |
+| CU-P2 delegated | #18 | NOT TESTED (post-MVP) | — |
+| CU-P3 autonomous | #19 | NOT TESTED (post-MVP) | — |
 
 For each gate: exact scenario/user/role/scope (synthetic IDs only), pinned Emree/Dewee SHA, OS/edition/transport and capability versions, build digest, test commands/results, denied/retry/revoke/recovery evidence, authorized trace reference, limitations, independent reviewer and owner decision. Use PASS only if acceptance demonstrated on actual required environment; FAIL when tested and unmet; BLOCKED with exact dependency and next action; NOT TESTED otherwise. Mock-only evidence never passes real integration gate. Security/privilege denial, no acknowledged-message loss within declared fault model, no false advertised compatibility and rollback are required where applicable. Record actual accepted slices per day, review pass, retry and blocked elapsed time, not human hours. No production actions without explicit approval.

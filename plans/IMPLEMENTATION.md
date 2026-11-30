@@ -177,7 +177,7 @@ Exit: R14–R23, R45 and R47, real terminal and at least one real structured ada
 | --- | --- | --- | --- | --- |
 | C01 | E/D/S | A01,F01 | 3–5 | Separate Device Broker, secure install identity, enrollment/key rotation, scoped grant/ticket, native consent, independent emergency stop, no network inbound. |
 | C02 | E/D | C01 | 3–5 | Existing browser relay integration, scoped local file read/write, safe path handling and UI, expiry/revoke, no target fallback, file audit. |
-| C03 | E/S | C02 | 4–7 | macOS/Windows attended observe/control providers; screen/app selection, OS permission flow, exclusive input lease, lock/focus checks, stop and unknown outcome handling; real hardware tests. |
+| C03 | E/S | C02 | 4–7 | macOS/Windows/Linux collaborative then delegated observe/control providers (ADR 0013, #17/#18); screen/app selection, OS permission flow, exclusive input lease, lock/focus checks, stop and unknown outcome handling; real hardware tests. |
 | C04 | E/S | C03 contract | 2–4 | Linux Wayland/PipeWire/portal capability and fallback assessment; explicit unsupported states; X11 separate threat review. |
 | C05 | D/O | A07,W06 | 3–5 | 10k CCU target, hot room/agent flood, media backlog, DevBox disk quotas and idle reconciler, worker capacity/placement, HA, queue tuning; JetStream decision only if evidence. |
 | C06 | S/E/D/O | C01–C05 | 2–4 | Fault injection across broker/queue/DB, revocation under partition, physical OS matrix, privacy and terminal/control load isolation. |

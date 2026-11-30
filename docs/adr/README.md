@@ -16,7 +16,8 @@
 | [0010](0010-cross-workspace.md) | Shared contexts across workspace boundaries |
 | [0011](0011-native-mcp.md) | Native MCP host and modern protocol |
 | [0012](0012-portable-plugins.md) | Portable Agent Plugins and vendor compatibility |
+| [0013](0013-computer-use-staged-modes.md) | Computer Use staged modes (supersedes 0007) |
 
-D21 records MVP-first execution sequencing in [decision brief](../../DECISIONS.md) and [MVP roadmap](../../plans/MVP.md); no existing architecture ADR is superseded.
+D21 records MVP-first execution sequencing in [decision brief](../../DECISIONS.md) and [MVP roadmap](../../plans/MVP.md); no existing architecture ADR is superseded by D21. ADR 0013 supersedes the scope of ADR 0007.
 
 Before implementing a spike-dependent or irreversible decision, record status (proposed/accepted/superseded), context, constraints, alternatives, consequences, security boundary, test evidence, compatibility, migration, rollback and review owner. Link the plan task and requirement. Record why complexity is warranted and what evidence would change the decision. Never overwrite accepted decisions without a superseding record.

@@ -41,7 +41,7 @@ For each operable feature: authoritative Gateway route and policy; documented CL
 
 ## MVP upstream coordination
 
-[Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227) coordinates new native contracts #3228–#3236; [MVP roadmap](../plans/MVP.md) maps each consumer and [gap audit](MVP-GAP-AUDIT.md) records the current evidence. Reuse existing MCP Tasks #1855, Agent Store #2615/#800, DevBox #3121/#2863/#2864/#2865 and safety prerequisites, rather than duplicate. Verify media/isolation findings #3114/#3208/#3212/#3213 before enabling affected paths.
+[Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227) coordinates new native contracts #3228–#3236; [MVP roadmap](../plans/MVP.md) maps each consumer and [gap audit](MVP-GAP-AUDIT.md) records the current evidence. Reuse existing MCP Tasks #1855, Agent Store #2615/#800, DevBox #3121/#2863/#2864/#2865 and safety prerequisites, rather than duplicate. Verify upstream media/isolation security prerequisites (tracked privately) before enabling affected paths.
 
 ## Sequencing and ownership
 

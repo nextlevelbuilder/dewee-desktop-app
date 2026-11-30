@@ -47,7 +47,7 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 | R23 | P2 | Workbench artifacts | Authorized diff/file/preview links, explicit share of result back to room; no auto-sharing credentials or logs. |
 | R24 | P3 | Device enrollment | Per-install key and identity, enroll grants nothing; list/revoke devices; fail closed when offline for control. |
 | R25 | P3 | Browser/file capability | Scope origin/folder/actions, expiry and current agent; prevent traversal/symlink escapes; no silent target fallback. |
-| R26 | P3 | Attended desktop observe/control | Selected app/window, OS permissions, visible indicator, independent read/control scope, exclusive lease and emergency stop; OS capability matrix. |
+| R26 | P3 | Staged desktop observe/control (ADR 0013) | Collaborative background-first, then delegated attended foreground, then isolated autonomous desktop; selected app/window, OS permissions, visible indicator, independent read/control scope, adaptive locks with exclusive input where required, emergency stop; OS capability matrix. |
 | R27 | P3 | Compute governance | Dedicated DevBox worker, aggregate resource admission, disk quotas, generation fencing, lifecycle audit, idle sleep only if no active sessions/runs. |
 | R28 | P4 | Enterprise deployment | SaaS and self-hosted/dedicated config parity; signed update, offline/local cache settings, retention, admin controls, recovery exercises. |
 | R29 | P4 | Plugin distribution | Signed allowlisted registry and private catalog, version pin, review on scope widening, revoke/disable, no mandatory public marketplace. |
