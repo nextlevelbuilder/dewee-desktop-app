@@ -1,6 +1,6 @@
 # Emree decision brief
 
-Version 0.7 | 2026-11-27 | Design baseline, not release approval.
+Version 0.8 | 2026-11-29 | Design baseline, not release approval.
 
 ## Executive decision
 
@@ -26,7 +26,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D08 | Baseline | Private R2/S3 attachments, direct authorized upload, separate scanning/transform | Local filesystem/S3 for self-hosted; no binary payload in chat or blind reuse of runtime workspace storage. |
 | D09 | Baseline | DevBox Workbench as first-party extension; remote PTY/TUI first, structured Chat second | ACP/SDK adapters per runtime; do not parse ANSI into authoritative chat; no assumed TUI/chat session migration. |
 | D10 | Baseline | Separate DevBox execution worker and session gateway before broad shared access | gVisor on supported Linux hosts; no raw Docker fallback or host shell; fence by generation and lease. |
-| D11 | Baseline | Attended Computer Use via isolated Rust device broker; per-resource grants and local stop | Browser/file access before GUI input; native providers; no global always-on control or unattended personal desktop in v1. |
+| D11 | Baseline / Spike | A collaborative background-first -> B delegated attended foreground -> C autonomous isolated desktop; macOS/Windows/Linux capability-based; adaptive concurrency and configurable governance via Rust Device Broker | Cua Driver preferred P0 candidate, native alternatives; no approved dependency. Browser/files first; exclusive global input, current Dewee + local authority, stop. No unattended personal desktop. See [ADR 0007](docs/adr/0007-device-broker.md). |
 | D12 | Spike | Cloudflare edge/Workers/R2 plus existing Dewee infrastructure, Linux K8s or Docker Compose | Confirm actual regions, cost, residency, HA and load; portable interfaces, no Cloudflare requirement for on-prem. |
 | D13 | Deferred | WebRTC/SFU calls, arbitrary sandboxed UI plugins, public marketplace, local external runtimes | Establish seams now, deliver only if real usage justifies; signed private catalog first. |
 | D14 | Baseline | Secure authorization and trace parity across Gateway, desktop, CCP/RGD, CLI and appropriately scoped MCP | No new generic privileged proxy, no UI-only authorization. |
@@ -55,7 +55,7 @@ Validate with 3–5 design-partner teams, including a user new to Dewee and a cr
 - Demonstrate two humans and one agent in a native room using real Dewee authorization; offline/reconnect and revoked-user negative tests.
 - Tauri benchmark on target OS; DevBox PTY on real gVisor; verify runtime terms and version compatibility.
 - Demonstrate one official and one external declarative extension installing, refusing unauthorized actions and unloading cleanly.
-- Prove device grants, exclusive input lease and emergency stop in a test app before enabling any privileged feature.
+- Prove device grants, verified resource-aware concurrency (exclusive global input) and emergency stop in a test app before enabling any privileged feature.
 - Confirm data placement, retention, tenant isolation, recovery and budget limits. Stop release on any cross-tenant leak, host escape, unbounded privilege, unverified updater, or accepted-message loss within specified fault model.
 
 Revisit decisions via an ADR/PR with alternatives, evidence and migration cost. Never treat this brief as a production security assessment.

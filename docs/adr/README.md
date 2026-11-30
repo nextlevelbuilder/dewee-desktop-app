@@ -10,7 +10,7 @@
 | [0004](0004-plugin-kernel.md) | Plugin-first, trusted kernel |
 | [0005](0005-object-storage.md) | Attachments and object storage |
 | [0006](0006-devbox-workbench.md) | DevBox Workbench and session execution |
-| [0007](0007-device-broker.md) | Attended Computer Use |
+| [0007](0007-device-broker.md) | Governed cross-platform Computer Use |
 | [0008](0008-deployment.md) | Portable cell deployment |
 | [0009](0009-native-onboarding.md) | Native onboarding through Dewee SSO |
 | [0010](0010-cross-workspace.md) | Shared contexts across workspace boundaries |

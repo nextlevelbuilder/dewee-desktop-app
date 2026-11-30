@@ -15,7 +15,7 @@ Emree is designed to be the everyday collaboration surface for teams: chat, task
 - Federation-ready architecture for future explicit cross-workspace rooms, DMs and shared agents/resources.
 - An actionable inbox for work, decisions and approvals, rather than another stream of unread messages.
 - DevBox Workbench: a resizable right sidebar for remote terminal/TUI and structured coding-agent chat, with session-aware handoff and artifacts.
-- Attended Computer Use and scoped local files through a separate device broker, with explicit consent and revocation.
+- Planned collaborative, delegated and isolated Computer Use, capability-based macOS/Windows/Linux, scoped resources and explicit consent/revocation through a separate broker.
 - Plugin-first architecture: built-in modules and third-party declarative extensions share versioned contribution contracts.
 - macOS, Windows and Linux desktop clients, with Dewee Cloud, dedicated and self-hosted connections.
 

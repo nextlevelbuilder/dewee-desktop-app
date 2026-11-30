@@ -24,6 +24,8 @@ flowchart TD
     H -->|authorized upload/download| M[Private object storage]
     J --> M
     B <-->|scoped outbound device relay| G
+    B --> V[Trusted local execution providers]
+    G -. separate isolated desktop gate .-> I[Isolated desktop worker and remote broker]
 ```
 
 Arrows represent logical interactions; database commits, job processing and authorizations are detailed in [contracts](CONTRACTS.md), [realtime](REALTIME.md), [DevBox](DEVBOX.md) and [Computer Use](COMPUTER-USE.md). No implicit permission flows through the diagram.
@@ -61,7 +63,7 @@ See [MCP.md](MCP.md) and [PLUGIN-COMPATIBILITY.md](PLUGIN-COMPATIBILITY.md). Dew
 
 - Local bundled React 19/TS/Vite shell, accessible design system, TanStack Query for server state, Zustand for transient UI state. Virtualized message timeline; ProseMirror/Tiptap candidate for composer; sanitized content.
 - Rust host (Tauri 2) owns login/refresh, allowlisted IPC, typed Dewee client, OS keyring, network, scoped local persistence, update verification, file dialogs, notification bridge. No untrusted remote pages with privileged IPC.
-- Device broker separate least-privilege process with OS-native adapters; authenticated local IPC, constrained command types, consent UI owned by trusted host, process lifecycle supervised. Isolation must be tested; separate process alone is not a sandbox.
+- Separate least-privilege Rust Device Broker, trusted replaceable providers (Cua Driver candidate only), private authenticated IPC, typed protocol, capability discovery, adaptive resource locks, consent/stop UI and supervised lifecycle. Separate process alone is not a sandbox. Unified local/isolated protocol, independent trust domains; macOS/Windows/Linux capability-based. See [Computer Use](COMPUTER-USE.md).
 - Workbench is first-party plugin with right sidebar, session tabs and xterm.js plus semantic chat. Runtime adapter execution resides in Dewee worker/guest, not renderer.
 - Extension host owns registrations, dependency graph, lifecycle, typed events, UI slots. Core auth, storage policy, safety controls and updater cannot be replaced by plugins.
 

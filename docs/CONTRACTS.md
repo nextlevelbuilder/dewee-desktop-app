@@ -60,7 +60,7 @@ Use separate control-plane routes for DevBox/device sessions (see specs). HTTP 4
 | collab_room_binding | native room + existing coordinator destination, explicit policy |
 | collab_resource_links | typed ref to source authority, no copied secret values |
 | attachments | tenant/resource scope, object key, size/checksum/type, scan state, retention |
-| device_installations/grants/commands | separate broker domain; see device spec |
+| device_installations/grants/commands | separate broker domain; local/isolated target, mode, resource grant, policy/lease generation and outcome; see [Computer Use](COMPUTER-USE.md) |
 | devbox_sessions/session_events | execution domain; generation and control lease; see DevBox spec |
 
 Foreign keys include tenant scope where feasible; enforce invariants and negative tests in both PG and supported SQLite server edition when applicable. Use UTC server times, opaque IDs, optimistic versions. Room event sequence allocated under transactional row lock; do not use client timestamp as order. Durable event stream can contain sequence gaps invisible to a given user: sync cursors are server-issued opaque and advance across filtered records without exposing hidden content. Cross-room ordering not promised. Index (tenant,room,event_seq), (tenant,room,message_seq), outbox next_attempt; unique (tenant,room,actor,client_message_id) plus payload hash to reject conflicting retries. Partition only when measured.

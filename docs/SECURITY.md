@@ -18,7 +18,9 @@ Trusted: Dewee identity and authorization, authoritative storage, verified nativ
 | DevBox host escape | Dedicated gVisor workers, no host socket/keys/paths, no fallback, resource quotas, network egress guard, generation fence |
 | Credential mixing | One personal or org-service trust domain per box, safe auth flows, no raw shared transcript |
 | Terminal escape sequences | xterm renderer isolation; block unapproved clipboard/links/control sequences; no raw output in logs |
-| Device abuse | Explicit resource/time grant, local consent, independent emergency stop, exclusive lease, fail closed |
+| Device abuse | Explicit mode/resource/time grant, local consent, independent emergency stop, adaptive resource locks with exclusive global input, fail closed |
+| Device concurrency / driver abuse | Verified isolation, queue reauthorization, stale target/generation fences, trusted private IPC, human priority; serialize or deny unknown isolation |
+| Isolated desktop | Separate workload identity, guest/host isolation, quotas and stop; no personal/host fallback |
 | Supply chain | Pin dependencies, reviewed artifacts, SBOM, signed installers/updater/extension manifests, rollback and revoke |
 | Abuse/DoS | Edge and app limits, tenant fairness, bounded buffers/queues, agent chain budgets, independent control lane |
 
@@ -32,14 +34,14 @@ Treat server-supplied UI, annotations, resources, schemas, skills and package co
 
 ## Authorization and observability
 
-Authorize at side effect, including retries, queued jobs and reconnect; never replace policy with UI checks or a system prompt. Current membership AND underlying resource ACL required for artifacts and search snippets. Native grant cannot be self-approved by agent. Use typed confirmation/approval for risky actions; bind exact parameters, revision, target and expiry. Recheck after human decision. Redact secrets, command contents, private outputs and model internals. Trace attempts (allowed/blocked/error/cancel/retry), correlation and reason, not merely success. Add trace/CLI/MCP/RGD/CCP parity as appropriate. Privileged feature flags default off, tenant can only narrow operator allow. Provide a real kill path even when AI or queue is down.
+Authorize at side effect, including retries, queued jobs and reconnect; never replace policy with UI checks or a system prompt. Current membership AND underlying resource ACL required for artifacts and search snippets. Native grant cannot be self-approved by agent. Strict/session/adaptive governance under mandatory deny-overrides policy by workspace, agent, app/resource, device, action and risk; unknown effect requires approval or deny. No unattended personal desktop. Use typed confirmation/approval for risky actions; bind exact parameters, revision, target and expiry. Recheck after human decision. Redact secrets, command contents, private outputs and model internals. Trace attempts (allowed/blocked/error/cancel/retry), correlation and reason, not merely success. Add trace/CLI/MCP/RGD/CCP parity as appropriate. Privileged feature flags default off, tenant can only narrow operator allow. Provide a real kill path even when AI or queue is down.
 
 ## Release checklist
 
 - Contract fuzz and negative tenant tests, room revoke during replay, stale tickets, offline cache switch, CSRF/redirect, SSRF/path traversal, upload abuse.
 - Plugin package corruption, signature failure, permission escalation, dependency cycle, stale callbacks, failed activation rollback; sandbox escapes for later executable tier.
 - DevBox gVisor isolation and network checks, host credential absence, process termination, generation race, multi-session credential separation, terminal flood.
-- Device app/window scope, lock/permission/lease revocation, duplicate/unknown effects, local stop; OS-specific manual tests.
+- Device app/window scope, adaptive concurrency and conflicts, explicit foreground handoff, revocation, duplicate/unknown effects, offline stop, IPC and screen privacy; physical macOS/Windows/Linux tests. Separate isolated desktop host/tenant and budget gates.
 - Dependency scan and license review, signed build provenance and updater failure/rollback, production readiness and incident runbooks.
 - Restore rehearsal, documented RPO/RTO, fault/load evidence. Any critical/high unmitigated security finding blocks release.
 

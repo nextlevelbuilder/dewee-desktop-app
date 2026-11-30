@@ -1,34 +1,57 @@
 # Computer Use and device execution
 
-## Principle
+Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. [ADR 0007](adr/0007-device-broker.md), [Emree #12](https://github.com/nextlevelbuilder/emree/issues/12), [Dewee #3235](https://github.com/nextlevelbuilder/dewee/issues/3235).
 
-Dewee decides whether an action is authorized. A local Device Broker verifies again and executes only scoped actions through OS-native providers. Enrolling a machine grants no access. Native Computer Use is independently opt-in and initially attended; no unattended personal desktop control or general local shell.
+## Product modes
 
-## Native architecture
+| Mode | Scope | Sequence |
+| --- | --- | --- |
+| A Collaborative | Scoped background app/window control; human continues working; verified adaptive concurrency | First |
+| B Delegated | Explicit attended foreground desktop handoff, time-limited, human takeover | After A |
+| C Autonomous | Dedicated isolated desktop/VM, remote broker; user computer may be offline | After A/B and separate infrastructure/budget gate |
 
-Tauri host has typed IPC to separately supervised Rust broker; broker runs as user with minimum privileges, no service-wide admin. Device generates installation identity/key in OS secure storage; enroll with proof of possession and authenticated principal, outbound TLS connection; rotate and revoke. Avoid listening on a public port; local IPC authenticated and limited to app identity, per-session nonce. Keep long-lived credentials out of WebView, logs and extensions. Device broker must maintain local kill switch and visible indicator outside untrusted renderer. On disconnect/locked desktop, deny new commands, release held input and expire control lease. On broker crash, recovery checks OS state, no automatic continuation of uncertain effects.
+macOS, Windows and Linux are first Computer Use release targets, capability-based rather than uniform parity. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Never silently switch A to B. C does not authorize unattended personal desktop control. Independently opt-in, default-off, post-core-MVP.
 
-| Provider | Platform / initial capability |
+## Architecture and technology
+
+Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, approvals, grants, quotas, trace. Separate supervised least-privilege Rust Device Broker independently checks authority and executes typed scoped operations. Tauri 2 framework remains a spike. Per-install key in OS secure storage, proof of possession, outbound TLS, rotation/revoke; separate desktop and browser credentials. Enrollment grants nothing. Private authenticated IPC (prefer inherited pipes), no inbound public listener, no untrusted renderer/plugin access or arbitrary shell/native/driver MCP bridge. Separate process alone is not sandboxing. Visible trusted native consent/indicator and independent stop lane. On disconnect, lock, unavailable authority or crash, deny new control, release held input, reconcile before recovery.
+
+| Provider | Candidate |
 | --- | --- |
-| Browser | Existing Dewee connected-browser relay; exact origin/tab scope, no silent managed fallback |
-| Files | User-chosen folder/file handle, read vs write, safe realpath/symlink/TOCTOU protections |
-| macOS | ScreenCaptureKit, Accessibility/CoreGraphics; test permissions/signing, scoped app/window |
-| Windows | Windows Graphics Capture, UI Automation/SendInput; respect desktop lock/UIPI/elevation |
-| Linux | Wayland portal/PipeWire with compositor-dependent capability; X11 only after separate review |
-| DSH/Cua Driver | Optional trusted adapter candidate, no arbitrary code bridge or bypass of grants |
+| Browser | Reuse Dewee Browser Relay, exact origin/tab scope, no managed fallback |
+| Files | Rust scoped file handles, read/write, safe realpath/symlink/TOCTOU |
+| Desktop | Cua Driver preferred P0 candidate only; supervised private sidecar/embedding |
+| macOS | ScreenCaptureKit, AXUIElement, CoreGraphics; signing/TCC/private API review |
+| Windows | Windows Graphics Capture, UI Automation, SendInput; lock/UIPI/elevation |
+| Linux | AT-SPI, Wayland portals/PipeWire/EIS where supported; X11 separately reviewed |
+| Alternatives | Native OS APIs, computer-use-rs or verified equivalent; DSH lifecycle reference, not runtime |
 
-Providers register supported capability, version and platform constraints; one exclusive input lease per device/session. DSH provider registry is reference for exclusive registration and cleanup, not an authorization boundary. Avoid automatic fallback to another provider/target when scope differs.
+Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI, existing Browser Relay, semantic accessibility actions, then selected-surface screenshot/vision fallback; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
 
-## Grant and command contracts
+## Grant and command contract (proposed)
 
-Device installation identity, tenant, principal, agent/allowed session, capability, exact resource/window/origin/path, max duration, policy version, grant ID and nonce. Enrollment independent from grant. Suggested capabilities browser.read/control, files.read/write, desktop.observe/control. Observation and control separately granted; capture only selected surface and re-check target focus/identity before action; deny protected/secure surfaces and permission dialogs, never automate consent. Native system permissions are separate from app grant; OS permission is not user consent for every action.
+Grant binds installation/target identity and kind (local/isolated), tenant, requester, agent/session, capability, mode, exact resource, permitted action, duration, policy epoch, lease generation, grant ID and nonce. Separate observe/control and background/foreground. OS permission distinct from local consent. Deny protected surfaces, permission prompts, elevation and automated consent.
 
-Command envelope: command ID, device/grant/agent/session IDs, policy epoch, lease generation, target handle, action enum + validated args, deadline, trace ID. Gateway checks actor delegation, resource ACL, policy, grant and quota; broker checks same binding/freshness, local consent, lease and OS capability; enforce deadlines and bounded output. No remote arbitrary JavaScript/native/shell command. Ack/result separate; duplicate command ID handled without repeating side effect; if result lost after dispatch, mark outcome_unknown and re-observe. Cancel/stop prevents further input, does not undo past effects. Revocation invalidates live lease, closes session or pauses; local stop works without network. Deny on policy unavailable; no stale cached positive authority.
+Versioned typed envelope: command ID, device/target/grant/agent/session IDs, policy epoch, lease generation, target handle, snapshot/element ref, validated action enum/args, deadline, trace ID. Recheck current policy, target/focus and grant at effect, after queue/approval/resume. Stale snapshot/coordinates -> re-observe. ACK distinct from result; deduplicate without repeating effects; lost result -> outcome_unknown, reconcile, no blind replay. Revocation fences live/queued work; stop works offline and prevents new dispatch, not undo. No stale cached positive authority. Bounded output and typed errors.
 
-## UX
+## Adaptive concurrency
 
-Device panel shows enrollment, current connection, active grants, agent, allowed app/window, countdown, activity and status. Native consent describes requester, specific resource, capabilities, duration and consequences; read only default; explicit grant for control. Human can pause, takeover (releases all held keys/buttons), resume via fresh authority, revoke and emergency stop. Show safe error states offline, permission denied, unsupported OS, protected desktop, expired grant and unknown action outcome. No background activation hidden in plugin. Audit safe metadata/hash/outcome; screenshots/accessibility trees are sensitive, encrypted bounded ephemeral data; no recording by default. Live monitoring (optional later) WebRTC viewing does not confer input control.
+Start serialized; enable parallel control only after proof of provider/resource isolation. Gateway admission/quota, broker final local arbiter. Bounded device/session admission; app lock where shared state; independent windows/tabs only if verified; document/file shared reads/exclusive writes; clipboard/global foreground mouse/keyboard exclusive; scoped concurrent observation; verify modal parent ancestry. Different windows need not isolate app state. Deterministic lock order/atomic acquisition, bounded fair conflict queues, deadlines, cancellation, generation fencing, human priority. Avoid holding locks during model wait; re-observe/recheck before effect, release after cleanup/held input release. Unknown isolation -> serialize or deny. Per-agent/session/resource and independent device-wide stop.
 
-## Testing and release gate
+## Fully configurable governance
 
-Real Windows/macOS test machines and Linux supported compositor matrix; no claimed universal parity. Test app focus change, modal, lock screen, permission revocation, lost socket, replay/late commands, held keys, multi-agent concurrency, path traversal, stale window handles and malicious screen prompt injection. Benchmark local emergency stop p95 <=250 ms to prevent further dispatched input; no guarantee about already delivered OS events. Screenshot/credential leakage negative tests and explicit retention controls. Rollout behind default-off flags; fail closed if broker/OS checks fail.
+Strict (each effectful action), session-based (within task/resource/time grant), adaptive risk-based (proposed default). Configure by workspace, agent, app/resource, device, action and risk. Effective authority intersects operator/platform caps, workspace policy, requester, delegation, ACL, OS/local and session grant. Deny overrides; strictest applicable approval wins; unknown policy fails closed. Low read/observe, medium scoped edits, high send/publish/export/delete, critical financial/permission change requires explicit step-up or deny, restricted elevation/bypass/auto-consent always deny. Risk depends on effect and context, not click name; verified rules, not LLM alone. Unknown effect -> trusted approval or deny. Approval binds exact resource/params/revision/requester/expiry/policy epoch; revalidate after approval. Agent cannot self-approve; Dewee owns policy, broker enforces locally.
+
+## UX and privacy
+
+Conversation initiates request -> trusted native consent/approval -> authorized outcome in original context, private results only to requester. Device panel shows capability, grant, agent, target/mode, activity, countdown, queue/reason. Read-only default, explicit control grant, pause/takeover/revoke/stop, release held keys/buttons, resume with fresh authority. Offline/unsupported/denied/expired/protected/unknown states. No hidden background activation. Sensitive screenshot/tree bounded encrypted ephemeral data, no recording by default, minimize/redact and deny unsafe surfaces; no perfect secret detection claim. Redacted trace metadata/hash/outcome. Optional live view separate read grant, not input.
+
+## Isolated desktop (C)
+
+Remote broker same typed protocol inside independent guest/VM trust domain. Separate workload identity/grants, lifecycle, egress/secret/storage policy, quota/cost/time budgets, stop/cleanup. Reuse DevBox concepts only after feasibility; gVisor coding sandbox is not automatically desktop VM. No host/personal-desktop fallback, inherited credentials or tenant mixing. Explicit persistent/disposable lifecycle, scheduling and retention. Owner infrastructure/budget acceptance and independent security review before implementation/enablement.
+
+## Evidence, alternatives and stop criteria
+
+P0 [#15](https://github.com/nextlevelbuilder/emree/issues/15) compare pinned Cua Driver, native OS APIs and computer-use-rs/verified alternative on physical macOS/Windows/Linux including named Wayland compositors, same tasks/models/fixtures. Measure success, sample sizes, observe/stop latency, CPU/RAM, model tokens/cost, licenses, packaging/private API/IPC risks. Proposed targets: >=99% primitive, >=95% simple workflow, observe p95 <=500 ms under declared workload, local stop p95 <=250 ms for preventing new dispatch, zero unauthorized effects/duplicate effects/leaks in negative tests, no elevated broker. Weights security 25%, background 20%, reliability 20%, concurrency 15%, cross-platform 10%, maintenance 5%, performance 5%; hard safety/license gates outrank score. Targets unmeasured. Test Vietnamese/Unicode, modal, stale handles, DPI/multimonitor, simultaneous human activity, independent/conflicting agents, lock/revoke/crash/disconnect, protected surfaces, screen injection and IPC. Stop/fallback to reviewed native or disable unsafe capability if isolation, stop, signing/licensing or maintainability fails. Independent review and owner dependency decision required.
+
+P1 foundation [#16](https://github.com/nextlevelbuilder/emree/issues/16), collaborative [#17](https://github.com/nextlevelbuilder/emree/issues/17), P2 [#18](https://github.com/nextlevelbuilder/emree/issues/18), P3 [#19](https://github.com/nextlevelbuilder/emree/issues/19); upstream [#3258](https://github.com/nextlevelbuilder/dewee/issues/3258) and [#3259](https://github.com/nextlevelbuilder/dewee/issues/3259). Every stage independently demoable, real hardware/negative tests, independent review and default-off gates. C not an A/B or core MVP blocker. See [evidence ledger](../plans/EVIDENCE.md). No runtime or platform support claimed here.
