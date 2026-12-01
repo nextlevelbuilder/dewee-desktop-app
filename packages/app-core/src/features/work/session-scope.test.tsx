@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { type SessionUser, type SessionWorkspace, useSession } from "../../shell/session";
+import { scopeOf } from "../conversation/scope";
 import { clearOtherWorkScopes, workKeys } from "./hooks";
 import { renderScreen } from "./test-utils";
 
@@ -11,6 +12,8 @@ const LAN: SessionUser = { id: "u-lan", name: "Lan" };
 const MAI: SessionUser = { id: "u-mai", name: "Mai" };
 const WS_A: SessionWorkspace = { id: "ws-a", name: "Workspace A" };
 const WS_B: SessionWorkspace = { id: "ws-b", name: "Workspace B" };
+const SCOPE_A = scopeOf({ user: LAN, workspace: WS_A });
+const SCOPE_B = scopeOf({ user: LAN, workspace: WS_B });
 
 const approval = (id: string, commandSummary: string) => ({
   id,
@@ -42,36 +45,40 @@ function InboxWithCache() {
 }
 
 /**
- * The first session sees PREVIOUS. Any later session's list call is held until the
- * test answers it, so the screen can be checked while the new list is still loading.
+ * Session A sees PREVIOUS and signed-out sees nothing. Any other session's list call
+ * is held until the test answers it, so the screen can be checked while it loads.
  */
-function renderInboxAcrossSessions(path = "/inbox") {
+function renderInbox(path = "/inbox", approve?: () => unknown) {
   const next = deferred<unknown>();
-  const first = { ws: useSession.getState().workspace?.id, user: useSession.getState().user?.id };
-  renderScreen(InboxWithCache, {
+  const view = renderScreen(InboxWithCache, {
     path,
     pattern: "/inbox",
     handlers: {
       "native_task.list": () => ({ tasks: [], count: 0 }),
       "exec.approval.list": () => {
-        const s = useSession.getState();
-        return s.workspace?.id === first.ws && s.user?.id === first.user ? { pending: [PREVIOUS] } : next.promise;
+        const scope = scopeOf(useSession.getState());
+        if (scope === SCOPE_A) return { pending: [PREVIOUS] };
+        if (scope === scopeOf({ user: null, workspace: null })) return { pending: [] };
+        return next.promise;
       },
+      ...(approve ? { "exec.approval.approve": approve } : {}),
     },
   });
-  return { next, cache };
+  return { ...view, next };
 }
 
-async function expectSwitchHidesPrevious(user: SessionUser, workspace: SessionWorkspace) {
-  const { next, cache } = renderInboxAcrossSessions();
-  expect(await screen.findByText(PREVIOUS.commandSummary)).toBeTruthy();
-  const previousKey = workKeys.approvals({ ws: WS_A.id, principal: LAN.id });
-  expect(cache.qc?.getQueryData(previousKey)).toBeTruthy();
-
+const switchTo = (user: SessionUser | null, workspace: SessionWorkspace | null) =>
   act(() => useSession.getState().setSession(user, workspace));
+
+async function expectSwitchHidesPrevious(user: SessionUser, workspace: SessionWorkspace) {
+  const { next } = renderInbox();
+  expect(await screen.findByText(PREVIOUS.commandSummary)).toBeTruthy();
+  expect(cache.qc?.getQueryData(workKeys.approvals(SCOPE_A))).toBeTruthy();
+
+  switchTo(user, workspace);
   expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
   // The previous session's list is dropped from the cache, not just hidden.
-  expect(cache.qc?.getQueryCache().find({ queryKey: previousKey })).toBeUndefined();
+  expect(cache.qc?.getQueryCache().find({ queryKey: workKeys.approvals(SCOPE_A) })).toBeUndefined();
 
   await act(async () => next.resolve({ pending: [CURRENT] }));
   expect(await screen.findByText(CURRENT.commandSummary)).toBeTruthy();
@@ -93,49 +100,94 @@ describe("work-lane data follows the session", () => {
     await expectSwitchHidesPrevious(MAI, WS_A);
   });
 
-  it("does not show the previous approvals after sign-out", async () => {
-    renderInboxAcrossSessions();
+  it("does not show the previous approvals through sign-out and into the next workspace", async () => {
+    const { next } = renderInbox();
     expect(await screen.findByText(PREVIOUS.commandSummary)).toBeTruthy();
-    act(() => useSession.getState().setSession(null, null));
+
+    switchTo(null, null);
+    expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
+    await waitFor(() => expect(cache.qc?.getQueryData(workKeys.approvals(scopeOf({ user: null, workspace: null })))).toEqual([]));
+    expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
+
+    switchTo(LAN, WS_B);
+    expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
+    await act(async () => next.resolve({ pending: [CURRENT] }));
+    expect(await screen.findByText(CURRENT.commandSummary)).toBeTruthy();
     expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
   });
 
-  it("closes an open review that belongs to the previous session", async () => {
-    renderInboxAcrossSessions(`/inbox?review=${PREVIOUS.id}`);
+  it("drops an open review and its return link that belong to the previous session", async () => {
+    const { next, router } = renderInbox(`/inbox?review=${PREVIOUS.id}&from=${encodeURIComponent("/chat/room-a")}`);
     expect(await screen.findByRole("dialog", { name: "Dewee approval" })).toBeTruthy();
 
-    act(() => useSession.getState().setSession(LAN, WS_B));
-    expect(screen.queryByRole("dialog", { name: "Dewee approval" })).toBeNull();
+    switchTo(LAN, WS_B);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Back to conversation" })).toBeNull();
+
+    await act(async () => next.resolve({ pending: [CURRENT] }));
+    expect(await screen.findByText(CURRENT.commandSummary)).toBeTruthy();
+    // No "no longer waiting" notice about the previous request, and no way back into its room.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Back to conversation" })).toBeNull();
+    expect(router.state.location.search).toBe("");
+  });
+
+  it("keeps a decision sent before a switch out of the new session", async () => {
+    const answer = deferred<unknown>();
+    const { next } = renderInbox(`/inbox?review=${PREVIOUS.id}`, () => answer.promise);
+    const dialog = await screen.findByRole("dialog", { name: "Dewee approval" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve once…" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve and run once" }));
+    const mutations = () => {
+      if (!cache.qc) throw new Error("the Inbox query cache was not captured");
+      return cache.qc.getMutationCache();
+    };
+    await waitFor(() => expect(mutations().findAll({ mutationKey: workKeys.decide(SCOPE_A), status: "pending" })).toHaveLength(1));
+
+    switchTo(LAN, WS_B);
+    await act(async () => {
+      answer.resolve({ resolved: true, decision: "allow-once" });
+      next.resolve({ pending: [CURRENT] });
+    });
+    expect(await screen.findByText(CURRENT.commandSummary)).toBeTruthy();
+
+    // The answer settled under its own session and never reached the new one's pending or outcome state.
+    expect(mutations().findAll({ mutationKey: workKeys.decide(SCOPE_A), status: "pending" })).toHaveLength(0);
+    expect(mutations().findAll({ mutationKey: workKeys.decide(SCOPE_B) })).toHaveLength(0);
+    expect(screen.queryByText(/Approved/)).toBeNull();
   });
 });
 
 describe("clearOtherWorkScopes", () => {
   it("removes other sessions' work data and answered outcomes, and keeps the rest", async () => {
     const qc = new QueryClient();
-    const previous = { ws: "ws-a", principal: "u-lan" };
-    const current = { ws: "ws-b", principal: "u-lan" };
-    qc.setQueryData(workKeys.approvals(previous), [PREVIOUS]);
-    qc.setQueryData(workKeys.nativeOne(previous, "t-1"), { id: "t-1" });
-    qc.setQueryData(workKeys.approvals(current), [CURRENT]);
-    qc.setQueryData(["ws-a", "agents.list"], ["other lane"]);
+    qc.setQueryData(workKeys.approvals(SCOPE_A), [PREVIOUS]);
+    qc.setQueryData(workKeys.nativeOne(SCOPE_A, "t-1"), { id: "t-1" });
+    qc.setQueryData(workKeys.approvals(SCOPE_B), [CURRENT]);
+    // Other lanes' keys stay, even where an id happens to be "work".
+    qc.setQueryData(["ws-a", "agents.list"], ["agents lane"]);
+    qc.setQueryData(["ws-b", "agent.identity.get", "work"], { id: "work" });
+    qc.setQueryData(["conversation", SCOPE_A, "sessions.list"], ["conversation lane"]);
 
-    const answered = qc.getMutationCache().build(qc, { mutationKey: workKeys.decide(previous), mutationFn: async () => "ok" });
+    const answered = qc.getMutationCache().build(qc, { mutationKey: workKeys.decide(SCOPE_A), mutationFn: async () => "ok" });
     await answered.execute({ id: "apv-a", kind: "deny", reason: "private reason" });
     const inFlight = deferred<string>();
-    const sending = qc.getMutationCache().build(qc, { mutationKey: workKeys.stop(previous), mutationFn: () => inFlight.promise });
+    const sending = qc.getMutationCache().build(qc, { mutationKey: workKeys.stop(SCOPE_A), mutationFn: () => inFlight.promise });
     const sent = sending.execute({ taskId: "t-1", reason: "" });
     await waitFor(() => expect(sending.state.status).toBe("pending"));
 
-    clearOtherWorkScopes(qc, current);
+    clearOtherWorkScopes(qc, SCOPE_B);
 
-    expect(qc.getQueryData(workKeys.approvals(previous))).toBeUndefined();
-    expect(qc.getQueryData(workKeys.nativeOne(previous, "t-1"))).toBeUndefined();
-    expect(qc.getQueryData(workKeys.approvals(current))).toEqual([CURRENT]);
-    expect(qc.getQueryData(["ws-a", "agents.list"])).toEqual(["other lane"]);
+    expect(qc.getQueryData(workKeys.approvals(SCOPE_A))).toBeUndefined();
+    expect(qc.getQueryData(workKeys.nativeOne(SCOPE_A, "t-1"))).toBeUndefined();
+    expect(qc.getQueryData(workKeys.approvals(SCOPE_B))).toEqual([CURRENT]);
+    expect(qc.getQueryData(["ws-a", "agents.list"])).toEqual(["agents lane"]);
+    expect(qc.getQueryData(["ws-b", "agent.identity.get", "work"])).toEqual({ id: "work" });
+    expect(qc.getQueryData(["conversation", SCOPE_A, "sessions.list"])).toEqual(["conversation lane"]);
     const left = qc.getMutationCache().getAll();
     expect(left).not.toContain(answered);
-    // A side effect already sent finishes; the new session's keys never match it.
+    // A side effect already sent finishes under its own session's key.
     expect(left).toContain(sending);
     inFlight.resolve("done");
     await sent;

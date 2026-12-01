@@ -28,16 +28,33 @@ export default function InboxScreen() {
   const tasks = useNativeTasks(tasksOn);
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
-  const reviewId = params.get("review");
+  const scope = useWorkScope();
+  // A review link and its return path belong to the session that opened them. After a
+  // workspace or account switch they are ignored at once and then removed from the URL.
+  const [linkScope, setLinkScope] = useState(scope);
+  const linkCurrent = linkScope === scope;
+  useEffect(() => {
+    if (linkCurrent) return;
+    setLinkScope(scope);
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        next.delete("review");
+        next.delete("from");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [linkCurrent, scope, setParams]);
+  const reviewId = linkCurrent ? params.get("review") : null;
   // The conversation whose approval card opened this review. Anything that is not a safe
   // conversation route falls back to the plain inbox.
-  const from = conversationReturnPath(params.get("from"));
+  const from = linkCurrent ? conversationReturnPath(params.get("from")) : null;
   const backLink = from ? (
     <Link className="btn" to={from}>
       {t("backToConversation")}
     </Link>
   ) : undefined;
-  const scope = useWorkScope();
   const [picked, setPicked] = useState<{ scope: WorkScope; approval: Approval } | null>(null);
   // The snapshot belongs to the session it was taken in; a workspace or account switch drops it.
   const selected = picked?.scope === scope ? picked.approval : null;

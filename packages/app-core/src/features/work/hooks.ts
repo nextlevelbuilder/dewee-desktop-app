@@ -1,25 +1,26 @@
 import type { Availability } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { useRuntime } from "../../runtime";
 import { useSession } from "../../shell/session";
+import { scopeOf } from "../conversation/scope";
 import { classifyError, type SideEffectOutcome } from "./outcome";
 import { isResolved, type NativeState, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
 import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
 
-/** Whose work-lane data a key holds: the signed-in workspace and principal, or null when unknown. */
-export interface WorkScope {
-  ws: string | null;
-  principal: string | null;
-}
+/**
+ * Whose work-lane data a key holds: the signed-in workspace and principal, in the
+ * same `workspace:principal` form the conversation lane uses for its keys.
+ */
+export type WorkScope = string;
 
 const WORK = "work";
-const base = (s: WorkScope) => [s.ws, s.principal, WORK] as const;
+const base = (s: WorkScope) => [WORK, s] as const;
 
 /**
- * Every work-lane key starts with the workspace and principal, like the other lanes'
- * workspace-first keys, so a workspace or account switch never reads the previous
- * session's approvals, tasks or side-effect outcomes.
+ * Every work-lane key is `["work", scope, ...]`, like the conversation lane's
+ * `["conversation", scope, ...]`, so a workspace or account switch never reads the
+ * previous session's approvals, tasks or side-effect outcomes.
  */
 export const workKeys = {
   approvals: (s: WorkScope) => [...base(s), "approvals"] as const,
@@ -33,8 +34,7 @@ export const workKeys = {
   stop: (s: WorkScope) => [...base(s), "stop"] as const,
 };
 
-const fromOtherScope = (key: readonly unknown[] | undefined, s: WorkScope) =>
-  key?.[2] === WORK && (key[0] !== s.ws || key[1] !== s.principal);
+const fromOtherScope = (key: readonly unknown[] | undefined, s: WorkScope) => key?.[0] === WORK && key[1] !== s;
 
 /**
  * Drop work-lane data that belongs to another session: cached reads, and answered
@@ -53,9 +53,7 @@ export function clearOtherWorkScopes(qc: QueryClient, s: WorkScope) {
 
 /** The current session's scope. Clears other sessions' work-lane data whenever it changes. */
 export function useWorkScope(): WorkScope {
-  const ws = useSession((s) => s.workspace?.id ?? null);
-  const principal = useSession((s) => s.user?.id ?? null);
-  const scope = useMemo(() => ({ ws, principal }), [ws, principal]);
+  const scope = useSession(scopeOf);
   const qc = useQueryClient();
   useEffect(() => clearOtherWorkScopes(qc, scope), [qc, scope]);
   return scope;
