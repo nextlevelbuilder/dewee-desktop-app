@@ -6,12 +6,12 @@ import { splitInboxTasks } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks } from "../../features/work/hooks";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
-import { safeReturnPath } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
 import { inboxMessages } from "./messages";
 import { PrefsPanel } from "./prefs-panel";
+import { conversationReturnPath } from "./return-route";
 
 type Tab = "needs-me" | "waiting" | "done";
 const parseTab = (v: string | null): Tab => (v === "waiting" || v === "done" ? v : "needs-me");
@@ -29,8 +29,9 @@ export default function InboxScreen() {
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
   const reviewId = params.get("review");
-  // Where the person came from, such as a conversation's approval card. Unsafe values fall back to the plain inbox.
-  const from = safeReturnPath(params.get("from"));
+  // The conversation whose approval card opened this review. Anything that is not a safe
+  // conversation route falls back to the plain inbox.
+  const from = conversationReturnPath(params.get("from"));
   const backLink = from ? (
     <Link className="btn" to={from}>
       {t("backToConversation")}

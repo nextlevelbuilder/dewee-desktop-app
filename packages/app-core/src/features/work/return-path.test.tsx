@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import InboxScreen from "../../screens/inbox";
+import { conversationReturnPath } from "../../screens/inbox/return-route";
 import { safeReturnPath } from "./return-path";
 import { renderScreen } from "./test-utils";
 
@@ -46,6 +47,8 @@ describe("safeReturnPath", () => {
   it("accepts an internal app path", () => {
     expect(safeReturnPath("/chat/room-1")).toBe("/chat/room-1");
     expect(safeReturnPath("/chat/room-1?thread=t2#m5")).toBe("/chat/room-1?thread=t2#m5");
+    // Other callers, such as sign-in, may return to any safe internal path.
+    expect(safeReturnPath("/apps/x/install")).toBe("/apps/x/install");
   });
 
   it("rejects anything that could leave the app or is malformed", () => {
@@ -70,7 +73,67 @@ describe("safeReturnPath", () => {
   });
 });
 
+describe("conversationReturnPath", () => {
+  it("accepts conversation routes and their sub-paths", () => {
+    for (const value of [
+      "/chat",
+      "/chat/room-1",
+      "/chat/room-1?thread=t2#m5",
+      "/dm/peer-1",
+      "/shared",
+      "/shared/room-9",
+      "/workbench/chat",
+      "/workbench/chat/s-1",
+    ]) {
+      expect(conversationReturnPath(value)).toBe(value);
+    }
+  });
+
+  it("rejects internal routes that are not conversations", () => {
+    for (const value of [
+      "/apps/x/install",
+      "/inbox",
+      "/workbench",
+      "/chatty",
+      "/dmx/peer",
+      "/shared-files",
+      "/",
+      "/apps?next=/chat",
+      "/chat/../apps/x/install",
+      "/chat/%2e%2e/apps/x/install",
+      "/chat/.%2E/apps",
+      "/chat/./room",
+    ]) {
+      expect(conversationReturnPath(value)).toBeNull();
+    }
+  });
+
+  it("keeps rejecting unsafe values", () => {
+    for (const value of [null, undefined, "", "//evil.example/chat", "https://evil.example/chat", "/chat\\x"]) {
+      expect(conversationReturnPath(value)).toBeNull();
+    }
+  });
+});
+
 describe("inbox return to conversation", () => {
+  it("offers a way back to a direct message route", async () => {
+    renderReview("/dm/peer-1");
+    await closeDialog();
+    expect(screen.getByRole("link", { name: "Back to conversation" }).getAttribute("href")).toBe("/dm/peer-1");
+  });
+
+  it("falls back to the plain inbox for an internal route that is not a conversation", async () => {
+    renderReview("/apps/x/install");
+    const dialog = await screen.findByRole("dialog", { name: "Dewee approval" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve once…" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve and run once" }));
+    expect(await within(dialog).findByText("Approved · runs once")).toBeTruthy();
+    expect(within(dialog).queryByRole("link", { name: "Back to conversation" })).toBeNull();
+    await closeDialog();
+    expect(screen.queryByRole("link", { name: "Back to conversation" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
+  });
+
   it("offers a way back after the review is closed", async () => {
     renderReview("/chat/room-1");
     await closeDialog();
