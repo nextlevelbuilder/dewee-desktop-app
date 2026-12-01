@@ -810,13 +810,6 @@ body {
   min-width: 0;
   overflow: auto;
 }
-.btn:disabled,
-.btn-p:disabled,
-.btn-ok:disabled,
-.chip:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
 .list-i:hover,
 .ri:hover {
   background: var(--paper-3);
@@ -1193,14 +1186,28 @@ body {
   color: inherit;
   border-color: oklch(1 0 0 / 0.35);
 }
-/* Focusable "can't act yet" buttons: aria-disabled keeps them reachable. */
-.btn[aria-disabled="true"],
-.btn-p[aria-disabled="true"],
-.btn-g[aria-disabled="true"],
-.btn-d[aria-disabled="true"],
-.btn-ok[aria-disabled="true"] {
-  opacity: 0.55;
+/* Switched-off controls. `aria-disabled` keeps them focusable (the reason is announced);
+   `:disabled` gets the same look. Dimmed with muted tokens rather than opacity, so the
+   label stays readable (ink-3 is at least 4.5:1 on paper-2 in both themes) and the
+   focus ring keeps full strength. Hover and press do not change anything. */
+:is(.btn, .btn-p, .btn-ok, .chip, .tab):is([aria-disabled="true"], :disabled),
+:is(.btn, .btn-p, .btn-ok, .chip, .tab):is([aria-disabled="true"], :disabled):is(:hover, :active) {
+  background: var(--paper-2);
+  border-color: var(--rule);
+  /* An inset line instead of a border, so borderless variants keep their size. */
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--ink-3);
   cursor: not-allowed;
+}
+:is(.btn-g, .btn-d, .list-i, .ri, .app-ic):is([aria-disabled="true"], :disabled),
+:is(.btn-g, .btn-d, .list-i, .ri, .app-ic):is([aria-disabled="true"], :disabled):is(:hover, :active) {
+  background: transparent;
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+[aria-disabled="true"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .reason-btn {
   display: inline-flex;
