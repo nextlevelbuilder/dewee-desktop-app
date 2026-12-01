@@ -4,7 +4,7 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { useSecondsLeft } from "../../features/start/countdown";
 import { useLocale, useT } from "../../runtime";
-import { statesMessages } from "./messages";
+import { statesReferenceMessages } from "./reference-messages";
 
 /** A fixed clock time today, so the catalog reads the same whenever it is opened. */
 export function sampleTime(h: number, m: number): Date {
@@ -22,7 +22,7 @@ function WifiIcon() {
 }
 
 export function OfflineCard() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   const [deadline, setDeadline] = useState(() => Date.now() + 4000);
   const [failed, setFailed] = useState<"failed" | "queued" | "deleted">("failed");
   const seconds = useSecondsLeft(deadline) ?? 0;
@@ -90,7 +90,7 @@ function Notice({ title, body, children }: { title: string; body: string; childr
 }
 
 export function AccessRemovedCard() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   const locale = useLocale();
   return (
     <Notice title={t("accessTitle")} body={t("accessBody", { time: formatTime(sampleTime(10, 5), locale) })}>
@@ -105,7 +105,7 @@ export function AccessRemovedCard() {
 }
 
 export function SessionEndedCard() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   return (
     <Notice title={t("sessionTitle")} body={t("sessionBody")}>
       <Link className="btn-p" to="/login">
@@ -116,7 +116,7 @@ export function SessionEndedCard() {
 }
 
 export function AgentFailedCard() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   const [outcome, setOutcome] = useState<"failed" | "retrying" | "cancelled">("failed");
   return (
     <div className="card pad col">
@@ -144,7 +144,7 @@ export function AgentFailedCard() {
 }
 
 export function PausedCard() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   return (
     <div className="card pad col">
       <div className="row wrap">
@@ -162,7 +162,7 @@ export function PausedCard() {
 }
 
 export function EmptyCard() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   return (
     <div
       className="card col"

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useSecondsLeft } from "../../features/start/countdown";
 import { useT } from "../../runtime";
-import { statesMessages } from "./messages";
+import { statesReferenceMessages } from "./reference-messages";
 
 const UNDO_MS = 5000;
 
@@ -12,7 +12,7 @@ const UNDO_MS = 5000;
  * undo window counts down and disappears when it closes.
  */
 export function ToastStack() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   const [deadline, setDeadline] = useState(() => Date.now() + UNDO_MS);
   const [undone, setUndone] = useState(false);
   const seconds = useSecondsLeft(deadline) ?? 0;

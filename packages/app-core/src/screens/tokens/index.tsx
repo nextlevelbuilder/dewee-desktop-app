@@ -98,7 +98,7 @@ export default function TokensScreen() {
             {t("typeSerif")} <span className="em">{t("typeSerifEm")}</span> {t("typeSerifEnd")}
           </div>
           <div style={{ fontSize: 16 }}>{t("typeSans")}</div>
-          <div className="eyebrow">— JetBrains Mono · T-142 · {formatVnd(142_500_000)}</div>
+          <div className="eyebrow">— JetBrains Mono · 0123456789 · {formatVnd(1_234_567)}</div>
           <div className="sign" style={{ fontSize: 32 }}>
             {t("typeSign")}
           </div>

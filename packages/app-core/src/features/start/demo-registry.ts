@@ -18,6 +18,8 @@ export interface HomeSummary {
   /** `last` names the most recently accepted result. */
   accepted: { count: number; medianMinutes: number; last: string };
   today: { at: string; title: string }[];
+  /** Name of the calendar app the Today items come from. */
+  todaySource: string;
   rooms: { id: string; name: string; badge: { kind: "task" } | { kind: "unread"; count: number } | { kind: "shared" }; to: string }[];
   suggestions: { id: string; name: string; summary: string; to: string }[];
 }
@@ -33,6 +35,8 @@ export interface StartDemo {
   sampleServer: string;
   home(): Promise<HomeSummary>;
   workspaceOptions(): Promise<WorkspaceOptions>;
+  /** A second signed-in device shown in the Settings sessions list. */
+  otherDevice: { name: string; daysAgo: number };
   signIn: SignInAdapter;
 }
 
@@ -45,7 +49,13 @@ export function registerStartDemo(demo: StartDemo): void {
   resolveDemo(demo);
 }
 
-/** Resolves once the demo module has loaded. Call only in a demo runtime. */
+/**
+ * Resolves once the demo module has loaded. Call only in a demo runtime. A stable
+ * build never loads that module, so it rejects at once instead of waiting forever.
+ */
 export function startDemo(): Promise<StartDemo> {
+  if (!(import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1")) {
+    return Promise.reject(new Error("Demo content is not part of this build"));
+  }
   return ready;
 }

@@ -39,6 +39,7 @@ const DEMO_HOME: HomeSummary = {
     { id: "a3", name: "Super Agent", activity: "đang chờ việc", status: { kind: "budget", pct: 38 } },
   ],
   accepted: { count: 12, medianMinutes: 130, last: "Kiểm kê kho HCM" },
+  todaySource: "Lịch",
   today: [
     { at: "09:00", title: "Họp kho HCM" },
     { at: "14:00", title: "Duyệt kế hoạch Tết" },
@@ -73,6 +74,7 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 
 registerStartDemo({
   sampleServer: "dewee.nhasachmay.example",
+  otherDevice: { name: "Windows PC", daysAgo: 3 },
   // Simulated latency so loading states are visible in previews.
   home: () => wait(450).then(() => DEMO_HOME),
   workspaceOptions: () =>

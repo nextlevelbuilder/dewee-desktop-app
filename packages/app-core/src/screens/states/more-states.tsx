@@ -3,7 +3,7 @@ import { Chip, Skeleton } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
-import { statesMessages } from "./messages";
+import { statesReferenceMessages } from "./reference-messages";
 import { sampleTime as at } from "./state-cards";
 
 type Tone = "warn" | "bad" | "neutral" | "accent";
@@ -23,7 +23,7 @@ function StateRow({ tone, chip, title, body, action }: { tone: Tone; chip: strin
 
 /** States the design did not draw: loading, old server, rate limit, maintenance, degraded, stale. */
 export function MoreStates() {
-  const t = useT(statesMessages);
+  const t = useT(statesReferenceMessages);
   const locale = useLocale();
   return (
     <div className="st-grid st-wide">

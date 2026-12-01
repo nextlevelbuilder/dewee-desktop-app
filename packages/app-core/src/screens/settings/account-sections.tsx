@@ -1,9 +1,10 @@
 import { Button, Chip, logoUrl, StateNotice } from "@dewee/ui";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { RELEASE_NOTES_URL } from "../../features/start/build-info";
 import { ConfirmDialog } from "../../features/start/confirm-dialog";
+import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -13,6 +14,13 @@ export function SessionsSection({ version }: { version: string }) {
   const t = useT(settingsMessages);
   const { platform, demo } = useRuntime();
   const user = useSession((s) => s.user);
+  // Demo only: a second device from the start demo content; no client method lists sessions yet.
+  const other = useQuery({
+    queryKey: ["start-demo", "other-device"],
+    enabled: demo,
+    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: async () => (await startDemo()).otherDevice,
+  }).data;
   return (
     <section className="card pad col" style={{ gap: 10 }} aria-labelledby="settings-sessions">
       <div className="row">
@@ -25,10 +33,10 @@ export function SessionsSection({ version }: { version: string }) {
             <span className="grow">{t(platform === "desktop" ? "thisComputer" : "thisBrowser", { version })}</span>
             <Chip tone="ok">{t("current")}</Chip>
           </div>
-          {demo && (
+          {demo && other && (
             <div className="row wrap s13">
               <span className="grow">
-                {t("otherDevice")}
+                {t("otherDevice", { device: other.name, n: other.daysAgo })}
                 <span className="small muted" style={{ display: "block" }}>
                   {t("signOutDeviceHint")}
                 </span>

@@ -2,7 +2,7 @@ import { Button, channelFacebookUrl, channelZaloUrl, Icon, mascotConciergeUrl } 
 import { type FormEvent, useId, useState } from "react";
 import { Link } from "react-router";
 import { useT } from "../../runtime";
-import { onboardingMessages } from "./messages";
+import { conciergeMessages } from "./concierge-messages";
 import { readiness, type SetupStep } from "./onboarding-logic";
 
 const REPLY_MAX = 500;
@@ -25,8 +25,8 @@ function DoneCard({ title, hint }: { title: string; hint: string }) {
  * Setup Concierge (demo). The real Concierge is server-owned; here it shows the
  * designed setup cards with sample readiness and echoes replies with a demo note.
  */
-export function ConciergeCard({ userName, workspace }: { userName: string; workspace: string | null }) {
-  const t = useT(onboardingMessages);
+export default function ConciergeCard({ userName, workspace }: { userName: string; workspace: string | null }) {
+  const t = useT(conciergeMessages);
   const channelNote = useId();
   const [draft, setDraft] = useState("");
   const [thread, setThread] = useState<{ id: number; from: "you" | "concierge"; text: string }[]>([]);

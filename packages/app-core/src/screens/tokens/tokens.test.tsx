@@ -18,7 +18,7 @@ describe("brand and tokens reference", () => {
     renderScreen(runtime, <TokensScreen />, "/design/tokens");
     expect(screen.getByText("oklch(0.986 0.005 290)")).toBeTruthy();
     expect(screen.getByText("iris")).toBeTruthy();
-    expect(screen.getByText("142.500.000 ₫", { exact: false })).toBeTruthy();
+    expect(screen.getByText("1.234.567 ₫", { exact: false })).toBeTruthy();
     expect(screen.getByText("Showing the Paper theme. Switch it in Settings.")).toBeTruthy();
     await act(async () => {
       document.documentElement.dataset.theme = "dark";

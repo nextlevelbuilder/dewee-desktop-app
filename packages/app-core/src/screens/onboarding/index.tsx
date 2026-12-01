@@ -1,13 +1,12 @@
 import { Button, Icon, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
 import { startMessages } from "../../features/start/messages";
 import { SampleBadge } from "../../features/start/page-header";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
-import { ConciergeCard } from "./concierge-card";
 import { onboardingMessages } from "./messages";
 import { type CreatedWorkspace, checkWorkspaceName, createIdempotentCreator, type NameCheck } from "./onboarding-logic";
 import { type Mode, WorkspaceStep } from "./workspace-step";
@@ -27,6 +26,12 @@ function Step({ n, state, children }: { n: number; state: StepState; children: R
     </li>
   );
 }
+
+/**
+ * The Concierge card is sample content. Stable builds fold this condition to false
+ * and drop its module from the bundle; a runtime `demo` check alone would not.
+ */
+const ConciergeCard = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1" ? lazy(() => import("./concierge-card")) : null;
 
 /** Onboarding + Setup Concierge (design board 02). Sample data only; the server owns real setup. */
 export default function OnboardingScreen() {
@@ -184,7 +189,11 @@ export default function OnboardingScreen() {
         )}
       </main>
       <section className="st-bare-right" style={{ flex: "999 1 560px" }}>
-        {demo && <ConciergeCard userName={user?.name ?? ""} workspace={created?.name ?? null} />}
+        {demo && ConciergeCard && (
+          <Suspense fallback={<Skeleton lines={4} />}>
+            <ConciergeCard userName={user?.name ?? ""} workspace={created?.name ?? null} />
+          </Suspense>
+        )}
       </section>
     </div>
   );

@@ -52,7 +52,7 @@ describe("onboarding screen", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(700);
     });
-    expect(screen.getByText("3 / 5 ready")).toBeTruthy();
+    expect(await screen.findByText("3 / 5 ready")).toBeTruthy();
     expect((screen.getByText("Connect").closest("button") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByText("Open Dewee"));
     expect(useSession.getState().workspace?.name).toBe("Công ty An Phát");

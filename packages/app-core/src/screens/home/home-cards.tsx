@@ -91,7 +91,7 @@ export function TodayCard({ data, load }: Props) {
       title={t("today")}
       aside={
         <>
-          <span className="small muted">{t("fromCalendar")}</span>
+          <span className="small muted">{data && t("fromSource", { source: data.todaySource })}</span>
           <SampleBadge />
         </>
       }

@@ -24,7 +24,7 @@ describe("system states catalog", () => {
     const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <StatesScreen />, "/design/states");
     expect(screen.getByText("DEMO DATA")).toBeTruthy();
-    expect(screen.getByText(/Undo · [45]s/)).toBeTruthy();
+    expect(await screen.findByText(/Undo · [45]s/)).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5500);
     });
@@ -32,11 +32,12 @@ describe("system states catalog", () => {
     expect(screen.getByText("Trying to reconnect…")).toBeTruthy();
   });
 
-  it("undo changes the toast without moving focus", () => {
+  it("undo changes the toast without moving focus", async () => {
     const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <StatesScreen />, "/design/states");
     const before = document.activeElement;
-    fireEvent.click(screen.getByText(/Undo ·/));
+    const undo = await screen.findByText(/Undo ·/);
+    fireEvent.click(undo);
     expect(screen.getByText("Undone. The quote was not sent.")).toBeTruthy();
     expect(document.activeElement).toBe(before);
   });
