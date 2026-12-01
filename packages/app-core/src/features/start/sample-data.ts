@@ -2,51 +2,13 @@
  * UI-only sample data for the start screens (sign in, onboarding, home). There is
  * no client RPC method behind any of it yet, so nothing here is registered as a
  * transport handler. Screens render it only when `useRuntime().demo` is true and
- * always next to a DEMO DATA marker. Hosts use the reserved `.example` domain.
+ * always next to a DEMO DATA marker. Screens load it with a dynamic import so
+ * stable builds never execute it. Hosts use the reserved `.example` domain.
  */
 
 /** Same sample identity the demo runtime starts with (see createDemoParts). */
 export const DEMO_USER = { id: "demo-duy", name: "Duy" } as const;
 export const DEMO_WORKSPACE = { id: "demo-ws", name: "Nhà Sách Mây", region: "sg-1" } as const;
-
-export interface DemoAccount {
-  id: string;
-  user: { id: string; name: string };
-  workspace: { id: string; name: string; region?: string };
-  server: "cloud" | "self-hosted";
-  /** Region code for Dewee Cloud, host name for a self-hosted server. */
-  where: string;
-}
-
-export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
-  { id: "acc-cloud", user: DEMO_USER, workspace: DEMO_WORKSPACE, server: "cloud", where: "sg-1" },
-  {
-    id: "acc-self",
-    user: { id: "demo-duy-minhan", name: "Duy" },
-    workspace: { id: "demo-ws-minhan", name: "Công ty Minh An" },
-    server: "self-hosted",
-    where: "dewee.minhan.example",
-  },
-];
-
-export interface DemoDiscovery {
-  version: string;
-  compatible: boolean;
-  signInMethod: string;
-  privateCa: boolean;
-  fingerprint: string;
-}
-
-/** Discovery result for any address in demo mode. Not a real handshake. */
-export function demoDiscovery(server: "cloud" | "self-hosted"): DemoDiscovery {
-  return {
-    version: "4.2",
-    compatible: true,
-    signInMethod: server === "cloud" ? "Dewee account" : "Company SSO",
-    privateCa: server === "self-hosted",
-    fingerprint: "SHA-256 0A:1B…E9",
-  };
-}
 
 export const DEMO_REGIONS = [
   { id: "sg-1", label: "Singapore (sg-1)", closest: true },

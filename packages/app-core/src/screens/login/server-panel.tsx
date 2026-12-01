@@ -1,0 +1,153 @@
+import { Button, Chip } from "@dewee/ui";
+import { useId } from "react";
+import type { ServerChoice } from "../../features/start/sign-in-flow";
+import type { SignInApi } from "../../features/start/use-sign-in";
+import { useRuntime, useT } from "../../runtime";
+import { loginMessages } from "./messages";
+import { useErrorText } from "./sign-in-text";
+
+export function ServerPanel({
+  kind,
+  address,
+  host,
+  signIn,
+  onKind,
+  onAddress,
+  onUnavailable,
+}: {
+  kind: ServerChoice["kind"];
+  address: string;
+  host: string | null;
+  signIn: SignInApi;
+  onKind: (kind: ServerChoice["kind"]) => void;
+  onAddress: (address: string) => void;
+  /** Called instead of checking or starting when this server has no client sign-in. */
+  onUnavailable: () => void;
+}) {
+  const t = useT(loginMessages);
+  const { platform } = useRuntime();
+  const errorText = useErrorText();
+  const hintId = useId();
+  const errorId = useId();
+  const trustId = useId();
+  const choice: ServerChoice = kind === "cloud" ? { kind } : { kind, address };
+  const unavailable = signIn.status === "unavailable";
+  const busy = signIn.status === "checking" || signIn.status === "starting" || signIn.status === "waiting-browser";
+  const addressError = signIn.error === "invalid-address" || signIn.error === "not-https" ? errorText(signIn.error, host) : null;
+  const server = signIn.server;
+  return (
+    <>
+      <fieldset className="st-two" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="eyebrow" style={{ padding: "0 0 8px" }}>
+          {t("whereLegend")}
+        </legend>
+        {(["cloud", "self-hosted"] as const).map((k) => (
+          <label
+            key={k}
+            className={kind === k ? "card pad row st-choice on" : "card pad row st-choice"}
+            style={{ alignItems: "flex-start" }}
+          >
+            <input type="radio" name="dewee-server" checked={kind === k} onChange={() => onKind(k)} disabled={busy} />
+            <span>
+              <b>{k === "cloud" ? t("cloud") : t("selfHosted")}</b>
+              <span className="small muted" style={{ display: "block" }}>
+                {k === "cloud" ? t("cloudHint") : t("selfHostedHint")}
+              </span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      <form
+        className="card pad col"
+        style={{ gap: 12 }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (unavailable) onUnavailable();
+          else signIn.check(choice);
+        }}
+      >
+        {kind === "self-hosted" && (
+          <label className="field">
+            {t("address")}
+            <div className="row">
+              <input
+                className="input grow"
+                value={address}
+                placeholder={t("addressPlaceholder")}
+                inputMode="url"
+                autoComplete="url"
+                spellCheck={false}
+                aria-invalid={addressError ? true : undefined}
+                aria-describedby={addressError ? `${errorId} ${hintId}` : hintId}
+                onChange={(e) => onAddress(e.target.value)}
+                disabled={busy}
+              />
+              <button type="submit" className="btn" disabled={busy}>
+                {signIn.status === "checking" ? t("checking") : t("check")}
+              </button>
+            </div>
+          </label>
+        )}
+        {kind === "self-hosted" && (
+          <div id={hintId} className="small muted">
+            {t("addressHint")}
+          </div>
+        )}
+        {kind === "cloud" && !server && (
+          <div className="row wrap s13">
+            <span className="grow sub">{t("cloudHint")}</span>
+            <button type="submit" className="btn" disabled={busy}>
+              {signIn.status === "checking" ? t("checking") : t("check")}
+            </button>
+          </div>
+        )}
+        {addressError && (
+          <div id={errorId} className="small" role="alert" style={{ color: "var(--danger)" }}>
+            {addressError}
+          </div>
+        )}
+        {server && (
+          <div className="col s13" style={{ gap: 6, borderTop: "1px solid var(--rule)", paddingTop: 10 }} aria-live="polite">
+            <div className="row">
+              <Chip tone={server.compatible ? "ok" : "bad"}>{t("found")}</Chip>
+              <span className="grow">{t("foundBody", { version: server.version })}</span>
+            </div>
+            <div className="row">
+              <Chip tone="neutral">{t("signInChip")}</Chip>
+              <span className="grow">{server.signInMethod}</span>
+            </div>
+            {server.privateCa && (
+              <div className="row" style={{ alignItems: "flex-start" }}>
+                <Chip tone="warn">{t("certificate")}</Chip>
+                <span className="grow">
+                  {t("privateCa")} {server.fingerprint && <span className="mono small muted">{server.fingerprint}</span>}
+                  <label className="row small sub" style={{ gap: 6, marginTop: 4 }}>
+                    <input type="checkbox" checked={false} disabled readOnly aria-describedby={trustId} />
+                    {t("trustCert")}
+                  </label>
+                  <span id={trustId} className="small muted" style={{ display: "block" }}>
+                    {t("trustCertNote")}
+                  </span>
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </form>
+
+      <div className="col" style={{ gap: 8, maxWidth: 420 }}>
+        <Button
+          variant="primary"
+          style={{ justifyContent: "center", padding: "13px 18px", fontSize: 15 }}
+          disabled={busy || signIn.status === "done"}
+          onClick={() => (unavailable ? onUnavailable() : signIn.start(choice))}
+        >
+          {kind === "cloud" ? t("continueCloud") : t("continue")}
+        </Button>
+        {host && <div className="small muted">{t(platform === "desktop" ? "continueNoteDesktop" : "continueNoteWeb", { host })}</div>}
+      </div>
+      <div className="small muted">{t("adminPreset")}</div>
+    </>
+  );
+}

@@ -1,0 +1,160 @@
+import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
+import type { Ref } from "react";
+import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
+import { startMessages } from "../../features/start/messages";
+import { SampleBadge } from "../../features/start/page-header";
+import type { SignInApi } from "../../features/start/use-sign-in";
+import { useRuntime, useT } from "../../runtime";
+import { loginMessages } from "./messages";
+import { useErrorText } from "./sign-in-text";
+
+/** The handoff card: explains, waits for the browser, or reports the outcome. */
+export function HandoffCard({
+  signIn,
+  host,
+  origin,
+  noticeRef,
+}: {
+  signIn: SignInApi;
+  host: string | null;
+  origin: string | null;
+  noticeRef: Ref<HTMLDivElement>;
+}) {
+  const t = useT(loginMessages);
+  const ts = useT(startMessages);
+  const { platform, demo, openExternal } = useRuntime();
+  const errorText = useErrorText();
+  const seconds = useSecondsLeft(signIn.status === "waiting-browser" ? signIn.expiresAt : null);
+  const shownHost = host ?? "";
+
+  if (signIn.status === "unavailable") {
+    return (
+      <div ref={noticeRef} tabIndex={-1} className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }} role="status">
+        <div className="row">
+          <Chip tone="neutral">{t("errTitle")}</Chip>
+        </div>
+        <h2 className="h2">{ts("signInUnavailableTitle")}</h2>
+        <p className="sub s13" style={{ margin: 0 }}>
+          {ts("signInUnavailableBody")}
+        </p>
+        {origin && host && (
+          <div className="row">
+            <Button onClick={() => openExternal(origin)}>{t("openInBrowser", { host })}</Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (signIn.status === "starting" || signIn.status === "waiting-browser") {
+    const waiting = signIn.status === "waiting-browser";
+    return (
+      <div className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }} aria-live="polite">
+        <div className="row wrap">
+          <Chip>{t("waiting")}</Chip>
+          <span className="small muted">{t("stepOf", { n: 2, m: 3 })}</span>
+        </div>
+        <h2 className="h2">{platform === "desktop" ? t("waitingTitleDesktop") : t("waitingTitleWeb")}</h2>
+        <p className="sub s13" style={{ margin: 0 }}>
+          {waiting ? t(platform === "desktop" ? "waitingBodyDesktop" : "waitingBodyWeb", { host: shownHost }) : t("starting")}
+        </p>
+        {demo && <div className="small muted">{t("demoApproval")}</div>}
+        <div className="row wrap">
+          {platform === "desktop" && (
+            <Button
+              disabled={!waiting || !signIn.canReopen}
+              title={signIn.canReopen ? undefined : t("openAgainUnavailable")}
+              onClick={signIn.reopen}
+            >
+              {t("openAgain")}
+            </Button>
+          )}
+          <Button variant="ghost" onClick={signIn.cancel}>
+            {t("cancel")}
+          </Button>
+        </div>
+        {waiting && seconds !== null && <div className="small muted">{t("expiresIn", { time: formatCountdown(seconds) })}</div>}
+      </div>
+    );
+  }
+
+  if (signIn.status === "error" && signIn.error && signIn.error !== "invalid-address" && signIn.error !== "not-https") {
+    return (
+      <div className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }} role="alert">
+        <div className="row">
+          <Chip tone={signIn.error === "expired" ? "warn" : "bad"}>{t("errTitle")}</Chip>
+        </div>
+        <p className="s13" style={{ margin: 0 }}>
+          {errorText(signIn.error, host, signIn.server)}
+        </p>
+        <div className="row">
+          <Button variant="primary" onClick={signIn.retry}>
+            {t("startAgain")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }} aria-live="polite">
+      <div className="row wrap">
+        {signIn.status === "done" && <Chip tone="ok">{t("signedIn")}</Chip>}
+        <span className="small muted">{t("stepOf", { n: signIn.status === "done" ? 3 : 1, m: 3 })}</span>
+      </div>
+      <h2 className="h2">{t("howTitle")}</h2>
+      <p className="sub s13" style={{ margin: 0 }}>
+        {t("howBody")}
+      </p>
+      {signIn.cancelled && <div className="small muted">{t("cancelled")}</div>}
+    </div>
+  );
+}
+
+export function AccountsCard({ signIn }: { signIn: SignInApi }) {
+  const t = useT(loginMessages);
+  const { platform } = useRuntime();
+  const busy = signIn.status === "starting" || signIn.status === "waiting-browser" || signIn.status === "done";
+  return (
+    <div className="card pad col">
+      <div className="row">
+        <div className="eyebrow grow">{platform === "desktop" ? t("accounts") : t("accountsBrowser")}</div>
+        {signIn.accounts && signIn.accounts.length > 0 && <SampleBadge />}
+      </div>
+      {signIn.accounts === null ? (
+        <Skeleton lines={2} />
+      ) : signIn.accounts.length === 0 ? (
+        <div className="s13 sub">{t("accountsEmpty")}</div>
+      ) : (
+        signIn.accounts.map((a) => {
+          const label = a.workspace ? `${a.user.name} · ${a.workspace.name}` : a.user.name;
+          return (
+            <div key={a.id} className="row">
+              <Avatar name={a.user.name} hue={a.server === "self-hosted" ? "orange" : undefined} />
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600 }}>{label}</div>
+                <div className="small muted">
+                  {a.server === "cloud" ? `${t("cloud")} · ${a.where}` : `${a.where} · ${t("selfHostedLabel")}`}
+                </div>
+              </div>
+              <Button small disabled={busy} aria-label={t("switchTo", { account: label })} onClick={() => signIn.switchTo(a.id)}>
+                {t("switch")}
+              </Button>
+            </div>
+          );
+        })
+      )}
+      <div className="small muted">{t("accountsNote")}</div>
+    </div>
+  );
+}
+
+export function HelpCard() {
+  const t = useT(loginMessages);
+  return (
+    <div className="card pad col s13" style={{ gap: 6 }}>
+      <b>{t("helpTitle")}</b>
+      <div className="sub">{t("helpBody")}</div>
+    </div>
+  );
+}

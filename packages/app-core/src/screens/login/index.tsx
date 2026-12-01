@@ -1,10 +1,83 @@
-import { StateNotice } from "@dewee/ui";
+import { logoUrl, mascotUrl } from "@dewee/ui";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { SampleBadge } from "../../features/start/page-header";
+import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
+import { useSignIn } from "../../features/start/use-sign-in";
+import { useRuntime, useT } from "../../runtime";
+import { useSession } from "../../shell/session";
+import { loginMessages } from "./messages";
+import { ServerPanel } from "./server-panel";
+import { AccountsCard, HandoffCard, HelpCard } from "./status-panel";
 
-/** Placeholder until the "login" screen from the design lands. */
-export default function Screen() {
+/** Sign in (design board 01). */
+export default function LoginScreen() {
+  const t = useT(loginMessages);
+  const { demo } = useRuntime();
+  const signIn = useSignIn();
+  const navigate = useNavigate();
+  const setSession = useSession((s) => s.setSession);
+  const [kind, setKind] = useState<ServerChoice["kind"]>(demo ? "self-hosted" : "cloud");
+  const [address, setAddress] = useState(demo ? "dewee.nhasachmay.example" : "");
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const target = resolveServer(kind === "cloud" ? { kind } : { kind, address });
+  const { status, account, reset } = signIn;
+
+  // A completed sign-in carries display identity only; the session itself stays with the host.
+  useEffect(() => {
+    if (status !== "done" || !account) return;
+    setSession(account.user, account.workspace);
+    navigate("/", { replace: true });
+  }, [status, account, setSession, navigate]);
+
+  const changeServer = (next: () => void) => {
+    next();
+    reset();
+  };
+
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="login" body="This screen is being implemented." />
-    </main>
+    <div className="st-bare">
+      <span className="drum-face strong" aria-hidden="true" style={{ width: 1100, left: -420, top: -200 }} />
+      <main className="st-bare-left">
+        <div className="row" style={{ gap: 14 }}>
+          <Link className="brand" to="/" aria-label={t("brandHome")}>
+            <img src={logoUrl} alt="" style={{ width: 40, height: 34 }} />
+            <b style={{ fontSize: 28 }}>dewee</b>
+          </Link>
+          <SampleBadge />
+          <span className="grow" />
+          <img className="mascot" src={mascotUrl} alt="" aria-hidden="true" style={{ width: 84 }} />
+        </div>
+        <h1 className="h1 st-hero">
+          {t("title")} <span className="em">{t("titleEm")}</span>
+        </h1>
+        <p className="sub" style={{ margin: 0, fontSize: 16, maxWidth: "46ch" }}>
+          {t("lead")}
+        </p>
+        <ServerPanel
+          kind={kind}
+          address={address}
+          host={target.ok ? target.host : null}
+          signIn={signIn}
+          onKind={(k) => changeServer(() => setKind(k))}
+          onAddress={(a) => changeServer(() => setAddress(a))}
+          onUnavailable={() => {
+            noticeRef.current?.focus();
+          }}
+        />
+      </main>
+      <aside className="st-bare-right st-tinted">
+        <div className="col" style={{ width: "100%", maxWidth: 440, gap: 14 }}>
+          <HandoffCard
+            signIn={signIn}
+            host={target.ok ? target.host : null}
+            origin={target.ok ? target.origin : null}
+            noticeRef={noticeRef}
+          />
+          <AccountsCard signIn={signIn} />
+          <HelpCard />
+        </div>
+      </aside>
+    </div>
   );
 }
