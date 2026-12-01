@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use super::api::{Api, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
+use super::loopback::PageLocale;
 use super::session::{
     AccountView, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot, SessionView,
     SessionsRequest, StreamRequest,
@@ -24,7 +25,8 @@ use super::store::Accounts;
 enum Browser {
     Approve,
     Deny,
-    WrongState,
+    /// A request with a guessed `state` reaches the loopback before the real callback.
+    ForgedThenApprove,
     Ignore,
 }
 
@@ -92,7 +94,7 @@ impl Harness {
 
     async fn sign_in(&self) -> AccountView {
         self.manager
-            .begin("", "self-hosted", |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {})
             .await
             .unwrap_or_else(|e| panic!("sign-in failed: {e:?}"))
     }
@@ -117,27 +119,32 @@ async fn visit(server: &FakeServer, url: &str, browser: Browser) {
     let approve = match browser {
         Browser::Ignore => return,
         Browser::Deny => false,
-        Browser::Approve | Browser::WrongState => true,
+        Browser::Approve | Browser::ForgedThenApprove => true,
     };
-    let Some(mut target) = server.authorize(url, approve) else {
+    let Some(target) = server.authorize(url, approve) else {
         return;
     };
-    if matches!(browser, Browser::WrongState) {
-        target = target.replace("state=", "state=forged");
-    }
     let redirect = url::Url::parse(url)
         .unwrap()
         .query_pairs()
         .find(|(k, _)| k == "redirect_uri")
         .map(|(_, v)| url::Url::parse(&v).unwrap())
         .unwrap();
-    let mut stream = TcpStream::connect(("127.0.0.1", redirect.port().unwrap()))
-        .await
-        .unwrap();
+    let port = redirect.port().unwrap();
+    if matches!(browser, Browser::ForgedThenApprove) {
+        let forged = target.replace("state=", "state=forged");
+        assert!(get(port, &forged).await.starts_with("HTTP/1.1 400"));
+    }
+    get(port, &target).await;
+}
+
+async fn get(port: u16, target: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut page = String::new();
     let _ = stream.read_to_string(&mut page).await;
+    page
 }
 
 fn code(result: Result<Value, ClientError>) -> &'static str {
@@ -186,18 +193,25 @@ async fn signs_in_through_the_loopback_and_restores_on_the_next_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_declined_or_forged_callback_stores_nothing() {
-    for (browser, expected) in [
-        (Browser::Deny, AuthFailure::Denied),
-        (Browser::WrongState, AuthFailure::Failed),
-    ] {
-        let h = Harness::new(browser).await;
-        let outcome = h.manager.begin("", "self-hosted", |_| {}).await;
-        assert_eq!(outcome.unwrap_err(), expected);
-        assert_eq!(h.stored_tokens(), 0);
-        assert_eq!(h.manager.session(), SessionView::SignedOut);
-        assert!(h.events.lock().unwrap().is_empty());
-    }
+async fn a_declined_callback_stores_nothing() {
+    let h = Harness::new(Browser::Deny).await;
+    let outcome = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {})
+        .await;
+    assert_eq!(outcome.unwrap_err(), AuthFailure::Denied);
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.manager.session(), SessionView::SignedOut);
+    assert!(h.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_callback_does_not_end_the_sign_in() {
+    // The forged request is answered and ignored; the real callback that follows completes.
+    let h = Harness::new(Browser::ForgedThenApprove).await;
+    let account = h.sign_in().await;
+    assert_eq!(h.manager.session(), SessionView::SignedIn { account });
+    assert_eq!(h.stored_tokens(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -211,7 +225,7 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -222,7 +236,9 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     let (manager, signal) = (h.manager.clone(), waiting.clone());
     let task = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", move |_| signal.notify_one())
+            .begin("", "self-hosted", PageLocale::En, move |_| {
+                signal.notify_one()
+            })
             .await
     });
     waiting.notified().await;
@@ -269,7 +285,7 @@ async fn refuses_to_start_without_the_secure_store() {
     h.store.broken.store(true, Ordering::SeqCst);
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::SecureStore

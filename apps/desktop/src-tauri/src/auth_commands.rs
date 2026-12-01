@@ -11,6 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, StreamFrame};
 use crate::auth::issuer::Issuer;
+use crate::auth::loopback::PageLocale;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, ClientError, HistoryRequest, Host, ServerView,
     SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
@@ -67,12 +68,14 @@ pub async fn auth_begin(
     session: State<'_, Session>,
     origin: String,
     kind: String,
+    locale: Option<String>,
     on_waiting: Channel<u64>,
 ) -> Result<AccountView, AuthError> {
     let notify = move |expires_at: u64| {
         let _ = on_waiting.send(expires_at);
     };
-    Ok(session.begin(&origin, &kind, notify).await?)
+    let locale = PageLocale::parse(locale.as_deref());
+    Ok(session.begin(&origin, &kind, locale, notify).await?)
 }
 
 #[tauri::command]

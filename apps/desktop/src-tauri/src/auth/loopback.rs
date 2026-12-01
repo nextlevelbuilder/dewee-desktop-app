@@ -1,20 +1,26 @@
-//! RFC 8252 loopback redirect: a one-shot listener on `127.0.0.1` with an ephemeral
-//! port, bound before the browser opens. It answers exactly one `GET /callback`,
-//! checks `state`, then closes. Anything else on the port gets a 404 and is ignored.
+//! RFC 8252 loopback redirect: a listener on `127.0.0.1` with an ephemeral port, bound
+//! before the browser opens. Each connection is served on its own task with a short
+//! read deadline, so an idle or speculative connection never holds up the next one.
+//! Only `GET /callback` with the exact `state` ends the wait; any other request gets a
+//! 400 and the listener keeps waiting until that callback, the timeout or a cancel.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 
 use super::secret::{constant_time_eq, Secret};
 
 const CALLBACK_PATH: &str = "/callback";
 /// A browser's request head is far smaller; anything bigger is not our callback.
 const MAX_HEAD: usize = 8 * 1024;
-/// A connection that sends nothing in this time is dropped so it cannot hold the listener.
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection that has not sent its request head by then is closed.
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// Connections served at once; more are closed straight away.
+const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CallbackError {
@@ -22,11 +28,63 @@ pub enum CallbackError {
     Denied,
     /// The server redirected with another OAuth error.
     Refused(String),
-    /// The callback's `state` did not match, or `code` was missing.
-    Invalid,
     Expired,
     Cancelled,
     Io,
+}
+
+/// The language of the page the browser shows when it returns to the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageLocale {
+    En,
+    Vi,
+}
+
+impl PageLocale {
+    pub fn parse(tag: Option<&str>) -> Self {
+        match tag {
+            Some(t)
+                if t.eq_ignore_ascii_case("vi") || t.to_ascii_lowercase().starts_with("vi-") =>
+            {
+                Self::Vi
+            }
+            _ => Self::En,
+        }
+    }
+
+    fn page(self, page: Page) -> (&'static str, &'static str) {
+        let lang = match self {
+            Self::En => "en",
+            Self::Vi => "vi",
+        };
+        let text = match (self, page) {
+            (Self::En, Page::SignedIn) => "Signed in. You can close this tab and return to Dewee.",
+            (Self::En, Page::Declined) => "Sign-in was cancelled. You can close this tab.",
+            (Self::En, Page::Unfinished) => "Sign-in didn't finish. Return to Dewee and try again.",
+            (Self::En, Page::NotThisRequest) => {
+                "This link doesn't belong to the sign-in Dewee is waiting for."
+            }
+            (Self::Vi, Page::SignedIn) => {
+                "Đã đăng nhập. Bạn có thể đóng thẻ này và quay lại Dewee."
+            }
+            (Self::Vi, Page::Declined) => "Đã hủy đăng nhập. Bạn có thể đóng thẻ này.",
+            (Self::Vi, Page::Unfinished) => {
+                "Đăng nhập chưa hoàn tất. Hãy quay lại Dewee và thử lại."
+            }
+            (Self::Vi, Page::NotThisRequest) => {
+                "Liên kết này không thuộc lần đăng nhập mà Dewee đang chờ."
+            }
+        };
+        (lang, text)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Page {
+    SignedIn,
+    Declined,
+    Unfinished,
+    NotThisRequest,
 }
 
 pub struct Loopback {
@@ -46,46 +104,64 @@ impl Loopback {
         format!("http://127.0.0.1:{}{CALLBACK_PATH}", self.port)
     }
 
-    /// Wait for the one callback, until `timeout` or `cancel`. Consumes the listener,
-    /// so the port closes whatever the outcome.
+    /// Wait for the callback carrying `state`, until `timeout` or `cancel`. Consumes the
+    /// listener and stops every connection task, so the port closes whatever the outcome.
     pub async fn wait(
         self,
         state: &str,
         timeout: Duration,
         mut cancel: oneshot::Receiver<()>,
+        locale: PageLocale,
     ) -> Result<Secret, CallbackError> {
+        let state: Arc<str> = Arc::from(state);
+        let (outcome_tx, mut outcomes) = mpsc::channel(1);
+        let mut connections = JoinSet::new();
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);
         loop {
-            let (stream, _) = tokio::select! {
+            tokio::select! {
                 _ = &mut deadline => return Err(CallbackError::Expired),
                 _ = &mut cancel => return Err(CallbackError::Cancelled),
-                accepted = self.listener.accept() => accepted.map_err(|_| CallbackError::Io)?,
-            };
-            if let Some(outcome) = handle(stream, state).await {
-                return outcome;
+                Some(outcome) = outcomes.recv() => return outcome,
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                accepted = self.listener.accept() => {
+                    let (stream, _) = accepted.map_err(|_| CallbackError::Io)?;
+                    if connections.len() >= MAX_CONNECTIONS {
+                        continue;
+                    }
+                    let (state, outcome_tx) = (state.clone(), outcome_tx.clone());
+                    connections.spawn(async move {
+                        if let Some(outcome) = handle(stream, &state, locale).await {
+                            let _ = outcome_tx.send(outcome).await;
+                        }
+                    });
+                }
             }
         }
     }
 }
 
-/// `None` when the request was not the callback, so the listener keeps waiting.
-async fn handle(mut stream: TcpStream, state: &str) -> Option<Result<Secret, CallbackError>> {
+/// `None` when the request was not the callback for this sign-in, so the wait goes on.
+async fn handle(
+    mut stream: TcpStream,
+    state: &str,
+    locale: PageLocale,
+) -> Option<Result<Secret, CallbackError>> {
     let head = match tokio::time::timeout(READ_TIMEOUT, read_head(&mut stream)).await {
         Ok(Some(head)) => head,
         _ => return None,
     };
-    let Some(target) = callback_target(&head) else {
-        respond(&mut stream, "404 Not Found", "Not found.").await;
+    let outcome = callback_target(&head).and_then(|target| parse_callback(&target, state));
+    let Some(outcome) = outcome else {
+        respond(&mut stream, "400 Bad Request", locale, Page::NotThisRequest).await;
         return None;
     };
-    let outcome = parse_callback(&target, state);
     let page = match &outcome {
-        Ok(_) => "Signed in. You can close this tab and return to Dewee.",
-        Err(CallbackError::Denied) => "Sign-in was cancelled. You can close this tab.",
-        Err(_) => "Sign-in didn't finish. Return to Dewee and try again.",
+        Ok(_) => Page::SignedIn,
+        Err(CallbackError::Denied) => Page::Declined,
+        Err(_) => Page::Unfinished,
     };
-    respond(&mut stream, "200 OK", page).await;
+    respond(&mut stream, "200 OK", locale, page).await;
     Some(outcome)
 }
 
@@ -119,12 +195,13 @@ fn callback_target(head: &str) -> Option<String> {
     (path == CALLBACK_PATH).then(|| target.to_string())
 }
 
-fn parse_callback(target: &str, expected_state: &str) -> Result<Secret, CallbackError> {
-    let url = url::Url::parse(&format!("http://127.0.0.1{target}"))
-        .map_err(|_| CallbackError::Invalid)?;
+/// The outcome of a callback carrying this sign-in's `state`; `None` for any request
+/// that does not (wrong or missing state, repeated parameters, no code).
+fn parse_callback(target: &str, expected_state: &str) -> Option<Result<Secret, CallbackError>> {
+    let url = url::Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
     let (mut code, mut state, mut error) = (None, None, None);
     for (key, value) in url.query_pairs() {
-        // A repeated parameter is ambiguous; refuse rather than pick one.
+        // A repeated parameter is ambiguous; ignore the request rather than pick one.
         let slot = match key.as_ref() {
             "code" => &mut code,
             "state" => &mut state,
@@ -132,33 +209,30 @@ fn parse_callback(target: &str, expected_state: &str) -> Result<Secret, Callback
             _ => continue,
         };
         if slot.replace(value.into_owned()).is_some() {
-            return Err(CallbackError::Invalid);
+            return None;
         }
     }
-    let state_ok = state
-        .as_deref()
-        .is_some_and(|s| constant_time_eq(s.as_bytes(), expected_state.as_bytes()));
+    let state = state?;
+    if !constant_time_eq(state.as_bytes(), expected_state.as_bytes()) {
+        return None;
+    }
     if let Some(error) = error {
-        // The issuer adds `state` to error redirects when it was valid; without a
-        // matching state the error did not come from our sign-in.
-        if !state_ok {
-            return Err(CallbackError::Invalid);
-        }
-        return Err(if error == "access_denied" {
+        return Some(Err(if error == "access_denied" {
             CallbackError::Denied
         } else {
             CallbackError::Refused(error)
-        });
+        }));
     }
-    match (state_ok, code) {
-        (true, Some(code)) if !code.is_empty() && code.len() <= 512 => Ok(Secret::new(code)),
-        _ => Err(CallbackError::Invalid),
+    match code {
+        Some(code) if !code.is_empty() && code.len() <= 512 => Some(Ok(Secret::new(code))),
+        _ => None,
     }
 }
 
-async fn respond(stream: &mut TcpStream, status: &str, message: &str) {
+async fn respond(stream: &mut TcpStream, status: &str, locale: PageLocale, page: Page) {
+    let (lang, message) = locale.page(page);
     let body = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Dewee</title><p style=\"font-family:system-ui;margin:3em\">{message}</p>"
+        "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><title>Dewee</title><p style=\"font-family:system-ui;margin:3em\">{message}</p></html>"
     );
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
@@ -171,6 +245,7 @@ async fn respond(stream: &mut TcpStream, status: &str, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use tokio::io::AsyncReadExt;
 
     async fn get(port: u16, target: &str) -> String {
@@ -190,7 +265,8 @@ mod tests {
             format!("http://127.0.0.1:{port}/callback")
         );
         let (_cancel_tx, cancel_rx) = oneshot::channel();
-        let waiter = tokio::spawn(loopback.wait("expected-state", timeout, cancel_rx));
+        let waiter =
+            tokio::spawn(loopback.wait("expected-state", timeout, cancel_rx, PageLocale::En));
         for target in requests {
             get(port, target).await;
         }
@@ -208,28 +284,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_a_state_mismatch() {
-        let outcome = run(
-            &["/callback?code=dfc_abc&state=other"],
+    async fn a_forged_or_misdirected_request_does_not_end_the_wait() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
             Duration::from_secs(5),
-        )
-        .await;
-        assert_eq!(outcome.unwrap_err(), CallbackError::Invalid);
+            cancel_rx,
+            PageLocale::En,
+        ));
+        for target in [
+            "/callback?state=guess",
+            "/callback?code=x&state=guess",
+            "/callback?error=access_denied&state=guess",
+            "/callback?code=x",
+            "/callback?code=a&code=b&state=expected-state",
+            "/",
+            "/callback/extra?code=x&state=expected-state",
+        ] {
+            let answer = get(port, target).await;
+            assert!(answer.starts_with("HTTP/1.1 400"), "{target}: {answer}");
+        }
+        let answer = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(answer.starts_with("HTTP/1.1 200"));
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
     }
 
-    #[tokio::test]
-    async fn ignores_other_paths_and_keeps_waiting() {
-        let outcome = run(
-            &[
-                "/",
-                "/callback/extra?code=x&state=expected-state",
-                "/favicon.ico",
-                "/callback?code=dfc_ok&state=expected-state",
-            ],
-            Duration::from_secs(5),
-        )
-        .await;
-        assert_eq!(outcome.unwrap(), "dfc_ok");
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_idle_connection_does_not_hold_up_the_callback() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        // A browser's speculative preconnect: open, then say nothing.
+        let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let started = Instant::now();
+        get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_idle_connection_does_not_delay_a_cancel() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter =
+            tokio::spawn(loopback.wait("s", Duration::from_secs(30), cancel_rx, PageLocale::En));
+        let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let started = Instant::now();
+        cancel_tx.send(()).unwrap();
+        assert!(matches!(
+            waiter.await.unwrap(),
+            Err(CallbackError::Cancelled)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]
@@ -243,13 +363,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_repeated_parameters() {
-        let outcome = run(
-            &["/callback?code=a&code=b&state=expected-state"],
+    async fn shows_the_result_in_the_app_language() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
             Duration::from_secs(5),
-        )
-        .await;
-        assert_eq!(outcome.unwrap_err(), CallbackError::Invalid);
+            cancel_rx,
+            PageLocale::parse(Some("vi")),
+        ));
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.contains("lang=\"vi\"") && page.contains("Đã đăng nhập"));
+        waiter.await.unwrap().unwrap();
+        assert_eq!(PageLocale::parse(Some("en-US")), PageLocale::En);
+        assert_eq!(PageLocale::parse(None), PageLocale::En);
     }
 
     #[tokio::test]
@@ -257,7 +385,9 @@ mod tests {
         let loopback = Loopback::bind().await.unwrap();
         let port = loopback.port;
         let (_tx, rx) = oneshot::channel();
-        let outcome = loopback.wait("s", Duration::from_millis(50), rx).await;
+        let outcome = loopback
+            .wait("s", Duration::from_millis(50), rx, PageLocale::En)
+            .await;
         assert!(matches!(outcome, Err(CallbackError::Expired)));
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
     }
@@ -266,7 +396,7 @@ mod tests {
     async fn stops_when_cancelled() {
         let loopback = Loopback::bind().await.unwrap();
         let (tx, rx) = oneshot::channel();
-        let waiter = tokio::spawn(loopback.wait("s", Duration::from_secs(5), rx));
+        let waiter = tokio::spawn(loopback.wait("s", Duration::from_secs(5), rx, PageLocale::En));
         tx.send(()).unwrap();
         assert!(matches!(
             waiter.await.unwrap(),

@@ -19,7 +19,7 @@ use tokio::sync::{oneshot, Mutex};
 
 use super::api::{Api, ApiError, Probe, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
-use super::loopback::{CallbackError, Loopback};
+use super::loopback::{CallbackError, Loopback, PageLocale};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountRecord, Accounts, StoreError, WorkspaceRef};
 
@@ -354,11 +354,13 @@ impl SessionManager {
     }
 
     /// Sign in through the system browser. `on_waiting` gets the time (ms since the
-    /// epoch) when the pending browser step expires.
+    /// epoch) when the pending browser step expires; `locale` is the language of the
+    /// page the browser shows when it returns.
     pub async fn begin(
         &self,
         origin: &str,
         kind: &str,
+        locale: PageLocale,
         on_waiting: impl FnOnce(u64),
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
@@ -395,15 +397,13 @@ impl SessionManager {
             (self.host.open_browser)(url.as_str()).map_err(|_| AuthFailure::Failed)?;
             on_waiting(now_ms().saturating_add(duration_ms(self.host.callback_timeout)));
             let code = loopback
-                .wait(&state, self.host.callback_timeout, cancelled)
+                .wait(&state, self.host.callback_timeout, cancelled, locale)
                 .await
                 .map_err(|e| match e {
                     CallbackError::Denied => AuthFailure::Denied,
                     CallbackError::Expired => AuthFailure::Expired,
                     CallbackError::Cancelled => AuthFailure::Cancelled,
-                    CallbackError::Refused(_) | CallbackError::Invalid | CallbackError::Io => {
-                        AuthFailure::Failed
-                    }
+                    CallbackError::Refused(_) | CallbackError::Io => AuthFailure::Failed,
                 })?;
             self.complete(&issuer, &code, &pkce.verifier, &redirect_uri)
                 .await
