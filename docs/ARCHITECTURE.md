@@ -52,9 +52,9 @@ Arrows represent logical interactions; database commits, job processing and auth
 
 Existing channel-derived rooms coordinate agent membership for an external conversation. Native rooms have human and agent participants with stable IDs and ACL. Do not mutate the old room constraints to shoehorn human members. Add collab rooms/members/messages/events/read-state/outbox; bind native room to coordinator using a typed adapter and explicit identity domain. Native messages become durable first; orchestration is a separate job. External channels are not automatically synced to native rooms; explicit binding, visibility rules, echo dedup, grants and failure behavior are required.
 
-## Native onboarding and identity
+## First-party web and native onboarding and identity
 
-See [ONBOARDING.md](ONBOARDING.md): use a first-party native OIDC client and separately audience-bound desktop session, then canonical workspace provisioning, setup plan and readiness. SSO access tokens are not API tokens. Do not duplicate identity/setup state. Hosted and self-hosted capabilities differ.
+See [ONBOARDING.md](ONBOARDING.md): use a first-party web BFF session or native OIDC client and separately audience-bound desktop session, then canonical workspace provisioning, setup plan and readiness. SSO access tokens are not API tokens. Do not duplicate identity/setup state. Hosted and self-hosted capabilities differ.
 
 ## Federation-ready collaboration
 
@@ -66,7 +66,7 @@ See [MCP.md](MCP.md) and [PLUGIN-COMPATIBILITY.md](PLUGIN-COMPATIBILITY.md). Dew
 
 ## Client layout
 
-Use a shared platform-neutral TypeScript application core for feature flows, state/sync, UI and extension registry. Only adapters call browser or Tauri APIs. Web BFF uses same-origin secure HttpOnly cookies, CSRF/origin checks, current membership and typed operations; no Gateway master token, generic proxy or persistent browser bearer/refresh tokens. Browser transport/realtime uses authorized scoped tickets, same cursor/dedup semantics. Native Rust owns its credentials, IPC, device execution and SQLite. Web IndexedDB/memory caches obey policy; service worker caches public shell only by default. Remote brokers are reached through Gateway and preserve device consent/authority. Native mobile future: contracts/state/design tokens independent of DOM; choose Capacitor, Tauri Mobile or React Native only after evidence. No separate app backend or duplicate business logic.
+Use shared React DOM feature views on web/PWA and desktop, backed by a platform-neutral TypeScript core for feature flows, state/sync and extension registry. Only adapters call platform-specific APIs; keep core state and domain logic independent of DOM for future native mobile clients. Web BFF uses same-origin secure HttpOnly cookies, CSRF/origin checks, current membership and typed operations; no Gateway master token, generic proxy or persistent browser bearer/refresh tokens. Browser transport/realtime uses authorized scoped tickets, same cursor/dedup semantics. Native Rust owns its credentials, IPC, device execution and SQLite. Web IndexedDB/memory caches obey policy; service worker caches public shell only by default. Remote brokers are reached through Gateway and preserve device consent/authority. Native mobile future: contracts/state/design tokens independent of DOM; choose Capacitor, Tauri Mobile or React Native only after evidence. No separate app backend or duplicate business logic.
 
 - Local bundled React 19/TS/Vite shell, accessible design system, TanStack Query for server state, Zustand for transient UI state. Virtualized message timeline; ProseMirror/Tiptap candidate for composer; sanitized content.
 - Rust host (Tauri 2) owns login/refresh, allowlisted IPC, typed Dewee client, OS keyring, network, scoped local persistence, update verification, file dialogs, notification bridge. No untrusted remote pages with privileged IPC.

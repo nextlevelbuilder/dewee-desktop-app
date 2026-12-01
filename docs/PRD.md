@@ -1,6 +1,6 @@
 # Product requirements document
 
-Version 0.7 | Proposed engineering requirements. See [Decision brief](../DECISIONS.md) and [implementation plan](../plans/IMPLEMENTATION.md).
+Version 0.9 | Proposed engineering requirements. See [Decision brief](../DECISIONS.md) and [implementation plan](../plans/IMPLEMENTATION.md).
 
 ## Problem, audience and success
 
@@ -10,11 +10,15 @@ Personas: employee (communicate and complete tasks without technical setup), man
 
 ## Core journeys
 
-1. Install signed app with no prior Dewee account, sign up/sign in via trusted system browser, return to Dewee client, create or join workspace, resume native Setup Concierge, reach first useful conversation/room. Existing users resume or switch. Disconnect, draft and reconnect without duplicates.
+1. Open Dewee Chat (web/PWA) or install signed Dewee Desktop with no prior Dewee account, sign up/sign in through first-party Dewee SSO, return to the initiating client, create or join workspace, resume native Setup Concierge, reach first useful conversation/room. Existing users resume or switch. Disconnect, draft and reconnect without duplicates.
 2. Mention a Dewee agent, see who accepted the task, follow structured activity, answer a question or approve a bounded action, see verified result and task link; close the app and later resume observation.
 3. From a task card choose an authorized DevBox, wake explicitly, select runtime and session mode, open right sidebar, detach/reconnect, share chosen diff or artifact, cancel/terminate or release control. Raw terminal stays private by default.
 4. Request access to a specific local folder, browser origin or application; approve from trusted native UI, see active session and indicator, pause/take over/revoke locally. No action without current user/agent/resource policy.
 5. Admin enables an approved extension bundle, reviews permission changes, pins version, disables/uninstalls, inspects audit. Users choose permitted UI modules without gaining privileges.
+
+## Cross-platform release requirements
+
+G0–G5b and G7 require shared feature evidence on web/PWA and desktop; G6 is independent. Test adaptive layouts and supported mobile Safari/iOS and Chrome/Android, installability, opt-in Web Push and authenticated deep links, public-shell offline behavior, policy-bound drafts, service-worker updates and rollback. Camera, microphone and local files require explicit user/browser grants; native-only operations require a trusted adapter/broker. Browser support is capability-based; no offline privileged effects. Native iOS/Android remains future work.
 
 ## Requirements and acceptance criteria
 
@@ -22,7 +26,7 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 
 | ID | Priority | Requirement | Acceptance |
 | --- | --- | --- | --- |
-| R01 | P0 | Native login and workspace connection | System-browser PKCE; exact server validation; no long-lived token in renderer; sign-out purges scoped cache and closes connections. |
+| R01 | P0 | First-party login and workspace connection | Web BFF session with Secure/HttpOnly cookies and CSRF/origin checks; desktop system-browser PKCE and separate native audience. Exact server validation, no long-lived token in renderer, sign-out purges scoped cache and closes connections; cross-host continuity. |
 | R02 | P0 | Universal shell | Web/PWA at chat.dewee.sh and packaged macOS, Windows, Linux clients; shared UI/core, adaptive layout and platform adapters; keyboard, theme, accessibility and signed local asset tests. |
 | R03 | P0 | Extension kernel | Official module plus example declarative extension use same registry; duplicate IDs refused; disable cancels subscriptions and actions. |
 | R04 | P1 | Workspace switching | Cell routing server-owned; stale response and previous-tenant state never appear after switching. |
@@ -54,7 +58,7 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 | R30 | P4 | Accessibility and i18n | English/Vietnamese, keyboard-only flows, screen reader labels, reduced motion, light/dark/system, zoom and responsive layout. |
 | R31 | P4 | Operability | Contract, load, fault, security and real OS tests with evidence, trace parity, supportable error codes and diagnostics. |
 | R32 | Later | External runtimes, voice/video, arbitrary custom UI outside MCP Apps | Only ship after explicit demand, interoperability/security tests; no parity claim for unsupported capability. |
-| R33 | P1 | First-time native onboarding | First-party Dewee SSO returns to Dewee client; separately audience-bound desktop session, no dashboard detour, duplicate accounts or generic SSO bearer. |
+| R33 | P1 | First-time shared onboarding | First-party Dewee SSO returns to initiating web/PWA or desktop client; distinct web and desktop session credentials, same authoritative account and setup plan, no dashboard detour, duplicate accounts or generic SSO bearer. |
 | R34 | P1 | Workspace create/join | Explicit entitlement/region/confirmation, verified invite, idempotent provisioning, resume and switch; no redundant workspace. |
 | R35 | P1 | Guided Dewee setup in Dewee client | Reuse server-owned Concierge/structured cards, provider verification, Super Agent handoff; owner/member/managed role split; secret-free recovery. |
 | R36 | P1 | Friendly recovery and first value | New, existing, invited, multiple workspace, offline/expired, no provider, interrupted and self-host capability scenarios; no repeated completed steps; permitted human chat independent of AI readiness only under canonical policy. |

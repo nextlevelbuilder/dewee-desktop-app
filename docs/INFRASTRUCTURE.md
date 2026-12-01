@@ -6,6 +6,10 @@ Hosted: Cloudflare DNS/TLS/WAF/CDN and existing Dewee control plane/Workers for 
 
 Self-hosted/dedicated: Docker Compose for small installations, K8s reference manifests for HA; PostgreSQL + realtime + cache + compatible object store under customer's control. No mandatory Cloudflare service. SQLite server edition only if upstream explicitly supports native collaboration and all durability/authorization requirements; not claim parity in initial release. Desktop SQLite independent of server edition.
 
+## Client delivery
+
+Hosted Dewee Chat at chat.dewee.sh uses versioned static React/PWA assets and a scoped same-origin BFF; Cloudflare Workers/static assets are candidates, not an approved deployment. Deployable alongside self-hosted Dewee without a mandatory Cloudflare dependency. Public immutable shell assets can use CDN/service-worker caching; authenticated API responses and private data cannot use shared caching. Keep BFF credentials server-side and reuse Gateway policy; no duplicate business backend. Validate domain/TLS, exact OIDC redirects, session/CSRF/origin checks, scoped streaming, push subscription lifecycle and PWA rollback before rollout. Coordinate supported web/PWA deployment and signed desktop releases at shared gates; version compatibility allows independent security hotfixes/rollback. No native mobile deployment until later owner-approved roadmap.
+
 ## Home cells
 
 Control plane maps workspace -> single home cell. Each cell has its own PG, queues, cache, backups, attachment namespace/policy and runtime capacity. Do not share database across cells. Add cells for capacity, isolate noisy tenants, dedicated placement for residency. Multi-region reads/active-active writes out of scope. Existing cross-cell agent coordination uses authorized peer grants. Future native shared rooms use owner-anchored authority and authenticated relay, separate from tenant placement; see [FEDERATION.md](FEDERATION.md). Migration requires freeze/fence writes, export/restore metadata and objects, verify hashes/cursors/membership, route cutover and rollback; do not edit workspace routing manually while writes can occur.

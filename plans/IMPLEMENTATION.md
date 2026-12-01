@@ -1,6 +1,6 @@
 # Detailed implementation plan
 
-Version 0.9 | 2026-12-01 | Proposed, not started. Computer Use roadmap amended; other work packages retained. Read [decision brief](../DECISIONS.md), [PRD](../docs/PRD.md), [onboarding](../docs/ONBOARDING.md), [federation](../docs/FEDERATION.md) and [Dewee integration](../docs/DEWEE-INTEGRATION.md).
+Version 0.9 | 2026-12-01 | Proposed, not started. Universal client and Computer Use roadmap amendments; existing domain work packages retained. Read [decision brief](../DECISIONS.md), [PRD](../docs/PRD.md), [onboarding](../docs/ONBOARDING.md), [federation](../docs/FEDERATION.md) and [Dewee integration](../docs/DEWEE-INTEGRATION.md).
 
 **Initial execution order:** [MVP roadmap](MVP.md) is authoritative for staged pilot delivery; [gap audit](../docs/MVP-GAP-AUDIT.md), [evidence ledger](EVIDENCE.md), [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227) track gates. This full-scope plan remains the later product backlog and its estimates are not MVP estimates.
 
@@ -69,13 +69,13 @@ flowchart LR
     Q --> Z[Enterprise GA]
 ```
 
-Ownership abbreviations: E = Dewee client client/SDK, D = Dewee upstream, O = infrastructure/operations, S = security/QA. Joint contracts reviewed by both E/D. No automatic upstream issue creation; reconcile existing issues first.
+Ownership abbreviations: E = Dewee client/SDK, D = Dewee upstream, O = infrastructure/operations, S = security/QA. Joint contracts reviewed by both E/D. No automatic upstream issue creation; reconcile existing issues first.
 
 ## 3. P0 — Foundation and technical spikes (12–18 slices)
 
 | Package | Owner | Depends | Agent slices | Deliverable / proof |
 | --- | --- | --- | --- | --- |
-| F01 | E/S | none | 2–3 | Framework comparison, signed local assets, narrow IPC on macOS/Windows/Linux; cold start/idle memory, keyboard, accessibility, renderer compromise tests. Accept Tauri or document Electron fallback ADR. |
+| F01 | E/S | none | 2–3 | Shared web/PWA and desktop shell with minimal typed platform adapters; browser/mobile fixture and safe public-shell service worker; native framework comparison, signed local assets, narrow IPC on macOS/Windows/Linux; cold start/idle memory, keyboard/accessibility and renderer isolation. Accept Tauri or document Electron fallback ADR. Re-estimate after G0. |
 | F02 | D/E | none | 2–3 | Review current Dewee auth, Team Room, chat, DevBox, Browser Relay and plugin contracts; mock and real bootstrap fixture; capability/version matrix; native collaboration data/ACL ADR. |
 | F03 | D/O/S | F02 | 2–3 | Centrifugo+Valkey spike: scoped subscribe, active revocation, recovery, 1k synthetic sockets and stale history tests. PG outbox race/crash prototype; decide transport. |
 | F04 | D/O/S | F02 | 2–3 | gVisor PTY + runtime protocol spike, no host execution; test resize, signal, reconnect, non-root, guest network and credential boundaries. |
@@ -111,7 +111,7 @@ Additional P1 work packages (can run alongside collaboration; O01 must precede n
 
 | Package | Owner | Depends | Agent slices | Deliverable / DoD |
 | --- | --- | --- | --- | --- |
-| O01 | D/E/S | F02,F01 | 3–5 | First-party Dewee client OIDC native redirect + separate desktop session issuance, audience isolation, revoke, native API auth tests; no cookie scraping or generic SSO bearer. |
+| O01 | D/E/S | F02,F01 | 3–5 | First-party web OIDC/BFF secure session, CSRF/origin checks; desktop OIDC native redirect + separate desktop session issuance, audience isolation, revoke and both-host API auth tests; no cookie scraping or generic SSO bearer. |
 | O02 | D/E | O01 | 3–5 | Idempotent workspace create/join/list through existing services, explicit entitlement/region confirmation, invitation continuation, provisioning state and recovery. |
 | O03 | E/D/S | O02 | 3–5 | Reuse Setup Concierge/cards, provider validation, readiness and quiet handoff; secret-free trusted handoff, retry and cross-client resume; invited/member/managed/self-host states. |
 | X00 | D/E/S | F02; before A02 schema freeze | 2–3 | Federation runway: owner/home cell, issuer-qualified principal and resource refs, policy epoch, visibility and share context contracts. Local-only default; no external grants enabled. |
