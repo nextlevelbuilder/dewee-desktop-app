@@ -1,4 +1,6 @@
 export { App, createRouter } from "./app";
+export { type SignInAdapter, SignInAdapterProvider, type SignInSession } from "./features/start/sign-in-adapter";
+export { type ServerInfo, type SignedInAccount, SignInFailure } from "./features/start/sign-in-flow";
 export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
 export { type Platform, type Runtime, RuntimeProvider, useAvailability, useConnectionState, useLocale, useRuntime, useT } from "./runtime";
 export { type DockApp, useDock } from "./shell/mini-app-dock";

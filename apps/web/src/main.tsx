@@ -1,18 +1,22 @@
-import { App, createRouter, createSignedOutParts, type Runtime } from "@dewee/app-core";
+import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { browserNavigator, loadBffParts } from "./bff/bff-runtime";
 
 const storage: PreferenceStorage = {
   get: (k) => window.localStorage.getItem(k),
   set: (k, v) => window.localStorage.setItem(k, v),
 };
 
-// Sign-in is not available yet (G1). Development and beta builds show labelled demo
-// data; stable builds start signed out and explain what is unavailable.
-// The condition is a build-time constant, so stable bundles contain no demo module.
-const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
-const parts = demo ? (await import("@dewee/app-core/demo")).createDemoParts() : createSignedOutParts("web");
+// A deployed Worker BFF that offers sign-in replaces demo and signed-out parts. Without
+// it, development and beta builds show labelled demo data; stable builds start signed out
+// and explain what is unavailable. The demo condition is a build-time constant, so stable
+// bundles contain no demo module.
+const demoBuild = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
+const bff = import.meta.env.DEV ? null : await loadBffParts({ nav: browserNavigator() });
+const parts = bff ? bff.parts : demoBuild ? (await import("@dewee/app-core/demo")).createDemoParts() : createSignedOutParts("web");
+const demo = !bff && demoBuild;
 const runtime: Runtime = {
   platform: "web",
   demo,
@@ -23,6 +27,12 @@ const runtime: Runtime = {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App runtime={runtime} router={createRouter("browser")} />
+    {bff ? (
+      <SignInAdapterProvider adapter={bff.adapter}>
+        <App runtime={runtime} router={createRouter("browser")} />
+      </SignInAdapterProvider>
+    ) : (
+      <App runtime={runtime} router={createRouter("browser")} />
+    )}
   </StrictMode>,
 );
