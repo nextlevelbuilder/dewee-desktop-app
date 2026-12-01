@@ -1,0 +1,72 @@
+import { DemoBadge, Icon } from "@dewee/ui";
+import { Link } from "react-router";
+import { useRuntime, useT } from "../../runtime";
+import { shellMessages } from "../../shell/messages";
+import type { DemoRoom } from "./demo-store";
+import { roomMessages } from "./messages";
+import { OffButton } from "./ui-helpers";
+
+/** Room header: name, membership summary, routing rule, Tasks / Files / Workbench. */
+export function RoomHeader({
+  title,
+  room,
+  taskCount,
+  compact,
+  onOpenApps,
+}: {
+  title: string;
+  room?: DemoRoom;
+  taskCount: number;
+  compact?: boolean;
+  onOpenApps?(): void;
+}) {
+  const t = useT(roomMessages);
+  const ts = useT(shellMessages);
+  const { demo } = useRuntime();
+  if (compact) {
+    return (
+      <div className="row cv-head">
+        <Link to="/chat" className="btn-g" aria-label={t("backToList")} title={t("backToList")}>
+          <Icon name="back" size={18} />
+        </Link>
+        <h1 className="grow s13" style={{ margin: 0, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {title}
+        </h1>
+        {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
+        {onOpenApps && (
+          <button type="button" className="btn-g" aria-label={t("openMiniApps")} title={t("openMiniApps")} onClick={onOpenApps}>
+            <Icon name="apps" size={18} />
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="row wrap cv-head">
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className="row" style={{ gap: 8 }}>
+          <h1 className="h2" style={{ fontSize: 22, margin: 0 }}>
+            {title}
+          </h1>
+          {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
+        </div>
+        {room && (
+          <div className="small muted">
+            {t("roomMeta", {
+              people: room.people,
+              agents: room.agents,
+              visibility: room.visibility === "private" ? t("private") : t("workspace"),
+            })}
+          </div>
+        )}
+      </div>
+      <Link className="btn btn-sm" to="/tasks">
+        {t("tasks", { n: taskCount })}
+      </Link>
+      <OffButton reason={t("filesOff")}>{t("files")}</OffButton>
+      <Link className="btn btn-sm" to="/workbench">
+        {t("workbench")}
+      </Link>
+    </div>
+  );
+}
