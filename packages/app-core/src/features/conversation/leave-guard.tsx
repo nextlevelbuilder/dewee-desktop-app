@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { type BlockerFunction, useBlocker } from "react-router";
 import { useT } from "../../runtime";
+import { useSession } from "../../shell/session";
 import { ConfirmDialog } from "../start/confirm-dialog";
 import { convMessages } from "./messages";
 
@@ -14,7 +15,10 @@ import { convMessages } from "./messages";
 export function LeaveGuard({ count, onDiscard }: { count: number; onDiscard: () => void }) {
   const t = useT(convMessages);
   const shouldBlock = useCallback<BlockerFunction>(
-    ({ currentLocation, nextLocation }) => count > 0 && currentLocation.pathname !== nextLocation.pathname,
+    // A session that just ended is never held up: the shell clears its identity before it
+    // sends the user to sign in, and nothing could be kept for a session that is gone.
+    ({ currentLocation, nextLocation }) =>
+      count > 0 && currentLocation.pathname !== nextLocation.pathname && useSession.getState().user !== null,
     [count],
   );
   const blocker = useBlocker(shouldBlock);

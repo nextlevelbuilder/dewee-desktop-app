@@ -144,6 +144,19 @@ describe("reconciling without clocks", () => {
   const mine = (text: string, id = text): ChatMessage => ({ id, author: me, text });
   const sendText = (id: string, text: string): ChatAction => ({ type: "send", id, text, at: 5, author: me, queued: false });
 
+  it("recognises the server's copy when it stores the words with other spacing, line endings or Unicode form", () => {
+    const typed = "Gửi báo giá\r\n  cho  khách";
+    // The server keeps decomposed Vietnamese characters, LF line endings and single spaces.
+    const stored = "Gửi báo giá\ncho khách".normalize("NFD");
+    const sent = run(initialChatState, sendText("x", typed), { type: "delivery", id: "x", delivery: "sent" });
+    const after = run(sent, { type: "history", messages: [mine(stored, "h1")] });
+    expect(after.local).toEqual([]);
+    expect(visibleMessages(after)).toHaveLength(1);
+    // Different words are a different message.
+    const other = run(sent, { type: "history", messages: [mine("Gửi báo giá cho khách hàng", "h1")] });
+    expect(other.local).toHaveLength(1);
+  });
+
   describe("one rule whatever the timing", () => {
     const match: ChatAction = { type: "history", messages: [mine("ok", "h1")] };
     const empty: ChatAction = { type: "history", messages: [] };

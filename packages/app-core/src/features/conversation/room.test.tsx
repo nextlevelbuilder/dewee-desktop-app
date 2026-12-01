@@ -16,6 +16,7 @@ import { useSession } from "../../shell/session";
 import { demoHandlers } from "./demo";
 import { DEMO_ME } from "./demo-data";
 import { ChatRoom } from "./room";
+import { discardUnsettled } from "./unsettled";
 
 // `agents.list` belongs to the agents lane's demo fixtures; the room only consumes it.
 const agentsList: FixtureHandler = () => ({
@@ -70,6 +71,7 @@ describe("demo room", () => {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
   afterEach(() => {
     cleanup();
+    discardUnsettled();
     vi.useRealTimers();
   });
 
@@ -197,6 +199,7 @@ describe("live conversations", () => {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
   afterEach(() => {
     cleanup();
+    discardUnsettled();
     vi.useRealTimers();
   });
 

@@ -10,6 +10,7 @@ import SearchScreen from "../../screens/search";
 import ThreadScreen from "../../screens/thread";
 import WidgetsScreen from "../../screens/widgets";
 import { useSession } from "../../shell/session";
+import { discardUnsettled } from "./unsettled";
 
 /** Renders a screen as a live (non-demo) build sees it: no sample data, no fixture methods. */
 function renderLive(path: string, route: string, element: ReactNode) {
@@ -32,7 +33,10 @@ function renderLive(path: string, route: string, element: ReactNode) {
 }
 
 describe("conversation screens in a live build", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    discardUnsettled();
+  });
 
   it("explains that direct messages need server support", () => {
     renderLive("/dm/p-1", "/dm/:peerId?", <ThreadScreen />);

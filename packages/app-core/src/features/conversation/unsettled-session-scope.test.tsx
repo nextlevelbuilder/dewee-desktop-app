@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  type ConnectionState,
   createCapabilities,
   createFixtureTransport,
   createPreferences,
@@ -7,9 +8,10 @@ import {
   memoryStorage,
   type Transport,
 } from "@dewee/core";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Runtime } from "../../runtime";
+import SettingsScreen from "../../screens/settings";
 import { useSession } from "../../shell/session";
 import { SessionScoped } from "../start/session-observer";
 import type { SignedInAccount } from "../start/sign-in-flow";
@@ -18,20 +20,25 @@ import { ChatRoom } from "./room";
 import { discardUnsettled, unsettledCount } from "./unsettled";
 
 const OTHER_WORKSPACE: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other Workspace" } };
-
-const handlers: Record<string, FixtureHandler> = {
-  "sessions.list": () => ({ sessions: [{ key: "s-1", agentId: "quote", label: "Supplier quotes" }] }),
-  "agents.list": () => ({ agents: [{ id: "quote", displayName: "Quote Agent" }] }),
-  "chat.history": () => ({ messages: [] }),
-};
+const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
 
 const QUEUED = "Waiting on this device · sends when you're back online";
 
-/** The live room inside the shell's real session scope and observer, offline so a message waits. */
-function setup() {
-  const send = vi.fn(() => ({ runId: "r1" }));
-  const base = createFixtureTransport({ ...handlers, "chat.send": send });
-  const transport: Transport = { ...base, state: () => "offline", onState: () => () => {} };
+/**
+ * The live room inside the shell's real session scope and observer. Offline by default,
+ * so a message waits; `history` is what `chat.history` returns now.
+ */
+function setup(opts: { connection?: ConnectionState; send?: FixtureHandler; shellWorkspace?: SignedInAccount["workspace"] } = {}) {
+  const send = vi.fn(opts.send ?? (() => ({ runId: "r1" })));
+  let history: unknown[] = [];
+  const base = createFixtureTransport({
+    "sessions.list": () => ({ sessions: [{ key: "s-1", agentId: "quote", label: "Supplier quotes" }] }),
+    "agents.list": () => ({ agents: [{ id: "quote", displayName: "Quote Agent" }] }),
+    "chat.history": () => ({ messages: history }),
+    "chat.send": send,
+  });
+  const connection = opts.connection ?? "offline";
+  const transport: Transport = { ...base, state: () => connection, onState: () => () => {} };
   const runtime: Runtime = {
     platform: "web",
     demo: false,
@@ -41,18 +48,29 @@ function setup() {
     openExternal: () => {},
   };
   const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
-  useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
-  renderScreen(
+  useSession.getState().setSession(TEST_ACCOUNT.user, opts.shellWorkspace ?? TEST_ACCOUNT.workspace);
+  const { router } = renderScreen(
     runtime,
     <SessionScoped>
       <ChatRoom roomId="s-1" />
     </SessionScoped>,
     "/chat/s-1",
-    { adapter: fake.adapter },
+    { adapter: fake.adapter, routes: [{ path: "/settings", element: <SettingsScreen /> }] },
   );
   const switchTo = (account: SignedInAccount) => act(() => fake.setSession({ status: "signed-in", account }));
-  const end = () => act(() => fake.setSession({ status: "signed-out" }));
-  return { switchTo, end, send };
+  /** The session expires or is revoked: the adapter reports signed out, no sign-out flow runs. */
+  const expire = () => act(() => fake.setSession({ status: "signed-out" }));
+  const open = (path: string) => act(() => router.navigate(path));
+  const setHistory = (messages: unknown[]) => {
+    history = messages;
+  };
+  return { router, switchTo, expire, open, send, setHistory };
+}
+
+async function type(text: string) {
+  const box = await screen.findByRole("textbox", { name: "Message" });
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.keyDown(box, { key: "Enter" });
 }
 
 beforeAll(stubMatchMedia);
@@ -65,9 +83,7 @@ afterEach(() => {
 describe("unsettled messages across the shell's session-scoped remount", () => {
   it("are kept for the same identity and never shown or sent under another", async () => {
     const { switchTo, send } = setup();
-    const box = await screen.findByRole("textbox", { name: "Message" });
-    fireEvent.change(box, { target: { value: "giữ cho workspace này" } });
-    fireEvent.keyDown(box, { key: "Enter" });
+    await type("giữ cho workspace này");
     expect(await screen.findByText(QUEUED)).toBeTruthy();
 
     // Another workspace: the route remounts under the new identity and shows none of them.
@@ -85,14 +101,56 @@ describe("unsettled messages across the shell's session-scoped remount", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("are discarded when the session ends (sign-out, expiry or revocation)", async () => {
-    const { end } = setup();
-    const box = await screen.findByRole("textbox", { name: "Message" });
-    fireEvent.change(box, { target: { value: "trước khi hết phiên" } });
-    fireEvent.keyDown(box, { key: "Enter" });
+  it("stay hidden through an expired session and come back, checked against history, for the same identity only", async () => {
+    const { router, switchTo, expire, open, send, setHistory } = setup({
+      connection: "connected",
+      send: () => {
+        throw new Error("socket closed");
+      },
+    });
+    await type("báo giá tháng này");
+    expect(await screen.findByText("Not confirmed yet · we'll check before sending again")).toBeTruthy();
+
+    expire();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(unsettledCount()).toBe(1);
+
+    // Another account on this device never sees it.
+    switchTo(OTHER_ACCOUNT);
+    await open("/chat/s-1");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Supplier quotes" })).toBeTruthy());
+    expect(screen.queryByText("báo giá tháng này")).toBeNull();
+
+    // The same identity signs in again; meanwhile history shows a copy that may be it.
+    expire();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    setHistory([{ role: "user", content: "báo giá tháng này" }]);
+    switchTo(TEST_ACCOUNT);
+    await open("/chat/s-1");
+    expect(await screen.findByText("Couldn't confirm")).toBeTruthy();
+    // Restored and reconciled, never resent on its own.
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("are discarded when their account signs out on purpose", async () => {
+    const { router, open } = setup();
+    await type("trước khi đăng xuất");
     await waitFor(() => expect(unsettledCount()).toBe(1));
-    end();
-    await waitFor(() => expect(useSession.getState().user).toBeNull());
+    await open("/settings");
+    fireEvent.click(await screen.findByText("Sign out of this account"));
+    expect(within(screen.getByRole("dialog")).getByText(/Unsent messages on this device: 1\./)).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     expect(unsettledCount()).toBe(0);
+  });
+
+  it("never hold up the sign-in redirect when the session expires with messages that can't be kept", async () => {
+    // The shell shows another workspace than the adapter's account, so there is no verified key.
+    const { router, expire } = setup({ shellWorkspace: { id: "ws-unverified", name: "Unverified" } });
+    await type("không giữ được");
+    await waitFor(() => expect(unsettledCount()).toBe(1));
+    expire();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

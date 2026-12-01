@@ -17,8 +17,9 @@ import { useSession } from "../../shell/session";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter } from "../start/test-runtime.test-utils";
-import { discardUnsettled, unsettledCount } from "./unsettled";
+import { discardUnsettled, keptUnsettled, recordUnsettled, unsettledCount } from "./unsettled";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
+import { announceSignOut } from "./verified-key";
 
 const ACC_A: SignedInAccount = {
   id: "acc-a",
@@ -262,12 +263,100 @@ describe("unsettled messages for the app session", () => {
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   });
 
-  it("are discarded when the session ends", async () => {
+  it("outlive an ended session, and go only when their own account signs out on purpose", async () => {
     const { result } = setup({}, { initial: "offline" });
     await waitFor(() => expect(result.current.historyStatus).toBe("success"));
     act(() => result.current.send("trước khi đăng xuất"));
     await waitFor(() => expect(unsettledCount()).toBe(1));
     act(() => useSession.getState().setSession(null, null));
+    expect(unsettledCount()).toBe(1);
+    act(() => announceSignOut(ACC_OTHER_USER));
+    expect(unsettledCount()).toBe(1);
+    act(() => announceSignOut(ACC_A));
     expect(unsettledCount()).toBe(0);
+  });
+});
+
+describe("Check and retry when the user switches away during the check", () => {
+  /**
+   * `s1` holds one message whose send outcome is unknown. Its history is held until
+   * `release`, and then holds that message or not.
+   */
+  async function checking(switchAway: (h: ReturnType<typeof setup>) => void | Promise<void>, landed: boolean) {
+    let calls = 0;
+    const send = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) throw new Error("socket closed");
+      return { runId: "r2" };
+    });
+    let hold = false;
+    const held: (() => void)[] = [];
+    const release = () => {
+      for (const r of held.splice(0)) r();
+    };
+    const s1History = () => ({ messages: landed ? [{ role: "user", content: "kiểm tra đơn" }] : [] });
+    const h = setup({
+      "chat.send": send,
+      "chat.history": (params) => {
+        const { sessionKey } = params as { sessionKey: string };
+        if (sessionKey !== "s1") return { messages: [] };
+        if (!hold) return { messages: [] };
+        return new Promise((resolve) => {
+          held.push(() => resolve(s1History()));
+        });
+      },
+    });
+    const { result } = h;
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("kiểm tra đơn"));
+    await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("unknown"));
+    const id = result.current.messages.at(-1)?.id ?? "";
+
+    hold = true;
+    let checked: Promise<void> = Promise.resolve();
+    act(() => {
+      checked = result.current.retry(id) ?? Promise.resolve();
+    });
+    await switchAway(h);
+    hold = false;
+    await act(async () => {
+      release();
+      await checked;
+    });
+    return { ...h, send, id };
+  }
+
+  const toRoom2 = ({ rerender }: ReturnType<typeof setup>) => rerender(ROOM_2);
+  const toWorkspaceB = ({ switchTo }: ReturnType<typeof setup>) => switchTo(ACC_B_WORKSPACE);
+  const toOtherAccount = ({ switchTo }: ReturnType<typeof setup>) => switchTo(ACC_OTHER_USER);
+
+  for (const [name, switchAway] of [
+    ["conversation", toRoom2],
+    ["workspace", toWorkspaceB],
+    ["account", toOtherAccount],
+  ] as const) {
+    it(`checks its own conversation's history after a ${name} switch and retires it there`, async () => {
+      const { send } = await checking(switchAway, true);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(unsettledCount()).toBe(0);
+    });
+
+    it(`never resends after a ${name} switch, and keeps it checkable in its own conversation`, async () => {
+      const { send, result, rerender, switchTo } = await checking(switchAway, false);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(unsettledCount()).toBe(1);
+      switchTo(ACC_A);
+      rerender(ROOM_1);
+      await waitFor(() =>
+        expect(lastText(result.current.messages)).toMatchObject({ text: "kiểm tra đơn", delivery: "unknown", checkFailed: true }),
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("brings a message whose check was lost back as checkable, not stuck on Sending", () => {
+    const key = JSON.stringify([ACC_A.server, ACC_A.where, ACC_A.id, ACC_A.user.id, ACC_A.workspace?.id ?? null, "c"]);
+    recordUnsettled(key, [{ id: "m1", author: { kind: "me", name: "Duy" }, text: "x", delivery: "sending" }], true);
+    expect(keptUnsettled(key)[0]?.delivery).toBe("unknown");
   });
 });

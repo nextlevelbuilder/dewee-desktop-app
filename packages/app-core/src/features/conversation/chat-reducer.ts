@@ -181,7 +181,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               ownCount(state.history, action.text) +
               state.local.filter(
                 (m) =>
-                  m.text === action.text &&
+                  sameWords(m.text) === sameWords(action.text) &&
                   !m.landed &&
                   !m.unconfirmed &&
                   (m.delivery === "queued" || m.delivery === "sending" || m.delivery === "unknown" || m.delivery === "sent"),
@@ -226,9 +226,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
  *
  * A history match is evidence, not proof: it is counted (see `hasLanded`), and a message
  * from someone else with the same words can look the same.
- * - `sent`: the server acknowledged it. Retired once history holds it, shown until then.
- *   If the server stored the words in a different form, it stays shown until the
- *   conversation is left (acknowledged messages are not kept).
+ * - `sent`: the server acknowledged it. Retired once history holds it (compared with
+ *   `sameWords`), shown until then.
  * - `sending`: hidden while history appears to hold it (no duplicate on screen); its own
  *   reply still decides, so it can reappear.
  * - `unknown`: always shown and never resent on its own. Marked "Couldn't confirm" while
@@ -258,12 +257,25 @@ export function visibleMessages(state: ChatState): ChatMessage[] {
 }
 
 /**
+ * The form two copies of the same message are compared in. `chat.send` carries no client
+ * message id the server echoes back, so a copy is recognised by its words. The server may
+ * store them slightly differently: Unicode composition (Vietnamese text typed as
+ * decomposed characters), line endings, and spacing are therefore ignored. Anything else
+ * (another word, different case) is a different message.
+ */
+export function sameWords(text: string): string {
+  return text.normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
+/**
  * Messages in history that could be this user's copy of `text`. Clocks are never compared
  * (client and server times differ). An unattributed message counts, because when in doubt
  * a message must be treated as landed rather than sent twice; a named other person never does.
  */
 export function ownCount(history: ChatMessage[], text: string): number {
-  return history.filter((h) => h.text === text && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name))).length;
+  const words = sameWords(text);
+  return history.filter((h) => sameWords(h.text) === words && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name)))
+    .length;
 }
 
 /** True when history holds more copies of the message than it did when it was sent. */

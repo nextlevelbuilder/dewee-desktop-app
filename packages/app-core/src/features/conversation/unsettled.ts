@@ -1,20 +1,22 @@
-import { useSyncExternalStore } from "react";
-import { useSession } from "../../shell/session";
-import { useSignInSession } from "../start/sign-in-adapter";
+import { useCallback, useSyncExternalStore } from "react";
+import type { SignedInAccount } from "../start/sign-in-flow";
 import type { ChatMessage, DeliveryState } from "./types";
+import { keyBelongsTo, onSignOut } from "./verified-key";
 
 /**
  * Messages typed on this device whose delivery is not settled yet (queued, sending,
  * unknown including "Couldn't confirm", or failed), kept for the app session so that
- * switching conversation does not lose them.
+ * switching conversation, workspace or account does not lose them.
  *
  * Memory only: nothing here is ever written to localStorage, IndexedDB or any other
- * persistent store, so a reload or a closed window ends them. That is why the page
- * warns before unload, and sign-out warns before it discards them.
+ * persistent store, so a reload or a closed window ends them. That is why the page and
+ * the desktop window warn before closing, and sign-out warns before it discards them.
  *
- * Messages are kept only under a verified identity key (`useUnsettledKey`): server,
- * signed-in account, user and workspace from the sign-in adapter, plus the conversation.
- * A conversation without one still counts toward the warnings but is not kept.
+ * Messages are kept only under a verified identity key (`useVerifiedKey` plus the
+ * conversation). They are never shown under another identity. A session that expires or
+ * is revoked keeps them hidden until the same identity signs in again; only signing
+ * their account out on purpose discards them. A conversation without a verified key
+ * still counts toward the warnings but is not kept (leaving it asks first).
  */
 
 export function isUnsettled(m: ChatMessage): boolean {
@@ -27,8 +29,11 @@ export interface DeliveryPatch {
   checkFailed?: boolean;
 }
 
+/** The outcome of a send or a check: a new delivery state, or retired (history holds it). */
+export type Settlement = DeliveryPatch | { retired: true };
+
 type Listener = () => void;
-type SettleListener = (owner: string, id: string, patch: DeliveryPatch) => void;
+type SettleListener = (owner: string, id: string, outcome: Settlement) => void;
 
 /** Kept messages by verified key. */
 const kept = new Map<string, ChatMessage[]>();
@@ -38,10 +43,17 @@ const listeners = new Set<Listener>();
 const settleListeners = new Set<SettleListener>();
 /** Message ids whose `chat.send` is in flight, across hook instances and remounts. */
 export const sendsInFlight = new Set<string>();
+/** Message ids whose "Check and retry" history check is in flight. */
+export const checksInFlight = new Set<string>();
+
+function countKept(account?: SignedInAccount | null): number {
+  let n = 0;
+  for (const [key, msgs] of kept) if (!account || keyBelongsTo(key, account)) n += msgs.length;
+  return n;
+}
 
 function total(): number {
-  let n = 0;
-  for (const msgs of kept.values()) n += msgs.length;
+  let n = countKept();
   for (const c of unkept.values()) n += c;
   return n;
 }
@@ -80,72 +92,76 @@ export function forgetUnkept(owner: string): void {
   if (unkept.delete(owner)) changed();
 }
 
-/** Kept messages for a verified key; empty for any other key. */
+/**
+ * Kept messages for a verified key; empty for any other key. A message kept as "Sending…"
+ * with no send or check still running (its outcome was lost with the screen that started
+ * it) comes back as unknown, so the user can check it; it is never resent on its own.
+ */
 export function keptUnsettled(owner: string): ChatMessage[] {
-  return kept.get(owner) ?? [];
+  return (kept.get(owner) ?? []).map((m) =>
+    m.delivery === "sending" && !sendsInFlight.has(m.id) && !checksInFlight.has(m.id) ? { ...m, delivery: "unknown" } : m,
+  );
 }
 
 /**
- * Applies a send outcome under the key the message was sent with, whether or not that
- * conversation is still open, and tells any open view of it.
+ * Applies a send or check outcome under the key the message belongs to, whether or not
+ * that conversation is still open, and tells any open view of it.
  */
-export function settleSend(owner: string, id: string, patch: DeliveryPatch): void {
+export function settleSend(owner: string, id: string, outcome: Settlement): void {
   const msgs = kept.get(owner);
   if (msgs?.some((m) => m.id === id)) {
     recordUnsettled(
       owner,
-      msgs.map((m) => (m.id === id ? { ...m, ...patch } : m)),
+      "retired" in outcome ? msgs.filter((m) => m.id !== id) : msgs.map((m) => (m.id === id ? { ...m, ...outcome } : m)),
       true,
     );
   }
-  for (const l of settleListeners) l(owner, id, patch);
+  for (const l of settleListeners) l(owner, id, outcome);
 }
 
 export function onSendSettled(listener: SettleListener): () => void {
   settleListeners.add(listener);
-  return () => settleListeners.delete(listener);
+  return () => {
+    settleListeners.delete(listener);
+  };
 }
 
-/** How many messages would be lost now by a reload or sign-out. */
+/** How many messages a reload or a closed window would lose now. */
 export function unsettledCount(): number {
   return total();
 }
 
-/** Drops everything, once the session ended. */
+/** Drops everything this device holds, as a fresh app start does (tests start from it). */
 export function discardUnsettled(): void {
   kept.clear();
   unkept.clear();
+  sendsInFlight.clear();
+  checksInFlight.clear();
   changed();
 }
 
-// The session ended (sign-out, expiry, revocation): nothing typed under it outlives it.
-// The shell identity becomes empty only then; an account or workspace switch sets the
-// next identity directly, so switching discards nothing.
-useSession.subscribe((s, prev) => {
-  if (prev.user && !s.user) discardUnsettled();
+// Signed out on purpose: that account's messages go, in all of its workspaces. Other
+// accounts' hidden messages stay, and an expired or revoked session discards nothing.
+onSignOut((account) => {
+  let dropped = false;
+  for (const key of [...kept.keys()]) {
+    if (keyBelongsTo(key, account)) dropped = kept.delete(key) || dropped;
+  }
+  if (dropped) changed();
 });
 
 function subscribe(listener: Listener): () => void {
   listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** Live count for warnings (sign-out confirmation). */
-export function useUnsettledCount(): number {
-  return useSyncExternalStore(subscribe, total, total);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /**
- * The verified key for one conversation, or null when there is none. Every identity
- * part comes from the sign-in adapter's signed-in account, and only while the shell
- * session agrees with it, so a key never pairs two identities during a switch.
+ * Live count for warnings. With an account: what signing that account out would discard
+ * (its kept messages plus open conversations without a key). Without: everything.
  */
-export function useUnsettledKey(conversation: string | null): string | null {
-  const { session } = useSignInSession();
-  const user = useSession((s) => s.user);
-  const workspace = useSession((s) => s.workspace);
-  if (!conversation || session.status !== "signed-in" || !user) return null;
-  const a = session.account;
-  if (a.user.id !== user.id || (a.workspace?.id ?? null) !== (workspace?.id ?? null)) return null;
-  return JSON.stringify([a.server, a.where, a.id, a.user.id, a.workspace?.id ?? null, conversation]);
+export function useUnsettledCount(account?: SignedInAccount | null): number {
+  const snapshot = useCallback(() => (account ? countKept(account) + total() - countKept() : total()), [account]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
