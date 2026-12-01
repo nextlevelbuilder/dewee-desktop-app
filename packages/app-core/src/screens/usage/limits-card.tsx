@@ -1,9 +1,8 @@
 import { Skeleton } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { useQuotaUsage } from "../../features/agents/hooks";
-import { laneMessages } from "../../features/agents/messages";
-import { canRetry, formatMoney } from "../../features/agents/model";
-import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
+import { formatMoney } from "../../features/agents/model";
+import { ActionsOff, NotReported, OffButton, RetryAction, useReadFailure } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
 import { usageMessages } from "./messages";
 
@@ -14,9 +13,9 @@ import { usageMessages } from "./messages";
  */
 export function LimitsCard() {
   const t = useT(usageMessages);
-  const tl = useT(laneMessages);
   const locale = useLocale();
   const quota = useQuotaUsage();
+  const failure = useReadFailure(quota.error);
   const q = quota.data;
   const money = (n: number | undefined): ReactNode => (n === undefined ? <NotReported /> : formatMoney(n, q?.currency, locale));
   return (
@@ -27,10 +26,8 @@ export function LimitsCard() {
       ) : quota.isError ? (
         <div className="row wrap small muted">
           <span className="grow">{t("limitsError")}</span>
-          {canRetry(quota.error) && (
-            <button type="button" className="btn btn-sm" onClick={() => void quota.refetch()}>
-              {tl("retry")}
-            </button>
+          {failure.retryable && (
+            <RetryAction failure={failure} error={quota.error} onRetry={() => void quota.refetch()} className="btn btn-sm" />
           )}
         </div>
       ) : (
