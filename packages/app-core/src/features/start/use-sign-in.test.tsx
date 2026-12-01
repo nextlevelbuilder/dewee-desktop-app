@@ -99,9 +99,9 @@ describe("sign-in adapter seam", () => {
       expect(router.state.location.pathname).toBe("/");
     });
 
-    it("ignores a return page that could leave the app", async () => {
+    it.each(["//evil.example/steal", "/login?again=1"])("goes Home instead of returning to %s", async (from) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      const { router } = renderWithAdapter(completingAdapter(), { from: "//evil.example/steal" });
+      const { router } = renderWithAdapter(completingAdapter(), { from });
       fireEvent.click(screen.getByText("Continue with Dewee"));
       await settle();
       expect(router.state.location.pathname).toBe("/");

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import HomeScreen from "../../screens/home";
@@ -25,6 +26,19 @@ afterEach(() => {
   useSession.getState().setInboxCount(0);
   useDock.setState({ apps: [], activeId: null });
 });
+
+/**
+ * A screen that knows nothing about sessions: it only renders a live query, as most
+ * workspace screens do. Its data names whoever was signed in when it was fetched.
+ */
+function RoomsScreen() {
+  const rooms = useQuery({
+    queryKey: ["rooms"],
+    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: async () => [`room of ${useSession.getState().user?.name ?? "nobody"}`],
+  });
+  return <output>{rooms.data ? rooms.data.join(", ") : "Loading rooms"}</output>;
+}
 
 /** Account A's state as the app would hold it: identity, inbox count, dock and a cached query. */
 function seedAccountA(queryClient: ReturnType<ReturnType<typeof renderScreen>["queryClient"]>) {
@@ -63,6 +77,22 @@ describe("session observer", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
+  it("stops a mounted screen showing account A's query data once the adapter switches to B", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <RoomsScreen />, "/rooms", { adapter: fake.adapter });
+    expect(await screen.findByText("room of Lan")).toBeTruthy();
+
+    // Query observers are notified on the next tick; let it pass, nothing more.
+    await act(async () => {
+      fake.setSession({ status: "signed-in", account: ACCOUNT_B });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.queryByText("room of Lan")).toBeNull();
+    expect(await screen.findByText("room of Minh")).toBeTruthy();
+  });
+
   it("treats a new workspace on the same account as a new scope", () => {
     const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
     const { runtime } = createTestRuntime({ demo: false });
@@ -87,6 +117,18 @@ describe("session observer", () => {
     expect(useSession.getState().inboxCount).toBe(0);
     expect(useDock.getState().apps).toEqual([]);
     expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
+  });
+
+  it("stays on sign-in, keeping where to return, when the session ends there", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { router } = renderScreen(runtime, <LoginScreen />, "/login", { adapter: fake.adapter, state: { from: "/devices" } });
+
+    act(() => fake.setSession({ status: "signed-out" }));
+
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.state).toEqual({ from: "/devices" });
+    expect(useSession.getState().user).toBeNull();
   });
 
   it("drops account A's cache when Login switches to account B", async () => {

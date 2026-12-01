@@ -3,9 +3,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
-import { resolveServer, type ServerChoice, safeReturnPath } from "../../features/start/sign-in-flow";
+import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
 import { useSignIn } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
+import { safeReturnPath } from "../../shell/return-path";
 import { loginMessages } from "./messages";
 import { ServerPanel } from "./server-panel";
 import { AccountsCard, HandoffCard, HelpCard } from "./status-panel";
@@ -40,7 +41,9 @@ export default function LoginScreen() {
   // previous account's state and shows the new identity); this only leaves sign-in,
   // back to the page that sent the user here when that is a safe in-app path. The
   // destination route checks availability and authority again as it renders.
-  const returnTo = safeReturnPath((location.state as { from?: unknown } | null)?.from) ?? "/";
+  // Sign-in never returns to sign-in.
+  const from = safeReturnPath((location.state as { from?: unknown } | null)?.from);
+  const returnTo = from && from.split(/[?#]/)[0] !== "/login" ? from : "/";
   useEffect(() => {
     if (status === "done" && account) navigate(returnTo, { replace: true });
   }, [status, account, navigate, returnTo]);

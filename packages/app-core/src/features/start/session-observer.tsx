@@ -1,6 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { type SignInSession, useSignInAdapter } from "./sign-in-adapter";
@@ -12,15 +12,23 @@ const accountOf = (session: SignInSession): SignedInAccount | null => (session.s
 const keyOf = (account: SignedInAccount | null): string | null => (account ? `${account.id}\u0000${account.workspace?.id ?? ""}` : null);
 
 /**
- * Forget everything that belongs to the previous account: display identity, inbox
- * count, the workspace's mini-app dock and every cached query. Runs before the next
- * account's identity is set, so nothing from the previous account can render.
+ * Forget everything that belongs to the previous account, then show `next` (if any):
+ * display identity, inbox count, the workspace's mini-app dock, pending mutations and
+ * every cached query.
+ *
+ * Queries no screen uses are removed. Queries a mounted screen uses are reset rather
+ * than removed: a removed query keeps feeding its last data to the screen still
+ * watching it, while a reset tells that screen at once (it shows its loading state)
+ * and refetches as the new account, whose identity is set first.
  */
-export function resetAccountState(queryClient: QueryClient): void {
-  useSession.getState().setSession(null, null);
+export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null): void {
+  useSession.getState().setSession(next?.user ?? null, next?.workspace ?? null);
   useSession.getState().setInboxCount(0);
   useDock.setState({ apps: [], activeId: null });
-  queryClient.clear();
+  void queryClient.cancelQueries();
+  queryClient.getMutationCache().clear();
+  queryClient.removeQueries({ type: "inactive" });
+  void queryClient.resetQueries({ type: "active" });
 }
 
 function showIdentity(account: SignedInAccount): void {
@@ -44,8 +52,11 @@ export function SessionObserver(): null {
   const { adapter } = useSignInAdapter();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
 
   useEffect(() => {
     if (!adapter) return;
@@ -55,9 +66,9 @@ export function SessionObserver(): null {
       const next = accountOf(adapter.getSession());
       if (keyOf(next) === keyOf(current)) return;
       current = next;
-      resetAccountState(queryClient);
-      if (next) showIdentity(next);
-      else navigateRef.current("/login", { replace: true });
+      resetAccountState(queryClient, next);
+      // Already on sign-in: stay, keeping the page it should return to.
+      if (!next && pathnameRef.current !== "/login") navigateRef.current("/login", { replace: true });
     };
     const unsubscribe = adapter.subscribe(sync);
     // A change between the first read and subscribing is not missed.
