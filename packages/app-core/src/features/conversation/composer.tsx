@@ -4,13 +4,38 @@ import { useT } from "../../runtime";
 import { convMessages } from "./messages";
 import { onScopeChange, useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
+import { onSessionEnd, useVerifiedKey } from "./verified-key";
 
 /**
  * Drafts survive navigation within this app session; they are never written to storage.
- * Keys carry the workspace and account, and a sign-out or switch drops them all.
+ *
+ * - Under a verified identity (`useVerifiedKey`: server, account, user, workspace and the
+ *   conversation) a draft is kept across workspace and account switches and comes back
+ *   with its own workspace; it is never shown under another. The session ending drops them all.
+ * - Without one, drafts are keyed by the shell's workspace and account only, so they are
+ *   not kept across a switch: any switch drops them.
  */
-const drafts = new Map<string, string>();
-onScopeChange(() => drafts.clear());
+const keptDrafts = new Map<string, string>();
+const scopedDrafts = new Map<string, string>();
+onSessionEnd(() => keptDrafts.clear());
+onScopeChange(() => scopedDrafts.clear());
+
+/**
+ * The draft for a conversation. When the identity has just become verified (the sign-in
+ * adapter finished loading, say), text typed before under the same account, workspace and
+ * conversation moves to the verified key: the verified key requires the shell's account
+ * and workspace to match, so it is the same identity, and nothing typed is lost.
+ */
+function readDraft(verified: string | null, scopedKey: string): string {
+  if (!verified) return scopedDrafts.get(scopedKey) ?? "";
+  const earlier = scopedDrafts.get(scopedKey);
+  if (earlier !== undefined) {
+    // The text typed most recently wins.
+    scopedDrafts.delete(scopedKey);
+    keptDrafts.set(verified, earlier);
+  }
+  return keptDrafts.get(verified) ?? "";
+}
 
 export interface ComposerItem {
   id: string;
@@ -96,18 +121,23 @@ export function Composer({
   minimal?: boolean;
 }) {
   const t = useT(convMessages);
-  const draftKey = `${useConversationScope()}|${localKey}`;
-  const [text, setTextState] = useState(() => drafts.get(draftKey) ?? "");
+  const scopedKey = `${useConversationScope()}|${localKey}`;
+  const verified = useVerifiedKey(localKey);
+  const draftKey = verified ?? scopedKey;
+  const [text, setTextState] = useState(() => readDraft(verified, scopedKey));
   const setText = (v: string) => {
     setTextState(v);
-    drafts.set(draftKey, v);
+    const drafts = verified ? keptDrafts : scopedDrafts;
+    if (v) drafts.set(draftKey, v);
+    else drafts.delete(draftKey);
   };
   const [menu, setMenu] = useState<"agent" | "app" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const menuId = useId();
   const hintId = useId();
 
-  useEffect(() => setTextState(drafts.get(draftKey) ?? ""), [draftKey]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `draftKey` determines both inputs
+  useEffect(() => setTextState(readDraft(verified, scopedKey)), [draftKey]);
 
   const submit = () => {
     if (running || !text.trim()) return;
