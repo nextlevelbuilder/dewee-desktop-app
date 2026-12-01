@@ -13,6 +13,7 @@ import {
 } from "../../features/apps/components";
 import { canPin, findDockApp, pinApp, unpinApp } from "../../features/apps/dock";
 import { appsMessages } from "../../features/apps/messages";
+import { panelHref } from "../../features/apps/panel/panel-link";
 import type { AppProfile, AppsData, CatalogEntry } from "../../features/apps/types";
 import { useT } from "../../runtime";
 import { useDock } from "../../shell/mini-app-dock";
@@ -25,8 +26,8 @@ const STATE_TONE = { connected: "ok", "always-ask": "warn", reconnect: "bad" } a
 
 /**
  * Pin only changes the local dock preference; nothing is sent to a server. The label says
- * what the next click does, so it carries no pressed state. No panel host exists yet, so
- * Open panel stays a dark control with its reason instead of pretending to open something.
+ * what the next click does, so it carries no pressed state. Open panel opens a pinned app
+ * beside a room; until the app is pinned it stays a dark control with that reason.
  */
 function DockActions({ entry }: { entry: CatalogEntry }) {
   const t = useT(detailMessages);
@@ -39,7 +40,13 @@ function DockActions({ entry }: { entry: CatalogEntry }) {
         <Icon name="pin" size={16} />
         {pinned ? t("unpin") : t("pin")}
       </Button>
-      <OffButton label={t("openPanel")} reasonId={OPEN_OFF_ID} reason={t("openPanelOff")} />
+      {pinned ? (
+        <Link className="btn" to={panelHref(pinned.id, { pathname: "", search: "" })}>
+          {t("openPanel")}
+        </Link>
+      ) : (
+        <OffButton label={t("openPanel")} reasonId={OPEN_OFF_ID} reason={t("openPanelOff")} />
+      )}
     </>
   );
 }
@@ -136,6 +143,7 @@ function ProfileCards({ profile }: { profile: AppProfile }) {
 function Detail({ data, appId }: { data: AppsData; appId: string }) {
   const t = useT(detailMessages);
   const ta = useT(appsMessages);
+  const dockApps = useDock((s) => s.apps);
   const entry = data.catalog.find((e) => e.id === appId);
   if (!entry) return <NotFoundNotice />;
   const profile = data.profiles[entry.id];
@@ -143,7 +151,7 @@ function Detail({ data, appId }: { data: AppsData; appId: string }) {
     <>
       <Header entry={entry} profile={profile} />
       {entry.trust !== "mcp" && <OffNotice id={OFF_ID} reason={entry.installed ? t("privilegedOff") : ta("installOff")} />}
-      {canPin(entry) && (
+      {canPin(entry) && !findDockApp(dockApps, entry) && (
         <div id={OPEN_OFF_ID} className="small muted">
           {t("openPanelOff")}
         </div>

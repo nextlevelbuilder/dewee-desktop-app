@@ -137,7 +137,17 @@ describe("with a demo runtime", () => {
     for (const name of ["Add to rooms", "Settings", "Roll back"]) {
       expectOff(screen.getByRole("button", { name }), "off in this build");
     }
-    expectOff(screen.getByRole("button", { name: "Open panel" }), "not available in this build");
+    expectOff(screen.getByRole("button", { name: "Open panel" }), "Pin this app to the dock first");
+  });
+
+  it("opens a pinned app as a panel beside a room", async () => {
+    const { router } = renderAt("/apps/lich", true);
+    fireEvent.click(await screen.findByRole("button", { name: "Pin to dock" }));
+    const open = screen.getByRole("link", { name: "Open panel" });
+    expect(screen.queryByText("Pin this app to the dock first; then it opens as a panel beside a room.")).toBeNull();
+    fireEvent.click(open);
+    expect(`${router.state.location.pathname}${router.state.location.search}`).toBe("/chat?app=lich");
+    useDock.getState().setApps([]);
   });
 
   it("pins and unpins an installed app in the local dock", async () => {

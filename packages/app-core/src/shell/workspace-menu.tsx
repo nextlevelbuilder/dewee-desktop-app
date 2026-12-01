@@ -20,6 +20,8 @@ export function WorkspaceMenu() {
       label={t("workspaces")}
       triggerClassName="ws"
       triggerLabel={`${t("workspaceMenu")}: ${workspace.name}`}
+      // The name truncates in a narrow top bar; hovering shows it in full.
+      triggerTitle={workspace.name}
       trigger={
         <>
           <span className="ws-name">{workspace.name}</span>

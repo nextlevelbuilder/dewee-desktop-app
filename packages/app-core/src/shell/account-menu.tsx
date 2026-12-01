@@ -6,6 +6,7 @@ import { announceSignOut } from "../features/conversation/verified-key";
 import { type SignInAdapter, useSignInAdapter } from "../features/start/sign-in-adapter";
 import { useRuntime, useT } from "../runtime";
 import { LOAD_TIMEOUT_MS } from "./app-status";
+import { ConnectionDot, useConnectionStatus } from "./connection-status";
 import { stopDeviceControl, useDeviceControl } from "./device-control";
 import { shellMessages } from "./messages";
 import { usePwa } from "./pwa";
@@ -93,7 +94,7 @@ export function useSignOutAction(): () => void {
   return useCallback(() => void signOutHere(adapter, clearScopedData, navigate), [adapter, clearScopedData, navigate]);
 }
 
-/** Account menu from the avatar: identity, language, theme, settings, shortcuts, install, sign out. */
+/** Account menu from the avatar: identity and connection status, language, theme, settings, shortcuts, install, sign out. */
 export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts(): void; onInstall(): void }) {
   const t = useT(shellMessages);
   const navigate = useNavigate();
@@ -106,6 +107,7 @@ export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts():
   const signingOut = useSession((s) => s.signingOut);
   const { snapshot } = usePwa();
   const canInstall = snapshot.install === "available" || snapshot.install === "ios-manual";
+  const connection = useConnectionStatus();
 
   return (
     <Menu
@@ -124,6 +126,11 @@ export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts():
         ) : (
           <b>{t("notSignedIn")}</b>
         )}
+        {/* The top bar shows only the dot below 1024px; here the status keeps its label. */}
+        <span className="row" style={{ gap: 6 }}>
+          <ConnectionDot tone={connection.tone} />
+          {connection.label}
+        </span>
       </MenuNote>
       <MenuSeparator />
       <MenuGroup label={t("language")}>
