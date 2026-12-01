@@ -6,10 +6,18 @@ import { create } from "zustand";
  * rate limiting and degraded areas. It is driven by transport signals (wrapped in
  * `withAppStatus`), never by screens; screens read it through `useAppStatus`.
  *
- * Error codes `RATE_LIMITED` and `UNSUPPORTED_VERSION` are this client's proposal for
- * the Gateway contract and are not verified against a live server yet.
+ * The error codes below are proposals for the Gateway contract.
+ */
+/**
+ * PROPOSAL: the Gateway's code for a rate-limited request, with an optional
+ * `retryAfterMs` and `retryable`. Not a verified contract; no live server has been
+ * checked against it yet.
  */
 export const RATE_LIMITED = "RATE_LIMITED";
+/**
+ * PROPOSAL: the Gateway's code for a client protocol version it no longer serves.
+ * Not a verified contract; no live server has been checked against it yet.
+ */
 export const UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION";
 
 export type StatusArea = "chat" | "agents" | "sessions" | "tasks" | "approvals" | "usage" | "devices" | "workspace" | "other";
