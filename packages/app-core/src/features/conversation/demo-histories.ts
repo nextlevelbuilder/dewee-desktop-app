@@ -60,6 +60,7 @@ function roomSeed(): ChatMessage[] {
         action: "Gửi email báo giá cho nhà cung cấp NXB",
         attachment: "bao-gia-T142.pdf · 2 trang",
         amount: 142_500_000,
+        currency: "VND",
         expiresAt: Date.now() + 90 * 60_000,
       },
     },
@@ -73,6 +74,7 @@ function roomSeed(): ChatMessage[] {
         title: "Bán ra và tồn kho · HCM",
         snapshotAt: todayAt(9, 20),
         source: "Kho hàng · xuất POS",
+        sourceAppId: "kho",
         legend: ["Bán 4 tuần", "Tồn kho"],
         rows: [
           { label: "Đắc Nhân Tâm", a: 88, b: 24 },
@@ -88,7 +90,7 @@ function roomSeed(): ChatMessage[] {
       text: "Quy trình nhập hàng mới đây mọi người:",
       widget: {
         kind: "miniapp",
-        trust: "community",
+        appId: "agentwiki",
         appName: "AgentWiki",
         page: "Quy trình nhập hàng NXB",
         version: "v1.4",

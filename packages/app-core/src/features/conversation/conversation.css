@@ -10,6 +10,17 @@
   border: 0;
 }
 
+/* Unavailable controls stay focusable (aria-disabled) but look and act inert. */
+.cv-off,
+.cv-off:hover,
+label.cv-off {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.cv-off:focus-visible {
+  opacity: 0.8;
+}
+
 .cv-room {
   display: flex;
   flex: 1;

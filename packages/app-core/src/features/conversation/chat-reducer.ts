@@ -1,12 +1,12 @@
-import { type AgentEvent, RpcError } from "@dewee/core";
+import type { AgentEvent } from "@dewee/core";
 import { contentText, parseWidget } from "./parse";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
 export type RunStatus = "running" | "stopping" | "retrying" | "failed" | "cancelled";
 
+/** A tool the agent used; its identifier is internal and never shown. */
 export interface ToolStep {
   id: string;
-  name: string;
   done: boolean;
 }
 
@@ -15,6 +15,7 @@ export interface RunState {
   runId?: string;
   /** Agent answering in this run (rooms may route to several agents). */
   agentName?: string;
+  agentId?: string;
   status: RunStatus;
   /** Streamed text not yet committed as a message. */
   text: string;
@@ -38,13 +39,21 @@ export type ChatAction =
   | { type: "history"; messages: ChatMessage[] }
   /** The server reports a run already in flight when the conversation opens (reload, second device). */
   | { type: "resume"; runId?: string }
-  | { type: "send"; id: string; text: string; at: number; author: Author; queued: boolean }
-  | { type: "delivery"; id: string; delivery: DeliveryState }
+  | { type: "send"; id: string; text: string; at: number; author: Author; queued: boolean; toAgentId?: string }
+  | {
+      type: "delivery";
+      id: string;
+      delivery: DeliveryState;
+      failure?: ChatMessage["failure"];
+      checkFailed?: boolean;
+    }
   | { type: "remove"; id: string }
   | { type: "event"; event: AgentEvent; sessionKey: string; agentName: string; at: number }
   | { type: "stopRequested" }
   | { type: "stopFailed" }
-  | { type: "dismissRun" };
+  | { type: "dismissRun" }
+  /** The server reports no run in flight (after reconnect): an active run lost its end event. */
+  | { type: "serverIdle" };
 
 export const initialChatState: ChatState = { history: [], local: [], run: null };
 
@@ -67,12 +76,13 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
   const active = ended ? null : run;
   // Late events from an older run are ignored once a newer run is known.
   if (event.type !== "run.started" && active?.runId && event.runId && event.runId !== active.runId) return state;
-  const cur = { ...(active ?? emptyRun(event.runId)), agentName };
+  const agentId = event.agentId ?? active?.agentId;
+  const cur = { ...(active ?? emptyRun(event.runId)), agentName, agentId };
   const content = contentText(event.payload?.content);
 
   switch (event.type) {
     case "run.started":
-      return { ...state, run: { ...emptyRun(event.runId), agentName } };
+      return { ...state, run: { ...emptyRun(event.runId), agentName, agentId } };
     case "chunk":
       return { ...state, run: { ...cur, text: cur.text + content, thinking: false, runId: cur.runId ?? event.runId } };
     case "thinking":
@@ -81,8 +91,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
       return { ...state, run: cur };
     case "tool.call": {
       const id = String(event.payload?.id ?? `t${cur.tools.length}`);
-      const name = typeof event.payload?.name === "string" ? event.payload.name : "tool";
-      return { ...state, run: { ...cur, thinking: false, tools: [...cur.tools, { id, name, done: false }] } };
+      return { ...state, run: { ...cur, thinking: false, tools: [...cur.tools, { id, done: false }] } };
     }
     case "tool.result": {
       const id = event.payload?.id === undefined ? undefined : String(event.payload.id);
@@ -110,14 +119,14 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
       return {
         ...state,
         local: commit({ ...state, run: cur }, cur.text, agentName, at, { interrupted: "failed" }),
-        run: { ...emptyRun(cur.runId), agentName, status: "failed", error },
+        run: { ...emptyRun(cur.runId), agentName, agentId, status: "failed", error },
       };
     }
     case "run.cancelled":
       return {
         ...state,
         local: commit({ ...state, run: cur }, cur.text, agentName, at, { interrupted: "stopped" }),
-        run: { ...emptyRun(cur.runId), agentName, status: "cancelled" },
+        run: { ...emptyRun(cur.runId), agentName, agentId, status: "cancelled" },
       };
     default:
       return state;
@@ -131,18 +140,48 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "resume":
       return state.run ? state : { ...state, run: emptyRun(action.runId) };
     case "history":
-      // Keep only what history cannot contain yet: unconfirmed messages typed on this device.
-      return { ...state, history: action.messages, local: state.local.filter((m) => m.delivery && m.delivery !== "sent") };
+      // Keep what history cannot contain yet: unconfirmed messages typed on this device,
+      // minus in-flight or uncertain ones that the refreshed history shows have landed.
+      return {
+        ...state,
+        history: action.messages,
+        local: state.local.filter(
+          (m) =>
+            m.delivery &&
+            m.delivery !== "sent" &&
+            !((m.delivery === "sending" || m.delivery === "unknown") && hasLanded(action.messages, m)),
+        ),
+      };
     case "send":
       return {
         ...state,
         local: [
           ...state.local,
-          { id: action.id, author: action.author, text: action.text, at: action.at, delivery: action.queued ? "queued" : "sending" },
+          {
+            id: action.id,
+            author: action.author,
+            text: action.text,
+            at: action.at,
+            delivery: action.queued ? "queued" : "sending",
+            toAgentId: action.toAgentId,
+            // Earlier identical messages still on their way will land first.
+            ownBefore:
+              ownCount(state.history, action.text) +
+              state.local.filter(
+                (m) => m.text === action.text && (m.delivery === "sending" || m.delivery === "unknown" || m.delivery === "sent"),
+              ).length,
+          },
         ],
       };
     case "delivery":
-      return { ...state, local: state.local.map((m) => (m.id === action.id ? { ...m, delivery: action.delivery } : m)) };
+      return {
+        ...state,
+        local: state.local.map((m) =>
+          m.id === action.id ? { ...m, delivery: action.delivery, failure: action.failure, checkFailed: action.checkFailed } : m,
+        ),
+      };
+    case "serverIdle":
+      return isRunActive(state.run) ? { ...state, run: null } : state;
     case "remove":
       return { ...state, local: state.local.filter((m) => m.id !== action.id) };
     case "event":
@@ -164,11 +203,17 @@ export function visibleMessages(state: ChatState): ChatMessage[] {
 }
 
 /**
- * Classifies a failed `chat.send`. A server error response is a definitive refusal; anything
- * else (lost connection, timeout) leaves the outcome unknown and must be reconciled before retry.
+ * Messages in history that could be this user's copy of `text`. Clocks are never compared
+ * (client and server times differ). An unattributed message counts, because when in doubt
+ * a message must be treated as landed rather than sent twice; a named other person never does.
  */
-export function classifySendFailure(error: unknown, connected: boolean): DeliveryState {
-  return error instanceof RpcError && connected ? "failed" : "unknown";
+export function ownCount(history: ChatMessage[], text: string): number {
+  return history.filter((h) => h.text === text && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name))).length;
+}
+
+/** True when history holds more copies of the message than it did when it was sent. */
+export function hasLanded(history: ChatMessage[], m: ChatMessage): boolean {
+  return ownCount(history, m.text) > (m.ownBefore ?? 0);
 }
 
 /** True while an agent run is in flight (Stop is available). */

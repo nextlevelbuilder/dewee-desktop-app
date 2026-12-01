@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { onScopeChange } from "./scope";
 import type { ChatMessage } from "./types";
 
 /**
@@ -53,7 +54,7 @@ export interface DemoThread {
 
 interface DemoRoomsState {
   rooms: DemoRoom[];
-  seeded: boolean;
+  initial: DemoRoom[] | null;
   seed(rooms: DemoRoom[]): void;
   add(room: DemoRoom): void;
 }
@@ -61,14 +62,14 @@ interface DemoRoomsState {
 /** Demo rooms, including ones created from New room in this browser session. */
 export const useDemoRooms = create<DemoRoomsState>((set) => ({
   rooms: [],
-  seeded: false,
-  seed: (rooms) => set((s) => (s.seeded ? s : { rooms: [...rooms, ...s.rooms], seeded: true })),
+  initial: null,
+  seed: (rooms) => set((s) => (s.initial ? s : { rooms: [...rooms, ...s.rooms], initial: rooms })),
   add: (room) => set((s) => ({ rooms: [...s.rooms, room] })),
 }));
 
 interface DemoPinsState {
   pins: DemoPin[];
-  seeded: boolean;
+  initial: DemoPin[] | null;
   seed(pins: DemoPin[]): void;
   add(pin: DemoPin): void;
 }
@@ -76,7 +77,14 @@ interface DemoPinsState {
 /** Room pins in demo builds; pinning adds to this on-device list only. */
 export const useDemoPins = create<DemoPinsState>((set) => ({
   pins: [],
-  seeded: false,
-  seed: (pins) => set((s) => (s.seeded ? s : { pins: [...pins, ...s.pins.filter((p) => !pins.some((x) => x.id === p.id))], seeded: true })),
+  initial: null,
+  seed: (pins) =>
+    set((s) => (s.initial ? s : { pins: [...pins, ...s.pins.filter((p) => !pins.some((x) => x.id === p.id))], initial: pins })),
   add: (pin) => set((s) => (s.pins.some((p) => p.id === pin.id) ? s : { pins: [...s.pins, pin] })),
 }));
+
+// Rooms created and pins added under one account or workspace never carry over to another.
+onScopeChange(() => {
+  useDemoRooms.setState((s) => ({ rooms: s.initial ?? [] }));
+  useDemoPins.setState((s) => ({ pins: s.initial ?? [] }));
+});

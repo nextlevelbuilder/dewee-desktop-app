@@ -23,7 +23,7 @@ function AppIcon({ app, size = 28 }: { app: DockApp; size?: number }) {
 
 /** Demo content of the official "Kho hàng" stock mini-app (design board 04). */
 function StockApp({ samples }: { samples: ConversationSamples }) {
-  const { DEMO_STOCK, DEMO_REORDER_POINT, STOCK_PIN } = samples;
+  const { DEMO_STOCK, DEMO_REORDER_POINT, DEMO_WAREHOUSES, STOCK_PIN } = samples;
   const t = useT(panelMessages);
   const locale = useLocale();
   const pins = useDemoPins();
@@ -85,8 +85,8 @@ function StockApp({ samples }: { samples: ConversationSamples }) {
                   <thead>
                     <tr>
                       <th>{t("colTitle")}</th>
-                      <th style={{ textAlign: "right" }}>HCM</th>
-                      <th style={{ textAlign: "right" }}>HN</th>
+                      <th style={{ textAlign: "right" }}>{DEMO_WAREHOUSES.hcm}</th>
+                      <th style={{ textAlign: "right" }}>{DEMO_WAREHOUSES.hn}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -110,7 +110,7 @@ function StockApp({ samples }: { samples: ConversationSamples }) {
             )}
             <div className="card pad col" style={{ gap: 6 }}>
               <div className="row small">
-                <b className="grow">{t("lowStock")}</b>
+                <b className="grow">{t("lowStock", { site: DEMO_WAREHOUSES.hcm })}</b>
                 <Chip tone="bad">{t("lowCount", { n: low.length })}</Chip>
               </div>
               <div className="bar" aria-hidden="true">
@@ -125,7 +125,7 @@ function StockApp({ samples }: { samples: ConversationSamples }) {
                 type="button"
                 className="btn grow"
                 style={{ justifyContent: "center" }}
-                disabled={pinned}
+                aria-disabled={pinned}
                 onClick={() => pins.add(STOCK_PIN)}
               >
                 <Icon name="pin" size={14} />
@@ -142,6 +142,8 @@ function StockApp({ samples }: { samples: ConversationSamples }) {
     </>
   );
 }
+
+const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 /**
  * Mini-app host for a room: a 340px side panel on wide windows, a bottom sheet on narrow
@@ -160,8 +162,32 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // The bottom sheet is modal: focus moves in, Tab stays inside, and focus returns on close.
   useEffect(() => {
-    if (variant === "sheet") ref.current?.querySelector<HTMLElement>("button")?.focus();
+    if (variant !== "sheet") return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    ref.current?.querySelector<HTMLElement>("button")?.focus();
+    const onTab = (e: KeyboardEvent) => {
+      const sheet = ref.current;
+      if (e.key !== "Tab" || !sheet) return;
+      const items = [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) return;
+      const inside = sheet.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onTab);
+    return () => {
+      window.removeEventListener("keydown", onTab);
+      if (opener?.isConnected) opener.focus();
+    };
   }, [variant]);
 
   if (!app) return null;

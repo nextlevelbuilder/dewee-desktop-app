@@ -215,8 +215,17 @@ export default function NewRoomScreen() {
             <div className="small muted">{t("miniAppsNote")}</div>
           </div>
           <div className="col" style={{ gap: 4 }}>
-            <label className="row s13 sub" htmlFor={ids.bridge} style={{ opacity: 0.7 }}>
-              <input id={ids.bridge} type="checkbox" disabled aria-describedby={`${ids.bridge}-why`} />
+            <label className="row s13 sub cv-off" htmlFor={ids.bridge}>
+              {/* Focusable but inert: keyboard users reach the reason it is off. */}
+              <input
+                id={ids.bridge}
+                type="checkbox"
+                checked={false}
+                aria-disabled="true"
+                aria-describedby={`${ids.bridge}-why`}
+                onChange={() => {}}
+                onClick={(e) => e.preventDefault()}
+              />
               {t("bridge")}
             </label>
             <span id={`${ids.bridge}-why`} className="small muted" style={{ paddingLeft: 24 }}>

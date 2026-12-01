@@ -18,7 +18,8 @@ export function CompareWidget({ data }: { data: CompareBarsData }) {
   const pins = useDemoPins();
   const { openApp } = useWidgetActions();
   const apps = useDock((s) => s.apps);
-  const sourceApp = apps.find((a) => data.source.startsWith(a.name));
+  // The live source is an installed app matched by id; a name in message text proves nothing.
+  const sourceApp = data.sourceAppId ? apps.find((a) => a.id === data.sourceAppId) : undefined;
   const pinned = pins.pins.some((p) => p.id === pinId(data.title));
   const max = Math.max(1, ...data.rows.flatMap((r) => [r.a, r.b]));
   const pct = (v: number) => `${Math.round((v / max) * 100)}%`;
@@ -27,7 +28,7 @@ export function CompareWidget({ data }: { data: CompareBarsData }) {
       <div className="whead">
         <span className="trust off">{t("chart")}</span>
         <b className="grow">{data.title}</b>
-        {data.snapshotAt > 0 && <span>{t("snapshot", { time: formatTime(new Date(data.snapshotAt), locale) })}</span>}
+        {data.snapshotAt !== undefined && <span>{t("snapshot", { time: formatTime(new Date(data.snapshotAt), locale) })}</span>}
       </div>
       <div className="col" style={{ padding: "12px 14px", gap: 8 }}>
         <table className="sr">
@@ -83,7 +84,6 @@ export function CompareWidget({ data }: { data: CompareBarsData }) {
             type="button"
             className="btn-g btn-sm"
             aria-pressed={pinned}
-            disabled={pinned}
             onClick={() => pins.add({ id: pinId(data.title), label: data.title, appId: sourceApp?.id, live: true })}
           >
             <Icon name="pin" size={13} />
@@ -134,18 +134,25 @@ export function TableWidget({ data, label, wide }: { data: TableWidgetData; labe
   );
 }
 
-/** A mini-app page shared into a message. The icon comes from the installed catalog, never the message. */
+/**
+ * A mini-app page shared into a message. Identity, icon and trust badge come from the
+ * installed catalog by app id; a message can never make an app look official.
+ */
 export function MiniAppCard({ data }: { data: MiniAppCardData }) {
   const t = useT(widgetMessages);
-  const app = useDock((s) => s.apps.find((a) => a.name === data.appName));
+  const app = useDock((s) => s.apps.find((a) => a.id === data.appId));
   return (
     <div className="widget" style={{ marginTop: 6 }}>
       <div className="whead">
-        <span className={data.trust === "community" ? "trust com" : "trust off"}>
-          {data.trust === "community" ? t("miniCommunity") : t("miniOfficial")}
-        </span>
+        {app ? (
+          <span className={app.trust === "official" ? "trust off" : "trust com"}>
+            {app.trust === "official" ? t("miniOfficial") : t("miniCommunity")}
+          </span>
+        ) : (
+          <span className="chip chip-n">{t("miniNotInstalled")}</span>
+        )}
         <b className="grow">
-          {data.appName} · {data.page}
+          {app?.name ?? data.appName} · {data.page}
         </b>
         {data.version && <span>{data.version}</span>}
       </div>
@@ -155,7 +162,7 @@ export function MiniAppCard({ data }: { data: MiniAppCardData }) {
           aria-hidden="true"
           style={{ width: 44, height: 44, flex: "none", color: app?.iconUrl ? undefined : app?.color }}
         >
-          {app?.iconUrl ? <img src={app.iconUrl} alt="" /> : (app?.mono ?? data.appName.slice(0, 2).toUpperCase())}
+          {app?.iconUrl ? <img src={app.iconUrl} alt="" /> : (app?.mono ?? (data.appName.slice(0, 2).toUpperCase() || "?"))}
         </span>
         <div className="grow s13">
           <b>{data.summary}</b>
@@ -166,10 +173,10 @@ export function MiniAppCard({ data }: { data: MiniAppCardData }) {
             {t("open")}
           </Link>
         ) : (
-          <OffButton reason={t("openLiveOff")}>{t("open")}</OffButton>
+          <OffButton reason={t("miniNotInstalledBody")}>{t("open")}</OffButton>
         )}
       </div>
-      {data.trust === "community" && (
+      {app?.trust === "community" && (
         <div className="wfoot">
           <Icon name="lock" size={12} />
           <span>{t("sandboxed")}</span>

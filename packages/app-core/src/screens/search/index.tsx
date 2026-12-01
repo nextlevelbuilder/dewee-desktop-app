@@ -2,6 +2,7 @@ import { Avatar, Chip, DemoBadge, Icon, Kbd, StateNotice } from "@dewee/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { AuthorAvatar } from "../../features/conversation/message-item";
+import { useConversationSamples } from "../../features/conversation/samples";
 import { goBack } from "../../features/conversation/ui-helpers";
 import { useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
@@ -56,6 +57,8 @@ export default function SearchScreen() {
   const query = params.get("q") ?? "";
   const scope = (SCOPES.includes(params.get("scope") as Scope) ? params.get("scope") : "all") as Scope;
   const results = useSearchResults(query, scope);
+  // Messages, tasks and people are searchable only from demo samples until a search method exists.
+  const contentSearch = useConversationSamples().samples !== undefined;
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -142,11 +145,16 @@ export default function SearchScreen() {
             <div style={{ padding: 10 }}>
               <StateNotice title={t("filesOff")} body={t("filesOffBody")} />
             </div>
+          ) : !contentSearch && (scope === "messages" || scope === "tasks") ? (
+            // No server search method yet: say so instead of implying there are no matches.
+            <div style={{ padding: 10 }}>
+              <StateNotice title={t("scopeOff")} body={t("scopeOffBody")} />
+            </div>
           ) : ordered.length === 0 ? (
             <div style={{ padding: 10 }}>
               <StateNotice
                 title={t("noResults", { q: query })}
-                body={t("noResultsBody")}
+                body={contentSearch ? t("noResultsBody") : t("liveNoResultsBody")}
                 action={
                   scope !== "all" && (
                     <button type="button" className="btn btn-sm" onClick={() => update({ scope: "all" })}>
@@ -189,8 +197,7 @@ export default function SearchScreen() {
                               {r.status && <Chip tone={r.status === "running" ? "accent" : "ok"}>{t(r.status)}</Chip>}
                               {r.trust && <span className={r.trust === "official" ? "trust off" : "trust com"}>{t(r.trust)}</span>}
                               {r.meta && <span className="small muted">{r.meta}</span>}
-                              {r.kbd && <Kbd>{r.kbd}</Kbd>}
-                              {i === active && !r.kbd && <Kbd>↵</Kbd>}
+                              {i === active && <Kbd>↵</Kbd>}
                             </Link>
                           </li>
                         );
@@ -206,7 +213,7 @@ export default function SearchScreen() {
           {query ? t("results", { n: ordered.length }) : ""}
         </div>
         <div className="row wrap small muted" style={{ padding: "10px 18px", borderTop: "1px solid var(--rule)", gap: 16 }}>
-          <span>{t("onlyYours")}</span>
+          <span>{contentSearch ? t("onlyYours") : t("liveScopeNote")}</span>
           <span style={{ marginLeft: "auto" }}>
             <Kbd>↑↓</Kbd> {t("move")} <Kbd>↵</Kbd> {t("open")} <Kbd>{isMac() ? "⌘↵" : "Ctrl ↵"}</Kbd> {t("sidePanel")}
           </span>

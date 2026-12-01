@@ -1,11 +1,12 @@
 import type { AgentEvent, AgentEventType } from "@dewee/core";
-import type { AgentSummary, Author, ChatMessage, SessionSummary, StepStatus, WidgetData } from "./types";
+import { WireShapeError } from "./errors";
+import type { Author, ChatMessage, SessionSummary, StepStatus, WidgetData } from "./types";
 
 /**
  * Boundary parsers for Gateway payloads. Everything arriving from the transport is
- * untrusted data: unknown shapes are dropped or degraded to plain text, never thrown
- * into the UI. Field names follow the Gateway v3 frames this client reads; anything
- * the server does not send stays undefined.
+ * untrusted data. Unknown rows are dropped or degraded to plain text; an envelope this
+ * client cannot read throws `WireShapeError`, so the UI shows an error instead of a
+ * false "nothing here". Field names follow the Gateway v3 frames this client reads.
  */
 
 type Rec = Record<string, unknown>;
@@ -14,16 +15,23 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v.leng
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
-/** Accepts epoch ms, epoch seconds or ISO strings. */
-export function parseTime(v: unknown, fallback: number): number {
+/** Accepts epoch ms, epoch seconds or ISO strings; undefined when there is no usable time. */
+export function parseTime(v: unknown): number | undefined {
   const n = num(v);
-  if (n !== undefined) return n < 1e12 ? n * 1000 : n;
+  if (n !== undefined) return n <= 0 ? undefined : n < 1e12 ? n * 1000 : n;
   const s = str(v);
   if (s) {
     const t = Date.parse(s);
     if (!Number.isNaN(t)) return t;
   }
-  return fallback;
+  return undefined;
+}
+
+/** The list inside an envelope: a bare array or `{ [key]: [...] }`; anything else is unreadable. */
+function envelope(v: unknown, key: string, method: string): unknown[] {
+  if (Array.isArray(v)) return v;
+  if (isRec(v) && Array.isArray(v[key])) return v[key] as unknown[];
+  throw new WireShapeError(method);
 }
 
 /** Message content may be a string or an array of `{type:"text", text}` parts. */
@@ -77,12 +85,21 @@ export function parseWidget(v: unknown): WidgetData | null {
       return taskId && title && steps.length ? { kind: "task", taskId, title, steps, traceId: str(v.traceId) } : null;
     }
     case "approval": {
-      const deciderId = str(v.deciderId);
-      const deciderName = str(v.deciderName);
+      // Permissive: the renderer decides what to trust (server record by id in live builds).
+      const approvalId = str(v.approvalId);
       const action = str(v.action);
-      const expiresAt = num(v.expiresAt);
-      if (!deciderId || !deciderName || !action || expiresAt === undefined) return null;
-      return { kind: "approval", deciderId, deciderName, action, attachment: str(v.attachment), amount: num(v.amount), expiresAt };
+      if (!approvalId && !action) return null;
+      return {
+        kind: "approval",
+        approvalId,
+        deciderId: str(v.deciderId),
+        deciderName: str(v.deciderName),
+        action,
+        attachment: str(v.attachment),
+        amount: num(v.amount),
+        currency: str(v.currency),
+        expiresAt: parseTime(v.expiresAt),
+      };
     }
     case "table": {
       const rows = arr(v.rows).flatMap((r) => (isRec(r) && str(r.label) ? [{ label: String(r.label), value: String(r.value ?? "") }] : []));
@@ -101,19 +118,21 @@ export function parseWidget(v: unknown): WidgetData | null {
         title,
         rows,
         legend: [legend[0]!, legend[1]!],
-        snapshotAt: parseTime(v.snapshotAt, 0),
+        snapshotAt: parseTime(v.snapshotAt),
         source: str(v.source) ?? "",
+        sourceAppId: str(v.sourceAppId),
       };
     }
     case "miniapp": {
-      // Icons come from the installed (trusted) dock catalog at render time, never from a message URL.
-      const appName = str(v.appName);
+      // Identity, icon and trust come from the installed dock catalog by id at render time;
+      // a trust claim inside a message is ignored.
+      const appId = str(v.appId);
       const page = str(v.page);
-      if (!appName || !page || (v.trust !== "official" && v.trust !== "community")) return null;
+      if (!appId || !page) return null;
       return {
         kind: "miniapp",
-        trust: v.trust,
-        appName,
+        appId,
+        appName: str(v.appName) ?? "",
         page,
         version: str(v.version) ?? "",
         summary: str(v.summary) ?? "",
@@ -130,18 +149,29 @@ export function parseWidget(v: unknown): WidgetData | null {
   }
 }
 
-function parseAuthor(m: Rec, role: string, meId?: string): Author {
+export interface HistoryContext {
+  /** Verified principal id of the signed-in user. */
+  meId?: string;
+  /**
+   * The conversation is the caller's own agent session (from their `sessions.list`), so
+   * every user-role message in it is theirs even when the frame carries no author.
+   */
+  ownSession?: boolean;
+}
+
+function parseAuthor(m: Rec, role: string, ctx: HistoryContext): Author {
   const a = isRec(m.author) ? m.author : undefined;
-  const name = str(a?.name) ?? str(m.name);
-  if (role === "assistant") return { kind: "agent", name: name ?? "Agent" };
+  const name = str(a?.name) ?? str(m.name) ?? "";
+  if (role === "assistant") return { kind: "agent", name };
   const id = str(a?.id);
-  if (!name || (meId && id === meId) || a?.kind === "me") return { kind: "me", name: name ?? "" };
+  // "Me" only from a verified id match, an explicit server mark, or the caller's own session.
+  if ((ctx.meId && id === ctx.meId) || a?.kind === "me" || ctx.ownSession) return { kind: "me", name };
   return { kind: "person", name };
 }
 
-/** Parses `chat.history`, accepting `{messages: [...]}` or a bare array. */
-export function parseHistory(v: unknown, meId?: string): ChatMessage[] {
-  const list = Array.isArray(v) ? v : isRec(v) ? arr(v.messages) : [];
+/** Parses `chat.history`: `{messages: [...]}` or a bare array; any other envelope throws. */
+export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[] {
+  const list = envelope(v, "messages", "chat.history");
   const out: ChatMessage[] = [];
   list.forEach((raw, i) => {
     if (!isRec(raw)) return;
@@ -153,9 +183,9 @@ export function parseHistory(v: unknown, meId?: string): ChatMessage[] {
     const t = isRec(raw.thread) ? raw.thread : undefined;
     out.push({
       id: str(raw.id) ?? `h-${i}`,
-      author: parseAuthor(raw, role, meId),
+      author: parseAuthor(raw, role, ctx),
       text,
-      at: parseTime(raw.timestamp ?? raw.createdAt, 0),
+      at: parseTime(raw.timestamp ?? raw.createdAt),
       widget,
       forName: str(raw.forName),
       seenBy: str(raw.seenBy),
@@ -165,8 +195,8 @@ export function parseHistory(v: unknown, meId?: string): ChatMessage[] {
           ? {
               id: String(t.id),
               count: Number(t.count),
-              lastAt: parseTime(t.lastAt, 0),
-              lastBy: isRec(t.lastBy) ? parseAuthor(t.lastBy, t.lastBy.kind === "agent" ? "assistant" : "user") : undefined,
+              lastAt: parseTime(t.lastAt),
+              lastBy: isRec(t.lastBy) ? parseAuthor(t.lastBy, t.lastBy.kind === "agent" ? "assistant" : "user", {}) : undefined,
             }
           : undefined,
     });
@@ -174,28 +204,29 @@ export function parseHistory(v: unknown, meId?: string): ChatMessage[] {
   return out;
 }
 
-export function parseAgents(v: unknown): AgentSummary[] {
-  const list = Array.isArray(v) ? v : isRec(v) ? arr(v.agents) : [];
-  return list.flatMap((a) => {
+/** An `agents.list` row; `name` stays undefined rather than falling back to the id. */
+export interface WireAgent {
+  id: string;
+  name?: string;
+}
+
+export function parseAgents(v: unknown): WireAgent[] {
+  return envelope(v, "agents", "agents.list").flatMap((a) => {
     if (!isRec(a)) return [];
     const id = str(a.id) ?? str(a.agentId);
-    return id ? [{ id, name: str(a.name) ?? str(a.displayName) ?? id }] : [];
+    return id ? [{ id, name: str(a.name) ?? str(a.displayName) }] : [];
   });
 }
 
-export function parseSessions(v: unknown): SessionSummary[] {
-  const list = Array.isArray(v) ? v : isRec(v) ? arr(v.sessions) : [];
-  return list.flatMap((s) => {
+/** A `sessions.list` row; `title` stays undefined rather than falling back to the key. */
+export type WireSession = Omit<SessionSummary, "title"> & { title?: string };
+
+export function parseSessions(v: unknown): WireSession[] {
+  return envelope(v, "sessions", "sessions.list").flatMap((s) => {
     if (!isRec(s)) return [];
     const key = str(s.key) ?? str(s.sessionKey);
     if (!key) return [];
-    return [
-      {
-        key,
-        agentId: str(s.agentId),
-        title: str(s.label) ?? str(s.title) ?? str(s.displayName) ?? key,
-        updatedAt: s.updatedAt === undefined ? undefined : parseTime(s.updatedAt, 0),
-      },
-    ];
+    const title = str(s.label) ?? str(s.title) ?? str(s.displayName);
+    return [{ key, agentId: str(s.agentId), title, updatedAt: parseTime(s.updatedAt) }];
   });
 }

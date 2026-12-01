@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+import { createCapabilities, createFixtureTransport, createPreferences, type FixtureHandler, memoryStorage, RpcError } from "@dewee/core";
+import { cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { afterEach, describe, expect, it } from "vitest";
+import { RuntimeProvider } from "../../../runtime";
+import { useSession } from "../../../shell/session";
+import { WireShapeError } from "../errors";
+import type { ApprovalWidgetData } from "../types";
+import { ApprovalCard, findPendingApproval } from "./approval-card";
+
+function renderCard(data: Omit<ApprovalWidgetData, "kind">, handlers: Record<string, FixtureHandler>, demo = false) {
+  useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-1", name: "Shop" });
+  return render(
+    <RuntimeProvider
+      runtime={{
+        platform: "web",
+        demo,
+        transport: createFixtureTransport(handlers),
+        capabilities: createCapabilities({ approvals: "live" }),
+        preferences: createPreferences(memoryStorage(), "en"),
+        openExternal: () => {},
+      }}
+    >
+      <MemoryRouter initialEntries={["/chat/s-1?app=kho"]}>
+        <ApprovalCard data={{ kind: "approval", ...data }} />
+      </MemoryRouter>
+    </RuntimeProvider>,
+  );
+}
+
+describe("findPendingApproval", () => {
+  it("reads the server's pending record by id and rejects an unreadable list", () => {
+    const list = { pending: [{ id: "ap-1", commandSummary: "Send supplier quote", expiresAt: 1_800_000_000_000 }] };
+    expect(findPendingApproval(list, "ap-1")).toEqual({ summary: "Send supplier quote", expiresAt: 1_800_000_000_000 });
+    expect(findPendingApproval(list, "ap-2")).toBeNull();
+    expect(() => findPendingApproval({ data: [] }, "ap-1")).toThrow(WireShapeError);
+  });
+});
+
+describe("live approval card", () => {
+  afterEach(cleanup);
+
+  it("shows the server's record, not message fields, and links to Inbox with the way back", async () => {
+    renderCard(
+      // Message fields that must not be trusted for a live request.
+      { approvalId: "ap-1", action: "Wire 1,000,000 USD", deciderId: "me-1", amount: 1, currency: "USD" },
+      {
+        "exec.approval.list": () => ({ pending: [{ id: "ap-1", commandSummary: "Send supplier quote", expiresAt: Date.now() + 60_000 }] }),
+      },
+    );
+    expect(await screen.findByText("Send supplier quote")).toBeTruthy();
+    expect(screen.queryByText(/Wire 1,000,000 USD/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+    const link = screen.getByRole("link", { name: "Review in Inbox" });
+    expect(link.getAttribute("href")).toBe(`/inbox?review=ap-1&from=${encodeURIComponent("/chat/s-1?app=kho")}`);
+  });
+
+  it("says the request is no longer pending when the server does not list it", async () => {
+    renderCard({ approvalId: "ap-9" }, { "exec.approval.list": () => ({ pending: [] }) });
+    expect(await screen.findByText("No longer pending. Check Inbox for what happened.")).toBeTruthy();
+  });
+
+  it("does not offer a re-check when access is denied or the list is unreadable", async () => {
+    renderCard(
+      { approvalId: "ap-1" },
+      {
+        "exec.approval.list": () => {
+          throw new RpcError({ code: "PERMISSION_DENIED", message: "no" });
+        },
+      },
+    );
+    expect(await screen.findByText("Couldn't check this request.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    cleanup();
+
+    renderCard({ approvalId: "ap-1" }, { "exec.approval.list": () => ({ data: [] }) });
+    expect(await screen.findByText("Couldn't check this request.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("never renders the demo decision buttons in a live build", async () => {
+    renderCard({ action: "Send quote", deciderId: "me-1" }, {});
+    expect(await screen.findByText("This request can't be shown here. Open Inbox to review it.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+  });
+});

@@ -4,11 +4,13 @@ import {
   type ChatAction,
   type ChatState,
   chatReducer,
-  classifySendFailure,
+  hasLanded,
   initialChatState,
   isRunActive,
+  ownCount,
   visibleMessages,
 } from "./chat-reducer";
+import { sendFailure } from "./errors";
 import type { ChatMessage } from "./types";
 
 const KEY = "room:a";
@@ -46,14 +48,21 @@ describe("chatReducer streaming", () => {
     expect(s.run?.text).toBe("");
   });
 
-  it("tracks tool calls by id without exposing arguments", () => {
+  it("tracks tool calls by id without keeping tool names or arguments", () => {
     const s = run(
       initialChatState,
       ev("run.started"),
       ev("tool.call", { id: "t1", name: "kho.read", arguments: { secret: 1 } }),
       ev("tool.result", { id: "t1" }),
     );
-    expect(s.run?.tools).toEqual([{ id: "t1", name: "kho.read", done: true }]);
+    expect(s.run?.tools).toEqual([{ id: "t1", done: true }]);
+  });
+
+  it("clears an active run when the server reports it idle, but keeps a finished outcome", () => {
+    const active = run(initialChatState, ev("run.started"));
+    expect(chatReducer(active, { type: "serverIdle" }).run).toBeNull();
+    const failed = run(initialChatState, ev("run.started"), ev("run.failed"));
+    expect(chatReducer(failed, { type: "serverIdle" }).run?.status).toBe("failed");
   });
 
   it("commits block replies and final messages, keeping the run open", () => {
@@ -128,11 +137,32 @@ describe("chatReducer outbox", () => {
   });
 });
 
-describe("classifySendFailure", () => {
-  it("treats a server refusal as failed and anything else as unknown", () => {
-    const refused = new RpcError({ code: "FORBIDDEN", message: "no" });
-    expect(classifySendFailure(refused, true)).toBe("failed");
-    expect(classifySendFailure(refused, false)).toBe("unknown");
-    expect(classifySendFailure(new Error("socket closed"), true)).toBe("unknown");
+describe("reconciling without clocks", () => {
+  const mine = (text: string, id = text): ChatMessage => ({ id, author: me, text });
+  const sendText = (id: string, text: string): ChatAction => ({ type: "send", id, text, at: 5, author: me, queued: false });
+
+  it("drops an in-flight copy once history holds one more matching message", () => {
+    const sent = run({ ...initialChatState, history: [mine("ok", "h1")] }, sendText("x", "ok"));
+    expect(sent.local[0]?.ownBefore).toBe(1);
+    expect(run(sent, { type: "history", messages: [mine("ok", "h1")] }).local).toHaveLength(1);
+    expect(run(sent, { type: "history", messages: [mine("ok", "h1"), mine("ok", "h2")] }).local).toHaveLength(0);
+  });
+
+  it("never counts a named colleague's identical message as ours, but counts an unattributed one", () => {
+    const m = { ...mine("ok"), ownBefore: 0 };
+    expect(hasLanded([{ id: "p", author: { kind: "person", name: "Mai" }, text: "ok" }], m)).toBe(false);
+    expect(hasLanded([{ id: "p", author: { kind: "person", name: "" }, text: "ok" }], m)).toBe(true);
+    expect(ownCount([mine("ok"), mine("other")], "ok")).toBe(1);
+  });
+});
+
+describe("sendFailure", () => {
+  it("is failed only for a definitive refusal while connected; anything else is unknown", () => {
+    const denied = new RpcError({ code: "PERMISSION_DENIED", message: "Not allowed here" });
+    expect(sendFailure(denied, true)).toEqual({ delivery: "failed", retryable: false, reason: "Not allowed here" });
+    expect(sendFailure(denied, false).delivery).toBe("unknown");
+    expect(sendFailure(new RpcError({ code: "TIMEOUT", message: "t", retryable: true }), true).delivery).toBe("unknown");
+    expect(sendFailure(new Error("socket closed"), true).delivery).toBe("unknown");
+    expect(sendFailure(new RpcError({ code: "BUSY", message: "busy", retryable: true }), true)).toMatchObject({ retryable: true });
   });
 });

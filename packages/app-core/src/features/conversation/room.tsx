@@ -57,7 +57,16 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const sessionKey = room?.sessionKey ?? session?.key;
   const target: ChatTarget | null =
     agentId && sessionKey
-      ? { agentId, sessionKey, agentName: nameOf[agentId] ?? room?.agentName ?? tc("agentFallback"), agentNames: nameOf }
+      ? {
+          agentId,
+          sessionKey,
+          agentName: nameOf[agentId] ?? room?.agentName ?? tc("agentFallback"),
+          agentNames: nameOf,
+          // Live sessions come from the caller's own `sessions.list`.
+          ownSession: !!session,
+          // @mention routing is a demo-room behaviour until the server advertises room routing.
+          routing: !!room,
+        }
       : null;
   const chat = useChatSession(target);
 
@@ -98,9 +107,11 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
       title={demo ? t("rooms") : t("conversations")}
       entries={entries}
       status={listStatus}
+      error={sessionsQ.error}
       onRetry={() => void sessionsQ.refetch()}
       agents={agents}
       agentsStatus={agentsQ.status}
+      agentsError={agentsQ.error}
       onRetryAgents={() => void agentsQ.refetch()}
       workingAgent={isRunActive(chat.run) ? chat.run?.agentName : undefined}
       alone={alone}
@@ -127,7 +138,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const title = room ? `# ${room.name}` : (session?.title ?? "");
   const names = [...agents.map((a) => a.name), ...(samples?.DEMO_PEOPLE ?? []), me?.name ?? ""];
   const taskCount = chat.messages.filter((m) => m.widget?.kind === "task").length;
-  const model = { ...chat, send: (text: string) => chat.send(text, mentionedAgent(text, agents)?.id) };
+  const model = { ...chat, send: (text: string) => chat.send(text, room ? mentionedAgent(text, agents)?.id : undefined) };
 
   return (
     <div className={appId && !compact ? "cv-room has-panel" : "cv-room"}>
@@ -165,11 +176,11 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
           pins={demo ? <PinStrip pins={compact ? pins.filter((p) => p.live) : pins} onOpenApp={openApp} /> : undefined}
           agentName={target.agentName}
           names={names}
-          agents={agents.map((a) => ({ id: a.id, label: a.name }))}
+          agents={room ? agents.map((a) => ({ id: a.id, label: a.name })) : undefined}
           apps={dockApps.map((a) => ({ id: a.id, label: a.name }))}
           onOpenApp={openApp}
           draftKey={`room:${target.sessionKey}`}
-          placeholder={tc("placeholder", { name: title })}
+          placeholder={room ? tc("placeholder", { name: title }) : tc("placeholderDm", { name: title })}
           emptyBody={room ? tc("emptyRoomBody") : tc("emptyAgent", { agent: target.agentName })}
           compact={compact}
         />

@@ -2,10 +2,15 @@ import { Icon } from "@dewee/ui";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useT } from "../../runtime";
 import { convMessages } from "./messages";
+import { onScopeChange, useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
 
-/** Drafts survive navigation within this app session; they are never written to storage. */
+/**
+ * Drafts survive navigation within this app session; they are never written to storage.
+ * Keys carry the workspace and account, and a sign-out or switch drops them all.
+ */
 const drafts = new Map<string, string>();
+onScopeChange(() => drafts.clear());
 
 export interface ComposerItem {
   id: string;
@@ -68,7 +73,7 @@ function Menu({
  * Telex/VNI) is never interrupted. While an agent answers, Send becomes Stop.
  */
 export function Composer({
-  draftKey,
+  draftKey: localKey,
   placeholder,
   onSend,
   running,
@@ -83,7 +88,7 @@ export function Composer({
   onSend(text: string): void;
   running?: boolean;
   onStop?(): void;
-  /** Mention targets; omitted in person-to-person DMs. */
+  /** Mention targets; omitted where messages cannot be routed to another agent. */
   agents?: ComposerItem[];
   apps?: ComposerItem[];
   onOpenApp?(id: string): void;
@@ -91,6 +96,7 @@ export function Composer({
   minimal?: boolean;
 }) {
   const t = useT(convMessages);
+  const draftKey = `${useConversationScope()}|${localKey}`;
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? "");
   const setText = (v: string) => {
     setTextState(v);
@@ -175,18 +181,17 @@ export function Composer({
         <div className="row wrap" style={{ gap: 6 }}>
           {!minimal && (
             <>
-              <button
-                type="button"
-                className="chip chip-n"
-                aria-haspopup="menu"
-                aria-expanded={menu === "agent"}
-                onClick={() => setMenu(menu === "agent" ? null : "agent")}
-              >
-                {t("chipAgent")}
-              </button>
-              <button type="button" className="chip chip-n" onClick={() => insert("/task ", true)}>
-                {t("chipTask")}
-              </button>
+              {agents && (
+                <button
+                  type="button"
+                  className="chip chip-n"
+                  aria-haspopup="menu"
+                  aria-expanded={menu === "agent"}
+                  onClick={() => setMenu(menu === "agent" ? null : "agent")}
+                >
+                  {t("chipAgent")}
+                </button>
+              )}
               {onOpenApp && (
                 <button
                   type="button"

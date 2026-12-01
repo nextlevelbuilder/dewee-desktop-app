@@ -1,6 +1,7 @@
 import { useT } from "../../../runtime";
 import type { WidgetData } from "../types";
 import { widgetMessages } from "../widget-messages";
+import { ApprovalCard } from "./approval-card";
 import {
   BoardWidget,
   CalendarWidget,
@@ -12,7 +13,7 @@ import {
   StatusWidget,
 } from "./catalog-widgets";
 import { CompareWidget, MiniAppCard, TableWidget } from "./data-widgets";
-import { ApprovalCard, TaskWidget } from "./task-approval";
+import { TaskWidget } from "./task-widget";
 
 /**
  * Renders a typed widget. Agents supply structured data only; there is no path for

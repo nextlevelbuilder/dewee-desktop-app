@@ -21,9 +21,9 @@ function hue(name: string): "green" | "orange" {
 }
 
 export function AuthorAvatar({ author, small }: { author: Author; small?: boolean }) {
-  if (author.kind === "agent") return <Avatar name={author.name} kind="agent" small={small} />;
+  if (author.kind === "agent") return <Avatar name={author.name || "?"} kind="agent" small={small} />;
   if (author.kind === "me") return <Avatar name={author.name || "?"} small={small} />;
-  return <Avatar name={author.name} hue={hue(author.name)} small={small} />;
+  return <Avatar name={author.name || "?"} hue={hue(author.name)} small={small} />;
 }
 
 export function MessageText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
@@ -51,11 +51,15 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
     case "queued":
       return <div className="small muted">{t("queued")}</div>;
     case "unknown":
-    case "failed":
+    case "failed": {
+      // A refusal that trying again cannot fix offers no Retry; its reason is the next step.
+      const canRetry = m.delivery === "unknown" || m.failure?.retryable !== false;
       return (
         <div className="row wrap small" style={{ gap: 8, marginTop: 4 }} role="alert">
           <Chip tone={m.delivery === "failed" ? "bad" : "warn"}>{m.delivery === "failed" ? t("failed") : t("unknown")}</Chip>
-          {handlers.onRetry && (
+          {m.failure?.reason && <span className="sub">{t("refusedReason", { reason: m.failure.reason })}</span>}
+          {m.checkFailed && <span className="sub">{t("checkFailed")}</span>}
+          {handlers.onRetry && canRetry && (
             <button type="button" className="btn btn-sm" onClick={() => handlers.onRetry?.(m.id)}>
               {m.delivery === "unknown" ? t("checkRetry") : t("retry")}
             </button>
@@ -67,6 +71,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
           )}
         </div>
       );
+    }
     default:
       return null;
   }
@@ -89,8 +94,15 @@ export const MessageItem = memo(function MessageItem({
 }) {
   const t = useT(convMessages);
   const locale = useLocale();
-  const name = m.author.kind === "me" ? m.author.name || t("you") : m.author.name;
-  const meta = [formatTime(new Date(m.at), locale), m.forName ? t("forName", { name: m.forName }) : ""].filter(Boolean).join(" · ");
+  const name = m.author.name || (m.author.kind === "me" ? t("you") : m.author.kind === "agent" ? t("agentFallback") : t("unknownMember"));
+  const meta = [m.at === undefined ? "" : formatTime(new Date(m.at), locale), m.forName ? t("forName", { name: m.forName }) : ""]
+    .filter(Boolean)
+    .join(" · ");
+  const threadLabel = m.thread
+    ? m.thread.lastAt === undefined
+      ? t("threadRepliesCount", { n: m.thread.count })
+      : t("threadReplies", { n: m.thread.count, time: formatTime(new Date(m.thread.lastAt), locale) })
+    : "";
   const footer = [m.seenBy ? t("seenBy", { name: m.seenBy }) : "", m.edited ? t("edited") : ""].filter(Boolean).join(" · ");
   return (
     <li className="msg">
@@ -106,18 +118,23 @@ export const MessageItem = memo(function MessageItem({
         {m.text && <MessageText text={m.text} names={names} small={compact} />}
         {m.widget && <WidgetView data={m.widget} />}
         {m.interrupted && <div className="small muted">{m.interrupted === "stopped" ? t("stoppedNote") : t("failedNote")}</div>}
-        {m.thread && (
-          <button
-            type="button"
-            className="btn-g row small"
-            style={{ gap: 6, marginTop: 6, padding: "2px 4px", color: "var(--accent-ink)" }}
-            onClick={() => handlers.onOpenThread?.(m.thread!.id)}
-            disabled={!handlers.onOpenThread}
-          >
-            {m.thread.lastBy && <AuthorAvatar author={m.thread.lastBy} small />}
-            {t("threadReplies", { n: m.thread.count, time: formatTime(new Date(m.thread.lastAt), locale) })}
-          </button>
-        )}
+        {m.thread &&
+          (handlers.onOpenThread ? (
+            <button
+              type="button"
+              className="btn-g row small"
+              style={{ gap: 6, marginTop: 6, padding: "2px 4px", color: "var(--accent-ink)" }}
+              onClick={() => m.thread && handlers.onOpenThread?.(m.thread.id)}
+            >
+              {m.thread.lastBy && <AuthorAvatar author={m.thread.lastBy} small />}
+              {threadLabel}
+            </button>
+          ) : (
+            // Threads cannot be opened here: a plain summary, not a control that does nothing.
+            <div className="row small muted" style={{ gap: 6, marginTop: 6 }}>
+              {threadLabel}
+            </div>
+          ))}
         {footer && <div className="small muted">{footer}</div>}
         <Delivery m={m} handlers={handlers} />
       </div>

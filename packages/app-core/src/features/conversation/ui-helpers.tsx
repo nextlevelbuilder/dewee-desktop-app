@@ -4,14 +4,16 @@ import type { NavigateFunction } from "react-router";
 import { useT } from "../../runtime";
 import { convMessages } from "./messages";
 import type { SamplesStatus } from "./samples";
+import "./conversation.css";
 
 /**
- * A control that exists in the design but cannot act in this build. It stays visible,
- * disabled, and carries its reason both as a tooltip and as screen-reader text.
+ * A control that exists in the design but cannot act in this build. It stays visible and
+ * keyboard-focusable (`aria-disabled`, not native `disabled`), does nothing when used,
+ * and carries its reason both as a tooltip and as screen-reader text.
  */
 export function OffButton({ className = "btn btn-sm", reason, children }: { className?: string; reason: string; children: ReactNode }) {
   return (
-    <button type="button" className={className} disabled title={reason}>
+    <button type="button" className={`${className} cv-off`} aria-disabled="true" title={reason} onClick={(e) => e.preventDefault()}>
       {children}
       <span className="sr">. {reason}</span>
     </button>

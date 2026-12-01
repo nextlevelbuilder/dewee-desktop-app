@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
 import { useSession } from "../../shell/session";
-import { type ChatState, chatReducer, classifySendFailure, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
+import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
+import { retryOnce, sendFailure } from "./errors";
 import { parseAgentEvent, parseHistory } from "./parse";
-import type { ChatMessage } from "./types";
+import { useConversationScope } from "./scope";
 
 export interface ChatTarget {
   agentId: string;
@@ -13,80 +14,104 @@ export interface ChatTarget {
   agentName: string;
   /** Names for other agents that may reply in the same conversation (rooms). */
   agentNames?: Record<string, string>;
+  /**
+   * The caller's own agent session (from their `sessions.list`): user-role messages in its
+   * history are theirs even without an author. Shared rooms leave this off.
+   */
+  ownSession?: boolean;
+  /**
+   * The conversation may address another agent in the same session (demo rooms only).
+   * Without it every message goes to `agentId`; the client never invents routing.
+   */
+  routing?: boolean;
 }
-
-const RECONCILE_WINDOW_MS = 60_000;
 
 function newClientId(): string {
   return `c-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 }
 
-/** Reads `chat.session.status` defensively: `{status:"running", runId}` or `{running:true}`. */
-function runningRun(v: unknown): { runId?: string } | null {
+/**
+ * Reads `chat.session.status` defensively: `{status:"running", runId}` / `{running:true}`
+ * is a run in flight, an explicit other status or `running:false` is idle, anything else unknown.
+ */
+export function parseRunStatus(v: unknown): { running: true; runId?: string } | { running: false } | null {
   if (typeof v !== "object" || v === null) return null;
   const r = v as Record<string, unknown>;
-  if (r.status !== "running" && r.running !== true) return null;
-  return { runId: typeof r.runId === "string" ? r.runId : undefined };
+  if (r.status === "running" || r.running === true) return { running: true, runId: typeof r.runId === "string" ? r.runId : undefined };
+  if (typeof r.status === "string" || r.running === false) return { running: false };
+  return null;
 }
 
 /**
  * One agent conversation over Gateway RPC v3: history through TanStack Query, streaming
  * through the `agent` event channel, plus an on-device outbox. Messages typed while
  * offline are queued and sent once connected; a send whose outcome is unknown is
- * reconciled against history before it is ever sent again.
+ * reconciled against history before it is ever sent again, and never resent when that
+ * check itself cannot complete.
  */
 export function useChatSession(target: ChatTarget | null) {
   const { transport } = useRuntime();
   const me = useSession((s) => s.user);
+  const scope = useConversationScope();
   const connection = useConnectionState();
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const [stopError, setStopError] = useState(false);
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
   const inflight = useRef(new Set<string>());
-  /** Agent addressed by each outgoing message (rooms route @mentions), reused on retry. */
-  const routedTo = useRef(new Map<string, string>());
+  /** What the user last asked and of whom, so "Ask again" reaches the same agent. */
+  const lastAsk = useRef<{ text: string; to: string } | null>(null);
   const agentId = target?.agentId;
   const sessionKey = target?.sessionKey;
+  const ownSession = !!target?.ownSession;
+  const routing = !!target?.routing;
 
   const history = useQuery({
-    queryKey: ["chat.history", agentId, sessionKey],
-    queryFn: async () => parseHistory(await transport.request("chat.history", { agentId, sessionKey }), me?.id),
+    queryKey: ["conversation", scope, "chat.history", agentId, sessionKey],
+    queryFn: async () => parseHistory(await transport.request("chat.history", { agentId, sessionKey }), { meId: me?.id, ownSession }),
     enabled: !!agentId && !!sessionKey,
+    retry: retryOnce,
+    // The transport, not the browser's online flag, knows whether the Gateway is reachable.
+    networkMode: "always",
   });
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new conversation starts from a clean slate
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new conversation or account starts from a clean slate
   useEffect(() => {
     dispatch({ type: "reset" });
     setStopError(false);
     inflight.current.clear();
-    routedTo.current.clear();
-  }, [agentId, sessionKey]);
+    lastAsk.current = null;
+  }, [scope, agentId, sessionKey]);
 
   useEffect(() => {
     if (history.data) dispatch({ type: "history", messages: history.data });
   }, [history.data]);
 
-  // Resume an in-flight run (reload, second device) so Stop and progress stay available.
-  useEffect(() => {
+  /** Asks the server whether a run is in flight: resume it, or clear one that lost its end event. */
+  const checkRun = useCallback(async () => {
     if (!agentId || !sessionKey) return;
-    let cancelled = false;
-    transport
-      .request("chat.session.status", { agentId, sessionKey })
-      .then((v) => {
-        const run = runningRun(v);
-        if (!cancelled && run) dispatch({ type: "resume", runId: run.runId });
-      })
-      .catch(() => {
-        // Status is an optional enhancement; history and streaming still work without it.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [transport, agentId, sessionKey]);
+    try {
+      const status = parseRunStatus(await transport.request("chat.session.status", { agentId, sessionKey }));
+      if (status?.running) dispatch({ type: "resume", runId: status.runId });
+      else if (status && isRunActive(stateRef.current.run)) {
+        dispatch({ type: "serverIdle" });
+        void history.refetch();
+      }
+    } catch {
+      // Status is an optional enhancement; history and streaming still work without it.
+    }
+  }, [transport, agentId, sessionKey, history.refetch]);
+
+  useEffect(() => {
+    void checkRun();
+  }, [checkRun]);
 
   const nameFor = useRef<(id?: string) => string>(() => "");
-  nameFor.current = (id?: string) => (id && target?.agentNames?.[id]) || target?.agentName || "";
+  nameFor.current = (id?: string) => {
+    if (!id || id === target?.agentId) return target?.agentName ?? "";
+    // Another agent's events never borrow this conversation's agent name.
+    return target?.agentNames?.[id] ?? "";
+  };
 
   useEffect(() => {
     if (!sessionKey) return;
@@ -97,21 +122,23 @@ export function useChatSession(target: ChatTarget | null) {
   }, [transport, sessionKey]);
 
   const dispatchSend = useCallback(
-    async (id: string, text: string) => {
-      const to = routedTo.current.get(id) ?? agentId;
+    async (id: string, text: string, toAgentId?: string) => {
+      const to = (routing && toAgentId) || agentId;
       if (!to || !sessionKey || inflight.current.has(id)) return;
       inflight.current.add(id);
+      lastAsk.current = { text, to };
       dispatch({ type: "delivery", id, delivery: "sending" });
       try {
         await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true });
         dispatch({ type: "delivery", id, delivery: "sent" });
       } catch (err) {
-        dispatch({ type: "delivery", id, delivery: classifySendFailure(err, transport.state() === "connected") });
+        const f = sendFailure(err, transport.state() === "connected");
+        dispatch({ type: "delivery", id, delivery: f.delivery, failure: f.delivery === "failed" ? f : undefined });
       } finally {
         inflight.current.delete(id);
       }
     },
-    [transport, agentId, sessionKey],
+    [transport, agentId, sessionKey, routing],
   );
 
   const send = useCallback(
@@ -119,39 +146,46 @@ export function useChatSession(target: ChatTarget | null) {
       const text = raw.trim();
       if (!text || !agentId) return;
       const id = newClientId();
-      if (toAgentId) routedTo.current.set(id, toAgentId);
+      const to = routing ? toAgentId : undefined;
       const queued = transport.state() !== "connected";
-      dispatch({ type: "send", id, text, at: Date.now(), author: { kind: "me", name: me?.name ?? "" }, queued });
-      if (!queued) void dispatchSend(id, text);
+      dispatch({ type: "send", id, text, at: Date.now(), author: { kind: "me", name: me?.name ?? "" }, queued, toAgentId: to });
+      if (!queued) void dispatchSend(id, text, to);
     },
-    [transport, agentId, me?.name, dispatchSend],
+    [transport, agentId, me?.name, dispatchSend, routing],
   );
 
-  // Back online: refresh history, then send what never left this device.
+  // Back online: re-check the run, refresh history, then send what never left this device.
   const wasConnected = useRef(connection === "connected");
   useEffect(() => {
     const now = connection === "connected";
     if (now && !wasConnected.current) {
+      void checkRun();
       void history.refetch();
-      for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(m.id, m.text);
+      for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(m.id, m.text, m.toAgentId);
     }
     wasConnected.current = now;
-  }, [connection, history.refetch, dispatchSend]);
+  }, [connection, history.refetch, dispatchSend, checkRun]);
 
   const retry = useCallback(
     async (id: string) => {
       const m = stateRef.current.local.find((x) => x.id === id);
-      if (!m || (m.delivery !== "failed" && m.delivery !== "unknown")) return;
-      if (m.delivery === "unknown") {
-        // Never replay an uncertain side effect: check whether the server already has it.
-        dispatch({ type: "delivery", id, delivery: "sending" });
-        const fresh = await history.refetch();
-        const landed = fresh.data?.some((h) => h.author.kind === "me" && h.text === m.text && h.at >= m.at - RECONCILE_WINDOW_MS);
-        if (landed) return dispatch({ type: "remove", id });
+      if (!m) return;
+      if (m.delivery === "failed") {
+        if (m.failure?.retryable === false) return;
+        return dispatchSend(id, m.text, m.toAgentId);
       }
-      await dispatchSend(id, m.text);
+      if (m.delivery !== "unknown") return;
+      // Never replay an uncertain side effect: only a successful history check may lead to a resend.
+      if (transport.state() !== "connected") return dispatch({ type: "delivery", id, delivery: "unknown", checkFailed: true });
+      dispatch({ type: "delivery", id, delivery: "sending" });
+      const fresh = await history.refetch();
+      if (fresh.status !== "success" || fresh.isError || !fresh.data) {
+        return dispatch({ type: "delivery", id, delivery: "unknown", checkFailed: true });
+      }
+      if (hasLanded(fresh.data, m)) return dispatch({ type: "remove", id });
+      await dispatchSend(id, m.text, m.toAgentId);
     },
-    [history.refetch, dispatchSend],
+    [transport, history.refetch, dispatchSend],
   );
 
   const stop = useCallback(async () => {
@@ -166,12 +200,15 @@ export function useChatSession(target: ChatTarget | null) {
     }
   }, [transport, agentId, sessionKey]);
 
-  /** After a failed run: ask again with the last thing the user said. */
+  /** After a failed run: ask the agent that failed again, with what the user last asked. */
   const retryRun = useCallback(() => {
-    const last = [...visibleMessages(stateRef.current)].reverse().find((m: ChatMessage) => m.author.kind === "me");
+    const failed = stateRef.current.run;
+    const lastMine = [...visibleMessages(stateRef.current)].reverse().find((m) => m.author.kind === "me");
+    const text = lastAsk.current?.text ?? lastMine?.text;
+    const to = failed?.agentId ?? lastAsk.current?.to;
     dispatch({ type: "dismissRun" });
-    if (last) send(last.text);
-  }, [send]);
+    if (text) send(text, to && to !== agentId ? to : undefined);
+  }, [send, agentId]);
 
   const messages = useMemo(() => visibleMessages(state), [state]);
   const discard = useCallback((id: string) => dispatch({ type: "remove", id }), []);
@@ -182,6 +219,7 @@ export function useChatSession(target: ChatTarget | null) {
     run: state.run,
     connection,
     historyStatus: history.status,
+    historyError: history.error,
     reloadHistory: history.refetch,
     stopError,
     send,

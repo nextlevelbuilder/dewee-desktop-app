@@ -2,6 +2,7 @@ import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link, NavLink } from "react-router";
 import { useT } from "../../runtime";
+import { failureKind, failureReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
 import { useConversationSamples } from "./samples";
@@ -27,14 +28,39 @@ function Heading({ children, action }: { children: ReactNode; action?: ReactNode
   );
 }
 
+/** A list failed to load: explain no access or an unreadable reply; offer Retry only when it can help. */
+function ListFailure({ error, generic, onRetry }: { error: unknown; generic: string; onRetry(): void }) {
+  const t = useT(roomMessages);
+  const tc = useT(convMessages);
+  const kind = failureKind(error);
+  const text =
+    kind === "denied"
+      ? t("listDenied")
+      : kind === "unreadable"
+        ? t("listUnreadable")
+        : [generic, failureReason(error)].filter(Boolean).join(" ");
+  return (
+    <div className="small row wrap" role="alert" style={{ padding: "0 10px", gap: 8 }}>
+      <span className="grow">{text}</span>
+      {kind === "retryable" && (
+        <button type="button" className="btn btn-sm" onClick={onRetry}>
+          {tc("tryAgain")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Rooms, direct messages and agents for the chat surface (design board 04, left column). */
 export function RoomSidebar({
   title,
   entries,
   status,
+  error,
   onRetry,
   agents,
   agentsStatus,
+  agentsError,
   onRetryAgents,
   workingAgent,
   alone,
@@ -42,9 +68,11 @@ export function RoomSidebar({
   title: string;
   entries: ConversationEntry[];
   status: "pending" | "error" | "success";
+  error?: unknown;
   onRetry(): void;
   agents: AgentSummary[];
   agentsStatus: "pending" | "error" | "success";
+  agentsError?: unknown;
   onRetryAgents(): void;
   /** Name of the agent currently answering in the open conversation. */
   workingAgent?: string;
@@ -67,14 +95,7 @@ export function RoomSidebar({
           {title}
         </Heading>
         {status === "pending" && <Skeleton lines={3} />}
-        {status === "error" && (
-          <div className="small" role="alert" style={{ padding: "0 10px" }}>
-            {t("listError")}{" "}
-            <button type="button" className="btn-g btn-sm" onClick={onRetry}>
-              {tc("tryAgain")}
-            </button>
-          </div>
-        )}
+        {status === "error" && <ListFailure error={error} generic={t("listError")} onRetry={onRetry} />}
         {status === "success" && entries.length === 0 && (
           <div className="small muted" style={{ padding: "0 10px" }}>
             {t("noSessionsBody")}
@@ -116,14 +137,7 @@ export function RoomSidebar({
       <nav className="col" style={{ gap: 2 }} aria-label={t("agents")}>
         <Heading>{t("agents")}</Heading>
         {agentsStatus === "pending" && <Skeleton lines={2} />}
-        {agentsStatus === "error" && (
-          <div className="small muted row" role="status" style={{ padding: "0 10px", gap: 8 }}>
-            <span className="grow">{t("agentsError")}</span>
-            <button type="button" className="btn btn-sm" onClick={onRetryAgents}>
-              {tc("retry")}
-            </button>
-          </div>
-        )}
+        {agentsStatus === "error" && <ListFailure error={agentsError} generic={t("agentsError")} onRetry={onRetryAgents} />}
         {agentsStatus === "success" && agents.length === 0 && (
           <div className="small muted" style={{ padding: "0 10px" }}>
             {tc("noAgents")}

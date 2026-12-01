@@ -7,6 +7,7 @@ import {
   Emitter,
   type FixtureHandler,
   memoryStorage,
+  RpcError,
   type Transport,
 } from "@dewee/core";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -14,6 +15,7 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
+import { failureKind } from "./errors";
 import { useChatSession } from "./use-chat-session";
 
 const target = { agentId: "a1", sessionKey: "s1", agentName: "Agent" };
@@ -76,6 +78,66 @@ describe("useChatSession outbox", () => {
     expect(result.current.messages).toHaveLength(1);
     expect(result.current.messages[0]).toMatchObject({ text: "báo giá", author: { kind: "me" } });
     expect(result.current.messages[0]?.delivery).toBeUndefined();
+  });
+
+  it("keeps an uncertain message unsent when the history check itself fails", async () => {
+    let historyDown = false;
+    const send = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    const { result } = harness({
+      "chat.history": () => {
+        if (historyDown) throw new RpcError({ code: "UNAVAILABLE", message: "history is down" });
+        return { messages: [] };
+      },
+      "chat.send": send,
+    });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    historyDown = true;
+    const id = result.current.messages.at(-1)!.id;
+    await act(() => result.current.retry(id));
+    // The check could not complete, so the message may or may not have landed: never send it again.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages.at(-1)).toMatchObject({ id, delivery: "unknown", checkFailed: true });
+  });
+
+  it("does not offer a resend the server refused for good", async () => {
+    const send = vi.fn(() => {
+      throw new RpcError({ code: "PERMISSION_DENIED", message: "You can't post here" });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    const m = result.current.messages.at(-1)!;
+    expect(m.failure).toMatchObject({ retryable: false, reason: "You can't post here" });
+    await act(() => result.current.retry(m.id));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports denied history without retrying it", async () => {
+    const history = vi.fn(() => {
+      throw new RpcError({ code: "PERMISSION_DENIED", message: "no access" });
+    });
+    const { result } = harness({ "chat.history": history });
+    await waitFor(() => expect(result.current.historyStatus).toBe("error"));
+    expect(failureKind(result.current.historyError)).toBe("denied");
+    expect(history).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-checks the run on reconnect and clears one that ended while offline", async () => {
+    let running = true;
+    const status = vi.fn(() => (running ? { status: "running", runId: "r1" } : { status: "idle" }));
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    await waitFor(() => expect(result.current.run?.runId).toBe("r1"));
+    act(() => setState("offline"));
+    // The end event was lost while offline.
+    running = false;
+    act(() => setState("connected"));
+    await waitFor(() => expect(result.current.run).toBeNull());
+    expect(status).toHaveBeenCalledTimes(2);
   });
 
   it("streams agent events for this session only", async () => {

@@ -1,6 +1,7 @@
 import { type AgentEvent, type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
 import { DEMO_AGENTS, DEMO_ME, DEMO_PEERS, seedHistories } from "./demo-data";
 import { useDemoRooms } from "./demo-store";
+import { onScopeChange } from "./scope";
 import type { ChatMessage } from "./types";
 
 /**
@@ -14,8 +15,15 @@ type Emit = (event: string, payload: unknown) => void;
 type Wire = Record<string, unknown>;
 
 const histories = new Map<string, Wire[]>();
-const runs = new Map<string, { runId: string; cancel(): void }>();
+const runs = new Map<string, { runId: string; cancel(): void; dispose(): void }>();
 let runSeq = 0;
+
+// Another account or workspace never sees this one's demo conversations or running answers.
+onScopeChange(() => {
+  for (const r of runs.values()) r.dispose();
+  runs.clear();
+  histories.clear();
+});
 
 function toWire(m: ChatMessage): Wire {
   const isMe = m.author.kind === "me";
@@ -112,7 +120,13 @@ function stream(agentId: string, sessionKey: string, message: string, emit: Emit
     });
   }
   at(200, () => finish(false));
-  runs.set(sessionKey, { runId, cancel: () => finish(true) });
+  runs.set(sessionKey, {
+    runId,
+    cancel: () => finish(true),
+    dispose: () => {
+      for (const x of timers) clearTimeout(x);
+    },
+  });
   return runId;
 }
 
@@ -136,7 +150,8 @@ export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
     const { agentId, sessionKey } = requireTarget(params);
     const message = (params as Record<string, unknown>).message;
     if (typeof message !== "string" || !message.trim()) throw new RpcError({ code: "INVALID_PARAMS", message: "message is required" });
-    if (runs.has(sessionKey)) throw new RpcError({ code: "BUSY", message: "The agent is still answering in this conversation" });
+    if (runs.has(sessionKey))
+      throw new RpcError({ code: "BUSY", message: "The agent is still answering in this conversation", retryable: true });
     // A short delay keeps the "Sending…" state visible in the demo.
     await new Promise((r) => setTimeout(r, 450));
     historyFor(sessionKey).push({

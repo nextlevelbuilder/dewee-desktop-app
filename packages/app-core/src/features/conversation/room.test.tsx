@@ -6,6 +6,7 @@ import {
   DEMO_CAPABILITIES,
   type FixtureHandler,
   memoryStorage,
+  RpcError,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -62,7 +63,13 @@ describe("demo room", () => {
     expect(within(approval).getByRole("button", { name: "Approve and send" })).toBeTruthy();
     fireEvent.click(within(approval).getByRole("button", { name: "Approve and send" }));
     expect(within(approval).getByRole("status").textContent).toMatch(/Approved \(demo\)/);
-    expect(screen.getByRole("button", { name: /Attach · off in pilot/ }).hasAttribute("disabled")).toBe(true);
+    // Off controls stay focusable so keyboard and screen-reader users can reach the reason.
+    const attach = screen.getByRole("button", { name: /Attach · off in pilot/ });
+    expect(attach.hasAttribute("disabled")).toBe(false);
+    expect(attach.getAttribute("aria-disabled")).toBe("true");
+    expect(attach.getAttribute("title")).toMatch(/turned off for this pilot/);
+    attach.focus();
+    expect(document.activeElement).toBe(attach);
   });
 
   it("sends with Enter, shows the pending state, streams and lands the answer", async () => {
@@ -93,13 +100,34 @@ describe("demo room", () => {
     expect(screen.queryByText("Sending… · will retry if offline")).toBeNull();
   });
 
-  it("opens the room and says so when the agent list does not load", async () => {
+  it("opens the room and says so when the agent list does not load, offering a retry only when it can help", async () => {
+    // No `agents.list` handler: the server refuses the method, so retrying would not help.
     setup("/chat/ops-don-hang", { ...demoHandlers });
     await flush(3_000);
     expect(await screen.findByRole("heading", { name: "# ops-đơn-hàng" })).toBeTruthy();
-    expect(screen.getByText("Agents didn't load.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByText(/^Agents didn't load\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
+    cleanup();
+
+    // A transient failure keeps the retry.
+    setup("/chat/ops-don-hang", {
+      ...demoHandlers,
+      "agents.list": () => {
+        throw new Error("socket closed");
+      },
+    });
+    await flush(3_000);
+    expect(await screen.findByText("Agents didn't load.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("shows an unreadable-history notice instead of an empty conversation", async () => {
+    setup("/chat/ops-don-hang", { ...demoHandlers, "agents.list": agentsList, "chat.history": () => ({ data: [] }) });
+    await flush(50);
+    expect(await screen.findByText("This conversation can't be shown")).toBeTruthy();
+    expect(screen.queryByText("No messages yet")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("waits for sample data before deciding a room is missing", async () => {
@@ -109,5 +137,87 @@ describe("demo room", () => {
     expect(screen.queryByText("This room isn't available")).toBeNull();
     await flush(50);
     expect(await screen.findByText("This room isn't available")).toBeTruthy();
+  });
+});
+
+function setupLive(path: string, handlers: Record<string, FixtureHandler>) {
+  const runtime: Runtime = {
+    platform: "web",
+    demo: false,
+    transport: createFixtureTransport(handlers),
+    capabilities: createCapabilities({ chat: "live" }),
+    preferences: createPreferences(memoryStorage(), "en"),
+    openExternal: () => {},
+  };
+  useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
+  return render(
+    <RuntimeProvider runtime={runtime}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/chat/:roomId?" element={<ChatRoom />} />
+        </Routes>
+      </MemoryRouter>
+    </RuntimeProvider>,
+  );
+}
+
+const liveSessions: FixtureHandler = () => ({ sessions: [{ key: "s-1", agentId: "quote", label: "Supplier quotes" }] });
+
+describe("live conversations", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("opens a session from sessions.list with its own history and no sample data", async () => {
+    setupLive("/chat/s-1", {
+      "sessions.list": liveSessions,
+      "agents.list": agentsList,
+      "chat.history": () => ({ messages: [{ role: "user", content: "Gửi báo giá", timestamp: 1_700_000_000_000 }] }),
+    });
+    await flush(50);
+    expect(await screen.findByRole("heading", { name: "Supplier quotes" })).toBeTruthy();
+    expect(await screen.findByText("Gửi báo giá")).toBeTruthy();
+    expect(screen.queryByText("Loading sample data")).toBeNull();
+    // Live conversations address only their own agent: no @mention chip.
+    expect(screen.queryByRole("button", { name: "@ Agent" })).toBeNull();
+  });
+
+  it("offers a retry when the conversation list fails for a transient reason", async () => {
+    let calls = 0;
+    setupLive("/chat", {
+      "sessions.list": () => {
+        calls += 1;
+        throw new Error("socket closed");
+      },
+      "agents.list": agentsList,
+    });
+    await flush(3_000);
+    expect(await screen.findByText("Couldn't load conversations.")).toBeTruthy();
+    const retry = screen.getByRole("button", { name: "Try again" });
+    const before = calls;
+    fireEvent.click(retry);
+    await flush(50);
+    expect(calls).toBeGreaterThan(before);
+  });
+
+  it("says a conversation is unavailable when the session is not in the list", async () => {
+    setupLive("/chat/gone", { "sessions.list": liveSessions, "agents.list": agentsList });
+    await flush(50);
+    expect(await screen.findByText("This room isn't available")).toBeTruthy();
+  });
+
+  it("explains denied history without offering a retry", async () => {
+    setupLive("/chat/s-1", {
+      "sessions.list": liveSessions,
+      "agents.list": agentsList,
+      "chat.history": () => {
+        throw new RpcError({ code: "PERMISSION_DENIED", message: "no access" });
+      },
+    });
+    await flush(50);
+    expect(await screen.findByText("You don't have access to this conversation")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 });

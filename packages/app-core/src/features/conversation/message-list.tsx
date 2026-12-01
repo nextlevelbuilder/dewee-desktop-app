@@ -27,6 +27,7 @@ function useDayLabel() {
 /** The streaming agent answer: progress line plus text so far. */
 function StreamingItem({ run, agentName, names, compact }: { run: RunState; agentName: string; names: string[]; compact?: boolean }) {
   const t = useT(convMessages);
+  // Tool identifiers are internal; only a neutral "using a tool" status is shown.
   const tool = [...run.tools].reverse().find((x) => !x.done) ?? run.tools.at(-1);
   const status =
     run.status === "stopping"
@@ -34,7 +35,7 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
       : run.status === "retrying"
         ? t("retrying", { n: run.attempt ?? 2 })
         : tool && !tool.done
-          ? t("usingTool", { tool: tool.name })
+          ? t("usingTool")
           : run.thinking || !run.text
             ? t("thinking", { agent: agentName })
             : "";
@@ -56,7 +57,7 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
             {status}
           </div>
         )}
-        {tool?.done && run.tools.length > 0 && <div className="small muted">{t("toolDone", { tool: tool.name })}</div>}
+        {tool?.done && <div className="small muted">{t("toolDone")}</div>}
       </div>
     </li>
   );
@@ -145,8 +146,8 @@ export function MessageList({
     // Loading history is not news; only messages arriving afterwards are announced.
     if (!primed) return;
     const text = (last.text || last.widget?.kind || "").slice(0, 240);
-    if (last.author.kind === "agent") setAnnounce(t("announceDone", { agent: last.author.name, text }));
-    else if (last.author.kind === "person") setAnnounce(t("announceNew", { name: last.author.name, text }));
+    if (last.author.kind === "agent") setAnnounce(t("announceDone", { agent: last.author.name || t("agentFallback"), text }));
+    else if (last.author.kind === "person") setAnnounce(t("announceNew", { name: last.author.name || t("unknownMember"), text }));
   }, [last, t]);
   useEffect(() => {
     if (active) setAnnounce(t("announceStart", { agent: run?.agentName || agentName }));
@@ -177,17 +178,20 @@ export function MessageList({
         <ol className="col" style={{ listStyle: "none", margin: 0, padding: 0, gap: compact ? 12 : 16 }}>
           {messages.map((m, i) => {
             const prev = messages[i - 1];
-            const newDay = !prev || dayKey(prev.at) !== dayKey(m.at);
+            // Messages without a usable time get no day divider and are never grouped by time.
+            const newDay = m.at !== undefined && (prev?.at === undefined || dayKey(prev.at) !== dayKey(m.at));
             const continued =
               !newDay &&
               !!prev &&
               prev.author.kind === m.author.kind &&
               prev.author.name === m.author.name &&
+              m.at !== undefined &&
+              prev.at !== undefined &&
               m.at - prev.at < GROUP_MS &&
               !prev.delivery;
             return (
               <Fragment key={m.id}>
-                {newDay && (
+                {newDay && m.at !== undefined && (
                   <li className="divider mono small muted" style={{ textTransform: "uppercase" }}>
                     {dayLabel(m.at)}
                   </li>

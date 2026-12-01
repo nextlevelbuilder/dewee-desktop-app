@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { WireShapeError } from "./errors";
 import { contentText, parseAgentEvent, parseAgents, parseHistory, parseSessions, parseTime, parseWidget } from "./parse";
 
 describe("parse boundary", () => {
-  it("normalises times", () => {
-    expect(parseTime(1_700_000_000, 0)).toBe(1_700_000_000_000);
-    expect(parseTime(1_700_000_000_000, 0)).toBe(1_700_000_000_000);
-    expect(parseTime("2026-12-02T02:00:00Z", 0)).toBe(Date.parse("2026-12-02T02:00:00Z"));
-    expect(parseTime("nope", 7)).toBe(7);
+  it("normalises times and keeps a missing time undefined", () => {
+    expect(parseTime(1_700_000_000)).toBe(1_700_000_000_000);
+    expect(parseTime(1_700_000_000_000)).toBe(1_700_000_000_000);
+    expect(parseTime("2026-12-02T02:00:00Z")).toBe(Date.parse("2026-12-02T02:00:00Z"));
+    expect(parseTime("nope")).toBeUndefined();
+    expect(parseTime(0)).toBeUndefined();
+    expect(parseHistory([{ role: "user", content: "x" }])[0]?.at).toBeUndefined();
   });
 
   it("reads text from string or part arrays", () => {
@@ -35,7 +38,7 @@ describe("parse boundary", () => {
           { role: "assistant", content: "" },
         ],
       },
-      "me-1",
+      { meId: "me-1" },
     );
     expect(msgs.map((m) => [m.author.kind, m.text])).toEqual([
       ["me", "mine"],
@@ -44,27 +47,59 @@ describe("parse boundary", () => {
     ]);
   });
 
+  it("never attributes an unnamed message to me in a shared room, but does in my own session", () => {
+    const frames = [{ role: "user", content: "who?" }];
+    expect(parseHistory(frames, { meId: "me-1" })[0]?.author).toEqual({ kind: "person", name: "" });
+    expect(parseHistory(frames, { meId: "me-1", ownSession: true })[0]?.author).toEqual({ kind: "me", name: "" });
+    expect(parseHistory([{ role: "assistant", content: "x" }])[0]?.author).toEqual({ kind: "agent", name: "" });
+  });
+
+  it("throws on an envelope it cannot read instead of reporting an empty list", () => {
+    for (const bad of [{}, null, { data: [] }, "messages", { messages: "nope" }]) {
+      expect(() => parseHistory(bad)).toThrow(WireShapeError);
+    }
+    expect(() => parseAgents({ data: [] })).toThrow(WireShapeError);
+    expect(() => parseSessions(null)).toThrow(WireShapeError);
+    expect(parseHistory({ messages: [] })).toEqual([]);
+  });
+
   it("degrades unknown or malformed widgets to text", () => {
     expect(parseWidget({ kind: "html", html: "<script>" })).toBeNull();
     expect(parseWidget({ kind: "task", taskId: "T-1", title: "x", steps: [{ label: "a", status: "bogus" }] })).toBeNull();
-    expect(parseWidget({ kind: "approval", deciderId: "u1", deciderName: "Duy", action: "Send", expiresAt: 5, amount: 10 })).toMatchObject({
+    expect(parseWidget({ kind: "approval", approvalId: "ap-1", amount: 10, currency: "VND" })).toMatchObject({
       kind: "approval",
-      amount: 10,
+      approvalId: "ap-1",
+      currency: "VND",
     });
+    expect(parseWidget({ kind: "approval" })).toBeNull();
     const [m] = parseHistory([{ role: "assistant", content: "fallback", widget: { kind: "nope" } }]);
     expect(m?.widget).toBeUndefined();
     expect(m?.text).toBe("fallback");
   });
 
-  it("never takes mini-app icons from message data", () => {
-    const w = parseWidget({ kind: "miniapp", trust: "community", appName: "Wiki", page: "P", iconUrl: "https://evil.example/x.png" });
+  it("takes neither icons nor trust from mini-app message data, and needs an app id", () => {
+    const w = parseWidget({
+      kind: "miniapp",
+      appId: "wiki",
+      trust: "official",
+      appName: "Wiki",
+      page: "P",
+      iconUrl: "https://evil.example/x.png",
+    });
+    expect(w).toMatchObject({ kind: "miniapp", appId: "wiki" });
     expect(w).not.toHaveProperty("iconUrl");
+    expect(w).not.toHaveProperty("trust");
+    expect(parseWidget({ kind: "miniapp", appName: "Wiki", page: "P" })).toBeNull();
   });
 
-  it("reads agents and sessions in either envelope", () => {
-    expect(parseAgents({ agents: [{ id: "a", name: "A" }, { name: "no id" }] })).toEqual([{ id: "a", name: "A" }]);
-    expect(parseSessions([{ key: "k", label: "Room" }, {}])).toEqual([
+  it("reads agents and sessions without turning ids into names", () => {
+    expect(parseAgents({ agents: [{ id: "a", name: "A" }, { id: "b" }, { name: "no id" }] })).toEqual([
+      { id: "a", name: "A" },
+      { id: "b", name: undefined },
+    ]);
+    expect(parseSessions([{ key: "k", label: "Room" }, { key: "k2" }, {}])).toEqual([
       { key: "k", agentId: undefined, title: "Room", updatedAt: undefined },
+      { key: "k2", agentId: undefined, title: undefined, updatedAt: undefined },
     ]);
   });
 });

@@ -113,6 +113,9 @@ export const DEMO_STOCK = [
 ];
 export const DEMO_REORDER_POINT = 150;
 
+/** Sample warehouse labels for the `hcm` and `hn` stock columns. */
+export const DEMO_WAREHOUSES = { hcm: "HCM", hn: "HN" } as const;
+
 /** Sample version labels for official mini-apps. */
 export const DEMO_VERSIONS: Record<string, string> = { [STOCK_APP_ID]: "v2.1" };
 

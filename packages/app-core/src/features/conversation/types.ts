@@ -17,13 +17,14 @@ export type DeliveryState =
 
 export interface Author {
   kind: "me" | "person" | "agent";
+  /** Empty when the server sent no name; the UI shows a neutral label, never an id. */
   name: string;
 }
 
 export interface ThreadSummary {
   id: string;
   count: number;
-  lastAt: number;
+  lastAt?: number;
   /** Name of the latest replier, shown as an avatar next to the summary. */
   lastBy?: Author;
 }
@@ -32,10 +33,18 @@ export interface ChatMessage {
   id: string;
   author: Author;
   text: string;
-  /** Epoch milliseconds. */
-  at: number;
+  /** Epoch milliseconds; undefined when the server sent no usable time (shown without one). */
+  at?: number;
   /** Only for messages typed on this device that are not yet confirmed. */
   delivery?: DeliveryState;
+  /** Why a "failed" send was refused, and whether sending again can help. */
+  failure?: { retryable: boolean; reason?: string };
+  /** An "unknown" send whose check against history could not be completed. */
+  checkFailed?: boolean;
+  /** Agent this message was addressed to when it differs from the conversation's own. */
+  toAgentId?: string;
+  /** Own messages already in history when this one was sent; used to reconcile without clocks. */
+  ownBefore?: number;
   /** Agent reply scoped to the person who asked ("for {name}"). */
   forName?: string;
   widget?: WidgetData;
@@ -58,23 +67,31 @@ export interface TaskWidgetData {
   traceId?: string;
 }
 
+/**
+ * Approval request in a conversation. Live builds render it only from the server's
+ * approval record (`approvalId`, a proposed wire field); the descriptive fields serve
+ * labelled demo samples and are never treated as authority.
+ */
 export interface ApprovalWidgetData {
   kind: "approval";
-  /** Verified principal id of the only person who may decide. Display hint; the server rechecks. */
-  deciderId: string;
-  deciderName: string;
-  action: string;
+  approvalId?: string;
+  deciderId?: string;
+  deciderName?: string;
+  action?: string;
   attachment?: string;
-  /** Amount in VND. */
   amount?: number;
-  expiresAt: number;
+  /** ISO 4217 code; an amount without a currency is not shown. */
+  currency?: string;
+  expiresAt?: number;
 }
 
 export interface CompareBarsData {
   kind: "compare";
   title: string;
-  snapshotAt: number;
+  snapshotAt?: number;
   source: string;
+  /** Dock app id of the live source (proposed wire field); matched by id, never by name. */
+  sourceAppId?: string;
   legend: [string, string];
   rows: { label: string; a: number; b: number }[];
 }
@@ -88,7 +105,9 @@ export interface ColumnChartData {
 
 export interface MiniAppCardData {
   kind: "miniapp";
-  trust: "official" | "community";
+  /** Dock app id (proposed wire field). Name, icon and trust come from the installed catalog. */
+  appId: string;
+  /** Name the sender used; shown only when the app is not installed. */
   appName: string;
   page: string;
   version: string;

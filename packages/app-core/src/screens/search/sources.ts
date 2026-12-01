@@ -27,7 +27,6 @@ export interface SearchResult {
   trust?: "official" | "community";
   author?: Author;
   app?: DockApp;
-  kbd?: string;
 }
 
 /**
@@ -116,12 +115,12 @@ export function useSearchResults(query: string, scope: Scope): SearchResult[] {
         href: `/agents/${encodeURIComponent(a.id)}`,
         author: { kind: "agent", name: a.name },
       });
-      const slug = a.name.toLowerCase().split(" ")[0] ?? a.id;
       // Ask where the agent already works: its DM, else a room it answers in, else its profile.
+      // No slash shortcut is shown: there is no command manifest entry for one.
       const dm = samples?.DEMO_PEERS.find((p) => p.agentId === a.id);
       const room = samples ? rooms.find((r) => r.agentId === a.id) : undefined;
       const href = dm ? `/dm/${dm.id}` : room ? `/chat/${encodeURIComponent(room.id)}` : `/agents/${encodeURIComponent(a.id)}`;
-      out.push({ id: `c-ask-${a.id}`, group: "commands", text: t("askAgent", { agent: a.name }), href, kbd: `/${slug}` });
+      out.push({ id: `c-ask-${a.id}`, group: "commands", text: t("askAgent", { agent: a.name }), href });
     }
     for (const app of apps) {
       out.push({
@@ -146,7 +145,7 @@ export function useSearchResults(query: string, scope: Scope): SearchResult[] {
     const inScope = all.filter((r) => scope === "all" || r.group === scope);
     if (!q) return inScope.filter((r) => r.group === "commands");
     return inScope
-      .filter((r) => findMatch(r.text, q) >= 0 || (r.kbd && findMatch(r.kbd, q) >= 0))
+      .filter((r) => findMatch(r.text, q) >= 0)
       .map((r) => (r.group === "messages" ? { ...r, text: snippet(r.text, q) } : r))
       .slice(0, 60);
   }, [all, query, scope]);
