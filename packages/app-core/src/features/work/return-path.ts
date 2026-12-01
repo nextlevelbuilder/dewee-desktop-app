@@ -17,3 +17,19 @@ export function safeReturnPath(value: string | null | undefined): string | null 
   }
   return value;
 }
+
+/**
+ * History state for an Inbox review link, naming the session that opened it. A link
+ * and its return path count only for that session; see the Inbox for the rule.
+ */
+export interface ReviewLinkState {
+  workScope: string;
+}
+
+export const reviewLinkState = (scope: string): ReviewLinkState => ({ workScope: scope });
+
+/** The session a review link was opened in, or undefined when the entry carries none. */
+export function reviewLinkScope(state: unknown): string | undefined {
+  const scope = (state as Partial<ReviewLinkState> | null | undefined)?.workScope;
+  return typeof scope === "string" ? scope : undefined;
+}

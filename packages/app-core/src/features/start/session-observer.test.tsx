@@ -154,6 +154,8 @@ describe("session observer", () => {
     seedAccountA(queryClient());
     fireEvent.click(await screen.findByLabelText("Switch to Minh · Workspace B"));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    // The router moves before React commits Home, so wait for B's Home before checking what shows.
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Minh"));
     expect(useSession.getState().user?.name).toBe("Minh");
     expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
     expect(useDock.getState().apps).toEqual([]);
