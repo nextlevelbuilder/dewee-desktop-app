@@ -4,20 +4,24 @@ import { useT } from "../../runtime";
 import { convMessages } from "./messages";
 import { onScopeChange, useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
-import { onSessionEnd, useVerifiedKey } from "./verified-key";
+import { keyBelongsTo, onSignOut, useVerifiedKey } from "./verified-key";
 
 /**
  * Drafts survive navigation within this app session; they are never written to storage.
  *
  * - Under a verified identity (`useVerifiedKey`: server, account, user, workspace and the
  *   conversation) a draft is kept across workspace and account switches and comes back
- *   with its own workspace; it is never shown under another. The session ending drops them all.
+ *   with its own workspace; it is never shown under another. A session that expires or is
+ *   revoked keeps them hidden until the same identity signs in again. Only signing the
+ *   account out on purpose drops its drafts.
  * - Without one, drafts are keyed by the shell's workspace and account only, so they are
  *   not kept across a switch: any switch drops them.
  */
 const keptDrafts = new Map<string, string>();
 const scopedDrafts = new Map<string, string>();
-onSessionEnd(() => keptDrafts.clear());
+onSignOut((account) => {
+  for (const key of [...keptDrafts.keys()]) if (keyBelongsTo(key, account)) keptDrafts.delete(key);
+});
 onScopeChange(() => scopedDrafts.clear());
 
 /**

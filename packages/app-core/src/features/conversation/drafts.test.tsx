@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import SettingsScreen from "../../screens/settings";
 import { useSession } from "../../shell/session";
 import { SessionScoped } from "../start/session-observer";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { Composer } from "./composer";
+import { announceSignOut } from "./verified-key";
 
 const OTHER_WORKSPACE: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other Workspace" } };
 const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
@@ -21,7 +23,7 @@ function setup(initial: SignedInAccount | null = TEST_ACCOUNT) {
       <Composer draftKey="room:s-1" placeholder="Message" onSend={() => {}} />
     </SessionScoped>,
     "/chat/s-1",
-    { adapter: fake.adapter },
+    { adapter: fake.adapter, routes: [{ path: "/settings", element: <SettingsScreen /> }] },
   );
   const signIn = (account: SignedInAccount) => act(() => fake.setSession({ status: "signed-in", account }));
   const end = () => act(() => fake.setSession({ status: "signed-out" }));
@@ -34,6 +36,9 @@ const type = (text: string) => fireEvent.change(box(), { target: { value: text }
 beforeAll(stubMatchMedia);
 afterEach(() => {
   cleanup();
+  // Each test starts without drafts: the sign-out path is the only one that drops them.
+  announceSignOut(TEST_ACCOUNT);
+  announceSignOut(OTHER_ACCOUNT);
   useSession.getState().setSession(null, null);
   vi.restoreAllMocks();
 });
@@ -64,14 +69,44 @@ describe("composer drafts per workspace", () => {
     await waitFor(() => expect(box().value).toBe("riêng của Lan"));
   });
 
-  it("are discarded when the session ends, even for the same account signing back in", async () => {
+  it("stay hidden after the session expires and come back when the same account signs in again", async () => {
     const { router, signIn, end } = setup();
-    type("trước khi đăng xuất");
+    type("trước khi hết phiên");
+    end();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+
+    // Another account signing in on this device never sees them.
+    signIn(OTHER_ACCOUNT);
+    await act(() => router.navigate("/chat/s-1"));
+    await waitFor(() => expect(useSession.getState().user?.id).toBe("u-other"));
+    expect(box().value).toBe("");
+
     end();
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     signIn(TEST_ACCOUNT);
     await act(() => router.navigate("/chat/s-1"));
-    await waitFor(() => expect(box().value).toBe(""));
+    await waitFor(() => expect(box().value).toBe("trước khi hết phiên"));
+  });
+
+  it("are discarded when their account signs out on purpose, and only that account's", async () => {
+    const { router, signIn } = setup();
+    type("nháp của Lan");
+    signIn(OTHER_ACCOUNT);
+    await waitFor(() => expect(useSession.getState().user?.id).toBe("u-other"));
+    type("nháp của Minh");
+
+    await act(() => router.navigate("/settings"));
+    fireEvent.click(await screen.findByText("Sign out of this account"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+
+    signIn(OTHER_ACCOUNT);
+    await act(() => router.navigate("/chat/s-1"));
+    await waitFor(() => expect(useSession.getState().user?.id).toBe("u-other"));
+    expect(box().value).toBe("");
+    // Lan did not sign out: her draft is still hers.
+    signIn(TEST_ACCOUNT);
+    await waitFor(() => expect(box().value).toBe("nháp của Lan"));
   });
 
   it("keep what was typed when the identity becomes verified", async () => {

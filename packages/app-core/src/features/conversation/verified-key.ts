@@ -1,5 +1,6 @@
 import { useSession } from "../../shell/session";
 import { useSignInSession } from "../start/sign-in-adapter";
+import type { SignedInAccount } from "../start/sign-in-flow";
 
 /**
  * Key for something this device keeps for the app session (in memory only) on behalf of
@@ -20,13 +21,36 @@ export function useVerifiedKey(part: string | null): string | null {
   return JSON.stringify([a.server, a.where, a.id, a.user.id, a.workspace?.id ?? null, part]);
 }
 
+/** True when `key` (from `useVerifiedKey`) belongs to `account`, in any of its workspaces. */
+export function keyBelongsTo(key: string, account: SignedInAccount): boolean {
+  const parts: unknown = JSON.parse(key);
+  return Array.isArray(parts) && parts[0] === account.server && parts[1] === account.where && parts[2] === account.id;
+}
+
+type SignOutListener = (account: SignedInAccount) => void;
+const signOutListeners = new Set<SignOutListener>();
+
 /**
- * Runs `onEnd` when the session ends (sign-out, expiry, revocation). The shell clears its
- * identity only then; an account or workspace switch sets the next identity directly, so
- * switching never triggers it.
+ * Runs `listener` after the user signed an account out on purpose (the sign-out flow
+ * calls `announceSignOut`). A session that ends otherwise (expiry, revocation) does not
+ * trigger it: what is kept stays hidden until the same verified identity signs in again,
+ * so signing back in restores context.
  */
-export function onSessionEnd(onEnd: () => void): () => void {
-  return useSession.subscribe((s, prev) => {
-    if (prev.user && !s.user) onEnd();
-  });
+export function onSignOut(listener: SignOutListener): () => void {
+  signOutListeners.add(listener);
+  return () => {
+    signOutListeners.delete(listener);
+  };
+}
+
+/** Called by the sign-out flow once the adapter has signed `account` out. */
+export function announceSignOut(account: SignedInAccount): void {
+  for (const listener of signOutListeners) {
+    try {
+      listener(account);
+    } catch (error) {
+      // One listener failing never keeps another account's data from being discarded.
+      console.error("Sign-out cleanup failed", error);
+    }
+  }
 }
