@@ -181,6 +181,8 @@ describe("side-effect outcomes", () => {
     expect(classifyError({ code: "UNAUTHORIZED" })).toEqual({ kind: "refused", code: "UNAUTHORIZED" });
     expect(classifyError({ code: "INVALID_REQUEST" }).kind).toBe("refused");
     expect(classifyError({ code: "FAILED_PRECONDITION" }).kind).toBe("prior-unknown");
+    // Held by the app while the workspace is confirmed: never sent, so not "unknown".
+    expect(classifyError({ code: "WORKSPACE_UNCONFIRMED", retryable: true }).kind).toBe("paused");
     expect(classifyError({ code: "UNAVAILABLE" }).kind).toBe("unknown");
     expect(classifyError({ code: "INTERNAL" }).kind).toBe("unknown");
     expect(classifyError(new Error("socket closed")).kind).toBe("unknown");

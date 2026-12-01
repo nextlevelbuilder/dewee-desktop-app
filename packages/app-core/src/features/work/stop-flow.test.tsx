@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import McpTaskScreen from "../../screens/mcp-task";
 import { STOP_REASON } from "../../screens/mcp-task/stop-dialog";
+import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
 import { expectBlocked, renderScreen } from "./test-utils";
 
 const TASK = {
@@ -160,6 +161,21 @@ describe("task stop flow", () => {
     expect(stop).toHaveBeenCalledTimes(1);
     act(() => onlineManager.setOnline(true));
     expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a stop held while the workspace is confirmed was paused, not that the task is gone", async () => {
+    const stop = vi.fn(() => {
+      throw new RpcError({ code: WORKSPACE_UNCONFIRMED, message: "", retryable: true });
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/Not sent. Changes are paused while Dewee confirms which workspace is active/)).toBeTruthy();
+    expect(within(dialog).getByText("Paused")).toBeTruthy();
+    expect(within(dialog).queryByText(/can't find this task/)).toBeNull();
+    expect(within(dialog).queryByText("Stale")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel again…" }));
+    expect(within(dialog).getByRole("button", { name: "Cancel task" })).toBeTruthy();
     expect(stop).toHaveBeenCalledTimes(1);
   });
 

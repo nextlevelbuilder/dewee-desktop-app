@@ -20,25 +20,37 @@ async function loadSession(): Promise<DesktopSession | null> {
   }
 }
 
-// Development and beta builds show labelled demo data; stable builds sign in through
-// the native host. The condition is a build-time constant, so stable bundles contain
-// no demo module.
-const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
-const session = demo ? null : await loadSession();
-const parts = demo
-  ? (await import("@dewee/app-core/demo")).createDemoParts()
-  : session
-    ? { transport: session.transport, capabilities: session.capabilities }
-    : createSignedOutParts("desktop");
-const runtime: Runtime = {
-  platform: "desktop",
-  demo,
-  ...parts,
-  preferences: createPreferences(storage, detectLocale(navigator.languages)),
-  openExternal: (url) => void openUrl(url),
-};
+async function boot(): Promise<void> {
+  // Development and beta builds show labelled demo data; stable builds sign in through
+  // the native host. The condition is a build-time constant, so stable bundles contain
+  // no demo module, and the host keeps its session off in the same builds.
+  const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
+  const preferences = createPreferences(storage, detectLocale(navigator.languages));
+  const session = demo ? null : await loadSession();
+  const parts = demo
+    ? (await import("@dewee/app-core/demo")).createDemoParts()
+    : session
+      ? { transport: session.transport, capabilities: session.capabilities }
+      : createSignedOutParts("desktop");
+  const runtime: Runtime = {
+    platform: "desktop",
+    demo,
+    ...parts,
+    preferences,
+    openExternal: (url) => void openUrl(url),
+    // No `pwa`: the desktop app is installed and updated natively, so install and
+    // service-worker prompts stay hidden.
+  };
+  const app = <App runtime={runtime} router={createRouter("hash")} />;
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>{session ? <SignInAdapterProvider adapter={session.adapter}>{app}</SignInAdapterProvider> : app}</StrictMode>,
+  );
+}
 
-const app = <App runtime={runtime} router={createRouter("hash")} />;
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>{session ? <SignInAdapterProvider adapter={session.adapter}>{app}</SignInAdapterProvider> : app}</StrictMode>,
-);
+boot().catch((error: unknown) => {
+  console.error("Dewee failed to start", error);
+  document.getElementById("root")!.textContent =
+    detectLocale(navigator.languages) === "vi"
+      ? "Không khởi động được Dewee. Hãy mở lại ứng dụng."
+      : "Dewee couldn't start. Quit and open it again.";
+});
