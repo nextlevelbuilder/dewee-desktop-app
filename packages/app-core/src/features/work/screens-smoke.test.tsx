@@ -42,7 +42,8 @@ describe("demo screens render", () => {
   it("inbox shows the sample approval and four things needing you", async () => {
     renderAt("/inbox", "/inbox", InboxScreen, true);
     expect(await screen.findByText("Send restock quote to Sách Bình Minh")).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("4 things");
+    // Sample-only inbox items arrive with the lazily loaded sample module.
+    expect(await screen.findByRole("heading", { level: 1, name: /4 things/ })).toBeTruthy();
     expect(screen.getAllByText("DEMO DATA").length).toBeGreaterThan(0);
   });
 
