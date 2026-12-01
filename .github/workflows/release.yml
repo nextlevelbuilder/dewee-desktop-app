@@ -60,7 +60,11 @@ jobs:
           # A beta tag on HEAD never blocks the stable release of that commit.
           EXISTING=$(git tag --points-at HEAD | grep -E "$SAME_CHANNEL" | head -1 || true)
           if [ -n "$EXISTING" ]; then
-            DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$EXISTING" --jq .draft 2>/dev/null || echo missing)
+            # Only "not found" means unpublished; any other API error stops the run.
+            if DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$EXISTING" --jq .draft 2>api-error.txt); then :
+            elif grep -q "HTTP 404" api-error.txt; then DRAFT=missing
+            else cat api-error.txt; echo "::error::Could not check the release for $EXISTING"; exit 1
+            fi
             if [ "$DRAFT" = false ]; then
               echo "HEAD is already released on $CHANNEL as $EXISTING"
               echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
@@ -100,6 +104,27 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: Code signing is configured
+        # Runs before the draft job, so a stable release without signing never pushes a tag.
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          MISSING=0
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Stable macOS builds need the $v repository secret"; MISSING=1; fi
+          done
+          # Windows signing needs bundle.windows signCommand or certificateThumbprint.
+          if ! node -e "
+            const w = require('./apps/desktop/src-tauri/tauri.conf.json').bundle?.windows ?? {};
+            process.exit(w.signCommand || w.certificateThumbprint ? 0 : 1)"; then
+            echo "::error::Stable Windows builds need code signing configured in tauri.conf.json"; MISSING=1
+          fi
+          exit $MISSING
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
@@ -243,30 +268,22 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Stable installers must be signed
-        # Signing secrets must be repository secrets: this job has no environment.
-        # macOS signs and notarizes through the APPLE_* variables passed to the build
-        # step below. Windows signing is not wired yet (it needs bundle.windows
-        # signCommand or certificateThumbprint in tauri.conf.json), so stable Windows
-        # builds fail until it is.
-        if: needs.version.outputs.channel == 'stable' && runner.os != 'Linux'
+      - name: Signing variables (stable macOS only)
+        # Tauri treats a defined but empty APPLE_* variable as configured and fails,
+        # so they are exported only where they are used. full-suite checked them.
+        if: needs.version.outputs.channel == 'stable' && runner.os == 'macOS'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            for v in APPLE_CERTIFICATE APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID; do
-              if [ -z "${!v}" ]; then echo "::error::Stable macOS builds need the $v secret"; exit 1; fi
-            done
-          fi
-          if [ "$RUNNER_OS" = Windows ] && ! node -e "
-            const w = require('./apps/desktop/src-tauri/tauri.conf.json').bundle?.windows ?? {};
-            process.exit(w.signCommand || w.certificateThumbprint ? 0 : 1)"; then
-            echo "::error::Stable Windows builds need code signing configured in tauri.conf.json"; exit 1
-          fi
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            { echo "$v<<SIGNING_EOF"; printf '%s\n' "${!v}"; echo "SIGNING_EOF"; } >> "$GITHUB_ENV"
+          done
       - name: Linux WebView dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -294,13 +311,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VITE_APP_VERSION: ${{ needs.version.outputs.version }}
           VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
-          # Empty on beta (unsigned by decision); required and checked above for stable.
-          APPLE_CERTIFICATE: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_TEAM_ID || '' }}
         with:
           projectPath: apps/desktop
           releaseId: ${{ needs.draft.outputs.release_id }}
@@ -336,6 +346,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - name: Open a main -> dev pull request
