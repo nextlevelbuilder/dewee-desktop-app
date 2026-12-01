@@ -64,9 +64,16 @@ describe("filled and coloured buttons keep readable text (WCAG AA, 4.5:1)", () =
     ["dark .btn-d: --danger on --surface", () => contrast(token(DARK, "danger"), token(DARK, "surface"))],
     ["light switched-off: --ink-3 on --paper-2", () => contrast(token(LIGHT, "ink-3"), token(LIGHT, "paper-2"))],
     ["dark switched-off: --ink-3 on --paper-2", () => contrast(token(DARK, "ink-3"), token(DARK, "paper-2"))],
+    ["light .sysbanner.bad: --danger-ink on --danger-soft", () => contrast(token(LIGHT, "danger-ink"), token(LIGHT, "danger-soft"))],
+    ["dark .sysbanner.bad: --danger-ink on --danger-soft", () => contrast(token(DARK, "danger-ink"), token(DARK, "danger-soft"))],
   ];
   it.each(cases)("%s", (_name, ratio) => {
     expect(ratio()).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("writes error banners in --danger-ink, with margin above AA in light", () => {
+    expect(block(".sysbanner.bad")).toContain("color: var(--danger-ink)");
+    expect(contrast(token(LIGHT, "danger-ink"), token(LIGHT, "danger-soft"))).toBeGreaterThanOrEqual(5.5);
   });
 
   it("uses the success fill and white text on .btn-ok", () => {

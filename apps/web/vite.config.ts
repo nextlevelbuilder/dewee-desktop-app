@@ -10,7 +10,8 @@ export default defineConfig({
       // The app registers the worker itself (src/pwa.ts) and asks before activating an update.
       registerType: "prompt",
       injectRegister: false,
-      includeAssets: ["favicon.svg", "apple-touch-icon.png"],
+      // The glob below already precaches every icon; listing them again duplicates entries.
+      includeManifestIcons: false,
       manifest: {
         name: "Dewee Chat",
         short_name: "Dewee",
@@ -31,7 +32,8 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
         navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/^\/(api|auth|bff)\//],
+        // `/api`, `/api/…` and `/api?…` (likewise auth and bff) never get the app shell.
+        navigateFallbackDenylist: [/^\/(api|auth|bff)(\/|\?|$)/],
         runtimeCaching: [],
       },
     }),

@@ -12,7 +12,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App, Gate } from "../app";
+import { App, buildRoutes, Gate } from "../app";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import { AppShell } from "./app-shell";
 import { useAppStatus } from "./app-status";
@@ -332,6 +332,15 @@ describe("device stop lane across the app", () => {
     // The confirmation is announced from outside the hidden page.
     const done = screen.getByText("Stopped. Mây no longer controls MacBook.");
     expect(hiddenAncestor(done)).toBeNull();
+  });
+});
+
+describe("route aliases", () => {
+  it("sends the earlier control modes address to the current page", async () => {
+    const router = createMemoryRouter(buildRoutes(), { initialEntries: ["/devices/control"] });
+    render(<App runtime={runtime({})} router={router} />);
+    await act(async () => {});
+    expect(router.state.location.pathname).toBe("/devices/modes");
   });
 });
 
