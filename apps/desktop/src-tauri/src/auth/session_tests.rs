@@ -972,6 +972,53 @@ async fn a_new_sign_in_survives_a_clock_set_back_after_the_sign_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn recovery_never_marks_a_sign_in_made_while_the_store_could_not_list_accounts() {
+    let h = Harness::new(Browser::Approve).await;
+    let earlier = h.sign_in().await;
+    std::fs::create_dir_all(h.tombstones.parent().unwrap()).unwrap();
+    std::fs::write(&h.tombstones, "damaged").unwrap();
+
+    // The record is damaged and the store cannot list accounts at start, so recovery
+    // waits for the store.
+    h.store.broken.store(true, Ordering::SeqCst);
+    let next = h.restart_with(Browser::Approve);
+    next.manager.restore().await;
+    h.store.broken.store(false, Ordering::SeqCst);
+
+    // The store fails briefly again while the person signs in to another account: the
+    // check before the browser opens passes, then the account list fails at both points
+    // recovery tries it, and storing the new sign-in works.
+    h.server.with(|s| s.user = "minh".into());
+    h.store.script.lock().unwrap().extend([true, false, false]);
+    let fresh = next.sign_in().await;
+    assert!(h.store.script.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&h.tombstones).unwrap(), "damaged");
+    assert_ne!(fresh.id, earlier.id);
+
+    // Recovery runs at the next store access: it ends the sign-in stored before this
+    // run and leaves the one made in it alone.
+    assert_eq!(
+        next.manager.accounts().await.unwrap(),
+        std::slice::from_ref(&fresh)
+    );
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn {
+            account: fresh.clone()
+        }
+    );
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    assert!(next.manager.workspaces().await.is_ok());
+    let after = h.restart();
+    after.manager.restore().await;
+    assert_eq!(
+        after.manager.session(),
+        SessionView::SignedIn { account: fresh }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_record_that_cannot_be_rewritten_never_ends_a_fresh_sign_in() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
