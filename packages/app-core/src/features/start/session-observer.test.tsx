@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
 import SettingsScreen from "../../screens/settings";
+import { controlStarted, useDeviceControl } from "../../shell/device-control";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { onAccountSignedIn, resetAccountState, SessionScoped } from "./session-observer";
@@ -51,6 +52,13 @@ function MountProbe({ label, mounts }: { label: string; mounts: Record<string, n
   return <output>{label}</output>;
 }
 
+/** What a root's chrome reads from the app-wide shell state. */
+function ShellStateProbe({ label }: { label: string }) {
+  const workspace = useSession((s) => s.workspace?.name ?? "none");
+  const inbox = useSession((s) => s.inboxCount);
+  const dock = useDock((s) => s.apps.length);
+  return <output aria-label={label}>{`${workspace} · inbox ${inbox} · dock ${dock}`}</output>;
+}
 /** Account A's state as the app would hold it: identity, inbox count, dock and a cached query. */
 function seedAccountA(queryClient: ReturnType<ReturnType<typeof renderScreen>["queryClient"]>) {
   act(() => {
@@ -346,5 +354,84 @@ describe("session observer", () => {
       expect(mounts["root two"]).toBe(before["root two"]);
       expect(two.router.state.location.pathname).toBe("/chat");
     });
+
+    // Intended: the shell's session state is one app-wide store, so whichever root follows
+    // a change resets it for every root. Only the per-root counter decides what remounts.
+    it.each([
+      ["changes workspace", { status: "signed-in", account: { ...TEST_ACCOUNT, workspace: { id: "ws-2", name: "Second" } } }, "Second"],
+      ["ends its session", { status: "signed-out" }, "none"],
+    ] as const)("resets the shell state the other root sees when one root %s", (_case, next, workspace) => {
+      const mounts: Record<string, number> = {};
+      const one = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const two = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      renderScreen(createTestRuntime({ demo: false }).runtime, <SessionScoped>{null}</SessionScoped>, "/chat", { adapter: one.adapter });
+      renderScreen(
+        createTestRuntime({ demo: false }).runtime,
+        <SessionScoped>
+          <MountProbe label="root two" mounts={mounts} />
+          <ShellStateProbe label="root two shell" />
+        </SessionScoped>,
+        "/chat",
+        { adapter: two.adapter },
+      );
+      act(() => {
+        useSession.getState().setInboxCount(4);
+        useDock.setState({ apps: [DOCK_APP], activeId: "kho" });
+        useSession.setState({ switchFailed: { target: { id: "ws-x", name: "X" }, reason: "timeout" }, workspaceUnconfirmed: true });
+      });
+      expect(screen.getByLabelText("root two shell").textContent).toBe("Test Workspace · inbox 4 · dock 1");
+      const before = mounts["root two"];
+
+      act(() => one.setSession(next));
+
+      expect(screen.getByLabelText("root two shell").textContent).toBe(`${workspace} · inbox 0 · dock 0`);
+      expect(useSession.getState()).toMatchObject({ switchFailed: null, workspaceUnconfirmed: false });
+      expect(useDock.getState().activeId).toBeNull();
+      // Root two's own counter did not move: its screens stay mounted.
+      expect(mounts["root two"]).toBe(before);
+    });
+  });
+});
+
+describe("session end through the adapter", () => {
+  it.each([
+    ["the account changes", { status: "signed-in", account: ACCOUNT_B }],
+    // Another server's account can carry the same user id; the account still changed.
+    [
+      "an account on another server with the same user id signs in",
+      { status: "signed-in", account: { ...ACCOUNT_B, user: TEST_ACCOUNT.user } },
+    ],
+    ["the session ends", { status: "signed-out" }],
+  ] as const)("stops device control and clears the installed catalog and switch state when %s", (_, next) => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    const stop = vi.fn(async () => {});
+    act(() => {
+      controlStarted({ id: "c1", agent: "Mây", device: "MacBook", stop });
+      useDock.setState({ apps: [DOCK_APP], activeId: "kho", installed: [DOCK_APP] });
+      useSession.setState({ switchFailed: { target: { id: "ws-x", name: "X" }, reason: "timeout" }, workspaceUnconfirmed: true });
+    });
+
+    act(() => fake.setSession(next));
+
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(useDeviceControl.getState().redacted).toBe(true);
+    expect(useDock.getState()).toMatchObject({ apps: [], activeId: null, installed: null });
+    expect(useSession.getState()).toMatchObject({ switchFailed: null, workspaceUnconfirmed: false });
+  });
+
+  it("leaves device control running when only the workspace changes", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    const stop = vi.fn(async () => {});
+    act(() => controlStarted({ id: "c1", agent: "Mây", device: "MacBook", stop }));
+
+    act(() => fake.setSession({ status: "signed-in", account: { ...TEST_ACCOUNT, workspace: { id: "ws-2", name: "Second" } } }));
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(useDeviceControl.getState().session?.id).toBe("c1");
+    useDeviceControl.setState({ session: null, stopping: false, redacted: false, outcome: null });
   });
 });

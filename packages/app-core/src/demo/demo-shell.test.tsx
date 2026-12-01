@@ -35,8 +35,11 @@ const dockApps = () =>
     .getAllByRole("link")
     .map((link) => link.getAttribute("aria-label"))
     .filter((name) => name !== "Add mini-app");
-/** The count on the rail's Inbox item, the first of the shell's two app navigations. */
-const inboxBadge = () => screen.getAllByRole("link", { name: "Inbox" })[0]?.textContent;
+/**
+ * The count on the rail's Inbox item, the first of the shell's two app navigations. Its
+ * accessible name carries the count ("Inbox, 4 unread"), so match the start only.
+ */
+const inboxBadge = () => screen.getAllByRole("link", { name: /^Inbox\b/ })[0]?.textContent;
 
 /** Render, then let the simulated sign-in adapter load so the session observer follows it. */
 async function renderReady() {
@@ -75,7 +78,7 @@ describe("demo shell per account", () => {
       // The route changes before the shell has rendered the refilled dock, so wait on the dock itself.
       await waitFor(() => {
         expect(router.state.location.pathname).toBe("/");
-        expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)", "AgentWiki (community)"]);
+        expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)"]);
         expect(inboxBadge()).toBe("4");
       }, SETTLE);
     },

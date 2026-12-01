@@ -1,10 +1,12 @@
 import { Button } from "@dewee/ui";
 
 /**
- * Look of a control that is off here; mirrors the `:disabled` style for `aria-disabled`.
- * Off checkboxes stay controlled with a fixed `checked`, so React reverts any toggle.
+ * Extra style for a control that is off here. The switched-off look itself comes from the
+ * shared `[aria-disabled="true"]` rules in @dewee/ui, so only the cursor is set inline (for
+ * elements those rules do not cover). Off checkboxes stay controlled with a fixed
+ * `checked`, so React reverts any toggle.
  */
-export const OFF_STYLE = { opacity: 0.55, cursor: "not-allowed" } as const;
+export const OFF_STYLE = { cursor: "not-allowed" } as const;
 
 /**
  * A designed control whose action is not available here. It has no click handler and
@@ -23,7 +25,7 @@ export function OffButton({
   small?: boolean;
 }) {
   return (
-    <Button variant={variant} small={small} aria-disabled="true" aria-describedby={reasonId} style={OFF_STYLE}>
+    <Button variant={variant} small={small} aria-disabled="true" aria-describedby={reasonId}>
       {label}
     </Button>
   );

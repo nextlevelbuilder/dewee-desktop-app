@@ -1,0 +1,918 @@
+// @vitest-environment jsdom
+import {
+  type CapabilityMap,
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  createSignedOutTransport,
+  memoryStorage,
+  type Transport,
+} from "@dewee/core";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
+import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App, buildRoutes, Gate } from "../app";
+import { Composer } from "../features/conversation/composer";
+import { announceSignOut, keepUntilSignOut, verifiedKey } from "../features/conversation/verified-key";
+import { SessionScoped } from "../features/start/session-observer";
+import { type SignInAdapter, SignInAdapterProvider } from "../features/start/sign-in-adapter";
+import { createFakeAdapter, createTestRuntime, renderScreen, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
+import { type Runtime, RuntimeProvider } from "../runtime";
+import { SIGN_OUT_TIMEOUT_MS, signOutHere } from "./account-menu";
+import { AppShell } from "./app-shell";
+import { LOAD_TIMEOUT_MS, useAppStatus } from "./app-status";
+import { controlStarted, useDeviceControl } from "./device-control";
+import { loadDockPins, pinKey, saveDockPins } from "./dock-persistence";
+import { useDock } from "./mini-app-dock";
+import { NO_PWA, type PwaHost, type PwaSnapshot, useUpdatePostponed } from "./pwa";
+import { useSession, WorkspaceSwitchRefused } from "./session";
+import { RouteError, UnsupportedVersion } from "./system-states";
+
+function runtime(caps: CapabilityMap, transport: Transport = createFixtureTransport({}), extra: Partial<Runtime> = {}): Runtime {
+  return {
+    platform: "web",
+    demo: true,
+    transport,
+    capabilities: createCapabilities(caps),
+    preferences: createPreferences(memoryStorage(), "en"),
+    openExternal: () => {},
+    ...extra,
+  };
+}
+
+function renderAt(rt: Runtime, element: ReactNode, extraRoutes: { path: string; element: ReactNode }[] = []) {
+  const router = createMemoryRouter(
+    [
+      { path: "/", element },
+      { path: "/login", element: <p>login page</p> },
+      { path: "/settings", element: <p>settings page</p> },
+      ...extraRoutes,
+    ],
+    { initialEntries: ["/"] },
+  );
+  render(
+    <RuntimeProvider runtime={rt}>
+      <RouterProvider router={router} />
+    </RuntimeProvider>,
+  );
+  return router;
+}
+
+/** Lets pending promise chains (a switch answer, a stop) run to completion. */
+const settled = () => new Promise<void>((r) => setTimeout(r, 0));
+
+const stub = (text: string) => lazy(async () => ({ default: (() => <p>{text}</p>) as ComponentType }));
+
+beforeEach(() => {
+  useSession.setState({
+    server: null,
+    user: { id: "u1", name: "Duy" },
+    workspace: { id: "w1", name: "Nhà Sách Mây", region: "sg-1" },
+    workspaces: [{ id: "w1", name: "Nhà Sách Mây", region: "sg-1" }],
+    workspacesListed: false,
+    switchingTo: null,
+    switchFailed: null,
+    workspaceUnconfirmed: false,
+    lateSwitch: null,
+    signingOut: false,
+    signOutFailed: null,
+    switcher: null,
+    inboxCount: 3,
+  });
+  useAppStatus.setState({ unsupported: null, rateLimit: null, degraded: {}, lastSuccess: {}, boot: "ready" });
+  useUpdatePostponed.setState({ postponed: false });
+  useDeviceControl.setState({ session: null, stopping: false, redacted: false, outcome: null });
+  useDock.setState({ apps: [], activeId: null, installed: null });
+  window.localStorage.clear();
+});
+afterEach(cleanup);
+
+describe("Gate", () => {
+  const route = { feature: "workbench" as const, component: stub("screen body") };
+  const gate = (rt: Runtime) =>
+    renderAt(
+      rt,
+      <Suspense fallback={null}>
+        <Gate route={route} />
+      </Suspense>,
+    );
+
+  it("explains a gated feature as server-unavailable when connected", async () => {
+    gate(runtime({ workbench: "gated" }));
+    expect(await screen.findByText("Not available on this server")).toBeTruthy();
+    expect(screen.queryByText("screen body")).toBeNull();
+  });
+
+  it("explains a gated feature as sign-in unavailable in a signed-out build", async () => {
+    gate(runtime({}, createSignedOutTransport("web")));
+    expect(await screen.findByText("Sign-in isn't available yet")).toBeTruthy();
+  });
+
+  it("frames a dark feature with an off-in-this-build banner", async () => {
+    gate(runtime({ workbench: "dark" }));
+    expect(await screen.findByText("screen body")).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toContain("Turned off for this build");
+  });
+
+  it("renders demo and live features without a frame", async () => {
+    gate(runtime({ workbench: "demo" }));
+    expect(await screen.findByText("screen body")).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+    cleanup();
+    gate(runtime({ workbench: "live" }));
+    expect(await screen.findByText("screen body")).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+});
+
+function shell(rt: Runtime) {
+  return renderAt(
+    rt,
+    <AppShell>
+      <Outlet />
+      <p>workspace content</p>
+    </AppShell>,
+  );
+}
+
+describe("AppShell navigation", () => {
+  it("hides gated rail items, marks dark ones and announces the inbox count", () => {
+    shell(runtime({ chat: "demo", inbox: "demo", workbench: "dark" }));
+    const rail = screen.getByRole("navigation", { name: "Main navigation" });
+    const links = Array.from(rail.querySelectorAll("a")).map((a) => a.getAttribute("aria-label"));
+    expect(links).toEqual(["Home", "Chat", "Inbox, 3 unread", "Workbench, off in this build", "Settings"]);
+    expect(screen.getByRole("navigation", { name: "Quick navigation" })).toBeTruthy();
+  });
+
+  it("shows the demo transport as not connected", () => {
+    shell(runtime({}));
+    expect(screen.getByText("Demo, not connected")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
+  it("opens shortcut help with ? but not while typing", () => {
+    shell(runtime({}));
+    const input = document.createElement("input");
+    document.body.append(input);
+    fireEvent.keyDown(input, { key: "?", shiftKey: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    input.remove();
+  });
+});
+
+function shellAt(path: string, rt: Runtime = runtime({ chat: "demo", members: "demo" })) {
+  const router = createMemoryRouter(
+    [
+      {
+        element: (
+          <AppShell>
+            <Outlet />
+          </AppShell>
+        ),
+        children: [
+          { path: "/chat", handle: { screen: "chat" }, element: <p>chat page</p> },
+          { path: "/members", handle: { screen: "members" }, element: <p>members page</p> },
+          { path: "/settings", handle: { screen: "settings" }, element: <p>settings page</p> },
+          { path: "/workbench", handle: { screen: "workbench" }, element: <p>workbench page</p> },
+        ],
+      },
+    ],
+    { initialEntries: [path] },
+  );
+  render(
+    <RuntimeProvider runtime={rt}>
+      <RouterProvider router={router} />
+    </RuntimeProvider>,
+  );
+  return router;
+}
+
+describe("shell chrome per screen", () => {
+  it("lights Settings on a settings sub-page and drops the dock there", () => {
+    shellAt("/members");
+    const rail = screen.getByRole("navigation", { name: "Main navigation" });
+    const current = rail.querySelectorAll('[aria-current="page"]');
+    expect(Array.from(current).map((a) => a.getAttribute("aria-label"))).toEqual(["Settings"]);
+    expect(screen.queryByRole("navigation", { name: "Mini-apps" })).toBeNull();
+  });
+
+  it("keeps the dock on chat and follows navigation", async () => {
+    const router = shellAt("/chat");
+    expect(screen.getByRole("navigation", { name: "Mini-apps" })).toBeTruthy();
+    const chatLinks = () => screen.getAllByRole("link", { name: "Chat" });
+    expect(chatLinks().map((a) => a.getAttribute("aria-current"))).toEqual(["page", "page"]);
+    await act(async () => router.navigate("/settings"));
+    expect(screen.queryByRole("navigation", { name: "Mini-apps" })).toBeNull();
+    expect(chatLinks().map((a) => a.getAttribute("aria-current"))).toEqual([null, null]);
+  });
+
+  it("draws the whole shell dark on the Workbench without touching the theme preference", async () => {
+    const rt = runtime({ chat: "demo", workbench: "demo" });
+    rt.preferences.getState().setTheme("light");
+    const router = shellAt("/chat", rt);
+    const shellEl = () => document.querySelector(".shell");
+    await act(async () => {});
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(shellEl()?.getAttribute("data-theme")).toBeNull();
+    await act(async () => router.navigate("/workbench"));
+    expect(shellEl()?.getAttribute("data-theme")).toBe("dark");
+    expect(shellEl()?.contains(screen.getByRole("navigation", { name: "Main navigation" }))).toBe(true);
+    expect(rt.preferences.getState().theme).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    await act(async () => router.navigate("/chat"));
+    expect(shellEl()?.getAttribute("data-theme")).toBeNull();
+    expect(rt.preferences.getState().theme).toBe("light");
+  });
+});
+
+/** The whole app as the hosts mount it: status gate, router and the app-level stop lane. */
+function app(rt: Runtime, path = "/") {
+  const router = createMemoryRouter(
+    [
+      { path: "/login", element: <p>login page</p> },
+      {
+        element: (
+          <AppShell>
+            <Outlet />
+          </AppShell>
+        ),
+        children: [
+          { path: "/", handle: { screen: "home" }, element: <p>workspace content</p> },
+          { path: "/settings", handle: { screen: "settings" }, element: <p>settings page</p> },
+        ],
+      },
+    ],
+    { initialEntries: [path] },
+  );
+  render(<App runtime={rt} router={router} />);
+  return router;
+}
+
+const pressStop = () => fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
+const NOTHING = "Nothing is running, so there was nothing to stop.";
+const hiddenAncestor = (el: Element) => el.closest('[inert],[aria-hidden="true"]');
+
+describe("device stop lane across the app", () => {
+  it("shows the stop bar under the top bar on any shell screen", async () => {
+    app(runtime({}), "/settings");
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop: async () => {} }));
+    const bar = screen.getByRole("region", { name: "Device control" });
+    expect(bar.textContent).toContain("Mây is using MacBook");
+    expect(bar.closest(".shell-main")).not.toBeNull();
+  });
+
+  /** Sign out from the account menu with an agent controlling the device. */
+  /** Without a sign-in adapter (sign-in unavailable in this build), only the shell's routine runs. */
+  async function signOutWhileControlled(stop: () => Promise<void>) {
+    const router = app(runtime({}, undefined, { demo: false }));
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", detail: "Safari · 4 min left", stop }));
+    fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(screen.getByText("login page")).toBeTruthy();
+  }
+  const previousDetails = () => ["Mây", "MacBook", "Safari · 4 min left"].filter((text) => document.body.textContent?.includes(text));
+
+  it("stops device control on sign-out and names nothing of it on the sign-in page", async () => {
+    const stop = vi.fn(async () => {});
+    await signOutWhileControlled(stop);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(screen.getByText("Stopped. The agent from the previous session no longer controls this device.")).toBeTruthy();
+    expect(previousDetails()).toEqual([]);
+  });
+
+  it("keeps a generic bar with a working Stop on the sign-in page when the stop cannot be confirmed", async () => {
+    const stop = vi.fn(async () => Promise.reject(new Error("broker unreachable")));
+    await signOutWhileControlled(stop);
+    const bar = screen.getByRole("region", { name: "Device control" });
+    expect(bar.textContent).toContain("An agent from the previous session is still controlling this device");
+    expect(bar.textContent).toContain("The stop could not be confirmed");
+    expect(previousDetails()).toEqual([]);
+    await act(async () => pressStop());
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the bar and shortcut while a workspace switch is in progress", async () => {
+    const stop = vi.fn(async () => {});
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      () => new Promise(() => {}),
+    );
+    app(runtime({}));
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+    expect(screen.getByText("Switching to Xưởng In…")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Device control" })).toBeTruthy();
+    await act(async () => pressStop());
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the shortcut on the start-up and unsupported-version screens", async () => {
+    useAppStatus.setState({ boot: "pending" });
+    app(runtime({}));
+    expect(screen.getByText("Loading Dewee…")).toBeTruthy();
+    await act(async () => pressStop());
+    expect(screen.getByText(NOTHING).closest(".stop-note")).not.toBeNull();
+    cleanup();
+    useAppStatus.setState({ boot: "ready", unsupported: { client: "3", server: "2" } });
+    app(runtime({}));
+    expect(screen.getByText("This server needs a different version of Dewee")).toBeTruthy();
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop: async () => {} }));
+    expect(screen.getByRole("region", { name: "Device control" })).toBeTruthy();
+  });
+
+  it("keeps Stop and the status announcements usable while a dialog is open", async () => {
+    const stop = vi.fn(async () => {});
+    app(runtime({}));
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop }));
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    // The page behind the dialog is hidden; the stop lane and both live regions are not.
+    expect(hiddenAncestor(screen.getByText("workspace content"))).not.toBeNull();
+    const stopButton = screen.getByRole("button", { name: /Stop now/ });
+    expect(hiddenAncestor(stopButton)).toBeNull();
+    for (const region of document.querySelectorAll("[aria-live]")) expect(hiddenAncestor(region)).toBeNull();
+    // Tab cycles through the dialog and the stop control, and nothing else.
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(stopButton);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(stopButton);
+    // Focus on Stop is not pulled back into the dialog, and Stop works.
+    stopButton.focus();
+    expect(document.activeElement).toBe(stopButton);
+    await act(async () => fireEvent.click(stopButton));
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(dialog.isConnected).toBe(true);
+    // The bar is gone; focus goes back into the dialog rather than to the page.
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    // The confirmation is announced from outside the hidden page.
+    const done = screen.getByText("Stopped. Mây no longer controls MacBook.");
+    expect(hiddenAncestor(done)).toBeNull();
+  });
+});
+
+/** The real route tree and app root, with a host sign-in adapter. */
+function realApp(adapter: SignInAdapter, path = "/") {
+  const router = createMemoryRouter(buildRoutes(), { initialEntries: [path] });
+  render(
+    <SignInAdapterProvider adapter={adapter}>
+      <App runtime={runtime({}, undefined, { demo: false })} router={router} />
+    </SignInAdapterProvider>,
+  );
+  return router;
+}
+
+describe("session end in the real app", () => {
+  const CONTROL = { id: "s1", agent: "Mây", device: "MacBook", detail: "Safari · 4 min left" };
+  const previousDetails = () => [CONTROL.agent, CONTROL.device, CONTROL.detail].filter((text) => document.body.textContent?.includes(text));
+  beforeEach(() => useSession.setState({ user: null, workspace: null, workspaces: [] }));
+
+  it("stops device control when the host ends the session, and keeps a generic Stop on sign-in if unconfirmed", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => Promise.reject(new Error("broker unreachable")));
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    expect(screen.getByRole("region", { name: "Device control" }).textContent).toContain("Mây is using MacBook");
+
+    await act(async () => fake.setSession({ status: "signed-out" }));
+
+    expect(router.state.location.pathname).toBe("/login");
+    expect(stop).toHaveBeenCalledTimes(1);
+    const bar = screen.getByRole("region", { name: "Device control" });
+    expect(bar.textContent).toContain("An agent from the previous session is still controlling this device");
+    expect(bar.textContent).toContain("The stop could not be confirmed");
+    expect(previousDetails()).toEqual([]);
+    await act(async () => pressStop());
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("signs out through the host adapter from the account menu, so the whole session-end routine runs", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => {});
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    await act(async () => useDock.setState({ installed: [{ id: "kho", name: "Kho", mono: "KHO", trust: "official", href: "/chat" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+
+    expect(fake.adapter.signOut).toHaveBeenCalledWith(TEST_ACCOUNT.id, expect.any(AbortSignal));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(useDock.getState().installed).toBeNull();
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(previousDetails()).toEqual([]);
+  });
+
+  /** Open the avatar menu and choose Sign out. */
+  const chooseSignOut = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: /^Sign(ing)? out/ })));
+  };
+
+  it("stops device control first and says so, with Retry, when the sign-out left the account signed in", async () => {
+    const signOut = vi.fn(async () => {});
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => {});
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    await chooseSignOut();
+
+    expect(router.state.location.pathname).toBe("/");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(screen.getAllByText("Couldn't sign out. You're still signed in on this device.").length).toBeGreaterThan(0);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(signOut).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends one sign-out when asked twice while the first is still running", async () => {
+    const signOut = vi.fn(() => new Promise<void>(() => {}));
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const navigate = vi.fn();
+    vi.useFakeTimers();
+    try {
+      const first = signOutHere(fake.adapter, () => {}, navigate, 1_000);
+      await signOutHere(fake.adapter, () => {}, navigate, 1_000);
+      expect(signOut).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await first;
+      expect(useSession.getState()).toMatchObject({ signingOut: false, signOutFailed: "timeout" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not wait on a hanging adapter: control stops at once, presses do not pile up, and it gives up in time", async () => {
+    let finish: () => void = () => {};
+    const signOut = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => {});
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    // Something this device keeps for the account, as drafts and unsent messages are kept.
+    const held = new Set([verifiedKey(TEST_ACCOUNT, "room:s-1")]);
+    const stopKeeping = keepUntilSignOut({
+      keys: () => held.keys(),
+      discard: (keys) => {
+        for (const key of keys) held.delete(key);
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      await chooseSignOut();
+      // Device control is stopped before the adapter answers.
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(signOut).toHaveBeenCalledTimes(1);
+      expect(screen.getAllByText("Signing out…").length).toBeGreaterThan(0);
+      // Choosing it again while busy sends nothing more.
+      fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+      const busy = screen.getByRole("menuitem", { name: "Signing out…" });
+      expect(busy.getAttribute("aria-busy")).toBe("true");
+      await act(async () => fireEvent.click(busy));
+      expect(signOut).toHaveBeenCalledTimes(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(SIGN_OUT_TIMEOUT_MS));
+      expect(screen.getAllByText("Signing out didn't finish in time. You're still signed in on this device.").length).toBeGreaterThan(0);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(router.state.location.pathname).toBe("/");
+
+      // It finished after all: the session ends and the account's kept data is discarded.
+      await act(async () => {
+        fake.setSession({ status: "signed-out" });
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(router.state.location.pathname).toBe("/login");
+      expect(held.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      stopKeeping();
+    }
+  });
+});
+
+describe("drafts on sign-out from the account menu", () => {
+  /** The real composer inside the shell, under the session scope and observer. */
+  function composerInShell(adapter: SignInAdapter) {
+    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    const { runtime } = createTestRuntime({ demo: false });
+    return renderScreen(
+      runtime,
+      <SessionScoped>
+        <AppShell>
+          <Composer draftKey="room:s-1" placeholder="Message" onSend={() => {}} />
+        </AppShell>
+      </SessionScoped>,
+      "/chat/s-1",
+      { adapter },
+    );
+  }
+  const box = () => screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+  /** Type a draft, sign out from the avatar menu, sign the same account back in and return to the room. */
+  async function draftAfterMenuSignOut(fake: ReturnType<typeof createFakeAdapter>) {
+    const { router } = composerInShell(fake.adapter);
+    fireEvent.change(box(), { target: { value: "nháp của Lan" } });
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+    expect(router.state.location.pathname).toBe("/login");
+    await act(async () => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT }));
+    await act(() => router.navigate("/chat/s-1"));
+    return box().value;
+  }
+
+  afterEach(() => announceSignOut(TEST_ACCOUNT));
+
+  it("discards the account's drafts, as signing out from Settings does", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    expect(await draftAfterMenuSignOut(fake)).toBe("");
+  });
+
+  it("discards them when the adapter rejects but the session did end", async () => {
+    const holder: { fake?: ReturnType<typeof createFakeAdapter> } = {};
+    const signOut = vi.fn(async () => {
+      holder.fake?.setSession({ status: "signed-out" });
+      throw new Error("server answered late");
+    });
+    holder.fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    expect(await draftAfterMenuSignOut(holder.fake)).toBe("");
+  });
+});
+
+describe("route aliases", () => {
+  it("sends the earlier control modes address to the current page", async () => {
+    const router = createMemoryRouter(buildRoutes(), { initialEntries: ["/devices/control"] });
+    render(<App runtime={runtime({})} router={router} />);
+    await act(async () => {});
+    expect(router.state.location.pathname).toBe("/devices/modes");
+  });
+});
+
+describe("workspace menu", () => {
+  it("lists the current workspace, explains the others and returns focus on Escape", () => {
+    shell(runtime({}));
+    const trigger = screen.getByRole("button", { name: "Switch workspace: Nhà Sách Mây" });
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = screen.getByRole("menu", { name: "Workspaces" });
+    const current = screen.getByRole("menuitemradio", { name: /Nhà Sách Mây/ });
+    expect(current.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(current);
+    expect(menu.textContent).toContain("appear here once sign-in with Dewee is available");
+    fireEvent.keyDown(current, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("shows only a skeleton while switching and clears workspace data first", async () => {
+    let finish: (ws: { id: string; name: string }) => void = () => {};
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    useDock.getState().setApps([{ id: "kho", name: "Kho", mono: "KHO", trust: "official", href: "/chat" }]);
+    shell(runtime({}));
+    fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+    expect(screen.queryByText(/appear here once/)).toBeNull();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+    expect(screen.getByText("Switching to Xưởng In…")).toBeTruthy();
+    expect(screen.queryByText("workspace content")).toBeNull();
+    expect(useDock.getState().apps).toEqual([]);
+    await act(async () => {
+      finish({ id: "w2", name: "Xưởng In" });
+      await settled();
+    });
+    expect(screen.getByText("workspace content")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch workspace: Xưởng In" })).toBeTruthy();
+  });
+
+  const CHECKING = "Checking which workspace is active… Changes are paused until it's confirmed.";
+  it.each([
+    ["refuses", () => Promise.reject(new WorkspaceSwitchRefused()), "Couldn't switch to Xưởng In. You're still in Nhà Sách Mây.", true],
+    [
+      "fails without a definite answer",
+      () => Promise.reject(new Error("network")),
+      `Couldn't confirm the switch to Xưởng In. ${CHECKING}`,
+      false,
+    ],
+    [
+      "answers with another workspace",
+      async () => ({ id: "w9", name: "Elsewhere" }),
+      `The server's answer didn't match Xưởng In. ${CHECKING}`,
+      false,
+    ],
+  ])("returns to the current workspace's view with its dock and count when the server %s", async (_, switcher, banner, known) => {
+    const kho = { id: "kho", name: "Kho", mono: "KHO", trust: "official" as const, href: "/chat" };
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      switcher,
+    );
+    useDock.getState().setApps([kho]);
+    useAppStatus.setState({ degraded: { chat: { lastUpdate: null } } });
+    shell(runtime({}));
+    expect(screen.getByText("Chat couldn't be reached yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+      await settled();
+    });
+    expect(screen.getByText("workspace content")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch workspace: Nhà Sách Mây" })).toBeTruthy();
+    expect(screen.getAllByText(banner).length).toBeGreaterThan(0);
+    // The previous workspace's degraded banner does not come back; the count and dock do.
+    expect(screen.queryByText("Chat couldn't be reached yet.")).toBeNull();
+    expect(useDock.getState().apps).toEqual([kho]);
+    expect(useSession.getState().inboxCount).toBe(3);
+    // Only a definite refusal says where the user is, and only that banner can be dismissed.
+    expect(useSession.getState().workspaceUnconfirmed).toBe(!known);
+    expect(document.body.textContent).not.toContain("Showing");
+    const close = screen.queryByRole("button", { name: "Close" });
+    expect(close !== null).toBe(known);
+  });
+
+  it("says so when a timed-out switch finishes after all", async () => {
+    let finish: (ws: { id: string; name: string }) => void = () => {};
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    shell(runtime({}));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+      await act(() => vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS));
+      expect(screen.getAllByText(`Switching to Xưởng In is taking longer than expected. ${CHECKING}`).length).toBeGreaterThan(0);
+      expect(screen.getByRole("button", { name: "Switch workspace: Nhà Sách Mây" })).toBeTruthy();
+      await act(async () => {
+        finish({ id: "w2", name: "Xưởng In" });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getAllByText("The switch to Xưởng In finished after all.").length).toBeGreaterThan(0);
+      expect(screen.getByRole("button", { name: "Switch workspace: Xưởng In" })).toBeTruthy();
+      expect(useSession.getState().workspaceUnconfirmed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("account menu", () => {
+  it("returns focus to the account button after closing shortcut help opened from it", () => {
+    shell(runtime({}));
+    const trigger = screen.getByRole("button", { name: "Account: Duy, signed in" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Keyboard shortcuts/ }));
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps the saved dock pins when signing out", () => {
+    const lich = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official" as const, href: "/apps/lich" };
+    useSession.setState({ server: "srv-a" });
+    const key = pinKey(useSession.getState()) as string;
+    saveDockPins(key, ["lich"]);
+    useDock.setState({ apps: [], activeId: null, installed: [lich] });
+    const router = shell(runtime({}, undefined, { demo: false }));
+    expect(useDock.getState().apps).toEqual([lich]);
+    fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(useDock.getState().apps).toEqual([]);
+    expect(loadDockPins(key)).toEqual(["lich"]);
+  });
+
+  it("changes language and signs out to the sign-in page", () => {
+    const rt = runtime({});
+    const router = shell(rt);
+    fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Tiếng Việt" }));
+    expect(rt.preferences.getState().locale).toBe("vi");
+    fireEvent.click(screen.getByRole("button", { name: "Tài khoản: Duy, đã đăng nhập" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Đăng xuất" }));
+    expect(useSession.getState().user).toBeNull();
+    expect(useSession.getState().workspace).toBeNull();
+    expect(router.state.location.pathname).toBe("/login");
+  });
+});
+
+function fakePwa(initial: Partial<PwaSnapshot>): PwaHost & { set(p: Partial<PwaSnapshot>): void } {
+  let snap: PwaSnapshot = { install: "unsupported", installHintDismissed: false, updateReady: false, reloadRequired: false, ...initial };
+  const listeners = new Set<() => void>();
+  return {
+    ...NO_PWA,
+    getSnapshot: () => snap,
+    subscribe: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    dismissInstallHint: vi.fn(() => {
+      snap = { ...snap, installHintDismissed: true };
+      for (const l of listeners) l();
+    }),
+    applyUpdate: vi.fn(async () => {}),
+    reload: vi.fn(),
+    reloadFromNetwork: vi.fn(async () => {}),
+    promptInstall: vi.fn(async () => {}),
+    set(p) {
+      snap = { ...snap, ...p };
+      for (const l of listeners) l();
+    },
+  };
+}
+
+function Broken(): never {
+  throw new Error("chunk failed");
+}
+
+describe("reload actions", () => {
+  it("retries a failed page with a plain reload that keeps the offline app shell", () => {
+    const pwa = fakePwa({});
+    const router = createMemoryRouter([{ path: "/", element: <Broken />, errorElement: <RouteError /> }]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <RouterProvider router={router} />
+      </RuntimeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(pwa.reload).toHaveBeenCalledTimes(1);
+    expect(pwa.reloadFromNetwork).not.toHaveBeenCalled();
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it("reloads from the network only when the server needs a different client version", () => {
+    const pwa = fakePwa({});
+    useAppStatus.setState({ unsupported: { client: "3", server: "2" } });
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <UnsupportedVersion />
+      </RuntimeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(pwa.reloadFromNetwork).toHaveBeenCalledTimes(1);
+    expect(pwa.reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("PWA prompts", () => {
+  it("offers install once and remembers dismissal", () => {
+    const pwa = fakePwa({ install: "available" });
+    shell(runtime({}, undefined, { pwa }));
+    expect(screen.getByText("Open it from your home screen or dock, like any other app.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(pwa.dismissInstallHint).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+  });
+
+  it("shows nothing without a PWA host (desktop)", () => {
+    shell(runtime({}));
+    expect(screen.queryByText("A new version of Dewee Chat is ready")).toBeNull();
+    expect(screen.queryByText("Install Dewee Chat")).toBeNull();
+  });
+
+  it("never reloads for an update while a draft is unsent", () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    shell(runtime({}, undefined, { pwa }));
+    const draft = document.createElement("textarea");
+    draft.value = "chưa gửi";
+    document.body.append(draft);
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    expect(screen.getByText(/Send or clear your unsent message first/)).toBeTruthy();
+    draft.value = "";
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+    draft.remove();
+  });
+
+  it("counts a single-line composer as an unsent draft, but not a search box", () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    shell(runtime({}, undefined, { pwa }));
+    const search = document.createElement("input");
+    search.type = "search";
+    search.value = "kho";
+    const reply = document.createElement("input");
+    reply.value = "chưa gửi";
+    document.body.append(search, reply);
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    reply.remove();
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+    search.remove();
+  });
+
+  it("after an update in another tab, waits for a page change without a draft before reloading", async () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <AppShell>
+              <Outlet />
+            </AppShell>
+          ),
+          children: [
+            { path: "/", element: <p>first page</p> },
+            { path: "/next", element: <p>next page</p> },
+            { path: "/third", element: <p>third page</p> },
+          ],
+        },
+      ],
+      { initialEntries: ["/"] },
+    );
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <RouterProvider router={router} />
+      </RuntimeProvider>,
+    );
+    const draft = document.createElement("textarea");
+    draft.value = "chưa gửi";
+    document.body.append(draft);
+    // Another tab chose Reload now: this tab is told, not reloaded.
+    act(() => pwa.set({ updateReady: false, reloadRequired: true }));
+    expect(screen.getByText("Dewee Chat was updated in another tab")).toBeTruthy();
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    expect(screen.getByText(/Send or clear your unsent message first/)).toBeTruthy();
+    await act(async () => router.navigate("/next"));
+    expect(screen.getByText("next page")).toBeTruthy();
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    draft.value = "";
+    await act(async () => router.navigate("/third"));
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+    draft.remove();
+  });
+
+  it("applies a postponed update on the next navigation", async () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <AppShell>
+              <Outlet />
+            </AppShell>
+          ),
+          children: [
+            { path: "/", element: <p>first page</p> },
+            { path: "/next", element: <p>next page</p> },
+          ],
+        },
+      ],
+      { initialEntries: ["/"] },
+    );
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <RouterProvider router={router} />
+      </RuntimeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    expect(screen.queryByRole("button", { name: "Reload now" })).toBeNull();
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    await act(async () => router.navigate("/next"));
+    expect(screen.getByText("next page")).toBeTruthy();
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+  });
+});

@@ -21,6 +21,7 @@ const PATHS = {
   chevron: "M9 6l6 6-6 6",
   back: "M15 6l-6 6 6 6",
   stop: "M7 7h10v10H7z",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20a8 8 0 0 1 16 0",
   search: "",
   agents: "",
   apps: "",
