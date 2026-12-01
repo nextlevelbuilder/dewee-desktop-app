@@ -28,6 +28,7 @@ export function Menu({
   label,
   trigger,
   triggerLabel,
+  triggerTitle,
   triggerClassName,
   align = "start",
   children,
@@ -38,6 +39,8 @@ export function Menu({
   trigger: ReactNode;
   /** Accessible name of the menu button when its content is not descriptive. */
   triggerLabel?: string;
+  /** Hover text for the menu button, for example the full text of a truncated label. */
+  triggerTitle?: string;
   triggerClassName?: string;
   align?: "start" | "end";
   children: ReactNode;
@@ -105,6 +108,7 @@ export function Menu({
         type="button"
         className={triggerClassName}
         aria-label={triggerLabel}
+        title={triggerTitle}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}

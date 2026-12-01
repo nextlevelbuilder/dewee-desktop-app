@@ -155,6 +155,8 @@ describe("AppShell navigation", () => {
   it("keeps status, notifications and search reachable when the top bar collapses", () => {
     shell(runtime({ inbox: "demo" }, createSignedOutTransport("web")));
     expect(screen.getByTitle("Signed out").getAttribute("role")).toBe("status");
+    // A truncated workspace name shows in full on hover; the accessible name is unchanged.
+    expect(screen.getByRole("button", { name: "Switch workspace: Nhà Sách Mây" }).getAttribute("title")).toBe("Nhà Sách Mây");
     fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
     const note = screen.getByRole("menu", { name: "Account" }).querySelector(".menu-note");
     expect(note?.textContent).toContain("Signed out");
