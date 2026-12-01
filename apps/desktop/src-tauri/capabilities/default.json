@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: bundled app only. No shell, filesystem or arbitrary opener access from the WebView.",
+  "description": "Main window: bundled app only. No shell, filesystem or arbitrary opener access from the WebView; links leave through the validated open_external command.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "allow-open-external"]
 }
