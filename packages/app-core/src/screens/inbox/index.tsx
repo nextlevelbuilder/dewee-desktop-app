@@ -1,15 +1,18 @@
 import { Button, Dialog, Skeleton, StateNotice } from "@dewee/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
-import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope } from "../../features/work/hooks";
+import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
+import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useRuntime, useT } from "../../runtime";
+import { LOAD_TIMEOUT_MS } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
 import { inboxMessages } from "./messages";
@@ -23,6 +26,7 @@ export type InboxSamples = typeof import("./demo");
 
 export default function InboxScreen() {
   const t = useT(inboxMessages);
+  const tw = useT(workMessages);
   const { demo } = useRuntime();
   const samples = useSamples("inbox", loadSamples);
   const approvalsOn = canQuery(useAvailability("approvals"));
@@ -61,12 +65,66 @@ export default function InboxScreen() {
   // The snapshot belongs to the session it was taken in; a workspace or account switch drops it.
   const selected = picked?.scope === scope ? picked.approval : null;
 
-  // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is known.
+  // A review opens only on a list read that finished after it was asked for. A cached list,
+  // such as the one a Tasks board link arrives with, may still hold a request decided in the
+  // meantime, which must be explained as no longer waiting rather than offered for approval.
+  const qc = useQueryClient();
+  const canRead = approvalsOn && signedIn;
+  const reads = qc.getQueryState(workKeys.approvals(scope))?.dataUpdateCount ?? 0;
+  const [asked, setAsked] = useState<{ id: string; reads: number; timedOut: boolean } | null>(null);
+  // A Review click that found a list read already under way: that read was sent before the
+  // click, so it cannot answer it and is restarted instead of joined.
+  const restartFor = useRef<string | null>(null);
+  const ask = useCallback(
+    (id: string, restart: boolean) => {
+      const key = workKeys.approvals(scope);
+      setAsked({ id, reads: qc.getQueryState(key)?.dataUpdateCount ?? 0, timedOut: false });
+      // A restart drops the read under way first: a refetch alone would join it while the list
+      // has no data yet. The cancel takes effect at once, so the refetch below sends a new read.
+      if (restart) void qc.cancelQueries({ queryKey: key, exact: true });
+      void qc.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+    },
+    [qc, scope],
+  );
+  useEffect(() => {
+    // Each opening asks again: a read for an earlier opening of the same request does not count.
+    if (!reviewId || !canRead) {
+      setAsked(null);
+      return;
+    }
+    const restart = restartFor.current === reviewId;
+    restartFor.current = null;
+    // Otherwise a read already under way started for this opening, such as the one a link
+    // starts on arrival or a StrictMode re-run of this effect, and is joined rather than restarted.
+    ask(reviewId, restart);
+  }, [reviewId, canRead, ask]);
+  const timedOut = reviewId !== null && asked?.id === reviewId && asked.timedOut;
+  const freshReview =
+    reviewId !== null && asked?.id === reviewId && !asked.timedOut && approvals.isSuccess && !approvals.isFetching && reads > asked.reads
+      ? reviewId
+      : null;
+  // While that read runs, or waits for the connection, say so rather than showing nothing.
+  // Once the review shows, a later refetch is the dialog's business, not a wait.
+  const reviewRead =
+    reviewId !== null && selected === null && freshReview === null && !timedOut && approvalsOn ? approvals.fetchStatus : "idle";
+  // A read that never answers ends the wait like any stuck load. Waiting offline has its own
+  // honest wording and no limit. A late answer no longer opens the review.
+  useEffect(() => {
+    if (reviewRead !== "fetching" || !reviewId) return;
+    const timer = setTimeout(() => setAsked((a) => (a?.id === reviewId ? { ...a, timedOut: true } : a)), LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [reviewRead, reviewId]);
+  // Trying again sends a new read rather than joining the one that never answered.
+  const retryReview = useCallback(() => {
+    if (reviewId && canRead) ask(reviewId, true);
+  }, [reviewId, canRead, ask]);
+
+  // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is read.
   // The selected approval is a snapshot, so the dialog keeps its outcome after a refetch drops it.
   useEffect(() => {
-    const found = reviewId ? approvals.data?.find((a) => a.id === reviewId) : undefined;
+    const found = freshReview ? approvals.data?.find((a) => a.id === freshReview) : undefined;
     if (found) setPicked({ scope, approval: found });
-  }, [reviewId, approvals.data, scope]);
+  }, [freshReview, approvals.data, scope]);
 
   // Remove what this session may not use, once its identity and list are known, and never
   // while the dialog shows a request.
@@ -92,25 +150,36 @@ export default function InboxScreen() {
       setParams(
         (p) => {
           const next = new URLSearchParams(p);
-          if (!owned) {
-            next.delete("from");
-            if (key !== "review" && !reviewKnown) next.delete("review");
-          }
+          if (!owned) next.delete("from");
+          // A review still waiting to open belongs to the view it was asked from: moving on drops
+          // it, so it never opens by itself on another tab once the connection is back. An open
+          // review is modal, so nothing else changes while it shows.
+          if (key !== "review") next.delete("review");
           if (value === null) next.delete(key);
           else next.set(key, value);
           return next;
         },
         { replace: key === "review" && value === null, state: signedIn ? reviewLinkState(scope) : location.state },
       ),
-    [setParams, owned, reviewKnown, signedIn, scope, location.state],
+    [setParams, owned, signedIn, scope, location.state],
   );
   const closeReview = useCallback(() => {
     setPicked(null);
     setParam("review", null);
   }, [setParam]);
+  const openReview = (id: string) => {
+    // Clicking again while that review waits adds no history entry, so one Back leaves it;
+    // after the wait ran out, it tries again.
+    if (reviewId === id) {
+      if (timedOut) retryReview();
+      return;
+    }
+    restartFor.current = qc.getQueryState(workKeys.approvals(scope))?.fetchStatus === "fetching" ? id : null;
+    setParam("review", id);
+  };
 
   // A request this session opened that is no longer in the list gets an explanation, not silence.
-  const missing = owned && !!reviewId && !selected && approvals.isSuccess && !reviewKnown;
+  const missing = owned && !!reviewId && !selected && freshReview === reviewId && !reviewKnown;
   // Nothing is read without a signed-in identity: where the screen would wait for data,
   // say so instead of loading forever.
   const signedOut = useWorkSignedOut();
@@ -121,6 +190,7 @@ export default function InboxScreen() {
   const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   const approvalsLoading = approvalsOn && approvals.isPending;
+  const listFailed = approvalsOn && approvals.isError;
   const tasksLoading = tasksOn && tasks.isPending;
   const anyOn = approvalsOn || tasksOn;
   // The count is a claim about every enabled source; make it only when all of them answered.
@@ -175,6 +245,12 @@ export default function InboxScreen() {
         <p className="sub" style={{ margin: "-4px 0 0" }}>
           {t("note")}
         </p>
+        {/* Always mounted, so screen readers announce the line when it appears; out of the flow while empty. */}
+        <p role="status" aria-live="polite" className={reviewRead === "idle" ? "sr" : "small muted"} style={{ margin: 0 }}>
+          {reviewRead === "idle" ? "" : tw(reviewRead === "paused" ? "recheckOffline" : "checking")}
+        </p>
+        {/* One notice: once the read itself fails, the list's own error says so on this tab. */}
+        {timedOut && !(tab === "needs-me" && listFailed) && <LoadError onRetry={retryReview} />}
         <div role="tabpanel" aria-label={tabLabel[tab]} className="col" style={{ gap: 12 }}>
           {tab === "needs-me" && (
             <>
@@ -191,12 +267,12 @@ export default function InboxScreen() {
               )}
               {anyOn && !approvalsOn && <p className="small muted">{t("approvalsOff")}</p>}
               {anyOn && !tasksOn && <p className="small muted">{t("tasksOff")}</p>}
-              {approvalsLoading ? (
+              {approvalsLoading && !timedOut ? (
                 <Skeleton lines={3} />
-              ) : approvalsOn && approvals.isError ? (
-                <LoadError error={approvals.error} onRetry={() => approvals.refetch()} next={<ChatLink />} />
+              ) : listFailed ? (
+                <LoadError error={approvals.error} onRetry={timedOut ? retryReview : () => approvals.refetch()} next={<ChatLink />} />
               ) : (
-                approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => setParam("review", a.id)} />)
+                approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
               {tasksLoading ? (
                 <Skeleton lines={2} />

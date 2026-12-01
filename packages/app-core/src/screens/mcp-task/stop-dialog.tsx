@@ -1,5 +1,5 @@
 import { Button, Chip, Dialog } from "@dewee/ui";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { nativeCard } from "../../features/work/board";
 import { type StopOutcome, useLastStop, useNativeTask, usePendingStops, useStopTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
@@ -24,13 +24,14 @@ export const STOP_REASON = "Cancelled from the Dewee client task view";
 /**
  * Named confirmation for stopping a task. Not optimistic: shows pending until the
  * server answers; an unknown outcome is re-checked by refetching, never resent.
- * `onClose` must be stable so the dialog keeps focus.
+ * One opening belongs to one task: the flow is keyed by it, so nothing carries over to
+ * another task. `onClose` must be stable so the dialog keeps focus.
  */
 export function StopDialog({ task, open, onClose }: { task: NativeTask; open: boolean; onClose: () => void }) {
   const t = useT(mcpTaskMessages);
   return (
     <Dialog open={open} onClose={onClose} title={t("stopTitle")}>
-      {open && <StopFlow task={task} onClose={onClose} />}
+      {open && <StopFlow key={task.id} task={task} onClose={onClose} />}
     </Dialog>
   );
 }
@@ -44,6 +45,8 @@ function StopFlow({ task, onClose }: { task: NativeTask; onClose: () => void }) 
   const last = useLastStop(task.id);
   const [dismissedAt, setDismissedAt] = useState(-1);
   const settled = last && last.at > dismissedAt ? last : undefined;
+  // The answer this dialog opened with, from an earlier opening: its re-check is read again now.
+  const [openedWith] = useState(() => last?.at);
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
   const send = () => {
@@ -76,7 +79,7 @@ function StopFlow({ task, onClose }: { task: NativeTask; onClose: () => void }) 
           </div>
         </div>
       ) : settled ? (
-        <StopResult task={task} outcome={settled.outcome} onClose={onClose} onTryAgain={tryAgain} />
+        <StopResult task={task} outcome={settled.outcome} recheckNow={settled.at === openedWith} onClose={onClose} onTryAgain={tryAgain} />
       ) : (
         <div className="row wrap">
           <Button onClick={onClose}>{t("keepRunning")}</Button>
@@ -97,11 +100,14 @@ function unhandledOutcome(outcome: never): never {
 function StopResult({
   task,
   outcome,
+  recheckNow,
   onClose,
   onTryAgain,
 }: {
   task: NativeTask;
   outcome: StopOutcome;
+  /** The answer is from an earlier opening, so its re-check is read again on showing. */
+  recheckNow: boolean;
   onClose: () => void;
   onTryAgain: () => void;
 }) {
@@ -110,6 +116,12 @@ function StopResult({
   const check = useNativeTask(task.id, false);
   const current = check.data ?? task;
   const unknown = outcome.kind === "unknown" || outcome.kind === "prior-unknown";
+  // A reopened unknown outcome shows the task as it is now, not as an earlier re-check found
+  // it. Trying again waits for this read, like any re-check.
+  const { refetch } = check;
+  useEffect(() => {
+    if (recheckNow && unknown) void refetch({ cancelRefetch: false });
+  }, [recheckNow, unknown, refetch]);
   // A paused stop was never sent, so it may be tried again. An unknown outcome may be
   // tried again only once a re-check shows the task still running. A refusal is final:
   // trying again would only be refused again.

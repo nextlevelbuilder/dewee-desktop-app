@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { RpcError } from "@dewee/core";
 import { act, cleanup, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { useLocation } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import InboxScreen from "../../screens/inbox";
 import TasksScreen from "../../screens/tasks";
 import { scopeOf } from "../conversation/scope";
 import { reviewLinkState } from "./return-path";
@@ -143,4 +145,46 @@ describe("tasks board links into the Inbox", () => {
     expect(router.state.location.pathname).toBe("/tasks/task-1");
     expect(router.state.location.state).toBeNull();
   });
+
+  it("reads the request again on arrival and explains one decided meanwhile, never offering Approve", async () => {
+    let pending = [APPROVAL];
+    const { router } = renderScreen(BoardThenInbox, {
+      path: "/tasks",
+      pattern: "*",
+      handlers: { ...HANDLERS, "exec.approval.list": () => ({ pending }) },
+    });
+    const link = await screen.findByRole("link", { name: "Send restock quote" });
+    // Decided elsewhere after the board loaded: the cached list still holds it.
+    pending = [];
+    await act(async () => link.click());
+    expect(router.state.location.pathname).toBe("/inbox");
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "This request is no longer waiting" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+  });
+
+  it("opens the review on arrival once the request is read again and still waiting", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    renderScreen(BoardThenInbox, { path: "/tasks", pattern: "*", handlers: { ...HANDLERS, "exec.approval.list": list } });
+    const link = await screen.findByRole("link", { name: "Send restock quote" });
+    const reads = list.mock.calls.length;
+    await act(async () => link.click());
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(list.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it("joins the read already under way on arrival, so a board link reads the list once (StrictMode)", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    renderScreen(BoardThenInbox, { path: "/tasks", pattern: "*", strict: true, handlers: { ...HANDLERS, "exec.approval.list": list } });
+    const link = await screen.findByRole("link", { name: "Send restock quote" });
+    const reads = list.mock.calls.length;
+    await act(async () => link.click());
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(list.mock.calls.length - reads).toBe(1);
+  });
 });
+
+/** The board, and the Inbox once a board link leads there, sharing one query cache. */
+function BoardThenInbox() {
+  return useLocation().pathname === "/inbox" ? <InboxScreen /> : <TasksScreen />;
+}
