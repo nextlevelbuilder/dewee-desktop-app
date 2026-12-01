@@ -7,7 +7,7 @@ import { SessionScoped } from "../start/session-observer";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { Composer } from "./composer";
-import { MAX_DRAFT_CHARS, MAX_DRAFTS, peekDraft, writeDraft } from "./drafts";
+import { draftCount, MAX_DRAFT_CHARS, MAX_DRAFTS, peekDraft, writeDraft } from "./drafts";
 import { announceSignOut, signOutsSettled } from "./verified-key";
 
 const OTHER_WORKSPACE: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other Workspace" } };
@@ -183,6 +183,7 @@ describe("composer drafts per workspace", () => {
     // This window then sees the session end, which confirms it; the same account signing in again gets nothing back.
     end();
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    await waitFor(() => expect(draftCount(TEST_ACCOUNT)).toBe(0));
     signIn(TEST_ACCOUNT);
     await act(() => router.navigate("/chat/s-1"));
     await waitFor(() => expect(useSession.getState().user?.id).toBe(TEST_ACCOUNT.user.id));
@@ -199,6 +200,8 @@ describe("composer drafts per workspace", () => {
     end();
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     signOutThere();
+    // Nobody is signed in here, which confirms the sign-out: Lan's draft goes before anyone signs in again.
+    await waitFor(() => expect(draftCount(TEST_ACCOUNT)).toBe(0));
 
     signIn(OTHER_ACCOUNT);
     await act(() => router.navigate("/chat/s-1"));

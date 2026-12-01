@@ -264,8 +264,10 @@ describe("a sign-out in another window", () => {
     setSignOutAdapter(fake.adapter);
     const held = store();
     const listAccounts = vi.spyOn(fake.adapter, "listAccounts");
+    const getSession = vi.spyOn(fake.adapter, "getSession");
     peer.postMessage(heard[0]);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The claim is checked once it arrives; the account is still active here, so it stays a claim.
+    await waitFor(() => expect(getSession).toHaveBeenCalled());
     await signOutsSettled();
     // Later, the session here expires: the unconfirmed claim has lapsed, so nothing goes.
     const later = Date.now() + HEARD_SIGN_OUT_MS + 1;
