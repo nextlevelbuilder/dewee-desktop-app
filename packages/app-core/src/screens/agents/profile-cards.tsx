@@ -4,9 +4,9 @@ import { Link } from "react-router";
 import type { PermissionTier } from "../../features/agents/demo-samples";
 import { useWorkspaceSkills } from "../../features/agents/hooks";
 import { laneMessages } from "../../features/agents/messages";
-import { type AgentProfile, classifyError, formatMoney } from "../../features/agents/model";
+import { type AgentProfile, formatMoney } from "../../features/agents/model";
 import { useDemoSamples } from "../../features/agents/samples";
-import { ActionsOff, OffButton } from "../../features/agents/ui";
+import { ActionsOff, OffButton, useReadFailure } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
 import { agentsMessages } from "./messages";
 
@@ -29,9 +29,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function WorkspaceSkills() {
   const t = useT(agentsMessages);
   const skills = useWorkspaceSkills();
+  const failure = useReadFailure(skills.error);
+  // "Not reported" only when the server says it does not offer skills; any other failure is a failed load.
+  const notOffered = failure.kind === "unsupported" || (failure.kind === "unavailable" && !failure.retryable);
   if (skills.isPending) return <Skeleton lines={1} />;
-  if (skills.isError)
-    return <span className="small muted">{classifyError(skills.error) === "unavailable" ? t("skillsUnavailable") : t("skillsError")}</span>;
+  if (skills.isError) return <span className="small muted">{notOffered ? t("skillsUnavailable") : t("skillsError")}</span>;
   return (
     <div className="row wrap s13" style={{ gap: 6, borderTop: "1px solid var(--rule)", paddingTop: 10 }}>
       <span className="sub">{t("workspaceSkills")}</span>
