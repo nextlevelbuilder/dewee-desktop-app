@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+
+import { RpcError } from "@dewee/core";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import ControlModes from "../../screens/control-modes";
 import Devices from "../../screens/devices";
-import { description, disabled, registerScreenTestEnv, setup } from "./screen-test-utils";
+import { description, isOff, registerScreenTestEnv, setup } from "./screen-test-utils";
 
 registerScreenTestEnv();
 
@@ -13,15 +15,20 @@ describe("Devices", () => {
     expect(await screen.findByText("1 active grant")).toBeTruthy();
     expect(screen.getByText("offline")).toBeTruthy();
     expect(screen.getByText("limited")).toBeTruthy();
-    for (const b of screen.getAllByRole("button", { name: "Enrol this device" })) expect(disabled(b)).toBe(true);
+    for (const b of screen.getAllByRole("button", { name: "Enrol this device" })) expect(isOff(b)).toBe(true);
+    for (const b of screen.getAllByRole("button", { name: /^Grants for / })) expect(isOff(b)).toBe(true);
     const specimen = screen.getByRole("region", { name: "Permission request preview" });
     expect(within(specimen).getByText("Preview · not the real prompt")).toBeTruthy();
     expect(within(specimen).queryByText(/Dewee · on this computer/)).toBeNull();
     for (const name of ["Allow 15 min", "Don’t allow"]) {
       const b = within(specimen).getByRole("button", { name });
-      expect(disabled(b)).toBe(true);
+      expect(isOff(b)).toBe(true);
       expect(description(b)).toMatch(/reference only/);
     }
+    const watchOnly = within(specimen).getByRole("checkbox");
+    expect(isOff(watchOnly)).toBe(true);
+    fireEvent.click(watchOnly);
+    expect((watchOnly as HTMLInputElement).checked).toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.querySelector("[role=img]")).toBeNull();
   });
@@ -37,7 +44,7 @@ describe("Devices", () => {
     expect(await within(bar).findByText("This preview has no control session to stop. Device grants are not changed.")).toBeTruthy();
     expect(bar.textContent).not.toMatch(claims);
     const takeOver = within(bar).getByRole("button", { name: "Take over" });
-    expect(disabled(takeOver)).toBe(true);
+    expect(isOff(takeOver)).toBe(true);
   });
 
   it("announces every stop press again, including the shortcut", async () => {
@@ -65,14 +72,54 @@ describe("Devices", () => {
     expect(screen.queryByText("Allow 15 min")).toBeNull();
   });
 
-  it("shows the error state, not an empty list, when a live response has an unknown shape", async () => {
-    setup(Devices, {
+  it("explains an unreadable live response once, without an empty list or a pointless retry", async () => {
+    const { request } = setup(Devices, {
       demo: false,
       devices: "live",
       handlers: { "browser.device.list": () => ({ items: [{ id: "a", name: "A" }] }) },
     });
-    expect(await screen.findByText("Couldn’t load your devices", {}, { timeout: 4000 })).toBeTruthy();
+    expect(await screen.findByText("This app can’t read your device list")).toBeTruthy();
     expect(screen.queryByText(/No devices enrolled/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an access-denied state without a retry", async () => {
+    setup(Devices, {
+      demo: false,
+      devices: "live",
+      handlers: {
+        "browser.device.list": () => {
+          throw new RpcError({ code: "PERMISSION_DENIED", message: "denied" });
+        },
+      },
+    });
+    expect(await screen.findByText("You don’t have access to devices here")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("offers a retry for a plain failure", async () => {
+    setup(Devices, {
+      demo: false,
+      devices: "live",
+      handlers: {
+        "browser.device.list": () => {
+          throw new RpcError({ code: "UNAVAILABLE", message: "down" });
+        },
+      },
+    });
+    expect(await screen.findByText("Couldn’t load your devices", {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("says when some devices could not be shown", async () => {
+    setup(Devices, {
+      demo: false,
+      devices: "live",
+      handlers: { "browser.device.list": () => ({ devices: [{ id: "a", name: "Front desk", online: true }, { id: "b" }] }) },
+    });
+    expect(await screen.findByText("Front desk")).toBeTruthy();
+    expect(screen.getByText("1 device couldn’t be shown because its details were unreadable.")).toBeTruthy();
   });
 
   it("makes no device request in a dark build without demo", () => {
@@ -93,7 +140,7 @@ describe("Control modes", () => {
     setup(ControlModes);
     expect(document.querySelector("[role=img]")).toBeNull();
     expect(screen.getByText("Live view appears here · watch only")).toBeTruthy();
-    expect(disabled(screen.getByRole("button", { name: "Stop & delete" }))).toBe(true);
+    expect(isOff(screen.getByRole("button", { name: "Stop & delete" }))).toBe(true);
   });
 
   it("marks both Mode B previews as specimens and gives every disabled control a reason", () => {
@@ -101,8 +148,7 @@ describe("Control modes", () => {
     expect(screen.getAllByText("Preview · not the real prompt")).toHaveLength(2);
     for (const name of ["Not now", "Hand over", "Pause", /^Stop ⌘⇧\.|^Stop Ctrl\+Shift\+\./]) {
       for (const b of screen.getAllByRole("button", { name })) {
-        expect(disabled(b)).toBe(true);
-        expect(description(b)).not.toBe("");
+        expect(isOff(b)).toBe(true);
       }
     }
   });

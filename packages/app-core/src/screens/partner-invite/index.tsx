@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { canManageMembers } from "../../features/sharing/members";
 import { sharingMessages } from "../../features/sharing/messages";
 import type { PartnerWorkspace, ShareScope } from "../../features/sharing/partners";
-import { LocalDemoBadge, OffNotice, SettingsLayout } from "../../features/sharing/parts";
+import { LocalDemoBadge, OffNotice, ReasonButton, SettingsLayout } from "../../features/sharing/parts";
 import { useSharingSamples } from "../../features/sharing/samples";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -117,26 +117,27 @@ export default function PartnerInviteScreen() {
           </div>
           <div className="row wrap" style={{ padding: "14px 24px", borderTop: "1px solid var(--rule)", justifyContent: "flex-end" }}>
             {step === 1 && (
-              <Button variant="primary" disabled={!canSend} aria-describedby={canManage ? undefined : offId} onClick={() => setStep(2)}>
+              <ReasonButton variant="primary" off={!canManage} reasonId={offId} disabled={canManage && !canSend} onClick={() => setStep(2)}>
                 {t("next")}
-              </Button>
+              </ReasonButton>
             )}
             {step === 2 && (
               <>
                 <Button variant="ghost" onClick={() => setStep(1)}>
                   {t("back")}
                 </Button>
-                <Button
+                <ReasonButton
                   variant="primary"
-                  disabled={!canSend}
-                  aria-describedby={canManage ? undefined : offId}
+                  off={!canManage}
+                  reasonId={offId}
+                  disabled={canManage && !canSend}
                   onClick={() => {
                     setNotice("");
                     setStep(3);
                   }}
                 >
                   {t("send")}
-                </Button>
+                </ReasonButton>
               </>
             )}
             {step === 3 && (

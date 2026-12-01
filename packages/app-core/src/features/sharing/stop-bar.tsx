@@ -1,8 +1,8 @@
-import { Button, Icon } from "@dewee/ui";
+import { Icon } from "@dewee/ui";
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "../../runtime";
 import { sharingMessages } from "./messages";
-import { stopKeys } from "./parts";
+import { ReasonButton, stopKeys } from "./parts";
 
 /**
  * Local stop affordance for Computer Use screens. This build cannot start or observe
@@ -51,9 +51,9 @@ export function StopBar({ reasonId }: { reasonId: string }) {
         </span>
       </span>
       <span className="row">
-        <Button small disabled title={t("takeOverReason")} aria-describedby={reasonId}>
+        <ReasonButton small off reasonId={reasonId} title={t("takeOverReason")}>
           {t("takeOver")}
-        </Button>
+        </ReasonButton>
         <button
           type="button"
           className="cu-stop row"

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAvailability, useRuntime } from "../../runtime";
 import { useSession } from "../../shell/session";
-import { shouldLoadDevices, toDeviceList } from "./devices";
+import { classifyDeviceError, shouldLoadDevices, toDeviceList } from "./devices";
 
 /**
  * Enrolled devices for the current principal and workspace; read-only, never starts
@@ -19,6 +19,9 @@ export function useDevices() {
     queryKey: ["browser.device.list", transport.kind, workspaceId, principalId],
     queryFn: async () => toDeviceList(await transport.request("browser.device.list")),
     enabled,
+    // Only a plain failure may succeed on a second try; a denial or an unreadable
+    // response would come back the same.
+    retry: (count, error) => classifyDeviceError(error) === "failed" && count < 1,
   });
   return { ...query, enabled, allowed: shouldLoadDevices(availability, demo) };
 }

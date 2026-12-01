@@ -1,7 +1,7 @@
-import { Button, Chip } from "@dewee/ui";
+import { Chip } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
-import { LocalDemoBadge, OffNotice, stopKeys, TrustedPreview } from "../../features/sharing/parts";
+import { LocalDemoBadge, OFF_STYLE, OffNotice, ReasonButton, stopKeys, TrustedPreview } from "../../features/sharing/parts";
 import { StopBar } from "../../features/sharing/stop-bar";
 import { useRuntime, useT } from "../../runtime";
 import { DeviceList } from "./device-list";
@@ -59,16 +59,16 @@ function ConsentPreview() {
         ))}
       </dl>
       <label className="row s13 sub">
-        <input type="checkbox" disabled aria-describedby={noteId} />
+        <input type="checkbox" checked={false} aria-disabled="true" aria-describedby={noteId} style={OFF_STYLE} onChange={() => {}} />
         {t("watchOnly")}
       </label>
       <div className="row">
-        <Button className="grow" disabled aria-describedby={noteId} style={{ justifyContent: "center" }}>
+        <ReasonButton className="grow" off reasonId={noteId} style={{ justifyContent: "center" }}>
           {t("dontAllow")}
-        </Button>
-        <Button variant="primary" className="grow" disabled aria-describedby={noteId} style={{ justifyContent: "center" }}>
+        </ReasonButton>
+        <ReasonButton variant="primary" className="grow" off reasonId={noteId} style={{ justifyContent: "center" }}>
           {t("allow")}
-        </Button>
+        </ReasonButton>
       </div>
       <div className="small muted">{t("consentFoot", { keys: stopKeys() })}</div>
     </TrustedPreview>
@@ -95,9 +95,9 @@ export default function DevicesScreen() {
                 {t("title")} <span className="em">{t("titleEm")}</span>
               </h1>
             </div>
-            <Button variant="primary" disabled aria-describedby={reasonId}>
+            <ReasonButton variant="primary" off reasonId={reasonId}>
               {t("enrol")}
-            </Button>
+            </ReasonButton>
           </div>
           <div className="tile-band thin" aria-hidden="true" />
           <OffNotice id={reasonId} />

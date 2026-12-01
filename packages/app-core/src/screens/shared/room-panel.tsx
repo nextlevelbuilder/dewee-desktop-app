@@ -2,6 +2,7 @@ import { Button, Chip, Dialog } from "@dewee/ui";
 import { type ReactNode, useId, useState } from "react";
 import { sharingMessages } from "../../features/sharing/messages";
 import { confirmsName, type SharedRoomSample, shareStatusView } from "../../features/sharing/partners";
+import { OFF_STYLE, ReasonButton } from "../../features/sharing/parts";
 import { useT } from "../../runtime";
 import { sharedMessages } from "./messages";
 
@@ -93,15 +94,15 @@ export function RoomPanel({
           </Row>
         </dl>
         {room.status === "active" && (
-          <Button
+          <ReasonButton
             variant="danger"
             style={{ alignSelf: "flex-start", padding: "4px 0" }}
-            disabled={!canManage}
-            aria-describedby={canManage ? undefined : roleNote}
+            off={!canManage}
+            reasonId={roleNote}
             onClick={onAskEnd}
           >
             {t("endSharing")}
-          </Button>
+          </ReasonButton>
         )}
         {!canManage && (
           <div id={roleNote} className="small sub">
@@ -112,13 +113,23 @@ export function RoomPanel({
       <h2 className="eyebrow" style={{ margin: 0 }}>
         {t("approvals")}
       </h2>
-      <fieldset className="card pad col" style={{ margin: 0 }} disabled aria-describedby={policyNote}>
+      {/* Read-only but reachable: each radio is aria-disabled, points at the reason, and stays on the current policy (controlled, with a no-op onChange). */}
+      <fieldset className="card pad col" style={{ margin: 0 }} aria-describedby={policyNote}>
         <legend className="s13" style={{ fontWeight: 600, padding: "0 6px" }}>
           {t("whenAsk")}
         </legend>
         {POLICIES.map(([key, body]) => (
           <label key={key} className="row s13" style={{ alignItems: "flex-start" }}>
-            <input type="radio" name="approval-policy" value={key} checked={room.approvalPolicy === key} disabled readOnly />
+            <input
+              type="radio"
+              name="approval-policy"
+              value={key}
+              checked={room.approvalPolicy === key}
+              aria-disabled="true"
+              aria-describedby={policyNote}
+              style={OFF_STYLE}
+              onChange={() => {}}
+            />
             <span>
               <b>{t(key)}</b>
               {key === "risk" && (

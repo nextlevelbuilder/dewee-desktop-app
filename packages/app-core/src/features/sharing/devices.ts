@@ -1,4 +1,4 @@
-import type { Availability } from "@dewee/core";
+import { type Availability, RpcError } from "@dewee/core";
 
 /**
  * Device list as read by the Devices screen. The `browser.device.list` payload shape
@@ -104,24 +104,50 @@ export function toDeviceView(raw: unknown): DeviceView | null {
   };
 }
 
+export interface DeviceList {
+  devices: DeviceView[];
+  /** Rows the payload carried but this client could not read; duplicates are not counted. */
+  skipped: number;
+}
+
 /**
  * Accepts `{ devices: [...] }` or a bare array. Any other envelope, or a non-empty
  * list where no row maps, throws so the screen shows an error instead of claiming
- * "no devices". Rows are de-duplicated by id (first wins).
+ * "no devices". Rows are de-duplicated by id (first wins); unreadable rows are counted
+ * so the screen can say that some devices could not be shown.
  */
-export function toDeviceList(payload: unknown): DeviceView[] {
+export function toDeviceList(payload: unknown): DeviceList {
   const rows = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : null;
   if (rows === null) throw new DeviceListError("Unrecognised device list response");
   const seen = new Set<string>();
-  const views: DeviceView[] = [];
+  const devices: DeviceView[] = [];
+  let skipped = 0;
   for (const row of rows) {
     const view = toDeviceView(row);
-    if (!view || seen.has(view.id)) continue;
+    if (!view) {
+      skipped += 1;
+      continue;
+    }
+    if (seen.has(view.id)) continue;
     seen.add(view.id);
-    views.push(view);
+    devices.push(view);
   }
-  if (rows.length > 0 && views.length === 0) throw new DeviceListError("No readable device in the response");
-  return views;
+  if (rows.length > 0 && devices.length === 0) throw new DeviceListError("No readable device in the response");
+  return { devices, skipped };
+}
+
+/**
+ * How a failed device read is explained. `denied` and `unreadable` are not retried:
+ * the same request gives the same answer. The denial codes are a proposal until the
+ * Gateway documents them for this method.
+ */
+export type DeviceErrorKind = "denied" | "unreadable" | "failed";
+const DENIED_CODES = new Set(["PERMISSION_DENIED", "FORBIDDEN", "UNAUTHORIZED", "ACCESS_DENIED"]);
+
+export function classifyDeviceError(error: unknown): DeviceErrorKind {
+  if (error instanceof DeviceListError) return "unreadable";
+  if (error instanceof RpcError && DENIED_CODES.has(error.code)) return "denied";
+  return "failed";
 }
 
 /** Only known OS permissions are named; prototype keys and unknown values are ignored. */

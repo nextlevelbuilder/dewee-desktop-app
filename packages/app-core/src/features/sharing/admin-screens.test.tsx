@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import Members from "../../screens/members";
 import PartnerInvite from "../../screens/partner-invite";
 import Shared from "../../screens/shared";
-import { description, disabled, registerScreenTestEnv, setup } from "./screen-test-utils";
+import { description, isOff, nativeDisabled, registerScreenTestEnv, setup } from "./screen-test-utils";
 
 registerScreenTestEnv();
 
@@ -19,12 +19,12 @@ describe("Members", () => {
     expect(within(dialog).getByText("Account e-mail: binh@nhasachmay.example")).toBeTruthy();
     const confirm = within(dialog).getByRole("button", { name: "Remove Trần Thị Bình" });
     const input = within(dialog).getByRole("textbox");
-    expect(disabled(confirm)).toBe(true);
+    expect(nativeDisabled(confirm)).toBe(true);
     fireEvent.change(input, { target: { value: "trần thị bình" } });
-    expect(disabled(confirm)).toBe(true);
+    expect(nativeDisabled(confirm)).toBe(true);
     // Decomposed input (combining marks) still matches after NFC normalisation.
     fireEvent.change(input, { target: { value: "  Trần Thị Bình  ".normalize("NFD") } });
-    expect(disabled(confirm)).toBe(false);
+    expect(nativeDisabled(confirm)).toBe(false);
     fireEvent.click(confirm);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("Trần Thị Bình (former)")).toBeTruthy();
@@ -64,7 +64,11 @@ describe("Members", () => {
   it("is read-only for a plain member", async () => {
     setup(Members, { user: "demo-binh" });
     expect(await screen.findByText("You can see members, but only owners and admins can change them.")).toBeTruthy();
-    expect(disabled(screen.getByRole("button", { name: "Invite people" }))).toBe(true);
+    const invite = screen.getByRole("button", { name: "Invite people" });
+    expect(isOff(invite)).toBe(true);
+    expect(description(invite)).toMatch(/only owners and admins can change them/);
+    fireEvent.click(invite);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: /^More for/ })).toBeNull();
   });
@@ -79,15 +83,20 @@ describe("Shared room", () => {
   it("shows the approval policy read-only and ends sharing only with the exact room name", async () => {
     setup(Shared);
     const end = await screen.findByRole("button", { name: "End sharing" });
-    for (const r of screen.getAllByRole("radio")) expect(r.matches(":disabled")).toBe(true);
+    const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+    for (const r of radios) expect(isOff(r)).toBe(true);
+    const checked = radios.findIndex((r) => r.checked);
+    const other = radios.find((_, i) => i !== checked);
+    if (other) fireEvent.click(other);
+    expect(radios.findIndex((r) => r.checked)).toBe(checked);
     fireEvent.click(end);
     const dialog = screen.getByRole("dialog");
     const confirm = within(dialog).getByRole("button", { name: "End sharing" });
     const input = within(dialog).getByRole("textbox");
     fireEvent.change(input, { target: { value: "Giao-Nhận-Chung" } });
-    expect(disabled(confirm)).toBe(true);
+    expect(nativeDisabled(confirm)).toBe(true);
     fireEvent.change(input, { target: { value: "giao-nhận-chung".normalize("NFD") } });
-    expect(disabled(confirm)).toBe(false);
+    expect(nativeDisabled(confirm)).toBe(false);
     act(() => (confirm as HTMLButtonElement).click());
     expect(screen.getByText("sharing ended")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "End sharing" })).toBeNull();
@@ -98,8 +107,11 @@ describe("Shared room", () => {
   it("offers ending sharing only to owners and admins", async () => {
     setup(Shared, { user: "demo-binh" });
     const end = await screen.findByRole("button", { name: "End sharing" });
-    expect(disabled(end)).toBe(true);
+    expect(isOff(end)).toBe(true);
     expect(description(end)).toMatch(/Only workspace owners and admins/);
+    fireEvent.click(end);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("approved by both owners")).toBeTruthy();
   });
 
   it("opens the room named in the URL and refuses any other id", async () => {
@@ -137,24 +149,37 @@ describe("Partner invite", () => {
     const input = screen.getByRole("textbox", { name: "Partner workspace" });
     fireEvent.change(input, { target: { value: "giaonhanmau" } });
     fireEvent.click(screen.getByRole("button", { name: "Find" }));
-    expect(disabled(screen.getByRole("button", { name: "Next" }))).toBe(false);
+    expect(nativeDisabled(screen.getByRole("button", { name: "Next" }))).toBe(false);
     fireEvent.change(input, { target: { value: "bad handle" } });
-    expect(disabled(screen.getByRole("button", { name: "Next" }))).toBe(true);
+    expect(nativeDisabled(screen.getByRole("button", { name: "Next" }))).toBe(true);
   });
 
   it("is view-only for a plain member", async () => {
     setup(PartnerInvite, { user: "demo-binh" });
     expect(await screen.findByText("View only")).toBeTruthy();
     const find = screen.getByRole("button", { name: "Find" });
-    expect(disabled(find)).toBe(true);
+    expect(isOff(find)).toBe(true);
     expect(description(find)).toMatch(/Only workspace owners and admins/);
-    expect(disabled(screen.getByRole("button", { name: "Next" }))).toBe(true);
+    const next = screen.getByRole("button", { name: "Next" });
+    expect(isOff(next)).toBe(true);
+    // Neither a click nor submitting the form (Enter in the field) looks the partner up or moves on.
+    const input = screen.getByRole("textbox", { name: "Partner workspace" });
+    fireEvent.change(input, { target: { value: "giaonhanmau" } });
+    fireEvent.click(find);
+    const form = input.closest("form");
+    if (form) fireEvent.submit(form);
+    expect(screen.queryByText("verified domain giaonhanmau.example")).toBeNull();
+    fireEvent.click(next);
+    expect(screen.getByText("1 Partner").getAttribute("aria-current")).toBe("step");
   });
 
   it("gates lookup and sending outside demo", () => {
     setup(PartnerInvite, { demo: false });
     expect(screen.getByText("Partner invites aren’t available here yet")).toBeTruthy();
-    expect(disabled(screen.getByRole("button", { name: "Find" }))).toBe(true);
-    expect(disabled(screen.getByRole("button", { name: "Next" }))).toBe(true);
+    const find = screen.getByRole("button", { name: "Find" });
+    expect(isOff(find)).toBe(true);
+    expect(isOff(screen.getByRole("button", { name: "Next" }))).toBe(true);
+    fireEvent.click(find);
+    expect(screen.queryByText(/verified domain/)).toBeNull();
   });
 });

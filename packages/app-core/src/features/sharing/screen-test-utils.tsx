@@ -64,7 +64,16 @@ export function description(el: HTMLElement): string {
   return (id && document.getElementById(id)?.textContent) || "";
 }
 
-export const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled;
+/**
+ * The off-control rule: a control unavailable for a reason stays reachable
+ * (not natively disabled), says aria-disabled="true", and points at a visible reason.
+ */
+export function isOff(el: HTMLElement): boolean {
+  return el.getAttribute("aria-disabled") === "true" && !(el as HTMLButtonElement).disabled && description(el) !== "";
+}
+
+/** Native `disabled`, kept only for validation waits that have no reason to give (typed name, no partner yet). */
+export const nativeDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled;
 
 /** Registers the per-test environment: a matchMedia stub and DOM cleanup. */
 export function registerScreenTestEnv() {

@@ -1,7 +1,8 @@
-import { Button, Chip, Icon } from "@dewee/ui";
+import { Chip, Icon } from "@dewee/ui";
 import { type FormEvent, useId, useState } from "react";
 import { sharingMessages } from "../../features/sharing/messages";
 import { checkPartnerHandle, findPartner, type PartnerWorkspace, type ShareScope, shareStatusView } from "../../features/sharing/partners";
+import { ReasonButton } from "../../features/sharing/parts";
 import { useT } from "../../runtime";
 import { partnerInviteMessages } from "./messages";
 
@@ -82,9 +83,9 @@ export function PartnerStep({
               if (found) onFound(null);
             }}
           />
-          <Button type="submit" disabled={!partners} aria-describedby={partners ? undefined : offId}>
+          <ReasonButton type="submit" off={!partners} reasonId={offId}>
             {t("find")}
-          </Button>
+          </ReasonButton>
         </div>
       </div>
       <div

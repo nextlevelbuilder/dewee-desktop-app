@@ -1,8 +1,9 @@
 import type { Locale, Vars } from "@dewee/core";
 import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
-import { type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
+import { classifyDeviceError, type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
 import { formatRelative } from "../../features/sharing/format";
 import { sharingMessages } from "../../features/sharing/messages";
+import { ReasonButton } from "../../features/sharing/parts";
 import { useDevices } from "../../features/sharing/use-devices";
 import { useLocale, useT } from "../../runtime";
 import { devicesMessages } from "./messages";
@@ -44,9 +45,9 @@ function DeviceRow({ device, reasonId }: { device: DeviceView; reasonId: string 
         <div className="small muted">{detailLine(device, t, locale)}</div>
       </div>
       {status && <Chip tone={status.tone}>{statusLabel(status, t)}</Chip>}
-      <Button small disabled aria-label={t("grantsFor", { name: device.name })} aria-describedby={reasonId}>
+      <ReasonButton small off reasonId={reasonId} aria-label={t("grantsFor", { name: device.name })}>
         {t("grants")}
-      </Button>
+      </ReasonButton>
     </li>
   );
 }
@@ -54,7 +55,7 @@ function DeviceRow({ device, reasonId }: { device: DeviceView; reasonId: string 
 export function DeviceList({ reasonId }: { reasonId: string }) {
   const t = useT(devicesMessages);
   const common = useT(sharingMessages);
-  const { allowed, enabled, data, isPending, isError, refetch } = useDevices();
+  const { allowed, enabled, data, error, isPending, isError, refetch } = useDevices();
   if (!allowed) return <StateNotice title={t("hiddenTitle")} body={t("hiddenBody")} />;
   if (!enabled) return <StateNotice title={t("noSessionTitle")} body={t("noSessionBody")} />;
   if (isPending)
@@ -64,7 +65,12 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
         <Skeleton lines={3} />
       </div>
     );
-  if (isError)
+  if (isError) {
+    const kind = classifyDeviceError(error);
+    // Retrying cannot change a denial or an unreadable response, so only a plain
+    // failure offers Try again.
+    if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
+    if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
     return (
       <StateNotice
         tone="bad"
@@ -77,23 +83,31 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
         }
       />
     );
-  if (data.length === 0)
+  }
+  if (data.devices.length === 0)
     return (
       <StateNotice
         title={t("emptyTitle")}
         body={t("emptyBody")}
         action={
-          <Button variant="primary" small disabled aria-describedby={reasonId}>
+          <ReasonButton variant="primary" small off reasonId={reasonId}>
             {t("enrol")}
-          </Button>
+          </ReasonButton>
         }
       />
     );
   return (
-    <ul className="col" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-      {data.map((d) => (
-        <DeviceRow key={d.id} device={d} reasonId={reasonId} />
-      ))}
-    </ul>
+    <>
+      <ul className="col" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        {data.devices.map((d) => (
+          <DeviceRow key={d.id} device={d} reasonId={reasonId} />
+        ))}
+      </ul>
+      {data.skipped > 0 && (
+        <div className="small sub" role="note">
+          {t(data.skipped === 1 ? "skippedOne" : "skippedMany", { count: data.skipped })}
+        </div>
+      )}
+    </>
   );
 }

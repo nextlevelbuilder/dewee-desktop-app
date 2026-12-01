@@ -38,6 +38,13 @@ export const devicesMessages = defineMessages({
     emptyBody: "Enrol a computer from Dewee Desktop on that computer. Enrolling grants nothing by itself.",
     errorTitle: "Couldn’t load your devices",
     errorBody: "Check your connection and try again. Nothing changed on any device.",
+    deniedTitle: "You don’t have access to devices here",
+    deniedBody: "Your account can’t list devices in this workspace. Ask a workspace owner or admin if you need it.",
+    unreadableTitle: "This app can’t read your device list",
+    unreadableBody:
+      "Dewee sent a device list in a form this version of the app doesn’t understand, so nothing is shown rather than a guess. Updating the app may help.",
+    skippedOne: "{count} device couldn’t be shown because its details were unreadable.",
+    skippedMany: "{count} devices couldn’t be shown because their details were unreadable.",
     noSessionTitle: "Sign in to see your devices",
     noSessionBody: "Devices are listed per account and workspace, so they appear once you are signed in.",
     hiddenTitle: "Devices are not listed in this build",
@@ -99,6 +106,14 @@ export const devicesMessages = defineMessages({
     emptyBody: "Đăng ký máy tính từ Dewee Desktop trên chính máy đó. Việc đăng ký tự nó không cấp quyền gì.",
     errorTitle: "Không tải được danh sách thiết bị",
     errorBody: "Kiểm tra kết nối rồi thử lại. Không có thay đổi nào trên thiết bị.",
+    deniedTitle: "Bạn không có quyền xem thiết bị ở đây",
+    deniedBody:
+      "Tài khoản của bạn không xem được danh sách thiết bị trong không gian làm việc này. Hãy hỏi chủ sở hữu hoặc quản trị viên nếu bạn cần.",
+    unreadableTitle: "Ứng dụng không đọc được danh sách thiết bị",
+    unreadableBody:
+      "Dewee gửi danh sách thiết bị ở dạng mà phiên bản ứng dụng này chưa hiểu, nên không hiển thị gì thay vì phỏng đoán. Cập nhật ứng dụng có thể giúp khắc phục.",
+    skippedOne: "Không hiển thị được {count} thiết bị vì thông tin của thiết bị đó không đọc được.",
+    skippedMany: "Không hiển thị được {count} thiết bị vì thông tin của các thiết bị đó không đọc được.",
     noSessionTitle: "Đăng nhập để xem thiết bị của bạn",
     noSessionBody: "Thiết bị được liệt kê theo tài khoản và không gian làm việc, nên sẽ hiện ra sau khi bạn đăng nhập.",
     hiddenTitle: "Bản này không hiển thị danh sách thiết bị",

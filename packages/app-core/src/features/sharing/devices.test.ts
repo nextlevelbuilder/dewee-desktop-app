@@ -1,6 +1,15 @@
+import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { demoHandlers } from "./demo";
-import { DeviceListError, deviceStatus, knownPermissions, shouldLoadDevices, toDeviceList, toDeviceView } from "./devices";
+import {
+  classifyDeviceError,
+  DeviceListError,
+  deviceStatus,
+  knownPermissions,
+  shouldLoadDevices,
+  toDeviceList,
+  toDeviceView,
+} from "./devices";
 
 describe("device payload mapping", () => {
   it("maps a complete row and counts only active grants", () => {
@@ -71,14 +80,20 @@ describe("device payload mapping", () => {
 
 describe("device list envelope", () => {
   it("accepts a wrapped or bare list and de-duplicates by id", () => {
-    expect(toDeviceList({ devices: [{ id: "a", name: "A" }, 1] })).toHaveLength(1);
-    expect(toDeviceList([{ id: "a", name: "A" }])).toHaveLength(1);
-    expect(toDeviceList([]).length).toBe(0);
+    expect(toDeviceList([{ id: "a", name: "A" }])).toEqual({ devices: [expect.objectContaining({ id: "a" })], skipped: 0 });
+    expect(toDeviceList([])).toEqual({ devices: [], skipped: 0 });
     const deduped = toDeviceList([
       { id: "a", name: "First" },
       { id: "a", name: "Second" },
     ]);
-    expect(deduped.map((d) => d.name)).toEqual(["First"]);
+    expect(deduped.devices.map((d) => d.name)).toEqual(["First"]);
+    expect(deduped.skipped).toBe(0);
+  });
+
+  it("counts unreadable rows so the screen can say some devices are missing", () => {
+    const list = toDeviceList({ devices: [{ id: "a", name: "A" }, 1, { id: "b" }] });
+    expect(list.devices).toHaveLength(1);
+    expect(list.skipped).toBe(2);
   });
 
   it("throws on an unrecognised envelope instead of reporting no devices", () => {
@@ -93,7 +108,17 @@ describe("device list envelope", () => {
 
   it("maps every demo fixture row", async () => {
     const payload = await demoHandlers["browser.device.list"]!(undefined, () => {});
-    expect(toDeviceList(payload).map((d) => deviceStatus(d)?.kind)).toEqual(["grants", "offline", "limited"]);
+    expect(toDeviceList(payload).devices.map((d) => deviceStatus(d)?.kind)).toEqual(["grants", "offline", "limited"]);
+  });
+});
+
+describe("device error kinds", () => {
+  it("separates denials and unreadable responses from plain failures", () => {
+    expect(classifyDeviceError(new DeviceListError("x"))).toBe("unreadable");
+    expect(classifyDeviceError(new RpcError({ code: "PERMISSION_DENIED", message: "no" }))).toBe("denied");
+    expect(classifyDeviceError(new RpcError({ code: "FORBIDDEN", message: "no" }))).toBe("denied");
+    expect(classifyDeviceError(new RpcError({ code: "UNAVAILABLE", message: "down" }))).toBe("failed");
+    expect(classifyDeviceError(new Error("network"))).toBe("failed");
   });
 });
 

@@ -1,12 +1,43 @@
-import { Chip, DemoBadge, StateNotice } from "@dewee/ui";
-import type { ReactNode } from "react";
+import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
+import type { ComponentProps, ReactNode } from "react";
 import { NavLink } from "react-router";
 import { useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
 import { sharingMessages } from "./messages";
 import "./sharing.css";
 
-/** Visible reason shown once per screen; disabled controls point to it with aria-describedby. */
+/** Dimmed look for a control that is unavailable but still reachable. */
+export const OFF_STYLE = { opacity: 0.55, cursor: "not-allowed" } as const;
+
+type ButtonProps = ComponentProps<typeof Button>;
+
+/**
+ * A button that can be unavailable for a stated reason (the repo's off-control rule, as
+ * in the apps lane's OffButton, with the props this lane needs). While `off`, it stays
+ * focusable with aria-disabled="true", points at the visible reason with
+ * aria-describedby, looks dimmed, and its click does nothing; preventing the click also
+ * stops a submit button from submitting its form, including implicit Enter submission.
+ * Native `disabled` stays available for validation-only states with no reason to give.
+ */
+export function ReasonButton({ off, reasonId, onClick, style, ...rest }: ButtonProps & { off: boolean; reasonId: string }) {
+  return (
+    <Button
+      {...rest}
+      aria-disabled={off ? "true" : undefined}
+      aria-describedby={off ? reasonId : rest["aria-describedby"]}
+      style={off ? { ...style, ...OFF_STYLE } : style}
+      onClick={(e) => {
+        if (off) {
+          e.preventDefault();
+          return;
+        }
+        onClick?.(e);
+      }}
+    />
+  );
+}
+
+/** Visible reason shown once per screen; unavailable controls point to it with aria-describedby. */
 export function OffNotice({ id, title, body }: { id: string; title?: string; body?: string }) {
   const t = useT(sharingMessages);
   return (

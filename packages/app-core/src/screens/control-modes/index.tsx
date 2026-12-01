@@ -1,7 +1,7 @@
-import { Button, Chip, Icon } from "@dewee/ui";
+import { Chip, Icon } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
-import { OffNotice, stopKeys, TrustedPreview } from "../../features/sharing/parts";
+import { OffNotice, ReasonButton, stopKeys, TrustedPreview } from "../../features/sharing/parts";
 import { StopBar } from "../../features/sharing/stop-bar";
 import { useT } from "../../runtime";
 import { controlModesMessages } from "./messages";
@@ -37,12 +37,12 @@ function ModeB() {
           <Chip tone="neutral">{t("chipNo")}</Chip>
         </div>
         <div className="row">
-          <Button className="grow" disabled aria-describedby={consentNote} style={{ justifyContent: "center" }}>
+          <ReasonButton className="grow" off reasonId={consentNote} style={{ justifyContent: "center" }}>
             {t("notNow")}
-          </Button>
-          <Button variant="primary" className="grow" disabled aria-describedby={consentNote} style={{ justifyContent: "center" }}>
+          </ReasonButton>
+          <ReasonButton variant="primary" className="grow" off reasonId={consentNote} style={{ justifyContent: "center" }}>
             {t("handOver")}
-          </Button>
+          </ReasonButton>
         </div>
       </TrustedPreview>
       <TrustedPreview label={t("activeLabel")} noteId={activeNote} hideOnWeb>
@@ -56,12 +56,12 @@ function ModeB() {
         </div>
         <div className="s13 sub">{t("activeBody")}</div>
         <div className="row">
-          <Button disabled aria-describedby={activeNote}>
+          <ReasonButton off reasonId={activeNote}>
             {t("pause")}
-          </Button>
-          <Button className="cu-stop-outline" disabled aria-describedby={activeNote}>
+          </ReasonButton>
+          <ReasonButton className="cu-stop-outline" off reasonId={activeNote}>
             {t("stop", { keys })}
-          </Button>
+          </ReasonButton>
         </div>
       </TrustedPreview>
       <div className="small muted">{t("autoStop")}</div>
@@ -92,12 +92,12 @@ function ModeC({ reasonId }: { reasonId: string }) {
         </div>
         <div className="row wrap" style={{ padding: "10px 14px" }}>
           <span className="small sub grow">{t("stepHint")}</span>
-          <Button small disabled aria-describedby={`${reasonId}-c`}>
+          <ReasonButton small off reasonId={`${reasonId}-c`}>
             {t("pause")}
-          </Button>
-          <Button small disabled aria-describedby={`${reasonId}-c`} style={{ color: "var(--danger)" }}>
+          </ReasonButton>
+          <ReasonButton small off reasonId={`${reasonId}-c`} style={{ color: "var(--danger)" }}>
             {t("stopDelete")}
-          </Button>
+          </ReasonButton>
         </div>
       </div>
       <dl className="card pad col s13" aria-label={t("policy")} style={{ margin: 0 }}>

@@ -1,5 +1,5 @@
-import { Button, Skeleton, StateNotice } from "@dewee/ui";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Skeleton, StateNotice } from "@dewee/ui";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   type AssignableRole,
@@ -11,7 +11,7 @@ import {
   refusalOf,
 } from "../../features/sharing/members";
 import { sharingMessages } from "../../features/sharing/messages";
-import { LocalDemoBadge, SettingsLayout } from "../../features/sharing/parts";
+import { LocalDemoBadge, ReasonButton, SettingsLayout } from "../../features/sharing/parts";
 import { useSharingSamples } from "../../features/sharing/samples";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -40,6 +40,8 @@ function MembersTable({ initial, agentCount }: { initial: Member[]; agentCount: 
   const actorRole = members.find((m) => m.id === session.user?.id && m.status === "active")?.role;
   const people = useMemo(() => members.filter((m) => m.status !== "removed").length, [members]);
   const at = () => new Date();
+  const readOnlyId = useId();
+  const canManage = canManageMembers(actorRole);
   const base = { workspace, members, actorRole, onCancel: close };
 
   /** Announces what actually happened: the success text only when the state changed. */
@@ -70,12 +72,16 @@ function MembersTable({ initial, agentCount }: { initial: Member[]; agentCount: 
             <span className="em">{t("agents", { count: agentCount })}</span>
           </h1>
         </div>
-        <Button variant="primary" disabled={!canManageMembers(actorRole)} onClick={() => setPending({ kind: "invite" })}>
+        <ReasonButton variant="primary" off={!canManage} reasonId={readOnlyId} onClick={() => setPending({ kind: "invite" })}>
           {t("invite")}
-        </Button>
+        </ReasonButton>
       </div>
       <div className="tile-band thin" aria-hidden="true" />
-      {!canManageMembers(actorRole) && <StateNotice title={t("readOnly")} />}
+      {!canManage && (
+        <div id={readOnlyId}>
+          <StateNotice title={t("readOnly")} />
+        </div>
+      )}
       <div className="small muted">{common("demoLocal")}</div>
       <div className="sr" role="status">
         {notice}

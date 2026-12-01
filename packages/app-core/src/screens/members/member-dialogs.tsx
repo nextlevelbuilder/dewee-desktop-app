@@ -11,6 +11,7 @@ import {
 } from "../../features/sharing/members";
 import { sharingMessages } from "../../features/sharing/messages";
 import { confirmsName } from "../../features/sharing/partners";
+import { ReasonButton } from "../../features/sharing/parts";
 import { useT } from "../../runtime";
 import { membersMessages } from "./messages";
 
@@ -40,8 +41,12 @@ function Frame({ title, onCancel, children, footer }: { title: string; onCancel(
   );
 }
 
-function Refused({ reason }: { reason: string }) {
-  return <StateNotice tone="warn" title={reason} />;
+function Refused({ id, reason }: { id?: string; reason: string }) {
+  return (
+    <div id={id}>
+      <StateNotice tone="warn" title={reason} />
+    </div>
+  );
 }
 
 export function RoleDialog({
@@ -57,14 +62,15 @@ export function RoleDialog({
   const name = distinctLabel(member, members);
   const roleName = t(`role_${role}`);
   const check = checkMemberChange(members, actorRole, member.id, { kind: "role", role });
+  const refusedId = useId();
   return (
     <Frame
       title={t("roleTitle", { name })}
       onCancel={onCancel}
       footer={
-        <Button variant="primary" disabled={!check.ok} onClick={onConfirm}>
+        <ReasonButton variant="primary" off={!check.ok} reasonId={refusedId} onClick={onConfirm}>
           {t("roleConfirm", { role: roleName })}
-        </Button>
+        </ReasonButton>
       }
     >
       <p className="s13" style={{ margin: 0 }}>
@@ -76,7 +82,7 @@ export function RoleDialog({
       <p className="s13 sub" style={{ margin: 0 }}>
         {t(`roleDesc_${role}`)}
       </p>
-      {!check.ok && check.reason !== "no-op" && <Refused reason={t(`reason_${check.reason}`)} />}
+      {!check.ok && <Refused id={refusedId} reason={t(`reason_${check.reason === "no-op" ? "unknown" : check.reason}`)} />}
     </Frame>
   );
 }
@@ -85,6 +91,7 @@ export function RemoveDialog({ member, workspace, members, actorRole, onCancel, 
   const t = useT(membersMessages);
   const common = useT(sharingMessages);
   const inputId = useId();
+  const refusedId = useId();
   const [typed, setTyped] = useState("");
   // Typed confirmation uses the plain name; the title, button and e-mail line tell
   // same-name people apart.
@@ -97,9 +104,17 @@ export function RemoveDialog({ member, workspace, members, actorRole, onCancel, 
       title={t("removeTitle", { name: label, workspace })}
       onCancel={onCancel}
       footer={
-        <Button variant="danger" className="btn" disabled={!ready} onClick={onConfirm}>
+        // A refusal is a linked reason; waiting for the typed name is plain validation.
+        <ReasonButton
+          variant="danger"
+          className="btn"
+          off={!check.ok}
+          reasonId={refusedId}
+          disabled={check.ok && !ready}
+          onClick={onConfirm}
+        >
           {t("removeConfirm", { name: label })}
-        </Button>
+        </ReasonButton>
       }
     >
       <p className="small muted" style={{ margin: 0 }}>
@@ -119,26 +134,20 @@ export function RemoveDialog({ member, workspace, members, actorRole, onCancel, 
           <input id={inputId} className="input" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
         </label>
       ) : (
-        <Refused reason={t(`reason_${check.reason === "no-op" ? "unknown" : check.reason}`)} />
+        <Refused id={refusedId} reason={t(`reason_${check.reason === "no-op" ? "unknown" : check.reason}`)} />
       )}
     </Frame>
   );
 }
 
-export function InviteDialog({
-  workspace,
-  members,
-  actorRole,
-  onCancel,
-  onConfirm,
-}: Base & { onConfirm(email: string, role: AssignableRole): void }) {
+/** Opened only for owners and admins; the reducer re-checks the actor role on submit. */
+export function InviteDialog({ workspace, members, onCancel, onConfirm }: Base & { onConfirm(email: string, role: AssignableRole): void }) {
   const t = useT(membersMessages);
   const emailId = useId();
   const errorId = useId();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<AssignableRole>("member");
   const [error, setError] = useState<"invalid" | "duplicate" | null>(null);
-  const canManage = actorRole === "owner" || actorRole === "admin";
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const check = checkInviteEmail(members, email);
@@ -150,7 +159,7 @@ export function InviteDialog({
       title={t("inviteTitle", { workspace })}
       onCancel={onCancel}
       footer={
-        <Button variant="primary" type="submit" form={`${emailId}-form`} disabled={!canManage}>
+        <Button variant="primary" type="submit" form={`${emailId}-form`}>
           {t("inviteSend")}
         </Button>
       }
@@ -184,7 +193,6 @@ export function InviteDialog({
             <option value="admin">{t("role_admin")}</option>
           </select>
         </label>
-        {!canManage && <Refused reason={t("reason_insufficient-role")} />}
       </form>
     </Frame>
   );
