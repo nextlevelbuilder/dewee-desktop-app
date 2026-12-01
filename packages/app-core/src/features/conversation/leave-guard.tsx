@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { type BlockerFunction, useBlocker } from "react-router";
+import { type Blocker, type BlockerFunction, useBlocker } from "react-router";
 import { useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { ConfirmDialog } from "../start/confirm-dialog";
@@ -25,11 +25,21 @@ export function LeaveGuard({ count, onDiscard }: { count: number; onDiscard: () 
   const ref = useRef(blocker);
   ref.current = blocker;
   const stay = useCallback(() => ref.current.reset?.(), []);
+  // Each blocked navigation proceeds once. "Discard and leave" proceeds and empties the count
+  // together, and the router's new state can reach this component a render after the count
+  // does; proceeding the same blocked navigation again would throw inside the router.
+  const proceeded = useRef<Blocker | null>(null);
+  const leave = useCallback(() => {
+    const current = ref.current;
+    if (current.state !== "blocked" || proceeded.current === current) return;
+    proceeded.current = current;
+    current.proceed();
+  }, []);
 
   // The messages settled while the prompt was open: nothing is lost by leaving now.
   useEffect(() => {
-    if (blocker.state === "blocked" && count === 0) blocker.proceed();
-  }, [blocker, count]);
+    if (blocker.state === "blocked" && count === 0) leave();
+  }, [blocker, count, leave]);
 
   return (
     <ConfirmDialog
@@ -42,7 +52,7 @@ export function LeaveGuard({ count, onDiscard }: { count: number; onDiscard: () 
       onCancel={stay}
       onConfirm={() => {
         onDiscard();
-        blocker.proceed?.();
+        leave();
       }}
     />
   );
