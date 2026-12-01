@@ -10,6 +10,7 @@ const OUTCOME_CHIP = {
   stale: { tone: "neutral", label: "status.stale" },
   refused: { tone: "bad", label: "status.blocked" },
   "prior-unknown": { tone: "warn", label: "status.outcome-unknown" },
+  paused: { tone: "warn", label: "status.paused" },
 } as const;
 
 /**

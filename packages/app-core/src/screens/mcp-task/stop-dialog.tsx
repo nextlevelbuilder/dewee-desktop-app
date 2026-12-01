@@ -89,6 +89,11 @@ function StopFlow({ task, onClose }: { task: NativeTask; onClose: () => void }) 
   );
 }
 
+/** Compile-time check that every stop outcome has its own branch; none falls back to another's words. */
+function unhandledOutcome(outcome: never): never {
+  throw new Error(`Unhandled stop outcome: ${JSON.stringify(outcome)}`);
+}
+
 function StopResult({
   task,
   outcome,
@@ -105,9 +110,11 @@ function StopResult({
   const check = useNativeTask(task.id, false);
   const current = check.data ?? task;
   const unknown = outcome.kind === "unknown" || outcome.kind === "prior-unknown";
-  // Only an unknown outcome may be tried again, and only once a re-check shows the task
-  // still running. A refusal is final: trying again would only be refused again.
-  const canTryAgain = unknown && check.fetchStatus === "idle" && !check.isError && current.state === "running";
+  // A paused stop was never sent, so it may be tried again. An unknown outcome may be
+  // tried again only once a re-check shows the task still running. A refusal is final:
+  // trying again would only be refused again.
+  const canTryAgain =
+    outcome.kind === "paused" || (unknown && check.fetchStatus === "idle" && !check.isError && current.state === "running");
   return (
     <div role="status" className="col" style={{ gap: 10 }}>
       <p className="s13" style={{ margin: 0 }}>
@@ -128,10 +135,16 @@ function StopResult({
           <>
             <Chip tone="bad">{tw("status.blocked")}</Chip> {t("stop.refused")} {t(REFUSAL_REASON[outcome.code] ?? "refusedWhy.invalid")}
           </>
-        ) : (
+        ) : outcome.kind === "paused" ? (
+          <>
+            <Chip tone="warn">{tw("status.paused")}</Chip> {t("stop.paused")}
+          </>
+        ) : outcome.kind === "stale" ? (
           <>
             <Chip tone="neutral">{tw("status.stale")}</Chip> {t("stop.stale")}
           </>
+        ) : (
+          unhandledOutcome(outcome)
         )}
       </p>
       <div className="row">

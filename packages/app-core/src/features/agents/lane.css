@@ -45,11 +45,8 @@
   grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 16px;
 }
-/* Switched-off controls stay focusable (aria-disabled) so their reason is announced; they look like :disabled. */
-button.ak-off[aria-disabled="true"] {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
+/* Switched-off controls stay focusable (aria-disabled) so their reason is announced. Buttons
+   take the shared switched-off look from @dewee/ui; fields only need the cursor. */
 .ak-off[aria-disabled="true"]:is(input, textarea) {
   cursor: not-allowed;
 }

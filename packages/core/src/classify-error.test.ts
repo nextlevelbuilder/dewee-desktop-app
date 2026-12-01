@@ -11,7 +11,7 @@ const fromJson = (json: string) => new RpcError(JSON.parse(json));
 
 /**
  * Every code the Gateway RPC layer sends today, the rest of the Gateway's shared catalog,
- * the client's own UNAUTHENTICATED and the proposed METHOD_NOT_FOUND.
+ * the client's own UNAUTHENTICATED and WORKSPACE_UNCONFIRMED, and the proposed METHOD_NOT_FOUND.
  */
 const EXPECTED: ReadonlyArray<readonly [code: string, kind: ErrorKind, retryable: boolean]> = [
   ["UNAUTHENTICATED", "signed-out", false],
@@ -41,6 +41,7 @@ const EXPECTED: ReadonlyArray<readonly [code: string, kind: ErrorKind, retryable
   ["UNAVAILABLE", "unavailable", true],
   ["SOURCE_UNAVAILABLE", "unavailable", true],
   ["AGENT_TIMEOUT", "unavailable", true],
+  ["WORKSPACE_UNCONFIRMED", "unavailable", true],
   ["INTERNAL", "unknown", false],
   ["ALREADY_EXISTS", "unknown", false],
   ["VERSION_CONFLICT", "unknown", false],

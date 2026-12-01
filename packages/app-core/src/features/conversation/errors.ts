@@ -1,4 +1,5 @@
 import { RpcError } from "@dewee/core";
+import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
 
 /** A response whose envelope this client cannot read (a contract change, not "no data"). */
 export class WireShapeError extends Error {
@@ -48,6 +49,8 @@ export function retryOnce(failureCount: number, error: unknown): boolean {
  * accepted, so it stays "unknown" and must be reconciled before it is ever sent again.
  */
 export function sendFailure(error: unknown, connected: boolean): { delivery: "failed" | "unknown"; retryable: boolean; reason?: string } {
+  // Held by the client while the active workspace is being confirmed: never sent, safe to send again later.
+  if (error instanceof RpcError && error.code === WORKSPACE_UNCONFIRMED) return { delivery: "failed", retryable: true };
   if (connected && error instanceof RpcError && NOT_ACCEPTED.has(error.code)) {
     return { delivery: "failed", retryable: error.retryable, reason: failureReason(error) };
   }

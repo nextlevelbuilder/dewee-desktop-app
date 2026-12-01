@@ -37,6 +37,30 @@ describe("preferences", () => {
     s.set("dewee.prefs.v1", "{bad json");
     expect(createPreferences(s, "en").getState().theme).toBe("system");
   });
+  it("defaults, persists and validates density, ornaments and reduced motion", () => {
+    const s = memoryStorage();
+    const a = createPreferences(s, "en");
+    expect(a.getState()).toMatchObject({ density: "comfortable", ornaments: true, reduceMotion: false });
+    a.getState().setDensity("compact");
+    a.getState().setOrnaments(false);
+    a.getState().setReduceMotion(true);
+    expect(createPreferences(s, "en").getState()).toMatchObject({ density: "compact", ornaments: false, reduceMotion: true });
+    s.set("dewee.prefs.v1", JSON.stringify({ density: "tiny", ornaments: "no", reduceMotion: 1 }));
+    expect(createPreferences(s, "en").getState()).toMatchObject({ density: "comfortable", ornaments: true, reduceMotion: false });
+    s.set("dewee.prefs.v1", "null");
+    expect(createPreferences(s, "vi").getState().locale).toBe("vi");
+  });
+  it("keeps working in memory when storage throws", () => {
+    const broken = {
+      get: () => null,
+      set: () => {
+        throw new Error("quota");
+      },
+    };
+    const p = createPreferences(broken, "en");
+    p.getState().setDensity("compact");
+    expect(p.getState().density).toBe("compact");
+  });
   it("resolves system theme", () => {
     expect(resolveTheme("system", true)).toBe("dark");
     expect(resolveTheme("light", true)).toBe("light");
