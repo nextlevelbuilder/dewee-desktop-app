@@ -50,6 +50,11 @@ export interface ChatMessage {
    * shows twice, and shown again if the server then refuses it.
    */
   landed?: boolean;
+  /**
+   * History appeared to hold this message, but its own send ended with an unknown outcome.
+   * Shown as "Couldn't confirm" until the user checks it; never dropped or resent on its own.
+   */
+  unconfirmed?: boolean;
   /** Agent reply scoped to the person who asked ("for {name}"). */
   forName?: string;
   widget?: WidgetData;

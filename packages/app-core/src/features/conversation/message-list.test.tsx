@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import type { MessageHandlers } from "./message-item";
 import { MessageList } from "./message-list";
 import { parseHistory } from "./parse";
 import type { ChatMessage } from "./types";
@@ -17,7 +18,7 @@ const runtime = {
   openExternal: () => {},
 };
 
-function list(messages: ChatMessage[]): ReactNode {
+function list(messages: ChatMessage[], handlers: MessageHandlers = {}): ReactNode {
   return (
     <RuntimeProvider runtime={runtime}>
       <MessageList
@@ -25,7 +26,7 @@ function list(messages: ChatMessage[]): ReactNode {
         run={null}
         agentName="Agent"
         names={[]}
-        handlers={{}}
+        handlers={handlers}
         onRetryRun={() => {}}
         onDismissRun={() => {}}
         label="Conversation"
@@ -56,5 +57,24 @@ describe("message list attribution in my own session", () => {
     expect(screen.getAllByText("You")).toHaveLength(1);
     expect(screen.getByText("Lan")).toBeTruthy();
     expect(screen.getByText("New message from Lan: Gửi báo giá giúp mình")).toBeTruthy();
+  });
+});
+
+describe("delivery states", () => {
+  afterEach(cleanup);
+
+  it("marks a message it couldn't confirm and lets the user check it", () => {
+    const retried: string[] = [];
+    render(
+      list([{ id: "x", author: { kind: "me", name: "Duy" }, text: "báo giá", delivery: "unknown", unconfirmed: true }], {
+        onRetry: (id) => retried.push(id),
+        onDiscard: () => {},
+      }),
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Couldn't confirm");
+    expect(alert.textContent).toContain("It may already be in the conversation.");
+    fireEvent.click(screen.getByRole("button", { name: "Check and retry" }));
+    expect(retried).toEqual(["x"]);
   });
 });
