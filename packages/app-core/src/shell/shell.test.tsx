@@ -362,14 +362,9 @@ describe("device stop lane across the app", () => {
   });
 });
 
-let entryKeys = 0;
-/**
- * The real route tree and app root, with a host sign-in adapter. Each render starts on a
- * history entry of its own: the session scope remembers the entry a session ended on, and
- * a memory router names its first entry "default" every time.
- */
+/** The real route tree and app root, with a host sign-in adapter. */
 function realApp(adapter: SignInAdapter, path = "/") {
-  const router = createMemoryRouter(buildRoutes(), { initialEntries: [{ pathname: path, key: `real-app-${++entryKeys}` }] });
+  const router = createMemoryRouter(buildRoutes(), { initialEntries: [path] });
   render(
     <SignInAdapterProvider adapter={adapter}>
       <App runtime={runtime({}, undefined, { demo: false })} router={router} />
