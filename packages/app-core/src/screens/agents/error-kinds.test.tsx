@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { RpcError } from "@dewee/core";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
@@ -170,6 +170,69 @@ describe("the agents screen explains every kind of failed read", () => {
     expect(screen.queryByText(/didn't answer/)).toBeNull();
     expect(retry()).toBeTruthy();
   });
+
+  it("keeps the notice and the focused Try again in place while a retry runs and after it fails, with no skeleton", async () => {
+    let calls = 0;
+    let fail: (() => void) | undefined;
+    const { request } = show({
+      "agents.list": () => {
+        calls += 1;
+        if (calls <= 2) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
+        return new Promise((_, reject) => {
+          fail = () => reject(new RpcError({ code: "UNAVAILABLE", message: "busy" }));
+        });
+      },
+    });
+    const button = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+    expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(2);
+    button.focus();
+    fireEvent.click(button);
+    // In flight: the same button, focused and inert with its reason; the notice stays and no skeleton replaces it.
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Trying again…");
+    expect(screen.getByText("Dewee can't answer right now")).toBeTruthy();
+    expect(document.querySelector("[aria-busy=\"true\"]")).toBeNull();
+    expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(3);
+    await act(async () => fail?.());
+    // Failed again: still the same focused button, ready again, and no automatic retry follows.
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(button);
+    expect(document.activeElement).toBe(button);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(3);
+  }, 10_000);
+
+  it("keeps an agent profile's Try again in place while it runs", async () => {
+    let calls = 0;
+    let fail: (() => void) | undefined;
+    renderScreen(<AgentsScreen />, {
+      path: "/agents/a1",
+      route: "/agents/:agentId",
+      handlers: {
+        "agents.list": () => ({ agents: [{ id: "a1", displayName: "Alpha", status: "idle" }] }),
+        "agent.identity.get": () => {
+          calls += 1;
+          if (calls <= 2) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
+          return new Promise((_, reject) => {
+            fail = () => reject(new RpcError({ code: "UNAVAILABLE", message: "busy" }));
+          });
+        },
+      },
+    });
+    const button = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+    expect(calls).toBe(2);
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(document.querySelector("main [aria-busy=\"true\"]")).toBeNull();
+    await act(async () => fail?.());
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+    expect(document.activeElement).toBe(button);
+  }, 10_000);
 
   it("unknown: a read that got no server answer can be tried again", async () => {
     show({
