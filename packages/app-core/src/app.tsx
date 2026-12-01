@@ -30,13 +30,12 @@ function NotFound() {
   );
 }
 
-/** Every route renders under the session observer, so session changes are handled app-wide. */
+/** Every route renders under this root's session observer, which owns its session scope. */
 function SessionRoot() {
   return (
-    <>
-      <SessionObserver />
+    <SessionObserver>
       <Outlet />
-    </>
+    </SessionObserver>
   );
 }
 
