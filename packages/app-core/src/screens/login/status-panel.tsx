@@ -15,11 +15,14 @@ export function HandoffCard({
   host,
   origin,
   noticeRef,
+  noticeBodyId,
 }: {
   signIn: SignInApi;
   host: string | null;
   origin: string | null;
   noticeRef: Ref<HTMLDivElement>;
+  /** Id of the unavailable explanation, so the sign-in controls can point at it. */
+  noticeBodyId: string;
 }) {
   const t = useT(loginMessages);
   const ts = useT(startMessages);
@@ -36,7 +39,7 @@ export function HandoffCard({
           <Chip tone="neutral">{t("errTitle")}</Chip>
         </div>
         <h2 className="h2">{ts("signInUnavailableTitle")}</h2>
-        <p className="sub s13" style={{ margin: 0 }}>
+        <p id={noticeBodyId} className="sub s13" style={{ margin: 0 }}>
           {ts("signInUnavailableBody")}
         </p>
         {origin && host && (
@@ -126,6 +129,7 @@ export function HandoffCard({
 
 export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const t = useT(loginMessages);
+  const ts = useT(startMessages);
   const { platform } = useRuntime();
   const busy = signIn.status === "starting" || signIn.status === "waiting-browser" || signIn.status === "done";
   return (
@@ -136,6 +140,13 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
       </div>
       {signIn.accounts === null ? (
         <Skeleton lines={2} />
+      ) : signIn.accountsFailed ? (
+        <div className="row wrap s13" role="alert">
+          <Chip tone="bad">{t("accountsFailed")}</Chip>
+          <Button small onClick={signIn.reloadAccounts}>
+            {ts("retry")}
+          </Button>
+        </div>
       ) : signIn.accounts.length === 0 ? (
         <div className="s13 sub">{t("accountsEmpty")}</div>
       ) : (

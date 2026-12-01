@@ -3,7 +3,6 @@ import { createSignedOutTransport } from "@dewee/core";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { startDemo } from "../../features/start/demo-registry";
-import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import {
   createFakeAdapter,
   createTestRuntime,
@@ -50,14 +49,8 @@ describe("home screen", () => {
     const { runtime } = createTestRuntime({ demo: false });
     runtime.transport = createSignedOutTransport("desktop");
     const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
-    const { router } = renderScreen(
-      runtime,
-      <SignInAdapterProvider adapter={fake.adapter}>
-        <HomeScreen />
-      </SignInAdapterProvider>,
-      "/",
-    );
-    expect(screen.getByText("Your Home summary isn't available on this server yet")).toBeTruthy();
+    const { router } = renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    expect(screen.getByText("Your Home summary isn't available in this version of the app yet")).toBeTruthy();
     expect(screen.queryByText("DEMO DATA")).toBeNull();
     expect(useSession.getState().user?.name).toBe("Lan");
     act(() => fake.setSession({ status: "signed-out" }));

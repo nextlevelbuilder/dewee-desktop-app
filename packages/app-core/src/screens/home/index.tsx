@@ -1,13 +1,11 @@
 import { formatDate } from "@dewee/core";
 import { mascotUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
 import { Link, Navigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
 import { useLocale, useRuntime, useT } from "../../runtime";
-import { useSession } from "../../shell/session";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
 import { dayPart } from "./home-format";
@@ -32,15 +30,9 @@ export default function HomeScreen() {
   const locale = useLocale();
   const { demo } = useRuntime();
   const { session } = useSignInSession();
-  const user = useSession((s) => s.user);
-  const setSession = useSession((s) => s.setSession);
+  // The greeting names the adapter's current account; the session observer keeps the shell in step.
+  const user = session.status === "signed-in" ? session.account.user : null;
   const summary = useHomeSummary();
-  const account = session.status === "signed-in" ? session.account : null;
-
-  // A session the adapter restored (for example after a reload) fills in the display identity.
-  useEffect(() => {
-    if (account && !user) setSession(account.user, account.workspace);
-  }, [account, user, setSession]);
 
   // The sign-in adapter is the authority on the session: signed out means sign in first.
   if (session.status === "signed-out") return <Navigate to="/login" replace />;

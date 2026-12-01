@@ -40,9 +40,9 @@ export const homeMessages = defineMessages({
     communityPrefix: "community",
     reviewApp: "Review",
     reviewAppLabel: "Review {name} before installing",
-    unavailableTitle: "Your Home summary isn't available on this server yet",
+    unavailableTitle: "Your Home summary isn't available in this version of the app yet",
     unavailableBody:
-      "This server doesn't share approvals, agent activity or room activity with this app yet. Your rooms and messages are still in Chat.",
+      "This version of the app can't show approvals, agent activity or room activity yet. Your rooms and messages are still in Chat.",
     openChat: "Open Chat",
   },
   vi: {
@@ -84,9 +84,9 @@ export const homeMessages = defineMessages({
     communityPrefix: "cộng đồng",
     reviewApp: "Xem xét",
     reviewAppLabel: "Xem xét {name} trước khi cài",
-    unavailableTitle: "Máy chủ này chưa hỗ trợ tổng quan Trang chủ",
+    unavailableTitle: "Phiên bản ứng dụng này chưa hỗ trợ tổng quan Trang chủ",
     unavailableBody:
-      "Máy chủ này chưa chia sẻ phê duyệt, hoạt động của agent hay hoạt động phòng với ứng dụng. Phòng và tin nhắn của bạn vẫn ở mục Trò chuyện.",
+      "Phiên bản ứng dụng này chưa hiển thị được phê duyệt, hoạt động của agent hay hoạt động phòng. Phòng và tin nhắn của bạn vẫn ở mục Trò chuyện.",
     openChat: "Mở Trò chuyện",
   },
 });

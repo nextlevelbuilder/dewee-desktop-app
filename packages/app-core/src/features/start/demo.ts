@@ -16,10 +16,13 @@ export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {};
 const DEMO_USER = { id: "demo-duy", name: "Duy" };
 const DEMO_WORKSPACE = { id: "demo-ws", name: "Nhà Sách Mây", region: "sg-1" };
 
+/** Demo account ids; the demo runtime keys each account's shell state by them. */
+export const DEMO_ACCOUNT_IDS = { cloud: "acc-cloud", selfHosted: "acc-self" } as const;
+
 const DEMO_ACCOUNTS: readonly SignedInAccount[] = [
-  { id: "acc-cloud", user: DEMO_USER, workspace: DEMO_WORKSPACE, server: "cloud", where: "sg-1" },
+  { id: DEMO_ACCOUNT_IDS.cloud, user: DEMO_USER, workspace: DEMO_WORKSPACE, server: "cloud", where: "sg-1" },
   {
-    id: "acc-self",
+    id: DEMO_ACCOUNT_IDS.selfHosted,
     user: { id: "demo-duy-minhan", name: "Duy" },
     workspace: { id: "demo-ws-minhan", name: "Công ty Minh An" },
     server: "self-hosted",

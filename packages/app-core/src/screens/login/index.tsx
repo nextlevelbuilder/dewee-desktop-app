@@ -1,12 +1,12 @@
 import { logoUrl, mascotUrl } from "@dewee/ui";
-import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
 import { useSignIn } from "../../features/start/use-sign-in";
+import { safeReturnPath } from "../../features/work/return-path";
 import { useRuntime, useT } from "../../runtime";
-import { useSession } from "../../shell/session";
 import { loginMessages } from "./messages";
 import { ServerPanel } from "./server-panel";
 import { AccountsCard, HandoffCard, HelpCard } from "./status-panel";
@@ -17,7 +17,8 @@ export default function LoginScreen() {
   const { demo } = useRuntime();
   const signIn = useSignIn();
   const navigate = useNavigate();
-  const setSession = useSession((s) => s.setSession);
+  const location = useLocation();
+  const noticeBodyId = useId();
   const [kind, setKind] = useState<ServerChoice["kind"]>(demo ? "self-hosted" : "cloud");
   const [address, setAddress] = useState("");
   const noticeRef = useRef<HTMLDivElement>(null);
@@ -36,12 +37,17 @@ export default function LoginScreen() {
     };
   }, [demo]);
 
-  // A completed sign-in carries display identity only; the session itself stays with the host.
+  // The adapter already reports the new session (the session observer resets the
+  // previous account's state and shows the new identity); this only leaves sign-in,
+  // back to the page that sent the user here when that is a safe in-app path. The
+  // destination route checks availability and authority again as it renders.
+  // Sign-in never returns to sign-in.
+  const rawFrom = (location.state as { from?: unknown } | null)?.from;
+  const from = typeof rawFrom === "string" ? safeReturnPath(rawFrom) : null;
+  const returnTo = from && from.split(/[?#]/)[0] !== "/login" ? from : "/";
   useEffect(() => {
-    if (status !== "done" || !account) return;
-    setSession(account.user, account.workspace);
-    navigate("/", { replace: true });
-  }, [status, account, setSession, navigate]);
+    if (status === "done" && account) navigate(returnTo, { replace: true });
+  }, [status, account, navigate, returnTo]);
 
   const changeServer = (next: () => void) => {
     next();
@@ -77,6 +83,7 @@ export default function LoginScreen() {
           onUnavailable={() => {
             noticeRef.current?.focus();
           }}
+          noticeBodyId={noticeBodyId}
         />
       </main>
       <aside className="st-bare-right st-tinted">
@@ -86,6 +93,7 @@ export default function LoginScreen() {
             host={target.ok ? target.host : null}
             origin={target.ok ? target.origin : null}
             noticeRef={noticeRef}
+            noticeBodyId={noticeBodyId}
           />
           <AccountsCard signIn={signIn} />
           <HelpCard />

@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime.test-utils";
+import { startDemo } from "../../features/start/demo-registry";
+import { createTestRuntime, renderScreen, restoreDemoSession, stubMatchMedia } from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import LoginScreen from "./index";
 
 beforeAll(stubMatchMedia);
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.useRealTimers();
   useSession.getState().setSession(null, null);
+  await restoreDemoSession();
 });
 
 describe("login without a sign-in implementation", () => {
@@ -39,6 +41,14 @@ describe("login without a sign-in implementation", () => {
       expect(screen.queryByText(claim)).toBeNull();
     }
     expect(screen.queryByText(/Signing out removes that account/)).toBeNull();
+    expect(screen.queryByText(/features your server doesn't have/)).toBeNull();
+    // Both sign-in controls announce why they cannot sign in, before they are pressed.
+    for (const label of ["Continue with company SSO", "Check"]) {
+      const control = screen.getByText(label).closest("button") as HTMLButtonElement;
+      expect(document.getElementById(control.getAttribute("aria-describedby") ?? "")?.textContent).toContain(
+        "This version of Dewee Desktop and Dewee Chat can't sign in yet.",
+      );
+    }
   });
 
   it("names the address field without the Check button", () => {
@@ -94,7 +104,8 @@ describe("login in the demo runtime", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(useSession.getState().user).toBeNull();
+    // The sample session the demo started with is untouched: nothing was signed in.
+    expect((await startDemo()).signIn.getSession()).toMatchObject({ status: "signed-in", account: { id: "acc-cloud" } });
     expect(opened).toEqual([]);
   });
 

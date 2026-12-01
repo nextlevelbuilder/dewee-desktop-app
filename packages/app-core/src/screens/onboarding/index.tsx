@@ -118,9 +118,12 @@ export default function OnboardingScreen() {
           <h1 className="h1" style={{ marginTop: 8, fontSize: 44 }}>
             {t("title")} <span className="em">{t("titleEm")}</span>
           </h1>
-          <p className="sub" style={{ margin: "12px 0 0", fontSize: 16, maxWidth: "46ch" }}>
-            {t("lead")}
-          </p>
+          {/* The lead describes the guided setup, so it shows only where that flow exists. */}
+          {demo && (
+            <p className="sub" style={{ margin: "12px 0 0", fontSize: 16, maxWidth: "46ch" }}>
+              {t("lead")}
+            </p>
+          )}
         </div>
         {!demo ? (
           signInAdapter ? (
@@ -146,7 +149,7 @@ export default function OnboardingScreen() {
                   {user ? (
                     <div className="s13 muted">{user.name}</div>
                   ) : (
-                    <Link className="btn btn-sm" to="/login" style={{ alignSelf: "flex-start" }}>
+                    <Link className="btn btn-sm" to="/login" state={{ from: "/onboarding" }} style={{ alignSelf: "flex-start" }}>
                       {t("signIn")}
                     </Link>
                   )}
@@ -156,7 +159,13 @@ export default function OnboardingScreen() {
                 {created ? (
                   <div>
                     <b>{t("createOrJoin")}</b>
-                    <div className="s13 muted">{t("created", { workspace: created.name, region: created.region || "—" })}</div>
+                    <div className="s13 muted">
+                      {t("created", {
+                        workspace: created.name,
+                        // Show the region's name, never its id; joined workspaces have none to show.
+                        region: opts?.regions.find((r) => r.id === created.region)?.label ?? "—",
+                      })}
+                    </div>
                   </div>
                 ) : opts ? (
                   <WorkspaceStep
