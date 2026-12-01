@@ -506,7 +506,7 @@ impl SessionManager {
     /// Bring the marks up to date with the tombstone file: read a file that could not
     /// be opened before (keeping the marks made since), or recover from a damaged one.
     /// The caller holds the session lock.
-    async fn sync_record(&self, active: &Option<Active>) {
+    async fn sync_record(&self) {
         if *lock(&self.record) == RecordState::Unavailable {
             match self.host.tombstones.load() {
                 Ok(file) => {
@@ -518,13 +518,7 @@ impl SessionManager {
                     }
                     *lock(&self.record) = RecordState::Known;
                     self.save_tombstones();
-                    let waiting = self.snapshot().session
-                        == (SessionView::SignedOut {
-                            notice: Some(SignedOutNotice::RecordUnavailable),
-                        });
-                    if active.is_none() && waiting {
-                        self.publish(active, None);
-                    }
+                    // The notice stays: it still explains why nobody was signed back in.
                     return;
                 }
                 Err(LoadError::Damaged) => *lock(&self.record) = RecordState::Damaged,
@@ -543,7 +537,7 @@ impl SessionManager {
     /// sign-in. A mark is cleared only once its deletion succeeded. The caller holds the
     /// session lock, so this never races another store write.
     async fn flush_removals(&self, active: &Option<Active>) {
-        self.sync_record(active).await;
+        self.sync_record().await;
         let marked: Vec<(String, Mark)> = lock(&self.doomed)
             .iter()
             .map(|(id, mark)| (id.clone(), mark.clone()))

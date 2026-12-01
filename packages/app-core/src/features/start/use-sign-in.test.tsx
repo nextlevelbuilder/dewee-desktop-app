@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
+import { loginMessages } from "../../screens/login/messages";
 import { useSession } from "../../shell/session";
 import type { SignInAdapter } from "./sign-in-adapter";
 import { SignInFailure } from "./sign-in-flow";
@@ -263,6 +264,9 @@ describe("sign-in adapter seam", () => {
     const text = screen.getByRole("status").textContent ?? "";
     expect(text.endsWith("Sign in again to continue.")).toBe(true);
     expect(text).not.toMatch(/fix|repair/i);
+    const vi = loginMessages.vi.noticeRecordUnreadable;
+    expect(vi.endsWith("Hãy đăng nhập lại để tiếp tục.")).toBe(true);
+    expect(vi).not.toContain("sửa lại");
   });
 
   it("shows no notice after an ordinary sign-out", () => {

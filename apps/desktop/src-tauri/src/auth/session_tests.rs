@@ -1042,11 +1042,17 @@ async fn check_a_record_that_cannot_be_opened(
     assert!(next.manager.switch_to(&lan.id).await.is_err());
     assert_eq!(h.stored_tokens(), 2);
 
-    // Read again at the next store access: the accounts are back, the notice goes.
+    // Read again at the next store access: the accounts are back. The notice stays, as
+    // it still explains why nobody was signed back in.
     release();
     let listed = next.manager.accounts().await.unwrap();
     assert_eq!(listed.len(), 2, "{listed:?}");
-    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnavailable)
+        }
+    );
     assert_eq!(next.manager.switch_to(&lan.id).await.unwrap(), *lan);
     let after = h.restart();
     after.manager.restore().await;

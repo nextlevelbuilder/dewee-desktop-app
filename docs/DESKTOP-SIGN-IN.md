@@ -25,7 +25,10 @@ calls the client API. The WebView sees display identity and server answers only.
    has not sent a complete request line; a connection that has is never closed for a newcomer.
    When all 16 have sent a request line and stall, a newcomer is closed instead, until their
    2-second deadline ends. So an idle or speculative connection, or a flood of them, never holds
-   up the callback, a cancel or the timeout for longer than that deadline. Only `GET /callback` with the exact `state` (compared in constant time, no
+   up the callback, and nothing delays a cancel or the timeout. Known limit: a local program that
+   keeps all 16 connections stalled just after their request lines, and renews them every two
+   seconds, can keep the browser's callback out until the sign-in times out or is cancelled. It
+   cannot read the code or make the app accept another one. Only `GET /callback` with the exact `state` (compared in constant time, no
    repeated parameters) ends the wait. Any other request, including a wrong or missing `state`,
    gets a 400 page and the listener keeps waiting. The listener closes on the valid callback,
    the timeout (5 minutes) or a cancel. The result page follows the app language (English or
@@ -124,7 +127,8 @@ refused, and revokes the sign-in on the server with the token it held in memory 
   switch to one, but marks, revokes and deletes nothing. The signed-out session carries
   `record-unavailable`. The host reads the file again at the next store access (listing
   accounts, signing in, switching, signing out) or the next start; once it reads it, the stored
-  accounts are offered again and the notice goes. A sign-in made meanwhile is used normally.
+  accounts are offered again. The notice stays until the person signs in or switches, because it
+  still explains why nobody was signed back in. A sign-in made meanwhile is used normally.
   Nothing is written to the file before it has been read, so no unread entry is lost.
 - When the tombstone file is damaged (it reads, but is not a valid list), which sign-ins were
   signed out is unknown. The host restores no account and treats every sign-in stored before
@@ -136,6 +140,8 @@ refused, and revokes the sign-in on the server with the token it held in memory 
 - Known limit: when the file is damaged and also cannot be replaced or removed across restarts,
   each start treats the sign-ins stored before it as signed out again, with the same notice.
   Without the file the app cannot tell signed-out sign-ins apart, so it keeps the safe outcome.
+- Known limit: when the file stays impossible to open across restarts, each start asks the
+  person to sign in, with `record-unavailable`, and revokes nothing.
 - When the tombstone cannot be written either, the session still ends, and the signed-out
   session carries `local-copy-kept`. The sign-in screen says plainly that this device may still
   hold the sign-in, that a restart may restore it, and how to remove it: sign out again once the
