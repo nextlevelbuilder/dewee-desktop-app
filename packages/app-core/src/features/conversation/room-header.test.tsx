@@ -109,6 +109,19 @@ describe("room header title", () => {
         expect(popover()).toBeNull();
       });
 
+      it("shows the full name while hovered, and keeps it while the name has focus", () => {
+        setup(LONG, compact);
+        const name = screen.getByRole("button", { name: LONG });
+        const hoverArea = name.parentElement as HTMLElement;
+        fireEvent.mouseEnter(hoverArea);
+        expect(popover()?.textContent).toBe(LONG);
+        fireEvent.mouseLeave(hoverArea);
+        expect(popover()).toBeNull();
+        act(() => name.focus());
+        fireEvent.mouseEnter(hoverArea);
+        fireEvent.mouseLeave(hoverArea);
+        expect(popover()).not.toBeNull();
+      });
       it("shows nothing extra for a name that fits", () => {
         layout(false);
         setup("# kho-hcm", compact);
