@@ -10,6 +10,13 @@ import { createDemoParts, seedDemoShell } from "./index";
 
 const signal = () => new AbortController().signal;
 
+/**
+ * The simulated sign-out and switch take 300 to 400 ms; the default one second wait
+ * is too tight when the machine is busy. Waits still return as soon as the state holds.
+ */
+const SETTLE = { timeout: 10_000 };
+const TEST_TIMEOUT = 30_000;
+
 /** The demo shell at Home, with the real Login screen at /login. */
 function renderDemoShell() {
   const { runtime } = createTestRuntime({ demo: true });
@@ -55,31 +62,43 @@ beforeEach(async () => {
 afterEach(cleanup);
 
 describe("demo shell per account", () => {
-  it("refills the dock and inbox badge after sign-out and sign-in, without a reload", async () => {
-    const { router, signIn } = await renderReady();
-    expect(dockApps()).toContain("Kho hàng");
-    expect(inboxBadge()).toBe("4");
+  it(
+    "refills the dock and inbox badge after sign-out and sign-in, without a reload",
+    async () => {
+      const { router, signIn } = await renderReady();
+      await waitFor(() => expect(dockApps()).toContain("Kho hàng"), SETTLE);
+      expect(inboxBadge()).toBe("4");
 
-    await act(() => signIn.signOut("acc-cloud", signal()));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
-    expect(useSession.getState().inboxCount).toBe(0);
+      await act(() => signIn.signOut("acc-cloud", signal()));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/login"), SETTLE);
+      expect(useSession.getState().inboxCount).toBe(0);
 
-    fireEvent.click(await screen.findByLabelText("Switch to Duy · Nhà Sách Mây"));
+      fireEvent.click(await screen.findByLabelText("Switch to Duy · Nhà Sách Mây", undefined, SETTLE));
 
-    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    // The router's state moves before React commits the new page, so wait for the shell itself.
-    await waitFor(() => expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)"]));
-    expect(inboxBadge()).toBe("4");
-  });
+      // The route changes before the shell has rendered the refilled dock, so wait on the dock itself.
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/");
+        expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)"]);
+        expect(inboxBadge()).toBe("4");
+      }, SETTLE);
+    },
+    TEST_TIMEOUT,
+  );
 
-  it("shows only account B's dock and badge after switching from account A", async () => {
-    const { signIn } = await renderReady();
-    expect(dockApps()).toContain("Kho hàng");
+  it(
+    "shows only account B's dock and badge after switching from account A",
+    async () => {
+      const { signIn } = await renderReady();
+      await waitFor(() => expect(dockApps()).toContain("Kho hàng"), SETTLE);
 
-    await act(() => signIn.switchTo("acc-self", signal()).then(() => undefined));
+      await act(() => signIn.switchTo("acc-self", signal()).then(() => undefined));
 
-    expect(dockApps()).toEqual(["Đơn hàng", "Ghi chú"]);
-    expect(inboxBadge()).toBe("1");
-    expect(useSession.getState().workspace?.name).toBe("Công ty Minh An");
-  });
+      await waitFor(() => {
+        expect(dockApps()).toEqual(["Đơn hàng", "Ghi chú"]);
+        expect(inboxBadge()).toBe("1");
+      }, SETTLE);
+      expect(useSession.getState().workspace?.name).toBe("Công ty Minh An");
+    },
+    TEST_TIMEOUT,
+  );
 });

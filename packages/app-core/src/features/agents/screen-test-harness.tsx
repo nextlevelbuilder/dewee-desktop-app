@@ -1,12 +1,15 @@
 import {
   type ClientMethod,
+  type ConnectionState,
   createCapabilities,
   createFixtureTransport,
   createPreferences,
   DEMO_CAPABILITIES,
+  Emitter,
   type FixtureHandler,
   memoryStorage,
   RpcError,
+  type Transport,
 } from "@dewee/core";
 import { fireEvent, render } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -21,9 +24,9 @@ import { type Runtime, RuntimeProvider } from "../../runtime";
  */
 export type Handlers = Partial<Record<ClientMethod, FixtureHandler>>;
 
-export function rejectWith(code: string, retryable?: boolean): FixtureHandler {
+export function rejectWith(code: string, retryable?: boolean, retryAfterMs?: number): FixtureHandler {
   return () => {
-    throw new RpcError({ code, message: code, retryable });
+    throw new RpcError({ code, message: code, retryable, retryAfterMs });
   };
 }
 
@@ -31,7 +34,15 @@ export function renderScreen(
   element: ReactElement,
   { demo = false, handlers = {}, path = "/", route = "*" }: { demo?: boolean; handlers?: Handlers; path?: string; route?: string },
 ) {
-  const transport = createFixtureTransport(handlers);
+  // The fixture transport is always connected; tests move this one between states.
+  const fixture = createFixtureTransport(handlers);
+  const states = new Emitter<ConnectionState>();
+  let connection: ConnectionState = "connected";
+  const transport: Transport = { ...fixture, state: () => connection, onState: (l) => states.on(l) };
+  const setConnection = (next: ConnectionState) => {
+    connection = next;
+    states.emit(next);
+  };
   const request = vi.spyOn(transport, "request");
   const runtime: Runtime = {
     platform: "web",
@@ -50,7 +61,7 @@ export function renderScreen(
       </MemoryRouter>
     </RuntimeProvider>,
   );
-  return { request, view };
+  return { request, view, transport, setConnection };
 }
 
 /**
