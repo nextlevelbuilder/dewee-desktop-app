@@ -1184,6 +1184,43 @@ body {
   align-items: center;
   gap: 6px;
 }
+/* A stop already sent: the button keeps its colours and focus, and only says it is busy. */
+.statusbar .btn-stop[aria-disabled="true"] {
+  cursor: progress;
+}
+/* The device stop lane stays above dialog backdrops (z-index 50) so Stop is always visible
+   and clickable. Inside the shell it sits under the top bar; elsewhere (sign-in, start-up,
+   a workspace switch) it is pinned to the top of the window. */
+.stop-slot {
+  position: relative;
+  z-index: 51;
+}
+.stop-lane-fixed {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 51;
+}
+/* Short visible confirmation of a stop (also the announcement); empty when idle. */
+.stop-note {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 56;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+}
+.stop-note > span {
+  display: block;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--statusbar);
+  color: var(--statusbar-ink);
+  font-size: 13px;
+  box-shadow: var(--shadow-3);
+}
 .statusbar .btn {
   background: transparent;
   color: inherit;

@@ -308,7 +308,8 @@ export function SystemBanners() {
   const announcement = useAnnouncement(t);
   return (
     <>
-      <div className="sr" aria-live="polite" aria-atomic="true">
+      {/* Stays readable by assistive technology while a dialog makes the page inert. */}
+      <div className="sr" aria-live="polite" aria-atomic="true" data-isolate-keep="">
         {announcement}
       </div>
       <SwitchFailedBanner />

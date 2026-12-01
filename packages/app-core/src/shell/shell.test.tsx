@@ -12,7 +12,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Gate } from "../app";
+import { App, Gate } from "../app";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import { AppShell } from "./app-shell";
 import { useAppStatus } from "./app-status";
@@ -149,16 +149,6 @@ describe("AppShell navigation", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     input.remove();
   });
-
-  it("keeps Tab inside an open dialog", () => {
-    shell(runtime({}));
-    fireEvent.keyDown(window, { key: "?", shiftKey: true });
-    const dialog = screen.getByRole("dialog");
-    const close = screen.getByRole("button", { name: "Close" });
-    expect(document.activeElement).toBe(close);
-    fireEvent.keyDown(window, { key: "Tab" });
-    expect(dialog.contains(document.activeElement)).toBe(true);
-  });
 });
 
 function shellAt(path: string, rt: Runtime = runtime({ chat: "demo", members: "demo" })) {
@@ -224,12 +214,120 @@ describe("shell chrome per screen", () => {
     expect(shellEl()?.getAttribute("data-theme")).toBeNull();
     expect(rt.preferences.getState().theme).toBe("light");
   });
+});
 
-  it("shows the device stop bar on any screen while an agent controls a device", async () => {
-    shellAt("/settings");
+/** The whole app as the hosts mount it: status gate, router and the app-level stop lane. */
+function app(rt: Runtime, path = "/") {
+  const router = createMemoryRouter(
+    [
+      { path: "/login", element: <p>login page</p> },
+      {
+        element: (
+          <AppShell>
+            <Outlet />
+          </AppShell>
+        ),
+        children: [
+          { path: "/", handle: { screen: "home" }, element: <p>workspace content</p> },
+          { path: "/settings", handle: { screen: "settings" }, element: <p>settings page</p> },
+        ],
+      },
+    ],
+    { initialEntries: [path] },
+  );
+  render(<App runtime={rt} router={router} />);
+  return router;
+}
+
+const pressStop = () => fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
+const NOTHING = "Nothing is running, so there was nothing to stop.";
+const hiddenAncestor = (el: Element) => el.closest('[inert],[aria-hidden="true"]');
+
+describe("device stop lane across the app", () => {
+  it("shows the stop bar under the top bar on any shell screen", async () => {
+    app(runtime({}), "/settings");
     expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
     await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop: async () => {} }));
-    expect(screen.getByRole("region", { name: "Device control" }).textContent).toContain("Mây is using MacBook");
+    const bar = screen.getByRole("region", { name: "Device control" });
+    expect(bar.textContent).toContain("Mây is using MacBook");
+    expect(bar.closest(".shell-main")).not.toBeNull();
+  });
+
+  it("keeps the bar and shortcut on the sign-in page after signing out", async () => {
+    const stop = vi.fn(async () => {});
+    const router = app(runtime({}));
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop }));
+    fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(screen.getByText("login page")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Device control" })).toBeTruthy();
+    await act(async () => pressStop());
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the bar and shortcut while a workspace switch is in progress", async () => {
+    const stop = vi.fn(async () => {});
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      () => new Promise(() => {}),
+    );
+    app(runtime({}));
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+    expect(screen.getByText("Switching to Xưởng In…")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Device control" })).toBeTruthy();
+    await act(async () => pressStop());
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the shortcut on the start-up and unsupported-version screens", async () => {
+    useAppStatus.setState({ boot: "pending" });
+    app(runtime({}));
+    expect(screen.getByText("Loading Dewee…")).toBeTruthy();
+    await act(async () => pressStop());
+    expect(screen.getByText(NOTHING).closest(".stop-note")).not.toBeNull();
+    cleanup();
+    useAppStatus.setState({ boot: "ready", unsupported: { client: "3", server: "2" } });
+    app(runtime({}));
+    expect(screen.getByText("This server needs a different version of Dewee")).toBeTruthy();
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop: async () => {} }));
+    expect(screen.getByRole("region", { name: "Device control" })).toBeTruthy();
+  });
+
+  it("keeps Stop and the status announcements usable while a dialog is open", async () => {
+    const stop = vi.fn(async () => {});
+    app(runtime({}));
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop }));
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    // The page behind the dialog is hidden; the stop lane and both live regions are not.
+    expect(hiddenAncestor(screen.getByText("workspace content"))).not.toBeNull();
+    const stopButton = screen.getByRole("button", { name: /Stop now/ });
+    expect(hiddenAncestor(stopButton)).toBeNull();
+    for (const region of document.querySelectorAll("[aria-live]")) expect(hiddenAncestor(region)).toBeNull();
+    // Tab cycles through the dialog and the stop control, and nothing else.
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(stopButton);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(stopButton);
+    // Focus on Stop is not pulled back into the dialog, and Stop works.
+    stopButton.focus();
+    expect(document.activeElement).toBe(stopButton);
+    await act(async () => fireEvent.click(stopButton));
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(dialog.isConnected).toBe(true);
+    // The confirmation is announced from outside the hidden page.
+    const done = screen.getByText("Stopped. Mây no longer controls MacBook.");
+    expect(hiddenAncestor(done)).toBeNull();
   });
 });
 

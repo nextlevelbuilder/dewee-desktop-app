@@ -7,7 +7,7 @@ import { useAvailability, useConnectionState, useRuntime, useT } from "../runtim
 import { AccountMenu } from "./account-menu";
 import { useAppStatus } from "./app-status";
 import { CommandPalette } from "./command-palette";
-import { DeviceStopBar } from "./device-control";
+import { StopBarSlot } from "./device-control";
 import { useDockPersistence } from "./dock-persistence";
 import { shellMessages } from "./messages";
 import { MiniAppDock } from "./mini-app-dock";
@@ -247,7 +247,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="body">
         <Rail />
         <div className="shell-main">
-          <DeviceStopBar />
+          <StopBarSlot />
           <SystemBanners />
           <Suspense key={workspaceId ?? "none"} fallback={<PageFallback />}>
             {children}

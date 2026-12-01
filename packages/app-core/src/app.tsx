@@ -5,6 +5,7 @@ import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useRuntime, useT } from "./runtime";
 import { AppShell, PageFallback, type ScreenHandle, Unavailable } from "./shell/app-shell";
 import { useAppStatus, withAppStatus } from "./shell/app-status";
+import { DeviceStopLane } from "./shell/device-control";
 import { shellMessages } from "./shell/messages";
 import { BootGate, DarkFrame, RouteError, UnsupportedVersion } from "./shell/system-states";
 
@@ -122,6 +123,8 @@ export function App({ runtime, router }: { runtime: Runtime; router: ReturnType<
       <StatusGate>
         <RouterProvider router={router} />
       </StatusGate>
+      {/* Outside the router and the status gate: the stop control works on every screen. */}
+      <DeviceStopLane />
     </RuntimeProvider>
   );
 }

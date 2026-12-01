@@ -173,25 +173,33 @@ const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 /**
- * Modal dialog: focus moves inside on open, Tab and Shift+Tab stay inside, Escape closes,
- * and focus returns to the element that opened it. `onClose` may be an inline function;
- * the open/close effect only re-runs when `open` changes.
+ * Marks a trusted lane (such as the device stop control and app status announcements)
+ * that must stay usable and audible while a modal dialog is open.
  */
+const ISOLATE_KEEP = "data-isolate-keep";
+const KEEP_SELECTOR = `[${ISOLATE_KEEP}]`;
+
 /**
  * Make everything outside `keep` inert and hidden from assistive technology: each sibling
- * of `keep` and of its ancestors up to <body>. Returns a function that restores the
- * previous attributes. The dialog stays where it is in the DOM, so scoped tokens (such as
- * a route-scoped theme on the shell) still apply to it.
+ * of `keep` and of its ancestors up to <body>. Elements marked `data-isolate-keep` stay
+ * untouched; a sibling that contains one is entered and only its other parts are hidden.
+ * Returns a function that restores the previous attributes. The dialog stays where it is
+ * in the DOM, so scoped tokens (such as a route-scoped theme on the shell) still apply.
  */
 function isolate(keep: HTMLElement): () => void {
   const touched: { el: Element; inert: string | null; hidden: string | null }[] = [];
-  for (let node: HTMLElement | null = keep; node?.parentElement; node = node.parentElement) {
-    for (const sibling of Array.from(node.parentElement.children)) {
-      if (sibling === node || sibling.tagName === "SCRIPT") continue;
-      touched.push({ el: sibling, inert: sibling.getAttribute("inert"), hidden: sibling.getAttribute("aria-hidden") });
-      sibling.setAttribute("inert", "");
-      sibling.setAttribute("aria-hidden", "true");
+  const hide = (el: Element) => {
+    if (el.tagName === "SCRIPT" || el.matches(KEEP_SELECTOR)) return;
+    if (el.querySelector(KEEP_SELECTOR)) {
+      for (const child of Array.from(el.children)) hide(child);
+      return;
     }
+    touched.push({ el, inert: el.getAttribute("inert"), hidden: el.getAttribute("aria-hidden") });
+    el.setAttribute("inert", "");
+    el.setAttribute("aria-hidden", "true");
+  };
+  for (let node: HTMLElement | null = keep; node?.parentElement; node = node.parentElement) {
+    for (const sibling of Array.from(node.parentElement.children)) if (sibling !== node) hide(sibling);
     if (node.parentElement === node.ownerDocument.body) break;
   }
   return () => {
@@ -221,6 +229,10 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
     const doc = dialog.ownerDocument;
     const opener = doc.activeElement instanceof HTMLElement && !dialog.contains(doc.activeElement) ? doc.activeElement : null;
     const focusables = () => Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+    // Trusted lanes kept outside the dialog (the device stop control) stay in the Tab cycle.
+    const kept = () =>
+      Array.from(doc.querySelectorAll(KEEP_SELECTOR)).flatMap((k) => Array.from(k.querySelectorAll<HTMLElement>(FOCUSABLE)));
+    const inScope = (n: Node) => dialog.contains(n) || (n instanceof Element && n.closest(KEEP_SELECTOR) !== null);
     const restoreBackground = isolate(overlay);
     (focusables()[0] ?? dialog).focus();
     const onEscape = (e: KeyboardEvent) => {
@@ -230,24 +242,29 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
     };
     const onTab = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
-      const list = focusables();
+      const list = [...focusables(), ...kept()];
       const first = list[0];
       const last = list[list.length - 1];
       const active = doc.activeElement;
+      const index = active instanceof HTMLElement ? list.indexOf(active) : -1;
       if (!first || !last) {
         e.preventDefault();
         dialog.focus();
-      } else if (e.shiftKey && (active === first || active === dialog || !dialog.contains(active))) {
+      } else if (index === -1) {
         e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (active === last || !dialog.contains(active))) {
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey ? index === 0 : index === list.length - 1) {
         e.preventDefault();
-        first.focus();
+        (e.shiftKey ? last : first).focus();
+      } else if (!dialog.contains(active) || !dialog.contains(list[index + (e.shiftKey ? -1 : 1)] ?? null)) {
+        // Crossing between the dialog and a kept lane: the DOM order does not match the cycle.
+        e.preventDefault();
+        list[index + (e.shiftKey ? -1 : 1)]?.focus();
       }
     };
     // Focus that lands outside (a script, a browser without inert) is pulled back in.
     const onFocusIn = (e: FocusEvent) => {
-      if (e.target instanceof Node && !dialog.contains(e.target)) (focusables()[0] ?? dialog).focus();
+      if (e.target instanceof Node && !inScope(e.target)) (focusables()[0] ?? dialog).focus();
     };
     // Tab is caught in the capture phase so a handler inside that stops propagation cannot
     // defeat the trap; Escape bubbles so inner controls (a combobox) can act on it first.
