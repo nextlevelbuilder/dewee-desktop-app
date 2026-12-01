@@ -132,6 +132,37 @@ describe("Agents screen outside demo builds", () => {
     expect(request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(2);
   });
 
+  it("checks again when the route returns to an agent that was unavailable on an earlier visit", async () => {
+    let calls = 0;
+    const withY = { agents: [...roster.agents, { id: "y", displayName: "Yen", status: "active" }] };
+    const { request } = renderScreen(
+      <>
+        <Link to="/agents/a1">open a1</Link>
+        <Link to="/agents/y">open y</Link>
+        <AgentsScreen />
+      </>,
+      {
+        handlers: {
+          "agents.list": () => (++calls <= 2 ? roster : withY),
+          "agent.identity.get": (p) =>
+            typeof p === "object" && p !== null && "agentId" in p && p.agentId === "y"
+              ? { id: "y", name: "Yen" }
+              : { id: "a1", name: "Alpha" },
+          "skills.list": () => [],
+        },
+        path: "/agents/y",
+        route: "/agents/:agentId?",
+      },
+    );
+    await screen.findByText("Agent not available");
+    fireEvent.click(screen.getByRole("link", { name: "open a1" }));
+    await screen.findByRole("heading", { name: "Alpha" });
+    fireEvent.click(screen.getByRole("link", { name: "open y" }));
+    expect(await screen.findByRole("heading", { name: "Yen" })).toBeTruthy();
+    expect(screen.queryByText("Agent not available")).toBeNull();
+    expect(request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(3);
+  });
+
   it("shows the profile for a direct link once the refetched roster includes the agent", async () => {
     let calls = 0;
     show(
