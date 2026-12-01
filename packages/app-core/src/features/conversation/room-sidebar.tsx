@@ -1,7 +1,8 @@
 import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
-import { Link, NavLink } from "react-router";
+import { Link, NavLink, useSearchParams } from "react-router";
 import { useT } from "../../runtime";
+import { panelHref } from "../apps/panel/panel-link";
 import { failureKind, failureReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
@@ -82,6 +83,14 @@ export function RoomSidebar({
   const t = useT(roomMessages);
   const tc = useT(convMessages);
   const { samples } = useConversationSamples();
+  // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
+  // for with `?app=` stays open in the room picked next.
+  const [search] = useSearchParams();
+  const carriedApp = alone ? search.get("app") : null;
+  const roomHref = (href: string) => {
+    const [pathname = "", query = ""] = href.split("?");
+    return carriedApp && pathname.startsWith("/chat/") ? panelHref(carriedApp, { pathname, search: query }) : href;
+  };
   return (
     <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title}>
       <nav className="col" style={{ gap: 2 }} aria-label={title}>
@@ -102,7 +111,7 @@ export function RoomSidebar({
           </div>
         )}
         {entries.map((e) => (
-          <NavLink key={e.id} to={e.href} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
+          <NavLink key={e.id} to={roomHref(e.href)} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
             <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {e.label}
             </span>
