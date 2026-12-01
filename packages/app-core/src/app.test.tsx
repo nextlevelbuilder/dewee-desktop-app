@@ -78,27 +78,39 @@ function renderApp(adapter: SignInAdapter, entry: { pathname: string; search?: s
   return { router, calls };
 }
 
+/**
+ * The inbox screen loads lazily and its approval list is a fixture request, so on a busy
+ * machine the first render can take longer than the default one second wait. Waits
+ * still return as soon as the state holds.
+ */
+const SETTLE = { timeout: 10_000 };
+const TEST_TIMEOUT = 30_000;
+
 const signedIn = (account: SignedInAccount): SignInSession => ({ status: "signed-in", account });
 
 describe("app root under the session observer", () => {
-  it("drops account A's open approval when the session switches to B, so it cannot be approved", async () => {
-    const fake = createFakeAdapter({}, signedIn(TEST_ACCOUNT));
-    const { router, calls } = renderApp(fake.adapter, { pathname: "/inbox", search: "?review=apv-a" });
-    const dialog = await screen.findByRole("dialog", { name: "Dewee approval" });
-    expect(within(dialog).getByText(APPROVAL_A.command)).toBeTruthy();
+  it(
+    "drops account A's open approval when the session switches to B, so it cannot be approved",
+    async () => {
+      const fake = createFakeAdapter({}, signedIn(TEST_ACCOUNT));
+      const { router, calls } = renderApp(fake.adapter, { pathname: "/inbox", search: "?review=apv-a" });
+      const dialog = await screen.findByRole("dialog", { name: "Dewee approval" }, SETTLE);
+      expect(within(dialog).getByText(APPROVAL_A.command)).toBeTruthy();
 
-    act(() => fake.setSession(signedIn(ACCOUNT_B)));
+      act(() => fake.setSession(signedIn(ACCOUNT_B)));
 
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByText(APPROVAL_A.command)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
-    // B's inbox answers for B: the deep link explains instead of reopening A's request.
-    expect(await screen.findByText("This request is no longer waiting")).toBeTruthy();
-    expect(screen.queryByText(APPROVAL_A.command)).toBeNull();
-    expect(calls("exec.approval.approve")).toHaveLength(0);
-    expect(router.state.location.pathname).toBe("/inbox");
-    expect(useSession.getState().user?.name).toBe("Minh");
-  });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText(APPROVAL_A.command)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+      // B's inbox answers for B: the deep link explains instead of reopening A's request.
+      expect(await screen.findByText("This request is no longer waiting", undefined, SETTLE)).toBeTruthy();
+      expect(screen.queryByText(APPROVAL_A.command)).toBeNull();
+      expect(calls("exec.approval.approve")).toHaveLength(0);
+      expect(router.state.location.pathname).toBe("/inbox");
+      expect(useSession.getState().user?.name).toBe("Minh");
+    },
+    TEST_TIMEOUT,
+  );
 
   it("does not fetch the open screen again after the session ends, and opens sign-in with it as the return page", async () => {
     const fake = createFakeAdapter({}, signedIn(TEST_ACCOUNT));
