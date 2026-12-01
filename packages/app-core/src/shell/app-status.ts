@@ -205,15 +205,18 @@ export function resetScopedStatus(): void {
 
 /**
  * Client-local code for a request with side effects refused while the active workspace is
- * unknown. Never sent by a server.
+ * unknown. Never sent by a server. The request never left the client, so it is flagged
+ * retryable: sending it again once the workspace is confirmed is safe. It carries no
+ * message; screens explain it in the user's language, and the shell's banner says why.
  */
 export const WORKSPACE_UNCONFIRMED = "WORKSPACE_UNCONFIRMED";
 
 /**
- * Stopping work is always allowed, so a stop never waits on a workspace check. Each names
- * the run or task it stops rather than acting on "the current workspace".
+ * Stopping work and denying an approval are always allowed, so neither waits on a
+ * workspace check: each only takes authority away, and names the run, task or approval
+ * it acts on rather than "the current workspace".
  */
-const HOLD_EXEMPT = new Set<ClientMethod>(["chat.abort", "native_task.stop"]);
+const HOLD_EXEMPT = new Set<ClientMethod>(["chat.abort", "native_task.stop", "exec.approval.deny"]);
 
 let sideEffectHold = false;
 
@@ -261,7 +264,7 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
       }
       // Refused before it leaves the client, so it cannot act on an unknown workspace.
       if (isSideEffectHeld(method)) {
-        throw new RpcError({ code: WORKSPACE_UNCONFIRMED, message: "Waiting to confirm which workspace is active" });
+        throw new RpcError({ code: WORKSPACE_UNCONFIRMED, message: "", retryable: true });
       }
       const area = areaForMethod(method);
       const scope = statusScope;

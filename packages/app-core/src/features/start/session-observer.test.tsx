@@ -215,6 +215,11 @@ describe("session observer", () => {
 describe("session end through the adapter", () => {
   it.each([
     ["the account changes", { status: "signed-in", account: ACCOUNT_B }],
+    // Another server's account can carry the same user id; the account still changed.
+    [
+      "an account on another server with the same user id signs in",
+      { status: "signed-in", account: { ...ACCOUNT_B, user: TEST_ACCOUNT.user } },
+    ],
     ["the session ends", { status: "signed-out" }],
   ] as const)("stops device control and clears the installed catalog and switch state when %s", (_, next) => {
     const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });

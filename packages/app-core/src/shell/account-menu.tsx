@@ -1,6 +1,7 @@
 import type { ThemePref } from "@dewee/core";
 import { Avatar, formatShortcut, Icon, Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "@dewee/ui";
-import { useNavigate } from "react-router";
+import { type NavigateFunction, useNavigate } from "react-router";
+import { type SignInAdapter, useSignInAdapter } from "../features/start/sign-in-adapter";
 import { useRuntime, useT } from "../runtime";
 import { shellMessages } from "./messages";
 import { usePwa } from "./pwa";
@@ -12,6 +13,31 @@ const THEMES: { value: ThemePref; key: "themeLight" | "themeDark" | "themeSystem
   { value: "system", key: "themeSystem" },
 ];
 
+/**
+ * Sign out of this device. With a signed-in adapter, the adapter ends the session; the
+ * session observer then runs the session-end routine (stopping device control among the
+ * rest) and opens the sign-in page. A sign-out that left the account signed in is reported,
+ * never hidden behind a local sign-out. Without an adapter (sign-in is not available in
+ * this build) the shell's own session-end routine runs.
+ */
+async function signOutHere(adapter: SignInAdapter | null, clearScopedData: () => void, navigate: NavigateFunction): Promise<void> {
+  const session = adapter?.getSession();
+  if (!adapter || session?.status !== "signed-in") {
+    signOut(clearScopedData);
+    navigate("/login");
+    return;
+  }
+  const accountId = session.account.id;
+  useSession.setState({ signOutFailed: false });
+  try {
+    await adapter.signOut(accountId, new AbortController().signal);
+  } catch {
+    // Checked below: what matters is whether the account is still signed in.
+  }
+  const after = adapter.getSession();
+  if (after.status === "signed-in" && after.account.id === accountId) useSession.setState({ signOutFailed: true });
+}
+
 /** Account menu from the avatar: identity, language, theme, settings, shortcuts, install, sign out. */
 export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts(): void; onInstall(): void }) {
   const t = useT(shellMessages);
@@ -22,6 +48,7 @@ export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts():
   const user = useSession((s) => s.user);
   const workspace = useSession((s) => s.workspace);
   const clearScopedData = useClearWorkspaceData();
+  const { adapter } = useSignInAdapter();
   const { snapshot } = usePwa();
   const canInstall = snapshot.install === "available" || snapshot.install === "ios-manual";
 
@@ -72,8 +99,7 @@ export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts():
         <MenuItem
           keepFocus
           onSelect={() => {
-            signOut(clearScopedData);
-            navigate("/login");
+            void signOutHere(adapter, clearScopedData, navigate);
           }}
         >
           {t("signOut")}

@@ -114,6 +114,9 @@ describe("switchWorkspace", () => {
     expect(isSideEffectHeld("chat.history")).toBe(false);
     expect(isSideEffectHeld("chat.abort")).toBe(false);
     expect(isSideEffectHeld("native_task.stop")).toBe(false);
+    // Denying only takes authority away; approving waits.
+    expect(isSideEffectHeld("exec.approval.deny")).toBe(false);
+    expect(isSideEffectHeld("exec.approval.approve")).toBe(true);
   });
 
   it("gives up on a switch that never settles and marks the workspace unconfirmed", async () => {

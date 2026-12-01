@@ -13,6 +13,8 @@ import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, buildRoutes, Gate } from "../app";
+import { type SignInAdapter, SignInAdapterProvider } from "../features/start/sign-in-adapter";
+import { createFakeAdapter, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import { AppShell } from "./app-shell";
 import { LOAD_TIMEOUT_MS, useAppStatus } from "./app-status";
@@ -69,6 +71,7 @@ beforeEach(() => {
     switchFailed: null,
     workspaceUnconfirmed: false,
     lateSwitch: null,
+    signOutFailed: false,
     switcher: null,
     inboxCount: 3,
   });
@@ -260,8 +263,9 @@ describe("device stop lane across the app", () => {
   });
 
   /** Sign out from the account menu with an agent controlling the device. */
+  /** Without a sign-in adapter (sign-in unavailable in this build), only the shell's routine runs. */
   async function signOutWhileControlled(stop: () => Promise<void>) {
-    const router = app(runtime({}));
+    const router = app(runtime({}, undefined, { demo: false }));
     await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", detail: "Safari · 4 min left", stop }));
     fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
     await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
@@ -355,6 +359,79 @@ describe("device stop lane across the app", () => {
     // The confirmation is announced from outside the hidden page.
     const done = screen.getByText("Stopped. Mây no longer controls MacBook.");
     expect(hiddenAncestor(done)).toBeNull();
+  });
+});
+
+let entryKeys = 0;
+/**
+ * The real route tree and app root, with a host sign-in adapter. Each render starts on a
+ * history entry of its own: the session scope remembers the entry a session ended on, and
+ * a memory router names its first entry "default" every time.
+ */
+function realApp(adapter: SignInAdapter, path = "/") {
+  const router = createMemoryRouter(buildRoutes(), { initialEntries: [{ pathname: path, key: `real-app-${++entryKeys}` }] });
+  render(
+    <SignInAdapterProvider adapter={adapter}>
+      <App runtime={runtime({}, undefined, { demo: false })} router={router} />
+    </SignInAdapterProvider>,
+  );
+  return router;
+}
+
+describe("session end in the real app", () => {
+  const CONTROL = { id: "s1", agent: "Mây", device: "MacBook", detail: "Safari · 4 min left" };
+  const previousDetails = () => [CONTROL.agent, CONTROL.device, CONTROL.detail].filter((text) => document.body.textContent?.includes(text));
+  beforeEach(() => useSession.setState({ user: null, workspace: null, workspaces: [] }));
+
+  it("stops device control when the host ends the session, and keeps a generic Stop on sign-in if unconfirmed", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => Promise.reject(new Error("broker unreachable")));
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    expect(screen.getByRole("region", { name: "Device control" }).textContent).toContain("Mây is using MacBook");
+
+    await act(async () => fake.setSession({ status: "signed-out" }));
+
+    expect(router.state.location.pathname).toBe("/login");
+    expect(stop).toHaveBeenCalledTimes(1);
+    const bar = screen.getByRole("region", { name: "Device control" });
+    expect(bar.textContent).toContain("An agent from the previous session is still controlling this device");
+    expect(bar.textContent).toContain("The stop could not be confirmed");
+    expect(previousDetails()).toEqual([]);
+    await act(async () => pressStop());
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("signs out through the host adapter from the account menu, so the whole session-end routine runs", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => {});
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    await act(async () => useDock.setState({ installed: [{ id: "kho", name: "Kho", mono: "KHO", trust: "official", href: "/chat" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+
+    expect(fake.adapter.signOut).toHaveBeenCalledWith(TEST_ACCOUNT.id, expect.any(AbortSignal));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(useDock.getState().installed).toBeNull();
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(previousDetails()).toEqual([]);
+  });
+
+  it("says so when signing out from the account menu left the account signed in", async () => {
+    const fake = createFakeAdapter({ signOut: vi.fn(async () => {}) }, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => {});
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+
+    expect(router.state.location.pathname).toBe("/");
+    expect(screen.getAllByText("Couldn't sign out. You're still signed in on this device; try again.").length).toBeGreaterThan(0);
+    // Still the same person's session: control keeps running and stays fully shown.
+    expect(stop).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "Device control" }).textContent).toContain("Mây is using MacBook");
   });
 });
 
@@ -510,7 +587,7 @@ describe("account menu", () => {
     const key = pinKey(useSession.getState()) as string;
     saveDockPins(key, ["lich"]);
     useDock.setState({ apps: [], activeId: null, installed: [lich] });
-    const router = shell(runtime({}));
+    const router = shell(runtime({}, undefined, { demo: false }));
     expect(useDock.getState().apps).toEqual([lich]);
     fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));

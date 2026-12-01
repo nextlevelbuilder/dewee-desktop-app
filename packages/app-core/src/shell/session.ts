@@ -78,6 +78,8 @@ export interface SessionState {
   workspaceUnconfirmed: boolean;
   /** A timed-out switch that finished after all; shown until dismissed. */
   lateSwitch: SessionWorkspace | null;
+  /** The last sign-out from the account menu left this account signed in; shown until dismissed. */
+  signOutFailed: boolean;
   switcher: WorkspaceSwitcher | null;
   /**
    * Show who is signed in. A different principal (or none) after a signed-in one runs the
@@ -105,6 +107,7 @@ const signedOutState = {
   workspaces: [],
   workspacesListed: false,
   switcher: null,
+  signOutFailed: false,
   ...switchState,
 } satisfies Partial<SessionState>;
 
@@ -173,11 +176,17 @@ function clearRegistered(): void {
  *   catalog (session first, so saved pins are never overwritten);
  * - resets workspace-scoped status (rate limit, degraded areas).
  * The query cache is the caller's: the observer resets it its own way, sign-out clears it.
+ *
+ * `principalChanged` defaults to a change of user id. A caller that knows more (the
+ * observer compares sign-in accounts, which differ across servers even when a user id
+ * repeats) passes it.
  */
-export function resetSessionScope(next: { user: SessionUser | null; workspace: SessionWorkspace | null } | null): void {
+export function resetSessionScope(
+  next: { user: SessionUser | null; workspace: SessionWorkspace | null } | null,
+  principalChanged: boolean = useSession.getState().user?.id !== next?.user?.id,
+): void {
   const s = useSession.getState();
   const nextUser = next?.user ?? null;
-  const principalChanged = s.user?.id !== nextUser?.id;
   // First, so nothing below can keep an agent running for a principal who left.
   if (s.user && principalChanged) stopForSessionEnd();
   generation++;
@@ -187,6 +196,7 @@ export function resetSessionScope(next: { user: SessionUser | null; workspace: S
     user: nextUser,
     workspace,
     inboxCount: 0,
+    signOutFailed: false,
     ...(principalChanged || !nextUser
       ? { workspaces: workspace ? [workspace] : [], workspacesListed: false, switcher: null }
       : { workspaces: s.workspacesListed ? s.workspaces : workspace ? [workspace] : [] }),

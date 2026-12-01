@@ -296,6 +296,21 @@ function SwitchFailedBanner() {
   );
 }
 
+/** A sign-out from the account menu that left the account signed in. */
+function SignOutFailedBanner() {
+  const t = useT(shellMessages);
+  const failed = useSession((s) => s.signOutFailed);
+  if (!failed) return null;
+  return (
+    <div className="sysbanner bad">
+      <span className="grow">{t("signOutFailed")}</span>
+      <Button small onClick={() => useSession.setState({ signOutFailed: false })}>
+        {t("close")}
+      </Button>
+    </div>
+  );
+}
+
 /** One polite announcement per state change; countdown ticks are not re-announced. */
 function useAnnouncement(t: T): string {
   const locale = useLocale();
@@ -304,6 +319,7 @@ function useAnnouncement(t: T): string {
   const failed = useSession((s) => s.switchFailed);
   const current = useSession((s) => s.workspace);
   const late = useSession((s) => s.lateSwitch);
+  const signOutFailed = useSession((s) => s.signOutFailed);
   const [text, setText] = useState("");
   const until = rateLimit?.until;
   const auto = rateLimit?.autoRetry;
@@ -319,10 +335,11 @@ function useAnnouncement(t: T): string {
       const names = (areas.split(",") as StatusArea[]).map((a) => t(AREA_KEY[a])).join(", ");
       parts.push(`${t("degradedTitle")}: ${names}`);
     }
+    if (signOutFailed) parts.push(t("signOutFailed"));
     if (late) parts.push(t("switchLate", { name: late.name }));
     else if (failed) parts.push(switchFailedText(t, failed, current));
     setText(parts.join(" "));
-  }, [until, auto, areas, failed, late, locale]);
+  }, [until, auto, areas, failed, late, signOutFailed, locale]);
   return text;
 }
 
@@ -336,6 +353,7 @@ export function SystemBanners() {
       <div className="sr" aria-live="polite" aria-atomic="true" data-isolate-keep="">
         {announcement}
       </div>
+      <SignOutFailedBanner />
       <SwitchFailedBanner />
       <RateLimitBanner />
       <DegradedBanner />

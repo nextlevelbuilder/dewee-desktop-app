@@ -35,8 +35,9 @@ const useSessionScope = create<SessionScope>(() => ({ epoch: 0, endedEntry: null
  *   one). With a next account they refetch as that account, whose identity is set first;
  *   with none they stay empty and do not fetch, because sign-in replaces the screen.
  */
-export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null): void {
-  resetSessionScope(next ? { user: next.user, workspace: next.workspace ?? null } : null);
+export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null, previous?: SignedInAccount | null): void {
+  const principalChanged = previous === undefined ? undefined : previous?.id !== next?.id;
+  resetSessionScope(next ? { user: next.user, workspace: next.workspace ?? null } : null, principalChanged);
   const mutations = queryClient.getMutationCache();
   for (const mutation of mutations.getAll()) {
     mutation.setOptions({ ...mutation.options, onMutate: undefined, onSuccess: undefined, onError: undefined, onSettled: undefined });
@@ -130,8 +131,9 @@ export function SessionObserver(): null {
     const sync = () => {
       const next = accountOf(adapter.getSession());
       if (keyOf(next) === keyOf(current)) return;
+      const previous = current;
       current = next;
-      resetAccountState(queryClient, next);
+      resetAccountState(queryClient, next, previous);
       if (next) runSeeds(next);
       const { pathname, search, hash, key } = locationRef.current;
       const leave = !next && pathname !== "/login";
