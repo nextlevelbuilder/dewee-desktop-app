@@ -38,6 +38,11 @@ export interface SignInAdapter {
    * (expiry, revocation, another window). Returns the unsubscribe function. The app's
    * session observer resets identity and every account-scoped cache on each change
    * of account or workspace, and opens `/login` when the session ends.
+   *
+   * Notify only once the app's transport already uses the new session's credentials
+   * (or, after the session ended, none). The observer refetches the open screen's data
+   * inside this notification, so notifying earlier would load the new account's view
+   * with the previous account's credentials.
    */
   subscribe(listener: () => void): () => void;
   /**

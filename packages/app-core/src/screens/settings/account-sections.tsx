@@ -97,7 +97,7 @@ export function SignOutSection() {
         title={t("signedOutTitle")}
         body={t("sessionsSignedOut")}
         action={
-          <Link className="btn-p" to="/login">
+          <Link className="btn-p" to="/login" state={{ from: "/settings" }}>
             {t("signIn")}
           </Link>
         }

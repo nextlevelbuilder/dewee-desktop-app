@@ -149,7 +149,7 @@ export default function OnboardingScreen() {
                   {user ? (
                     <div className="s13 muted">{user.name}</div>
                   ) : (
-                    <Link className="btn btn-sm" to="/login" style={{ alignSelf: "flex-start" }}>
+                    <Link className="btn btn-sm" to="/login" state={{ from: "/onboarding" }} style={{ alignSelf: "flex-start" }}>
                       {t("signIn")}
                     </Link>
                   )}

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { useQuery } from "@tanstack/react-query";
+import { MutationObserver, QueryClient, useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
+import { onAccountSignedIn, resetAccountState } from "./session-observer";
 import type { SignedInAccount } from "./sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "./test-runtime.test-utils";
 
@@ -165,5 +166,47 @@ describe("session observer", () => {
     act(() => fake.setSession({ status: "signed-in", account: { ...TEST_ACCOUNT } }));
     expect(queryClient().getQueryData(["rooms"])).toEqual(["room of Lan"]);
     expect(useSession.getState().inboxCount).toBe(4);
+  });
+
+  it("keeps a mutation started for account A from writing into B's cache when it settles", async () => {
+    const queryClient = new QueryClient();
+    let answer: (value: string) => void = () => {};
+    const mutation = new MutationObserver(queryClient, {
+      mutationFn: () =>
+        new Promise<string>((resolve) => {
+          answer = resolve;
+        }),
+      onSuccess: (data) => queryClient.setQueryData(["quote"], data),
+    });
+    const running = mutation.mutate().catch(() => undefined);
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(1));
+
+    resetAccountState(queryClient, ACCOUNT_B);
+    answer("quote of Lan");
+    await running;
+
+    expect(queryClient.getQueryData(["quote"])).toBeUndefined();
+    expect(queryClient.getMutationCache().getAll()).toEqual([]);
+  });
+
+  it("reports a failing account seed without stopping the adapter's other listeners", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const remove = onAccountSignedIn(() => {
+      throw new Error("seed broke");
+    });
+    try {
+      const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const { runtime } = createTestRuntime({ demo: false });
+      renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+
+      act(() => fake.setSession({ status: "signed-in", account: ACCOUNT_B }));
+
+      // Home's own adapter subscription comes after the observer's; a seed that threw would starve it.
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Minh");
+      expect(error).toHaveBeenCalledWith("Account seed failed", expect.any(Error));
+    } finally {
+      remove();
+      error.mockRestore();
+    }
   });
 });
