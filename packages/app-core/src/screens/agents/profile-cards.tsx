@@ -6,8 +6,9 @@ import { useWorkspaceSkills } from "../../features/agents/hooks";
 import { laneMessages } from "../../features/agents/messages";
 import { type AgentProfile, formatMoney } from "../../features/agents/model";
 import { useDemoSamples } from "../../features/agents/samples";
-import { ActionsOff, OffButton, useReadFailure } from "../../features/agents/ui";
+import { ActionsOff, OffButton } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
 import { agentsMessages } from "./messages";
 
 const tierTone = { allowed: "ok", asks: "warn", never: "bad" } as const;

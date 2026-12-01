@@ -2,8 +2,10 @@ import { Skeleton } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { useQuotaUsage } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
-import { ActionsOff, NotReported, OffButton, RetryAction, useReadFailure } from "../../features/agents/ui";
+import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction } from "../../shared/retry-action";
 import { usageMessages } from "./messages";
 
 /**
