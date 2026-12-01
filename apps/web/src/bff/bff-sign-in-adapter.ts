@@ -32,12 +32,14 @@ export interface ChoiceStorage {
 }
 
 /**
- * True while the page has transient user activation: the request comes straight from a
- * press or key (such as a Retry button), not from a timer or an automatic retry.
+ * True while the page has transient user activation: the request follows a press or key
+ * (such as a Retry button) within the browser's activation window, not only a timer.
+ * A browser without the User Activation API counts every request as explicit, so a
+ * press there is never answered from a cache.
  */
 export function userActivated(): boolean {
   const activation = (globalThis.navigator as { userActivation?: { isActive?: boolean } } | undefined)?.userActivation;
-  return activation?.isActive === true;
+  return activation ? activation.isActive === true : true;
 }
 
 export interface BffAdapterOptions {

@@ -3,7 +3,7 @@ import { classifyError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
-import { type BffAdapterOptions, BffSignInAdapter, openWorkspaces } from "./bff-sign-in-adapter";
+import { type BffAdapterOptions, BffSignInAdapter, openWorkspaces, userActivated } from "./bff-sign-in-adapter";
 import { BffTransport, mapHistory } from "./bff-transport";
 
 const ISSUER = "https://issuer.example";
@@ -52,7 +52,8 @@ const workspaces = () =>
 async function boot(routes: Record<string, Handler>, opts: BffAdapterOptions = {}) {
   const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces, ...routes });
   const n = nav();
-  const probe = await probeBff({ fetch: bff.fetch, nav: n, timeoutMs: 2_500, ...opts });
+  // Requests here are automatic unless a test says otherwise (Node has no user activation).
+  const probe = await probeBff({ fetch: bff.fetch, nav: n, timeoutMs: 2_500, explicitAction: () => false, ...opts });
   if (probe.status !== "ready") throw new Error(`BFF probe: ${probe.status}`);
   const parts: BffParts = probe.bff;
   return { bff, nav: n, parts };
@@ -440,6 +441,22 @@ describe("no open workspace", () => {
     await automatic;
     expect(listReads(bff.calls)).toEqual(["/bff/api/workspaces?fresh=1", "/bff/api/workspaces", "/bff/api/workspaces?fresh=1"]);
     expect(parts.adapter.workspaceId()).toBe("ws_1");
+  });
+
+  it("treats every read as explicit where the browser has no user activation", () => {
+    const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const as = (value: unknown) => Object.defineProperty(globalThis, "navigator", { configurable: true, value });
+    try {
+      as({});
+      expect(userActivated()).toBe(true);
+      as({ userActivation: { isActive: false } });
+      expect(userActivated()).toBe(false);
+      as({ userActivation: { isActive: true } });
+      expect(userActivated()).toBe(true);
+    } finally {
+      if (real) Object.defineProperty(globalThis, "navigator", real);
+      else Reflect.deleteProperty(globalThis, "navigator");
+    }
   });
 
   it("reports a list that cannot be read as that failure, not as no workspace", async () => {

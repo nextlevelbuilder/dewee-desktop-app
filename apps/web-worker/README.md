@@ -171,7 +171,8 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 - **No open workspace.** A screen that finds no open workspace offers Try again. Pressing it reads
   the list with `?fresh=1` (the press is recognised by the browser's user activation), so a
   workspace that has just been set up opens at once. Automatic reads and retries take the BFF's
-  45-second cached answer. A list that cannot be read is reported as that failure, not as "no
+  45-second cached answer, except within the browser's few-second activation window after any
+  press, and in a browser without the User Activation API, where every read is fresh. A list that cannot be read is reported as that failure, not as "no
   workspace".
 
 ## Known limits
