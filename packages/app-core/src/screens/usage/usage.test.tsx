@@ -47,13 +47,19 @@ describe("Usage screen outside demo builds", () => {
   });
 
   it("keeps a limits failure inline, with retry only when it can help", async () => {
-    show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("INTERNAL") });
+    // A failure the server says retrying will not fix: no Try again.
+    show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("INTERNAL", false) });
     await screen.findByText("Limits aren't available right now.");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.queryByText("Couldn't load this")).toBeNull();
     cleanup();
     show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("UNAVAILABLE", true) });
     expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 })).toBeTruthy();
+    cleanup();
+    // An unflagged INTERNAL is a server-side failure of a read: worth trying again.
+    show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("INTERNAL") });
+    expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this")).toBeNull();
   });
 
   it("reads the Gateway's UNAUTHORIZED as a denial of billing access, not a generic error", async () => {

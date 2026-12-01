@@ -1,4 +1,5 @@
-import { type Availability, type ConnectionState, classifyError, type ErrorKind, RpcError } from "@dewee/core";
+import type { Availability } from "@dewee/core";
+import { UnreadableReplyError } from "../../shared/read-failure";
 
 /**
  * Device list as read by the Devices screen. The `browser.device.list` payload shape
@@ -27,7 +28,8 @@ export interface DeviceView {
   activeGrants?: number;
 }
 
-export class DeviceListError extends Error {
+/** The server answered `browser.device.list`, but not in a shape this client understands. */
+export class DeviceListError extends UnreadableReplyError {
   constructor(message: string) {
     super(message);
     this.name = "DeviceListError";
@@ -137,40 +139,21 @@ export function toDeviceList(payload: unknown): DeviceList {
 }
 
 /**
- * A failed device read as the Devices screen explains it: one of the shared error kinds
- * from `classifyError` in @dewee/core, or `unreadable` when the reply could not be read
- * (DeviceListError). Error codes are mapped only in that shared classifier, including its
- * PROPOSAL notes on codes the Gateway has not confirmed; `browser.device.list` adds none.
- */
-export type DeviceErrorKind = ErrorKind | "unreadable";
-
-export interface DeviceFailure {
-  kind: DeviceErrorKind;
-  /**
-   * Whether reading the list again can help. Listing devices is a read, so this follows
-   * the shared `retryable`, and a failure that got no server answer at all (lost
-   * connection, timeout) may be read again too. Nothing here has a side effect; a device
-   * side effect added later (such as revoking a grant) must gate its retry on the shared
-   * `serverRetryable` instead.
-   */
-  retryable: boolean;
-}
-
-/**
- * `connection` is the transport's state when the failure is handled or shown, so a
- * session-ambiguous code such as UNAUTHORIZED reads as signed out once the transport is
- * signed out, and as a denial while it is connected.
+ * A failed device read is explained with the shared read helpers (`readFailure`,
+ * `useReadRetry` and `RetryAction` in `shared/`), on top of `classifyError` in
+ * @dewee/core. Error codes are mapped only there, including its PROPOSAL notes on
+ * codes the Gateway has not confirmed; `browser.device.list` adds none, and a reply
+ * this client cannot read is a `DeviceListError`.
  *
- * Until a transport reports `signed-out` after an expiry, an expired session that answers
- * UNAUTHORIZED still shows the access-denied state. This is accepted: the desktop sign-in
- * work (#83) ends the session through the session observer, which then opens sign-in.
+ * - Listing devices is a read, so retries follow the shared read rule. Nothing here has
+ *   a side effect: a device side effect added later (such as revoking a grant) must
+ *   gate its retry on the shared `serverRetryable` instead.
+ * - A session-ambiguous code such as UNAUTHORIZED reads as signed out once the
+ *   transport is signed out, and as a denial while it is connected. Until a transport
+ *   reports `signed-out` after an expiry, an expired session that answers UNAUTHORIZED
+ *   still shows the access-denied state. This is accepted: the desktop sign-in work
+ *   (#83) ends the session through the session observer, which then opens sign-in.
  */
-export function classifyDeviceError(error: unknown, connection: ConnectionState): DeviceFailure {
-  if (error instanceof DeviceListError) return { kind: "unreadable", retryable: false };
-  const classified = classifyError(error, { connection });
-  const noServerAnswer = classified.code === undefined && !(error instanceof RpcError);
-  return { kind: classified.kind, retryable: classified.retryable || noServerAnswer };
-}
 
 /** Only known OS permissions are named; prototype keys and unknown values are ignored. */
 const PERMISSIONS: Record<KnownPermission, true> = { screen: true, accessibility: true };

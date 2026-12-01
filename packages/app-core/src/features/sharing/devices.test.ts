@@ -1,15 +1,8 @@
-import { type ConnectionState, RpcError } from "@dewee/core";
+import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
+import { readFailure } from "../../shared/read-failure";
 import { demoHandlers } from "./demo";
-import {
-  classifyDeviceError,
-  DeviceListError,
-  deviceStatus,
-  knownPermissions,
-  shouldLoadDevices,
-  toDeviceList,
-  toDeviceView,
-} from "./devices";
+import { DeviceListError, deviceStatus, knownPermissions, shouldLoadDevices, toDeviceList, toDeviceView } from "./devices";
 
 describe("device payload mapping", () => {
   it("maps a complete row and counts only active grants", () => {
@@ -113,40 +106,16 @@ describe("device list envelope", () => {
 });
 
 describe("device error kinds", () => {
-  const rpc = (code: string, retryable?: boolean) =>
-    new RpcError({ code, message: code, ...(retryable === undefined ? {} : { retryable }) });
-  const read = (error: unknown, connection: ConnectionState = "connected") => classifyDeviceError(error, connection);
+  const read = (error: unknown) => readFailure(error, "connected");
 
-  it("reads a missing session as signed out, and an ambiguous refusal as signed out only once the transport is", () => {
-    expect(read(rpc("UNAUTHENTICATED"))).toEqual({ kind: "signed-out", retryable: false });
-    expect(read(rpc("UNAUTHORIZED"), "signed-out").kind).toBe("signed-out");
-    expect(read(rpc("TENANT_ACCESS_REVOKED"), "signed-out").kind).toBe("signed-out");
-    expect(read(rpc("UNAUTHORIZED")).kind).toBe("denied");
-  });
-
-  it("separates a lost membership from a denial, and neither is retried", () => {
-    expect(read(rpc("TENANT_ACCESS_REVOKED"))).toEqual({ kind: "not-member", retryable: false });
-    expect(read(rpc("PERMISSION_DENIED"))).toEqual({ kind: "denied", retryable: false });
-  });
-
-  it("does not retry a missing resource or an unreadable reply", () => {
-    expect(read(rpc("NOT_FOUND"))).toEqual({ kind: "not-found", retryable: false });
+  it("reads an unreadable device list as an unreadable reply that retrying cannot fix", () => {
     expect(read(new DeviceListError("x"))).toEqual({ kind: "unreadable", retryable: false });
   });
 
-  it("retries a rate limit and an unavailable server unless the server says retrying will not help", () => {
-    expect(read(rpc("RATE_LIMITED", true))).toEqual({ kind: "rate-limited", retryable: true });
-    expect(read(rpc("UNAVAILABLE"))).toEqual({ kind: "unavailable", retryable: true });
-    expect(read(rpc("UNAVAILABLE", false))).toEqual({ kind: "unavailable", retryable: false });
-  });
-
-  it("retries a read that got no server answer, but not an unknown code the server did not flag", () => {
-    expect(read(new Error("network"))).toEqual({ kind: "unknown", retryable: true });
-    expect(read(rpc("SOMETHING_NEW"))).toEqual({ kind: "unknown", retryable: false });
-  });
-
-  it("keeps no device-specific code table", () => {
-    for (const code of ["MEMBERSHIP_REVOKED", "FORBIDDEN", "SESSION_EXPIRED"]) expect(read(rpc(code)).kind).toBe("unknown");
+  it("keeps no device-specific code table: the shared read helper maps every code", () => {
+    for (const code of ["MEMBERSHIP_REVOKED", "FORBIDDEN", "SESSION_EXPIRED"]) {
+      expect(read(new RpcError({ code, message: code })).kind).toBe("unknown");
+    }
   });
 });
 
