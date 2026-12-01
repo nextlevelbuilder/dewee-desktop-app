@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { MutationObserver, QueryClient, useQuery } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { type ReactElement, useEffect } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
@@ -9,7 +9,7 @@ import SettingsScreen from "../../screens/settings";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { onAccountSignedIn, resetAccountState, SessionScoped } from "./session-observer";
-import type { SignedInAccount } from "./sign-in-flow";
+import { type SignedInAccount, SignInFailure } from "./sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "./test-runtime.test-utils";
 
 const ACCOUNT_B: SignedInAccount = {
@@ -41,6 +41,14 @@ function RoomsScreen() {
     queryFn: async () => [`room of ${useSession.getState().user?.name ?? "nobody"}`],
   });
   return <output>{rooms.data ? rooms.data.join(", ") : "Loading rooms"}</output>;
+}
+
+/** Counts how often its root's scoped screen mounted. */
+function MountProbe({ label, mounts }: { label: string; mounts: Record<string, number> }) {
+  useEffect(() => {
+    mounts[label] = (mounts[label] ?? 0) + 1;
+  }, [label, mounts]);
+  return <output>{label}</output>;
 }
 
 /** Account A's state as the app would hold it: identity, inbox count, dock and a cached query. */
@@ -154,6 +162,8 @@ describe("session observer", () => {
     seedAccountA(queryClient());
     fireEvent.click(await screen.findByLabelText("Switch to Minh · Workspace B"));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    // The router moves before React commits Home, so wait for B's Home before checking what shows.
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Minh"));
     expect(useSession.getState().user?.name).toBe("Minh");
     expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
     expect(useDock.getState().apps).toEqual([]);
@@ -200,10 +210,13 @@ describe("session observer", () => {
       const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
       const { runtime } = createTestRuntime({ demo: false });
       renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+      // Subscribed after the observer: a seed that threw would starve it.
+      const later = vi.fn();
+      fake.adapter.subscribe(later);
 
       act(() => fake.setSession({ status: "signed-in", account: ACCOUNT_B }));
 
-      // Home's own adapter subscription comes after the observer's; a seed that threw would starve it.
+      expect(later).toHaveBeenCalled();
       expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Minh");
       expect(error).toHaveBeenCalledWith("Account seed failed", expect.any(Error));
     } finally {
@@ -250,6 +263,88 @@ describe("session observer", () => {
       renderScreen(second.runtime, scopedRoutes(<SettingsScreen />), "/settings", { adapter: signedOut.adapter });
 
       expect(screen.getByText("You're not signed in")).toBeTruthy();
+    });
+  });
+
+  it("rebuilds nothing when a sign-out fails", async () => {
+    const mounts: Record<string, number> = {};
+    const signOut = vi.fn(async () => {
+      throw new SignInFailure("failed");
+    });
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { router } = renderScreen(
+      runtime,
+      <SessionScoped>
+        <MountProbe label="settings" mounts={mounts} />
+        <SettingsScreen />
+      </SessionScoped>,
+      "/settings",
+      { adapter: fake.adapter },
+    );
+    const before = mounts.settings;
+
+    fireEvent.click(screen.getByText("Sign out of this account"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("Couldn't sign out. You're still signed in on this device; try again.");
+    expect(signOut).toHaveBeenCalled();
+    expect(mounts.settings).toBe(before);
+    expect(router.state.location.pathname).toBe("/settings");
+  });
+
+  it("refuses to render a scoped route outside a session observer", () => {
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() =>
+        render(
+          <SessionScoped>
+            <output>chat</output>
+          </SessionScoped>,
+        ),
+      ).toThrow("SessionScoped must render inside SessionObserver");
+    } finally {
+      reported.mockRestore();
+    }
+  });
+
+  // Only the session counter and ended marker are per root; identity, the dock and the
+  // query cache are app-wide, because shipped builds run one root per tab or window.
+  describe("session counter of two app roots in one JS context", () => {
+    function renderRoot(label: string, mounts: Record<string, number>) {
+      const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const { runtime } = createTestRuntime({ demo: false });
+      const view = renderScreen(
+        runtime,
+        <SessionScoped>
+          <MountProbe label={label} mounts={mounts} />
+        </SessionScoped>,
+        "/chat",
+        { adapter: fake.adapter },
+      );
+      return { fake, router: view.router };
+    }
+
+    it.each([
+      ["switches account", { status: "signed-in", account: ACCOUNT_B } as const],
+      ["ends its session", { status: "signed-out" } as const],
+    ])("rebuild or blank only the root that %s", async (_case, next) => {
+      const mounts: Record<string, number> = {};
+      const one = renderRoot("root one", mounts);
+      const two = renderRoot("root two", mounts);
+      const before = { ...mounts };
+
+      act(() => one.fake.setSession(next));
+
+      if (next.status === "signed-out") {
+        expect(screen.queryByText("root one")).toBeNull();
+        await waitFor(() => expect(one.router.state.location.pathname).toBe("/login"));
+      } else {
+        expect(mounts["root one"]).toBeGreaterThan(before["root one"] ?? 0);
+      }
+      expect(screen.getByText("root two")).toBeTruthy();
+      expect(mounts["root two"]).toBe(before["root two"]);
+      expect(two.router.state.location.pathname).toBe("/chat");
     });
   });
 });

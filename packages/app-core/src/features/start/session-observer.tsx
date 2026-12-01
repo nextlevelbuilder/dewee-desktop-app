@@ -1,7 +1,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { create } from "zustand";
+import { createStore, type StoreApi, useStore } from "zustand";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { type SignInSession, useSignInAdapter } from "./sign-in-adapter";
@@ -12,13 +12,8 @@ const accountOf = (session: SignInSession): SignedInAccount | null => (session.s
 /** Identity of a session for change detection: the account and the workspace it is in. */
 const keyOf = (account: SignedInAccount | null): string | null => (account ? `${account.id}\u0000${account.workspace?.id ?? ""}` : null);
 
-/**
- * Where a session ended: nothing scoped renders on that entry while sign-in replaces it.
- * It belongs to one observer (one app instance) and one scope, because entry keys are
- * only unique within a router: every router's first entry has the same key.
- */
+/** Where a session ended: nothing scoped renders on that entry while sign-in replaces it. */
 interface EndedMarker {
-  owner: symbol;
   epoch: number;
   entry: string;
 }
@@ -29,12 +24,15 @@ interface SessionScope {
   ended: EndedMarker | null;
 }
 
-const useSessionScope = create<SessionScope>(() => ({ epoch: 0, ended: null }));
+type SessionScopeStore = StoreApi<SessionScope>;
 
-/** Remove the ended marker when `matches` says it is stale. */
-function clearEnded(matches: (ended: EndedMarker) => boolean): void {
-  useSessionScope.setState((scope) => (scope.ended && matches(scope.ended) ? { ended: null } : scope));
-}
+/**
+ * Each app root owns its session counter and ended marker: the observer creates them and
+ * provides them to the routes below, so a marker or counter never outlives its root.
+ * Only these are per root. Identity, the inbox count, the dock, the query cache and the
+ * shell's session state stay app-wide: shipped builds run one root per tab or window.
+ */
+const SessionScopeContext = createContext<SessionScopeStore | null>(null);
 
 /**
  * Forget everything that belongs to the previous account, then show `next` (if any):
@@ -105,11 +103,19 @@ function showIdentity(account: SignedInAccount): void {
  *   replaces that entry, so the old screen neither shows its data nor fetches again.
  *
  * Every route uses it except sign-in, which must stay mounted through its own sign-in
- * and switch to return the user to where they came from.
+ * and switch to return the user to where they came from. It must render inside its
+ * app root's `SessionObserver`, which owns the scope.
  */
 export function SessionScoped({ children }: { children: ReactNode }) {
+  const store = useContext(SessionScopeContext);
+  if (!store) throw new Error("SessionScoped must render inside SessionObserver");
+  return <ScopedBy store={store}>{children}</ScopedBy>;
+}
+
+function ScopedBy({ store, children }: { store: SessionScopeStore; children: ReactNode }) {
   const { key } = useLocation();
-  const { epoch, ended } = useSessionScope();
+  const epoch = useStore(store, (scope) => scope.epoch);
+  const ended = useStore(store, (scope) => scope.ended);
   if (ended && ended.epoch === epoch && ended.entry === key) return null;
   return <Fragment key={epoch}>{children}</Fragment>;
 }
@@ -126,10 +132,22 @@ export function SessionScoped({ children }: { children: ReactNode }) {
  *   on `/login`, it stays there and keeps the page it should return to.
  *
  * It reacts inside the adapter's change notification, so the shell stores change before
- * React renders the new session. It lives above every screen, so a sign-out that
- * finishes after its screen closed still ends on `/login`.
+ * React renders the new session. It wraps every route of its app root (and owns that
+ * root's session counter and ended marker), so a sign-out that finishes after its
+ * screen closed still ends on `/login`.
  */
-export function SessionObserver(): null {
+export function SessionObserver({ children }: { children?: ReactNode }) {
+  const [scope] = useState<SessionScopeStore>(() => createStore<SessionScope>(() => ({ epoch: 0, ended: null })));
+  return (
+    <SessionScopeContext.Provider value={scope}>
+      {/* First child: its effects run before the screens' own, as when it was their sibling. */}
+      <FollowSession scope={scope} />
+      {children}
+    </SessionScopeContext.Provider>
+  );
+}
+
+function FollowSession({ scope }: { scope: SessionScopeStore }): null {
   const { adapter } = useSignInAdapter();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -138,19 +156,11 @@ export function SessionObserver(): null {
   navigateRef.current = navigate;
   const locationRef = useRef(location);
   locationRef.current = location;
-  const [owner] = useState(() => Symbol("session observer"));
-
-  // A marker left by another app instance is stale here, and this instance's own marker
-  // goes with it. Cleared before paint, so a stale marker never shows a blank page.
-  useLayoutEffect(() => {
-    clearEnded((ended) => ended.owner !== owner);
-    return () => clearEnded((ended) => ended.owner === owner);
-  }, [owner]);
 
   // Sign-in took over: the entry where the session ended is gone.
   useEffect(() => {
-    clearEnded((ended) => ended.owner === owner && ended.entry !== location.key);
-  }, [owner, location.key]);
+    scope.setState((s) => (s.ended && s.ended.entry !== location.key ? { ended: null } : s));
+  }, [scope, location.key]);
 
   useEffect(() => {
     if (!adapter) return;
@@ -164,9 +174,9 @@ export function SessionObserver(): null {
       if (next) runSeeds(next);
       const { pathname, search, hash, key } = locationRef.current;
       const leave = !next && pathname !== "/login";
-      useSessionScope.setState((scope) => {
-        const epoch = scope.epoch + 1;
-        return { epoch, ended: leave ? { owner, epoch, entry: key } : null };
+      scope.setState((s) => {
+        const epoch = s.epoch + 1;
+        return { epoch, ended: leave ? { epoch, entry: key } : null };
       });
       if (leave) navigateRef.current("/login", { replace: true, state: { from: `${pathname}${search}${hash}` } });
     };
@@ -174,7 +184,7 @@ export function SessionObserver(): null {
     // A change between the first read and subscribing is not missed.
     sync();
     return unsubscribe;
-  }, [adapter, queryClient, owner]);
+  }, [adapter, queryClient, scope]);
 
   return null;
 }
