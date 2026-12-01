@@ -1,0 +1,156 @@
+//! Typed Tauri commands over the native session. Each command does one named thing
+//! with validated input; there is no generic request or proxy command, and no command
+//! returns a token.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::auth::api::{Api, StreamFrame};
+use crate::auth::issuer::Issuer;
+use crate::auth::session::{
+    AbortRequest, AccountView, AuthError, ClientError, HistoryRequest, Host, ServerView,
+    SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
+};
+use crate::auth::store::{Accounts, KeyringStore};
+
+/// The event the WebView follows for session changes, including ones the host starts.
+pub const SESSION_EVENT: &str = "dewee://session";
+
+pub type Session = Arc<SessionManager>;
+
+/// The session manager for this app, with its stored session already loaded so the
+/// first `auth_session` answer is the real one.
+pub fn create(app: &AppHandle) -> Result<Session, String> {
+    let (opener, emitter) = (app.clone(), app.clone());
+    let manager = Arc::new(SessionManager::new(Host {
+        api: Api::new()?,
+        accounts: Accounts::new(Box::new(KeyringStore)),
+        open_browser: Box::new(move |url: &str| {
+            opener
+                .opener()
+                .open_url(url, None::<&str>)
+                .map_err(|e| e.to_string())
+        }),
+        notify: Box::new(move |snapshot: &SessionSnapshot| {
+            let _ = emitter.emit_to("main", SESSION_EVENT, snapshot);
+        }),
+        resolve_issuer: Box::new(Issuer::for_choice),
+        callback_timeout: CALLBACK_TIMEOUT,
+    }));
+    tauri::async_runtime::block_on(manager.restore());
+    Ok(manager)
+}
+
+#[tauri::command]
+pub fn auth_session(session: State<'_, Session>) -> SessionSnapshot {
+    session.snapshot()
+}
+
+#[tauri::command]
+pub async fn auth_discover(
+    session: State<'_, Session>,
+    origin: String,
+    kind: String,
+) -> Result<ServerView, AuthError> {
+    Ok(session.discover(&origin, &kind).await?)
+}
+
+/// Sign in through the system browser; `on_waiting` receives when the browser step expires.
+#[tauri::command]
+pub async fn auth_begin(
+    session: State<'_, Session>,
+    origin: String,
+    kind: String,
+    on_waiting: Channel<u64>,
+) -> Result<AccountView, AuthError> {
+    let notify = move |expires_at: u64| {
+        let _ = on_waiting.send(expires_at);
+    };
+    Ok(session.begin(&origin, &kind, notify).await?)
+}
+
+#[tauri::command]
+pub fn auth_cancel(session: State<'_, Session>) {
+    session.cancel();
+}
+
+#[tauri::command]
+pub fn auth_reopen(session: State<'_, Session>) -> Result<(), AuthError> {
+    Ok(session.reopen()?)
+}
+
+#[tauri::command]
+pub fn auth_accounts(session: State<'_, Session>) -> Result<Vec<AccountView>, AuthError> {
+    Ok(session.accounts()?)
+}
+
+#[tauri::command]
+pub async fn auth_switch(
+    session: State<'_, Session>,
+    account_id: String,
+) -> Result<AccountView, AuthError> {
+    Ok(session.switch_to(&account_id).await?)
+}
+
+#[tauri::command]
+pub async fn auth_sign_out(
+    session: State<'_, Session>,
+    account_id: String,
+) -> Result<(), AuthError> {
+    Ok(session.sign_out(&account_id).await?)
+}
+
+#[tauri::command]
+pub async fn client_workspaces(session: State<'_, Session>) -> Result<Value, ClientError> {
+    session.workspaces().await
+}
+
+#[tauri::command]
+pub async fn client_agents(
+    session: State<'_, Session>,
+    workspace_id: String,
+) -> Result<Value, ClientError> {
+    session.agents(&workspace_id).await
+}
+
+#[tauri::command]
+pub async fn client_sessions(
+    session: State<'_, Session>,
+    request: SessionsRequest,
+) -> Result<Value, ClientError> {
+    session.sessions(&request).await
+}
+
+#[tauri::command]
+pub async fn client_history(
+    session: State<'_, Session>,
+    request: HistoryRequest,
+) -> Result<Value, ClientError> {
+    session.history(&request).await
+}
+
+#[tauri::command]
+pub async fn client_abort(
+    session: State<'_, Session>,
+    request: AbortRequest,
+) -> Result<Value, ClientError> {
+    session.abort(&request).await
+}
+
+/// Send a chat turn; its events arrive on `on_event` and the command resolves when it ends.
+#[tauri::command]
+pub async fn client_stream(
+    session: State<'_, Session>,
+    request: StreamRequest,
+    on_event: Channel<StreamFrame>,
+) -> Result<(), ClientError> {
+    session
+        .stream(&request, &mut |frame| {
+            let _ = on_event.send(frame);
+        })
+        .await
+}
