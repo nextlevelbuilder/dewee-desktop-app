@@ -273,6 +273,27 @@ describe("Devices", () => {
     expect(document.activeElement).toBe(button);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(request).toHaveBeenCalledTimes(3);
+  }, 10_000);
+
+  it("shows the devices once a Try again succeeds, with the notice gone", async () => {
+    let calls = 0;
+    const { request } = setup(Devices, {
+      demo: false,
+      devices: "live",
+      url: "/devices",
+      handlers: {
+        "browser.device.list": () => {
+          calls += 1;
+          if (calls <= 2) throw rpc("UNAVAILABLE");
+          return { devices: [{ id: "a", name: "Front desk", online: true }] };
+        },
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }, AFTER_RETRY));
+    expect(await screen.findByText("Front desk")).toBeTruthy();
+    expect(screen.queryByText("Couldn’t load your devices")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("does not retry an unavailable server that says retrying will not help", async () => {

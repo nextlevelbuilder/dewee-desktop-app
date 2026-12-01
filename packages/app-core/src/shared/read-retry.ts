@@ -1,4 +1,4 @@
-import type { Transport } from "@dewee/core";
+import { RpcError, type Transport } from "@dewee/core";
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useRuntime } from "../runtime";
 import { readFailure } from "./read-failure";
@@ -26,7 +26,8 @@ export interface ReadRetrySource {
  *   person's Try again (or a remount), so one click sends exactly one request.
  *   TanStack Query restarts its failure count on every fetch, so this reads the
  *   query's own timestamps, which survive the start of a fetch.
- * - The automatic retry waits `max(retryAfterMs, default backoff)`.
+ * - The automatic retry waits `max(retryAfterMs, default backoff)`. The delay is only
+ *   asked for once `retry` has said yes, so it reads the server's wait directly.
  *
  * The connection is read when the failure is handled, so an ambiguous code reads as
  * signed out (and is not retried) once the transport is signed out.
@@ -42,7 +43,7 @@ export function readRetry({ transport, queryClient, queryKey }: ReadRetrySource)
       return f.retryable && (f.retryAfterMs ?? 0) <= AUTO_RETRY_MAX_WAIT_MS;
     },
     retryDelay: (failures: number, err: unknown): number =>
-      Math.max(readFailure(err, transport.state()).retryAfterMs ?? 0, defaultDelay(failures)),
+      Math.max((err instanceof RpcError ? err.retryAfterMs : undefined) ?? 0, defaultDelay(failures)),
   };
 }
 
