@@ -145,7 +145,7 @@ Composite components to build as shared primitives (derived from boards):
 | CommandPalette | modal dialog, query input, scope chips, grouped results with `.hl`, keyboard footer, "only shows what you can open" | 06 |
 | ConnectionIndicator | `.live` + "Connected" in topbar; offline variant only in board 30 | shell, 30 |
 | RoomListItem / DMListItem / AgentListItem | `.list-i` with unread/task chip, SHARED tag, presence dot, agent status | 04, 05, 12, 15 |
-| MessageItem | human/agent author, AGENT tag, "for {requester}" scope, time, edited, seen-by, thread summary link, typing indicator, sending/queued, failed (Retry/Delete) | 04, 05, 14, 24, 30, 31 |
+| MessageItem | human/agent author, AGENT tag, "for {requester}" scope, time, edited, seen-by, thread summary link, typing indicator, sending/queued, failed (Retry/Delete) | 04, 05, 14, 15, 24, 30, 31 |
 | Composer | textarea with @agent / /command / mini-app hints; chips @ Agent, / Task, Mini-app, Attach (disabled "off in pilot"); Enter to send; send button | 04, 05, 14, 15 |
 | TaskWidget | TASK id, title, step list (done/waiting/pending), status chip "Running n/m", footer Open task · trace · Stop | 04, 31 |
 | ApprovalCard (trusted) | shield + "Dewee approval · only {requester} can decide", action, attachment, amount, expiry, Approve/Edit draft/Deny, drum corner | 04 (+08, 31 condensed) |
@@ -600,7 +600,7 @@ One row per feature. Capability names are **proposed generic names** (`area.verb
 | S06 | shell | Notifications bell → Inbox | inbox.count | G4 (R09) | GATED |
 | S07 | shell | Signed-in avatar (account menu not drawn) | auth.session.current | G1 (R01) | LIVE |
 | S08 | shell | Rail: Home, Chat, Inbox (badge), Tasks, Agents, Knowledge, Workbench, Apps, Devices, Settings | local:router + per-item capability visibility | G0 | LIVE |
-| S09 | shell | Rail items hidden/explained when capability absent (Workbench, Devices, Apps) | capabilities.negotiate | G0 | GATED |
+| S09 | not drawn (req.) | Rail items hidden/explained when capability absent (Workbench, Devices, Apps); required by AGENTS.md, no board draws it | capabilities.negotiate | G0 | GATED |
 | S10 | shell (17) | Mini-app dock (official monograms, community icons with badge, Add) | extensions.installed, local:panel-host | UNASS (R03, R13) | DARK |
 | S11 | 30/all | Toasts with Undo / Open, never steal focus | local:toast | G3 | LIVE |
 | S12 | 31 | Compact layout: bottom bar (Home, Chat, Inbox, Mini-apps, Search), sheets | local:responsive | G0 (R02) / G7 PWA | LIVE |
@@ -620,12 +620,12 @@ One row per feature. Capability names are **proposed generic names** (`area.verb
 | A09 | 02 | Signed-in step summary | auth.session.current | G2 | LIVE |
 | A10 | 02 | Create workspace (name, data region) with idempotent retry | workspace.create (idempotency key), entitlements.regions | G2 (R34) | LIVE |
 | A11 | 02 | Join with invite ("1 invite waiting") | invites.list, invites.accept | G2 (R34) | LIVE |
-| A12 | 02 | Setup Concierge conversation, resume on any device, readiness n/5 | setup.plan.read, setup.next, setup.chat | G2 (R35) | LIVE |
-| A13 | 02 | Provider connected, verified with test call, key in vault | setup.actions (provider verify) | G2 (R35) | LIVE |
+| A12 | 02 | Setup Concierge conversation, resume on any device, readiness n/5 | concierge.state, concierge.next_step, concierge.message | G2 (R35) | LIVE |
+| A13 | 02 | Provider connected, verified with test call, key in vault | concierge.step (provider verify) | G2 (R35) | LIVE |
 | A14 | 02 | Teammates invited card | invites.create | G2 | LIVE |
-| A15 | 02 | Connect customer channel (Zalo OA / Facebook Page) via secure handoff | setup.actions.respond, channel.connect (browser handoff) | G2 (R35) | GATED |
+| A15 | 02 | Connect customer channel (Zalo OA / Facebook Page) via secure handoff | concierge.step.complete, channel.connect (browser handoff) | G2 (R35) | GATED |
 | A16 | 02 | Pick starter mini-apps → store | extensions.catalog | UNASS (R13) | GATED |
-| A17 | 02 | Owner-only billing steps hidden for others | setup.plan (role-aware) | G2 | GATED |
+| A17 | 02 | Owner-only billing steps hidden for others | concierge.state (role-aware) | G2 | GATED |
 | A18 | 03 | Greeting with count of items needing me | inbox.summary | G4 | LIVE |
 | A19 | 03 | "Needs you" list (approval, question, review, blocked) | inbox.list | G4 (R16) | LIVE |
 | A20 | 03 | "Agents at work" (activity, step progress, budget %) | runs.active, agents.budget | G4 (R14, R17) | GATED |
@@ -641,9 +641,11 @@ One row per feature. Capability names are **proposed generic names** (`area.verb
 | C01 | 04 | Room list with task chip, unread count, SHARED tag, New room | rooms.list, read.cursor | G3 (R05) | GATED |
 | C02 | 04 | Direct list with presence dot | dms.list, presence | G3 (R06, R09) | GATED |
 | C03 | 04 | Agent list with working/idle status | agents.list, runs.active | G4 (R14) | LIVE |
-| C04 | 04 | Setup progress card in sidebar → Concierge | setup.plan.read | G2 | LIVE |
+| C04 | 04 | Setup progress card in sidebar → Concierge | concierge.state | G2 | LIVE |
 | C05 | 04 | Room header: members/agents count, visibility, routing rule | rooms.get | G3 / G4 (routing) | GATED |
-| C06 | 04 | Header buttons Tasks (count), Files, Workbench | tasks.list?room, attachments.list, devbox.sessions | G4 / G7 opt. / G6 | GATED |
+| C06 | 04 | Header button Tasks (count for room) | tasks.list (room filter) | G4 (R15) | GATED |
+| C46 | 04 | Header button Files (room files view not drawn) | attachments.list | G7 optional (R12) | GATED |
+| C47 | 04 | Header link Workbench (opens right-sidebar DevBox) | devbox.capabilities, devbox.sessions | G6 (R20) | DARK |
 | C07 | 04 | Pinned strip (live widget, note, mini-app page) | pins.list, pins.create | UNASS (R03) | GATED |
 | C08 | 04 | Send/receive human messages, day divider, timeline | messages.send (client id), messages.sync (cursor) | G3 (R07, R10) | GATED |
 | C09 | 04 | @mention agent → task assignment | mentions.route, tasks.create | G4 (R14) | GATED |
@@ -664,7 +666,7 @@ One row per feature. Capability names are **proposed generic names** (`area.verb
 | C24 | 04 | Mini-app panel host (open in window, close, 340px) | local:panel-host, extensions.session | UNASS (R03) | DARK |
 | C25 | 04 | Official stock app content (tabs, search, table, low-stock alert) | extension data | UNASS | DEMO |
 | C26 | 04 | Panel Pin to room / Share in chat | pins.create, messages.send (widget) | UNASS (R03) | DARK |
-| C27 | 04 | Super Agent ask + streamed answer + reopen history | chat.agent.stream, chat.history | G1 | LIVE |
+| C27 | not drawn (req.) | Ask Super Agent, streamed answer, reopen history, interrupted-stream recovery (G1 core journey; no board draws a streaming answer) | chat.agent.stream, chat.history, chat.resume | G1 | LIVE |
 | C28 | 05 | DM list incl. agent DM and group DM | dms.list | G3 (R06); agent DM G1 | GATED |
 | C29 | 05 | New message → create DM | dms.create (exact participants) | G3 (R06) | GATED |
 | C30 | 05 | Presence "Active now", privacy "only you two" | presence | G3 (R09) | GATED |
@@ -693,7 +695,7 @@ One row per feature. Capability names are **proposed generic names** (`area.verb
 | W03 | 08 | Question card with inline answers, asked only me | interactions.respond | G4 (R16) | LIVE |
 | W04 | 08 | Result card: Request changes / Accept result | tasks.accept, tasks.request_changes | G4 (R15) | LIVE |
 | W05 | 08 | Mini-app access request (admin decides) | extensions.access_requests | UNASS (R13) / G5b | DARK |
-| W06 | 08 | Blocked: channel token expired, owner-only Reconnect | channel.status, setup.actions | G2 (R35) | GATED |
+| W06 | 08 | Blocked: channel token expired, owner-only Reconnect | channel.status, concierge.step | G2 (R35) | GATED |
 | W07 | 08 | Resolved history with seal, denied rows | inbox.history | G4 | LIVE |
 | W08 | 08 | Undo acceptance within window | tasks.accept.revert (time-boxed) | G4 | GATED |
 | W09 | 08 | Notification preferences (5 categories) | notifications.prefs | G3 (R09) | GATED |
@@ -717,7 +719,7 @@ One row per feature. Capability names are **proposed generic names** (`area.verb
 | W27 | 10 | MCP App "Open in side panel" | local:app-bridge (panel) | G5a (R44) | GATED |
 | W28 | 10 | Durable MCP Task step (queued, survives close/network loss) | mcp.tasks.create/get/cancel | G5b (R45) | GATED |
 | W29 | 10 | Authority panel: acts-for, resources, approval-gated actions | runs.authority (projection) | G4 (R16) | GATED |
-| W30 | 10 | Budget used % for run | runs.budget | UNASS (R27) | GATED |
+| W30 | 10 | Budget used % for run | runs.budget | UNASS (PRD admin persona: budgets) | GATED |
 | W31 | 10 | Results destination + tool logs private to requester | runs.visibility | G4 | GATED |
 | W32 | 11 | Code diff per file with +/−, expand | artifacts.diff | #11 (R23) | DARK |
 | W33 | 11 | Evidence list (tests, typecheck, not-run E2E) | artifacts.evidence | #11 (R23) | DARK |
@@ -845,8 +847,8 @@ One row per feature. Capability names are **proposed generic names** (`area.verb
 | M10 | 27 | Retention note; same records in CLI and admin console | audit parity | UNASS | GATED |
 | M11 | 28 | Period select | usage.summary (period) | UNASS (PRD metrics) | GATED |
 | M12 | 28 | Stats: accepted tasks, cost per accepted, spent/cap, failed or retried | usage.summary | UNASS (PRD metrics) | DEMO |
-| M13 | 28 | Spend by agent / DevBox / community mini-apps | usage.breakdown | UNASS (R27) | DEMO |
-| M14 | 28 | Edit monthly cap / per agent per day | budgets.write | UNASS (R27) | DARK |
+| M13 | 28 | Spend by agent / DevBox / community mini-apps | usage.breakdown | UNASS (PRD metrics; R27 covers DevBox compute only) | DEMO |
+| M14 | 28 | Edit monthly cap / per agent per day | budgets.write | UNASS (PRD admin persona: budgets) | DARK |
 | M15 | 28 | At 100%: pause agents, humans keep chatting | budgets.policy | UNASS (R14) | GATED |
 | M16 | 29 | Theme System / Paper / Lamplight | local:prefs | G0 (R30) | LIVE |
 | M17 | 29 | Language Tiếng Việt / English | local:prefs, i18n catalogs | G0 (R30) | LIVE |
@@ -1011,7 +1013,7 @@ Cross-cutting domains: `common` (buttons Cancel/Close/Back/Retry/Undo/Open), `sh
 - Mini-app platform: dock (S10), panel host/sheet (C24, Z13), pins (C07, C16, C26, X25), built-in widget catalog and actions (C15, C35, X22, X23), extension commands (C22), room app bindings (C44, X08), catalog/store/detail/settings/refund (A16, A24, C17, X01–X05, X07, X09–X11, X13), SDK and publishing (X27–X30). Nearest: R03, R13, R29 (#14), R44, R47.
 - Search (C36, C37): R11 is P1 but not in G0–G7 acceptance.
 - Knowledge (K10–K15): R18 P2.
-- Metrics and usage (A21, W18, K06, M11–M15, W30): PRD success metrics, R27.
+- Metrics, usage and budgets (A21, W18, K06, M11–M15, W30): PRD success metrics and workspace-administrator persona (budgets); R27 covers only DevBox compute governance.
 - Agent management (K03, K08): R14.
 - Admin roles and audit (M04, M07–M10): R05, R31.
 - Approval policy (U20): R16.
@@ -1023,6 +1025,16 @@ Recommendation: either attach these to existing issues (#14 for registry/conform
 
 - Global: loading skeletons (no board shows one), stale/conflict, unsupported server version, rate-limited, degraded with last-update time, 768/1024/1440 adaptive variants (only 390 drawn), web/PWA install prompt, Web Push opt-in, service-worker update/rollback, keyboard shortcut help, Ctrl-key variants.
 - Missing screens: workspace switcher menu; account menu; trusted approval detail (UX.md wireframe B); join-with-invite; room settings/members/leave; Files view; message edit/delete/reactions; new task dialog; new agent; agent permission change review; knowledge document detail, Add document, Drive connect; DevBox selector/list/wake/sleep/terminate and maximize/pop-out (R19, R20); extension disable/uninstall and update permission diff (R13); Add MCP server + auth; plugin import compatibility report (R46); MCP task card in Inbox (UX.md); device enrollment, grant revoke, emergency-stop result (R24–R26); partner request pending/declined; member invite dialog and remove confirmation with last-owner protection; settings for server/account/notifications/diagnostics (UX.md Settings row).
+- Gate walk (plans/MVP.md acceptance vs boards):
+  - G0: registry disposal (extension disable cancels subscriptions/actions) has no UI; fixture mode is shown only as the `DEMO DATA` chip.
+  - G1: no board draws the core journey itself: asking the Super Agent with a streamed answer, reopening history, interrupted-stream recovery, revoke/sign-out result (C27). Session ended (30) is the only auth recovery state.
+  - G2: join-with-invite, entitlement/provisioning failure, cancel, member (non-owner) role view, "first useful answer" moment and resume-after-restart banner are not drawn.
+  - G3: drawn adequately (rooms, DM, offline, failed send, removed member); reconnect replay has no visible state beyond the offline banner.
+  - G4: deny outcome, expired/stale approval rejected by server, and "private outcome to requester, public status in room" split are not drawn.
+  - G5a: MCP App panel/fullscreen mode, declined form result, wrong-requester view, revoked app, text fallback are not drawn.
+  - G5b: compatibility report for Claude/OpenAI samples, uninstall, durable MCP Task cancel and final result are not drawn.
+  - G6: reconnect after detach, revoke, resize, high-output truncation and sleeping/wake states are not drawn.
+  - G7: install/upgrade/rollback beyond the update card, pilot feedback entry point, attachment-disabled explanation beyond the disabled chip are not drawn.
 - Per-screen "Not drawn" lists in §2 are the authoritative state checklist.
 
 ### 5.5 Open questions
