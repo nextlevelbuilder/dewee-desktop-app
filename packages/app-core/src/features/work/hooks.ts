@@ -1,6 +1,8 @@
 import type { Availability } from "@dewee/core";
-import { onlineManager, type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { onlineManager, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
+import { createStore, type StoreApi, useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { useRuntime } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
@@ -36,10 +38,89 @@ export const workKeys = {
 
 const fromOtherScope = (key: readonly unknown[] | undefined, s: WorkScope) => key?.[0] === WORK && key[1] !== s;
 
+type AttemptKind = "decide" | "stop";
+
 /**
- * Drop work-lane data that belongs to another session: cached reads, and answered
- * side effects with their reasons. A side effect still in flight is left to finish;
- * its key keeps it out of the new session's pending and outcome state.
+ * One decision or stop request, kept per session scope and item. It is written by the
+ * request itself, so it outlives the dialog that sent it, the screen remounting and a
+ * session-wide reset of the mutation cache. That keeps a request sent before a switch
+ * pending, then answered, when its session comes back, instead of offering it again.
+ */
+interface Attempt {
+  scope: WorkScope;
+  kind: AttemptKind;
+  id: string;
+  variables: unknown;
+  /** When the request was sent, to tell a later attempt from an earlier one. */
+  at: number;
+  settled: boolean;
+  outcome?: unknown;
+}
+
+type Attempts = Record<string, Attempt>;
+
+// One registry per runtime query client, so separate app instances never share requests.
+const attemptStores = new WeakMap<QueryClient, StoreApi<Attempts>>();
+function attemptsOf(qc: QueryClient): StoreApi<Attempts> {
+  let store = attemptStores.get(qc);
+  if (!store) {
+    store = createStore<Attempts>(() => ({}));
+    attemptStores.set(qc, store);
+  }
+  return store;
+}
+
+const attemptKey = (scope: WorkScope, kind: AttemptKind, id: string) => JSON.stringify([scope, kind, id]);
+
+let lastAt = 0;
+function beginAttempt(qc: QueryClient, scope: WorkScope, kind: AttemptKind, id: string, variables: unknown): number {
+  // Strictly increasing, so a later attempt always sorts after an earlier one.
+  const at = Math.max(Date.now(), lastAt + 1);
+  lastAt = at;
+  attemptsOf(qc).setState({ [attemptKey(scope, kind, id)]: { scope, kind, id, variables, at, settled: false } });
+  return at;
+}
+
+function settleAttempt(qc: QueryClient, scope: WorkScope, kind: AttemptKind, id: string, at: number, outcome: unknown) {
+  const store = attemptsOf(qc);
+  const key = attemptKey(scope, kind, id);
+  const current = store.getState()[key];
+  if (current?.at === at) store.setState({ [key]: { ...current, settled: true, outcome } });
+}
+
+/**
+ * Send one side effect and record it for its session. The server state is re-read before
+ * the answer is recorded, so the answer and the re-check arrive together when online.
+ * Nothing here depends on mutation callbacks, which a session reset may strip.
+ */
+async function sendAttempt<O>(
+  qc: QueryClient,
+  scope: WorkScope,
+  kind: AttemptKind,
+  id: string,
+  variables: unknown,
+  send: () => Promise<O>,
+  recheck: () => Promise<unknown> | undefined,
+): Promise<O | SideEffectOutcome> {
+  const at = beginAttempt(qc, scope, kind, id, variables);
+  let outcome: O | SideEffectOutcome;
+  try {
+    outcome = await send();
+  } catch (err) {
+    outcome = classifyError(err);
+  }
+  try {
+    await recheck();
+  } finally {
+    settleAttempt(qc, scope, kind, id, at, outcome);
+  }
+  return outcome;
+}
+
+/**
+ * Drop work-lane data that belongs to another session: cached reads, and answered side
+ * effects with their reasons. A side effect still in flight stays recorded under its own
+ * session, so that session still sees it as pending if it comes back.
  */
 export function clearOtherWorkScopes(qc: QueryClient, s: WorkScope) {
   const predicate = (q: { queryKey: readonly unknown[] }) => fromOtherScope(q.queryKey, s);
@@ -49,15 +130,53 @@ export function clearOtherWorkScopes(qc: QueryClient, s: WorkScope) {
   for (const m of mutations.findAll({ predicate: (m) => fromOtherScope(m.options.mutationKey, s) })) {
     if (m.state.status !== "pending") mutations.remove(m);
   }
+  const store = attemptsOf(qc);
+  const all = store.getState();
+  const kept = Object.fromEntries(Object.entries(all).filter(([, a]) => a.scope === s || !a.settled));
+  if (Object.keys(kept).length !== Object.keys(all).length) store.setState(kept, true);
 }
 
-/** The current session's scope. Clears other sessions' work-lane data whenever it changes. */
+// One session subscription per query client, shared by every mounted work hook, so the
+// cleanup runs once per session change rather than once per hook instance.
+const watchers = new WeakMap<QueryClient, { count: number; stop: () => void }>();
+function watchSession(qc: QueryClient): () => void {
+  let watcher = watchers.get(qc);
+  if (!watcher) {
+    let current = scopeOf(useSession.getState());
+    clearOtherWorkScopes(qc, current);
+    const stop = useSession.subscribe((s) => {
+      const next = scopeOf(s);
+      if (next === current) return;
+      current = next;
+      clearOtherWorkScopes(qc, next);
+    });
+    watcher = { count: 0, stop };
+    watchers.set(qc, watcher);
+  }
+  const held = watcher;
+  held.count += 1;
+  return () => {
+    held.count -= 1;
+    if (held.count === 0) {
+      held.stop();
+      watchers.delete(qc);
+    }
+  };
+}
+
+/** The current session's scope. While any work hook is mounted, other sessions' work-lane data is cleared on each change. */
 export function useWorkScope(): WorkScope {
   const scope = useSession(scopeOf);
   const qc = useQueryClient();
-  useEffect(() => clearOtherWorkScopes(qc, scope), [qc, scope]);
+  useEffect(() => watchSession(qc), [qc]);
   return scope;
 }
+
+/**
+ * Work-lane data is read only for a signed-in session. Before the identity is known the
+ * scope is the signed-out one, and data fetched then would be cached under that key.
+ */
+const useSignedIn = () => useSession((s) => s.user !== null);
 
 export type Decision = { id: string; kind: "approve"; reason?: string } | { id: string; kind: "deny"; reason: string };
 
@@ -69,23 +188,26 @@ export interface StopRequest {
 /** A stop answer adds one case: the task had already ended by itself. */
 export type StopOutcome = SideEffectOutcome | { kind: "finished"; state: Extract<NativeState, "completed" | "failed"> };
 
-const decisionId = (v: unknown) => (v as Decision | undefined)?.id;
-const stopId = (v: unknown) => (v as StopRequest | undefined)?.taskId;
-
 /**
- * Ids with a side effect still waiting for the server. Survives the dialog closing,
- * so a second decision or stop for the same item cannot be sent meanwhile.
+ * Ids with a side effect still waiting for the server in this session. Survives the
+ * dialog closing and the screen remounting, so a second decision or stop for the same
+ * item cannot be sent meanwhile.
  */
-function usePendingIds(mutationKey: readonly unknown[], pick: (vars: unknown) => string | undefined): Set<string> {
-  const ids = useMutationState({
-    filters: { mutationKey, status: "pending" },
-    select: (m) => pick(m.state.variables),
-  });
-  return new Set(ids.filter((id): id is string => typeof id === "string"));
+function usePendingIds(kind: AttemptKind): Set<string> {
+  const scope = useWorkScope();
+  const ids = useStore(
+    attemptsOf(useQueryClient()),
+    useShallow((all: Attempts) =>
+      Object.values(all)
+        .filter((a) => a.scope === scope && a.kind === kind && !a.settled)
+        .map((a) => a.id),
+    ),
+  );
+  return useMemo(() => new Set(ids), [ids]);
 }
 
-export const usePendingDecisions = () => usePendingIds(workKeys.decide(useWorkScope()), decisionId);
-export const usePendingStops = () => usePendingIds(workKeys.stop(useWorkScope()), stopId);
+export const usePendingDecisions = () => usePendingIds("decide");
+export const usePendingStops = () => usePendingIds("stop");
 
 export interface Settled<V, O> {
   variables: V;
@@ -95,26 +217,18 @@ export interface Settled<V, O> {
 }
 
 /**
- * The latest answered side effect for one item, from any dialog instance, so a
- * dialog closed while its request was in flight shows the answer when reopened.
+ * The latest answered side effect for one item in this session, from any dialog
+ * instance, so a dialog closed while its request was in flight shows the answer when
+ * reopened.
  */
-function useLastSettled<V, O>(mutationKey: readonly unknown[], pick: (vars: unknown) => string | undefined, id: string) {
-  const all = useMutationState({
-    filters: { mutationKey, status: "success" },
-    select: (m) => ({
-      id: pick(m.state.variables),
-      variables: m.state.variables as V,
-      outcome: m.state.data as O,
-      at: m.state.submittedAt,
-    }),
-  });
-  let last: Settled<V, O> | undefined;
-  for (const m of all) if (m.id === id && (!last || m.at >= last.at)) last = m;
-  return last;
+function useLastSettled<V, O>(kind: AttemptKind, id: string): Settled<V, O> | undefined {
+  const scope = useWorkScope();
+  const attempt = useStore(attemptsOf(useQueryClient()), (all: Attempts) => all[attemptKey(scope, kind, id)]);
+  return attempt?.settled ? { variables: attempt.variables as V, outcome: attempt.outcome as O, at: attempt.at } : undefined;
 }
 
-export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>(workKeys.decide(useWorkScope()), decisionId, id);
-export const useLastStop = (taskId: string) => useLastSettled<StopRequest, StopOutcome>(workKeys.stop(useWorkScope()), stopId, taskId);
+export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>("decide", id);
+export const useLastStop = (taskId: string) => useLastSettled<StopRequest, StopOutcome>("stop", taskId);
 
 /**
  * Re-read server state after a side effect. Online, the mutation waits for it so the
@@ -132,9 +246,10 @@ export const canQuery = (a: Availability) => a === "live" || a === "demo";
 export function useApprovals(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
+  const signedIn = useSignedIn();
   return useQuery({
     queryKey: workKeys.approvals(scope),
-    enabled,
+    enabled: enabled && signedIn,
     queryFn: async () => parseApprovalList(await transport.request("exec.approval.list", {})),
   });
 }
@@ -154,27 +269,32 @@ export function useDecision() {
     retry: false,
     // Send now or fail now: a paused mutation would be replayed on reconnect without the person.
     networkMode: "always",
-    mutationFn: async (d: Decision): Promise<SideEffectOutcome> => {
-      try {
-        const res =
-          d.kind === "approve"
-            ? await transport.request("exec.approval.approve", { id: d.id, always: false, ...(d.reason ? { reason: d.reason } : {}) })
-            : await transport.request("exec.approval.deny", { id: d.id, reason: d.reason });
-        return isResolved(res) ? { kind: "confirmed" } : { kind: "unknown" };
-      } catch (err) {
-        return classifyError(err);
-      }
-    },
-    onSettled: () => reconcile(qc, { queryKey: workKeys.approvals(scope) }),
+    mutationFn: (d: Decision): Promise<SideEffectOutcome> =>
+      sendAttempt(
+        qc,
+        scope,
+        "decide",
+        d.id,
+        d,
+        async (): Promise<SideEffectOutcome> => {
+          const res =
+            d.kind === "approve"
+              ? await transport.request("exec.approval.approve", { id: d.id, always: false, ...(d.reason ? { reason: d.reason } : {}) })
+              : await transport.request("exec.approval.deny", { id: d.id, reason: d.reason });
+          return isResolved(res) ? { kind: "confirmed" } : { kind: "unknown" };
+        },
+        () => reconcile(qc, { queryKey: workKeys.approvals(scope) }),
+      ),
   });
 }
 
 export function useNativeTasks(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
+  const signedIn = useSignedIn();
   return useQuery({
     queryKey: workKeys.native(scope),
-    enabled,
+    enabled: enabled && signedIn,
     queryFn: async () => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 })),
   });
 }
@@ -182,9 +302,10 @@ export function useNativeTasks(enabled: boolean) {
 export function useNativeTask(taskId: string, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
+  const signedIn = useSignedIn();
   return useQuery({
     queryKey: workKeys.nativeOne(scope, taskId),
-    enabled: enabled && taskId !== "",
+    enabled: enabled && signedIn && taskId !== "",
     queryFn: async () => parseNativeTaskOne(await transport.request("native_task.get", { taskId })),
   });
 }
@@ -209,24 +330,26 @@ export function useStopTask() {
     mutationKey: workKeys.stop(scope),
     retry: false,
     networkMode: "always",
-    mutationFn: async ({ taskId, reason }: StopRequest): Promise<StopOutcome> => {
-      try {
-        return stopOutcome(await transport.request("native_task.stop", { taskId, reason }));
-      } catch (err) {
-        return classifyError(err);
-      }
-    },
-    onSettled: (_data, _err, { taskId }) =>
-      reconcile(qc, { queryKey: workKeys.nativeOne(scope, taskId) }, { queryKey: workKeys.native(scope), exact: true }),
+    mutationFn: (request: StopRequest): Promise<StopOutcome> =>
+      sendAttempt(
+        qc,
+        scope,
+        "stop",
+        request.taskId,
+        request,
+        async () => stopOutcome(await transport.request("native_task.stop", { taskId: request.taskId, reason: request.reason })),
+        () => reconcile(qc, { queryKey: workKeys.nativeOne(scope, request.taskId) }, { queryKey: workKeys.native(scope), exact: true }),
+      ),
   });
 }
 
 export function useTeams(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
+  const signedIn = useSignedIn();
   return useQuery({
     queryKey: workKeys.teams(scope),
-    enabled,
+    enabled: enabled && signedIn,
     queryFn: async () => parseTeamList(await transport.request("teams.list", {})),
   });
 }
@@ -234,9 +357,10 @@ export function useTeams(enabled: boolean) {
 export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
+  const signedIn = useSignedIn();
   return useQuery({
     queryKey: workKeys.teamTasks(scope, teamId ?? ""),
-    enabled: enabled && !!teamId,
+    enabled: enabled && signedIn && !!teamId,
     queryFn: async () => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId })),
   });
 }
@@ -244,9 +368,10 @@ export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
 export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
+  const signedIn = useSignedIn();
   return useQuery({
     queryKey: workKeys.teamTask(scope, teamId, taskId),
-    enabled: enabled && teamId !== "" && taskId !== "",
+    enabled: enabled && signedIn && teamId !== "" && taskId !== "",
     queryFn: async () => parseTeamTaskOne(await transport.request("teams.tasks.get", { teamId, taskId })),
   });
 }
@@ -258,9 +383,10 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
 export function useRunTimeline(runId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
+  const signedIn = useSignedIn();
   return useQuery({
     queryKey: workKeys.timeline(scope, runId ?? ""),
-    enabled: enabled && !!runId,
+    enabled: enabled && signedIn && !!runId,
     queryFn: async () => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 })),
   });
 }

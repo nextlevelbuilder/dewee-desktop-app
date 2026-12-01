@@ -1,13 +1,15 @@
 import { Button, Dialog, Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope } from "../../features/work/hooks";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useAvailability, useRuntime, useT } from "../../runtime";
+import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
 import { inboxMessages } from "./messages";
 import { PrefsPanel } from "./prefs-panel";
@@ -28,28 +30,27 @@ export default function InboxScreen() {
   const tasks = useNativeTasks(tasksOn);
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
+  const location = useLocation();
   const scope = useWorkScope();
-  // A review link and its return path belong to the session that opened them. After a
-  // workspace or account switch they are ignored at once and then removed from the URL.
-  const [linkScope, setLinkScope] = useState(scope);
-  const linkCurrent = linkScope === scope;
-  useEffect(() => {
-    if (linkCurrent) return;
-    setLinkScope(scope);
-    setParams(
-      (p) => {
-        const next = new URLSearchParams(p);
-        next.delete("review");
-        next.delete("from");
-        return next;
-      },
-      { replace: true },
-    );
-  }, [linkCurrent, scope, setParams]);
-  const reviewId = linkCurrent ? params.get("review") : null;
+  const signedIn = useSession((s) => s.user !== null);
+  // A review link and its return path belong to the session that opened them: the
+  // approval card and this screen stamp it into history state, which survives Back and
+  // reloads. Nothing is read or removed before the signed-in identity is known.
+  // - Stamped for this session: the review opens, a missing request is explained and the
+  //   return path is offered.
+  // - Stamped for another session: ignored and removed, so this session learns nothing
+  //   about that request and gets no way into its room.
+  // - Not stamped (typed, or returned to after sign-in): the review opens only if the
+  //   request is in this session's own list; no explanation and no return path.
+  const stamp = reviewLinkScope(location.state);
+  const owned = signedIn && stamp === scope;
+  const foreign = stamp !== undefined && stamp !== scope;
+  const rawReview = params.get("review");
+  const reviewId = signedIn && !foreign ? rawReview : null;
+  const reviewKnown = rawReview !== null && approvals.isSuccess && approvals.data.some((a) => a.id === rawReview);
   // The conversation whose approval card opened this review. Anything that is not a safe
   // conversation route falls back to the plain inbox.
-  const from = linkCurrent ? conversationReturnPath(params.get("from")) : null;
+  const from = owned ? conversationReturnPath(params.get("from")) : null;
   const backLink = from ? (
     <Link className="btn" to={from}>
       {t("backToConversation")}
@@ -66,26 +67,49 @@ export default function InboxScreen() {
     if (found) setPicked({ scope, approval: found });
   }, [reviewId, approvals.data, scope]);
 
+  // Remove what this session may not use, once its identity and list are known, and never
+  // while the dialog shows a request.
+  const dropFrom = signedIn && !owned && params.has("from");
+  const dropReview = signedIn && !owned && rawReview !== null && (foreign || (approvals.isSuccess && !reviewKnown));
+  useEffect(() => {
+    if (selected || (!dropFrom && !dropReview)) return;
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (dropFrom) next.delete("from");
+        if (dropReview) next.delete("review");
+        return next;
+      },
+      { replace: true, state: location.state },
+    );
+  }, [selected, dropFrom, dropReview, setParams, location.state]);
+
+  // Every change this screen makes stamps the entry for the current session. A return path
+  // or an unconfirmed review it did not own is dropped first, so stamping cannot adopt it.
   const setParam = useCallback(
     (key: string, value: string | null) =>
       setParams(
         (p) => {
           const next = new URLSearchParams(p);
+          if (!owned) {
+            next.delete("from");
+            if (key !== "review" && !reviewKnown) next.delete("review");
+          }
           if (value === null) next.delete(key);
           else next.set(key, value);
           return next;
         },
-        { replace: key === "review" && value === null },
+        { replace: key === "review" && value === null, state: signedIn ? reviewLinkState(scope) : location.state },
       ),
-    [setParams],
+    [setParams, owned, reviewKnown, signedIn, scope, location.state],
   );
   const closeReview = useCallback(() => {
     setPicked(null);
     setParam("review", null);
   }, [setParam]);
 
-  // A deep link to a request that is no longer in the list gets an explanation, not silence.
-  const missing = !!reviewId && !selected && approvals.isSuccess && !approvals.data.some((a) => a.id === reviewId);
+  // A request this session opened that is no longer in the list gets an explanation, not silence.
+  const missing = owned && !!reviewId && !selected && approvals.isSuccess && !reviewKnown;
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;

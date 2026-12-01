@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { RpcError } from "@dewee/core";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import InboxScreen from "../../screens/inbox";
-import { expectBlocked, renderScreen } from "./test-utils";
+import { scopeOf } from "../conversation/scope";
+import { reviewLinkState } from "./return-path";
+import { expectBlocked, renderScreen, WORK_TEST_USER, WORK_TEST_WORKSPACE } from "./test-utils";
 
 const NO_TASKS = () => ({ tasks: [], count: 0 });
 const NO_APPROVALS = () => ({ pending: [] });
@@ -61,12 +63,22 @@ describe("inbox never shows a false empty state", () => {
     expect(screen.queryByText("Nothing needs you")).toBeNull();
   });
 
-  it("explains a review link to a request that is no longer waiting", async () => {
+  it("explains a review link this session opened to a request that is no longer waiting", async () => {
     renderScreen(InboxScreen, {
       path: "/inbox?review=gone",
+      state: reviewLinkState(scopeOf({ user: WORK_TEST_USER, workspace: WORK_TEST_WORKSPACE })),
       handlers: { "exec.approval.list": NO_APPROVALS, "native_task.list": NO_TASKS },
     });
     expect(await screen.findByRole("dialog", { name: "This request is no longer waiting" })).toBeTruthy();
+  });
+
+  it("says nothing about a request named only by an unstamped link", async () => {
+    const { router } = renderScreen(InboxScreen, {
+      path: "/inbox?review=gone",
+      handlers: { "exec.approval.list": NO_APPROVALS, "native_task.list": NO_TASKS },
+    });
+    await waitFor(() => expect(router.state.location.search).toBe(""));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps notification settings read-only but reachable outside demo", async () => {

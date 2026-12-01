@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
+import McpTaskScreen from "../../screens/mcp-task";
 import { type SessionUser, type SessionWorkspace, useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
 import { clearOtherWorkScopes, workKeys } from "./hooks";
+import { reviewLinkState } from "./return-path";
 import { renderScreen } from "./test-utils";
 
 const LAN: SessionUser = { id: "u-lan", name: "Lan" };
@@ -48,11 +50,12 @@ function InboxWithCache() {
  * Session A sees PREVIOUS and signed-out sees nothing. Any other session's list call
  * is held until the test answers it, so the screen can be checked while it loads.
  */
-function renderInbox(path = "/inbox", approve?: () => unknown) {
+function renderInbox(path = "/inbox", approve?: () => unknown, state: unknown = reviewLinkState(SCOPE_A)) {
   const next = deferred<unknown>();
   const view = renderScreen(InboxWithCache, {
     path,
     pattern: "/inbox",
+    state,
     handlers: {
       "native_task.list": () => ({ tasks: [], count: 0 }),
       "exec.approval.list": () => {
@@ -101,13 +104,19 @@ describe("work-lane data follows the session", () => {
   });
 
   it("does not show the previous approvals through sign-out and into the next workspace", async () => {
-    const { next } = renderInbox();
+    const { next, request } = renderInbox();
     expect(await screen.findByText(PREVIOUS.commandSummary)).toBeTruthy();
+    const listCalls = () => request.mock.calls.filter(([m]) => m === "exec.approval.list").length;
+    const before = listCalls();
 
     switchTo(null, null);
     expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
-    await waitFor(() => expect(cache.qc?.getQueryData(workKeys.approvals(scopeOf({ user: null, workspace: null })))).toEqual([]));
-    expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
+    // Nothing is read while signed out, so nothing is cached under the signed-out key.
+    await act(async () => {});
+    expect(listCalls()).toBe(before);
+    expect(
+      cache.qc?.getQueryCache().find({ queryKey: workKeys.approvals(scopeOf({ user: null, workspace: null })) })?.state.data,
+    ).toBeUndefined();
 
     switchTo(LAN, WS_B);
     expect(screen.queryByText(PREVIOUS.commandSummary)).toBeNull();
@@ -156,6 +165,30 @@ describe("work-lane data follows the session", () => {
     expect(mutations().findAll({ mutationKey: workKeys.decide(SCOPE_A), status: "pending" })).toHaveLength(0);
     expect(mutations().findAll({ mutationKey: workKeys.decide(SCOPE_B) })).toHaveLength(0);
     expect(screen.queryByText(/Approved/)).toBeNull();
+  });
+});
+
+describe("task stop confirmation follows the session", () => {
+  it("does not reopen for the next person when the screen stays mounted", async () => {
+    const task = { task_id: "task-1", subject: "Restock report", status: "running", created_at: new Date().toISOString() };
+    const forMai = deferred<unknown>();
+    const stop = vi.fn(() => task);
+    renderScreen(McpTaskScreen, {
+      path: "/tasks/task-1",
+      pattern: "/tasks/:taskId",
+      handlers: {
+        "native_task.get": () => (useSession.getState().user?.id === MAI.id ? forMai.promise : task),
+        "native_task.stop": stop,
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    expect(await screen.findByRole("dialog", { name: "Cancel this task?" })).toBeTruthy();
+
+    switchTo(MAI, WS_A);
+    await act(async () => forMai.resolve(task));
+    expect(await screen.findByRole("heading", { level: 1, name: task.subject })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Cancel this task?" })).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
   });
 });
 

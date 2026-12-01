@@ -17,8 +17,9 @@ import DiffReviewScreen from "../../screens/diff-review";
 import InboxScreen from "../../screens/inbox";
 import McpTaskScreen from "../../screens/mcp-task";
 import TasksScreen from "../../screens/tasks";
+import { useSession } from "../../shell/session";
 import { demoHandlers } from "./demo";
-import { expectBlocked } from "./test-utils";
+import { expectBlocked, WORK_TEST_USER, WORK_TEST_WORKSPACE } from "./test-utils";
 
 function renderAt(path: string, pattern: string, Screen: ComponentType, demo: boolean, workbench: Availability = "dark") {
   const runtime: Runtime = {
@@ -30,6 +31,8 @@ function renderAt(path: string, pattern: string, Screen: ComponentType, demo: bo
     openExternal: () => {},
   };
   const router = createMemoryRouter([{ path: pattern, element: <Screen /> }], { initialEntries: [path] });
+  // Work data is read only for a signed-in session, as the demo runtime and sign-in provide.
+  if (!useSession.getState().user) useSession.getState().setSession(WORK_TEST_USER, WORK_TEST_WORKSPACE);
   return render(
     <RuntimeProvider runtime={runtime}>
       <RouterProvider router={router} />
