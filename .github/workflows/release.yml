@@ -1,7 +1,7 @@
 name: Release
 
 # dev  -> beta prerelease  vX.Y.Z-beta.N  (fast: builds and publishes what changed)
-# main -> stable release   vX.Y.Z         (full suite runs first)
+# main -> stable release   vX.Y.Z         (full suite first, owner approval to publish)
 # The version comes from Conventional Commits since the last stable tag (git-cliff),
 # and release notes are generated from the same commits. Nothing is committed back.
 on:
@@ -14,6 +14,7 @@ on:
       - "pnpm-lock.yaml"
       - "cliff.toml"
       - ".github/workflows/release.yml"
+      - ".github/scripts/**"
   workflow_dispatch:
 
 permissions:
@@ -29,45 +30,58 @@ jobs:
   version:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
     outputs:
       release: ${{ steps.v.outputs.release }}
       tag: ${{ steps.v.outputs.tag }}
       version: ${{ steps.v.outputs.version }}
       channel: ${{ steps.v.outputs.channel }}
-      release_id: ${{ steps.create.outputs.release_id }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
-          tool: git-cliff
+          tool: git-cliff@2.14.2
       - name: Compute version
         id: v
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           case "$REF" in
-            dev) CHANNEL=beta ;;
-            main) CHANNEL=stable ;;
+            dev) CHANNEL=beta; SAME_CHANNEL='^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' ;;
+            main) CHANNEL=stable; SAME_CHANNEL='^v[0-9]+\.[0-9]+\.[0-9]+$' ;;
             *) echo "::error::Releases run only from dev or main"; exit 1 ;;
           esac
-          if git tag --points-at HEAD | grep -qE '^v[0-9]'; then
-            echo "HEAD is already released: $(git tag --points-at HEAD | tr '\n' ' ')"
-            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          BASE=$(git cliff --bumped-version 2>/dev/null)
-          BASE=${BASE#v}
-          if [ "$CHANNEL" = beta ]; then
-            N=$(git tag -l "v${BASE}-beta.*" | sed -E 's/.*-beta\.([0-9]+)$/\1/' | sort -n | tail -1)
-            VERSION="${BASE}-beta.$(( ${N:-0} + 1 ))"
+          # A same-channel tag on HEAD means a release of this commit was started.
+          # Published: nothing to do. Still a draft (a failed or re-run release):
+          # finish that same version instead of skipping or minting a new one.
+          # A beta tag on HEAD never blocks the stable release of that commit.
+          EXISTING=$(git tag --points-at HEAD | grep -E "$SAME_CHANNEL" | head -1 || true)
+          if [ -n "$EXISTING" ]; then
+            # Only "not found" means unpublished; any other API error stops the run.
+            if DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$EXISTING" --jq .draft 2>api-error.txt); then :
+            elif grep -q "HTTP 404" api-error.txt; then DRAFT=missing
+            else cat api-error.txt; echo "::error::Could not check the release for $EXISTING"; exit 1
+            fi
+            if [ "$DRAFT" = false ]; then
+              echo "HEAD is already released on $CHANNEL as $EXISTING"
+              echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            VERSION=${EXISTING#v}
+            echo "Resuming unpublished release $EXISTING"
           else
-            VERSION="$BASE"
-            if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
-              echo "::error::v$VERSION already exists; land a feat/fix commit before releasing"; exit 1
+            BASE=$(git cliff --bumped-version 2>/dev/null)
+            BASE=${BASE#v}
+            if [ "$CHANNEL" = beta ]; then
+              N=$(git tag -l "v${BASE}-beta.*" | sed -E 's/.*-beta\.([0-9]+)$/\1/' | sort -n | tail -1)
+              VERSION="${BASE}-beta.$(( ${N:-0} + 1 ))"
+            else
+              VERSION="$BASE"
+              if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+                echo "::error::v$VERSION already exists; land a feat/fix commit before releasing"; exit 1
+              fi
             fi
           fi
           echo "Channel $CHANNEL, version $VERSION"
@@ -77,66 +91,146 @@ jobs:
             echo "version=$VERSION"
             echo "tag=v$VERSION"
           } >> "$GITHUB_OUTPUT"
-      - name: Release notes
-        if: steps.v.outputs.release == 'true'
-        env:
-          TAG: ${{ steps.v.outputs.tag }}
-          CHANNEL: ${{ steps.v.outputs.channel }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ "$CHANNEL" = beta ]; then
-            PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)
-            RANGE=${PREV:+$PREV..HEAD}
-            git cliff ${RANGE:-} --tag "$TAG" --strip all > notes.md
-            printf '\n> Beta build from `dev`. Desktop installers are unsigned in this channel.\n' >> notes.md
-          else
-            git cliff --unreleased --tag "$TAG" --strip all > notes.md
-          fi
-          cat notes.md
-      - name: Create release
-        id: create
-        if: steps.v.outputs.release == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.v.outputs.tag }}
-          CHANNEL: ${{ steps.v.outputs.channel }}
-        run: |
-          set -euo pipefail
-          FLAGS="--draft"
-          [ "$CHANNEL" = beta ] && FLAGS="$FLAGS --prerelease"
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "Dewee $TAG" --notes-file notes.md $FLAGS
-          ID=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
-          echo "release_id=$ID" >> "$GITHUB_OUTPUT"
 
   full-suite:
     needs: version
     if: needs.version.outputs.release == 'true' && needs.version.outputs.channel == 'stable'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
+      - name: Code signing is configured
+        # Runs before the draft job, so a stable release without signing never pushes a tag.
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          MISSING=0
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Stable macOS builds need the $v repository secret"; MISSING=1; fi
+          done
+          # Windows signing needs bundle.windows signCommand or certificateThumbprint.
+          if ! node -e "
+            const w = require('./apps/desktop/src-tauri/tauri.conf.json').bundle?.windows ?? {};
+            process.exit(w.signCommand || w.certificateThumbprint ? 0 : 1)"; then
+            echo "::error::Stable Windows builds need code signing configured in tauri.conf.json"; MISSING=1
+          fi
+          exit $MISSING
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Linux WebView dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - name: Rust host checks
+        working-directory: apps/desktop/src-tauri
+        run: |
+          mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+  draft:
+    # Runs only after the stable full suite passed. Stable also waits here for the
+    # owner's approval (environment stable-release), so no tag or draft exists
+    # until the release is both tested and approved.
+    needs: [version, full-suite]
+    if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.full-suite.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ needs.version.outputs.channel == 'stable' && 'stable-release' || 'beta-release' }}
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: git-cliff@2.14.2
+      - name: Release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+          CHANNEL: ${{ needs.version.outputs.channel }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = beta ]; then
+            # Notes start after the last published release, so a failed draft beta
+            # never hides commits from the next one.
+            PUBLISHED=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 200 --json tagName --jq '.[].tagName')
+            PREV=""
+            for t in $(git tag --merged HEAD --sort=-creatordate --list 'v[0-9]*'); do
+              if [ "$t" != "$TAG" ] && grep -qxF "$t" <<< "$PUBLISHED"; then PREV=$t; break; fi
+            done
+            git cliff ${PREV:+$PREV..HEAD} --tag "$TAG" --strip all > notes.md
+            {
+              printf '\n## About this beta\n\n'
+              printf -- '- Built from `dev`. Desktop installers are unsigned in this channel; signing starts with the stable channel.\n'
+              printf -- '- Features without a live server path are shown as unavailable with the reason, privileged features ship turned off, and sample data is labelled DEMO DATA.\n'
+              printf -- '- Current status of every design feature: https://github.com/%s/issues/1\n' "$GITHUB_REPOSITORY"
+            } >> notes.md
+          else
+            git cliff --unreleased --tag "$TAG" --strip all > notes.md
+          fi
+          cat notes.md
+      - name: Create tag and draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+          CHANNEL: ${{ needs.version.outputs.channel }}
+        # Idempotent: a re-run (failed jobs or all jobs) reuses the tag and the draft.
+        # The tag exists before any build, so a concurrent run never picks this version.
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            if [ "$(git rev-list -n1 "$TAG")" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG already points at another commit"; exit 1
+            fi
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
+          fi
+          ID=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
+          if [ -z "$ID" ]; then
+            PRERELEASE=false
+            [ "$CHANNEL" = beta ] && PRERELEASE=true
+            ID=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" -f name="Dewee $TAG" -F body=@notes.md \
+              -F draft=true -F prerelease="$PRERELEASE" --jq .id)
+          fi
+          echo "release_id=$ID" >> "$GITHUB_OUTPUT"
 
   web:
-    needs: [version, full-suite]
-    if: always() && needs.version.outputs.release == 'true' && needs.full-suite.result != 'failure' && needs.full-suite.result != 'cancelled'
+    needs: [version, draft]
+    if: ${{ !cancelled() && needs.draft.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
@@ -144,6 +238,8 @@ jobs:
       - name: Build Dewee Chat web/PWA
         env:
           VITE_APP_VERSION: ${{ needs.version.outputs.version }}
+          # Beta builds show labelled demo data until sign-in ships; stable never does.
+          VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
         run: pnpm --filter @dewee/web build
       - name: Attach web bundle
         env:
@@ -151,11 +247,11 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           tar -C apps/web/dist -czf "dewee-chat-web-${TAG}.tar.gz" .
-          gh release upload "$TAG" "dewee-chat-web-${TAG}.tar.gz" --clobber
+          gh release upload "$TAG" "dewee-chat-web-${TAG}.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
 
   desktop:
-    needs: [version, full-suite]
-    if: always() && needs.version.outputs.release == 'true' && needs.full-suite.result != 'failure' && needs.full-suite.result != 'cancelled'
+    needs: [version, draft]
+    if: ${{ !cancelled() && needs.draft.result == 'success' }}
     permissions:
       contents: write
     strategy:
@@ -171,19 +267,20 @@ jobs:
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Linux WebView dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
       - run: pnpm install --frozen-lockfile
@@ -191,22 +288,42 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
+        run: node .github/scripts/stamp-desktop-version.mjs "$VERSION"
+      - name: Signing variables (stable macOS only)
+        # Tauri treats a defined but empty APPLE_* variable as configured and fails,
+        # so they are exported only where they are used, right before the build so
+        # setup and install steps never see them. full-suite checked them.
+        if: needs.version.outputs.channel == 'stable' && runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          node -e "const f='apps/desktop/package.json',p=require('./'+f);p.version=process.env.VERSION;require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
-          sed -i.bak -E "0,/^version = \".*\"/s//version = \"${VERSION}\"/" apps/desktop/src-tauri/Cargo.toml
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            DELIM="EOF_$(openssl rand -hex 16)"
+            { echo "$v<<$DELIM"; printf '%s\n' "${!v}"; echo "$DELIM"; } >> "$GITHUB_ENV"
+          done
       - name: Build and upload installers
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_APP_VERSION: ${{ needs.version.outputs.version }}
+          VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
         with:
           projectPath: apps/desktop
-          releaseId: ${{ needs.version.outputs.release_id }}
+          # The workspace uses pnpm; without this the action runs `npm run tauri`.
+          tauriScript: pnpm tauri
+          releaseId: ${{ needs.draft.outputs.release_id }}
           # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only.
           args: ${{ matrix.args }} ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
 
   publish:
-    needs: [version, web, desktop]
-    if: always() && needs.version.outputs.release == 'true'
+    needs: [version, draft, web, desktop]
+    if: ${{ !cancelled() && needs.draft.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -215,11 +332,38 @@ jobs:
       - name: Publish when every artifact built, otherwise keep the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
           TAG: ${{ needs.version.outputs.tag }}
           WEB: ${{ needs.web.result }}
           DESKTOP: ${{ needs.desktop.result }}
         run: |
           if [ "$WEB" != success ] || [ "$DESKTOP" != success ]; then
-            echo "::error::Release $TAG stays a draft: web=$WEB desktop=$DESKTOP"; exit 1
+            echo "::error::Release $TAG stays a draft: web=$WEB desktop=$DESKTOP. Re-run the workflow to finish it."; exit 1
           fi
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false > /dev/null
+
+  back-merge:
+    # Stable tags live on main. Merging main back into dev keeps them reachable from
+    # dev, so the next beta is computed from the latest stable and never sorts below it.
+    needs: [version, publish]
+    if: needs.version.outputs.channel == 'stable' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Open a main -> dev pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/dev...main" --jq .ahead_by)" = 0 ]; then
+            echo "dev already contains main"; exit 0
+          fi
+          if [ -n "$(gh pr list --repo "$GITHUB_REPOSITORY" --base dev --head main --state open --json number --jq '.[].number')" ]; then
+            echo "A main -> dev pull request is already open"; exit 0
+          fi
+          gh pr create --repo "$GITHUB_REPOSITORY" --base dev --head main \
+            --title "chore(release): merge $TAG back into dev" \
+            --body "Keeps the stable tag $TAG reachable from dev so beta versions are computed from it. Pull requests opened by GitHub Actions do not start workflows: close and reopen this pull request to run the required checks, then merge it with a merge commit."
