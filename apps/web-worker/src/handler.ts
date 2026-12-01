@@ -1,0 +1,313 @@
+/**
+ * Request routing for the Dewee Chat web Worker: `/bff/*` is the server-side BFF of the
+ * confidential `dewee-chat-web` client, everything else is the static web/PWA build.
+ *
+ * Browser credentials are only the `__Host-` session cookie (Secure, HttpOnly,
+ * SameSite=Lax) and the CSRF pair. Tokens and the client secret never leave the Worker
+ * and its Durable Objects, and no log line ever contains one.
+ */
+import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
+import { type BffConfig, resolveConfig, type WorkerVars } from "./config";
+import {
+  CSRF_COOKIE,
+  CSRF_HEADER,
+  clearSessionCookies,
+  csrfCookie,
+  errorResponse,
+  jsonResponse,
+  LOGIN_COOKIE,
+  OPAQUE_ID,
+  randomToken,
+  readCookies,
+  redirect,
+  SESSION_COOKIE,
+  safeEqual,
+  serializeCookie,
+  sessionCookie,
+  withCookies,
+} from "./http";
+import { authorizeUrl, createTokenClient, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
+import { type RelayOperation, resolveOperation } from "./relay";
+import type { SessionApi } from "./session-store";
+
+export interface Deps {
+  vars: WorkerVars;
+  assets: AssetFetcher;
+  /** The session (or pending sign-in) with this opaque id. */
+  session(id: string): SessionApi;
+  fetch: typeof fetch;
+  now: () => number;
+}
+
+const LOGIN_TTL_MS = 10 * 60_000;
+const CLIENT_API = "/api/client/v1";
+const RELAY_TIMEOUT_MS = 30_000;
+
+type SignInFailure = "denied" | "failed" | "expired" | "unavailable";
+
+/** Where sign-in may return to: a same-origin app path, never `//host`, a backslash path or the BFF itself. */
+export function safeReturnPath(raw: string | null): string {
+  if (!raw || raw.length > 512 || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return "/";
+  try {
+    const url = new URL(raw, "https://app.invalid");
+    if (url.origin !== "https://app.invalid" || url.pathname.startsWith("/bff")) return "/";
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return "/";
+  }
+}
+
+const loginFailure = (reason: SignInFailure) => redirect(`/login?sign_in=${reason}`, 303);
+
+/** Fetch metadata: true when the browser says the request came from another site. */
+function fromAnotherSite(request: Request, allowNone: boolean): boolean {
+  const site = request.headers.get("sec-fetch-site");
+  if (site === null || site === "same-origin") return false;
+  return !(allowNone && site === "none");
+}
+
+function sessionId(request: Request): string | null {
+  const id = readCookies(request).get(SESSION_COOKIE);
+  return id && OPAQUE_ID.test(id) ? id : null;
+}
+
+/** Origin check plus double-submit token (header equals cookie equals the session's token). */
+function csrfValid(request: Request, config: BffConfig, sessionCsrf: string): boolean {
+  if (request.headers.get("origin") !== config.appOrigin) return false;
+  if (fromAnotherSite(request, false)) return false;
+  const header = request.headers.get(CSRF_HEADER) ?? "";
+  const cookie = readCookies(request).get(CSRF_COOKIE) ?? "";
+  return header.length > 0 && safeEqual(header, cookie) && safeEqual(header, sessionCsrf);
+}
+
+const sessionEnded = () =>
+  withCookies(errorResponse(401, "session_ended", "Your session has ended. Sign in again."), clearSessionCookies());
+
+const unavailable = () => errorResponse(503, "sign_in_unavailable", "Sign-in for this app is not available right now.");
+
+export async function handle(request: Request, deps: Deps): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.pathname !== "/bff" && !url.pathname.startsWith("/bff/")) return serveAsset(request, deps.assets);
+  const config = resolveConfig(deps.vars);
+  let res: Response;
+  if (!config) {
+    console.error(JSON.stringify({ event: "bff.config_invalid" }));
+    res = errorResponse(503, "not_configured", "This app is not configured.");
+  } else {
+    try {
+      res = await route(request, url, config, deps);
+    } catch (error) {
+      console.error(JSON.stringify({ event: "bff.error", name: error instanceof Error ? error.name : "unknown" }));
+      res = errorResponse(500, "internal", "Something went wrong. Try again.");
+    }
+  }
+  if (!res.headers.has("cache-control")) {
+    res = new Response(res.body, res);
+    res.headers.set("cache-control", "no-store");
+  }
+  return applySecurityHeaders(res);
+}
+
+async function route(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
+  const path = url.pathname;
+  if (path === "/bff/session") return request.method === "GET" ? getSession(request, config, deps) : methodNotAllowed();
+  if (path === "/bff/auth/login") return request.method === "GET" ? login(request, url, config, deps) : methodNotAllowed();
+  if (path === "/bff/auth/callback") return request.method === "GET" ? callback(request, url, config, deps) : methodNotAllowed();
+  if (path === "/bff/auth/logout") return request.method === "POST" ? logout(request, config, deps) : methodNotAllowed();
+  if (path.startsWith("/bff/api/")) return relay(request, url, config, deps);
+  return errorResponse(404, "not_found", "This operation is not available.");
+}
+
+const methodNotAllowed = () => errorResponse(405, "method_not_allowed", "This method is not allowed here.");
+
+function tokenClient(config: BffConfig, deps: Deps): TokenClient | null {
+  if (!config.signIn.available) return null;
+  return createTokenClient({
+    issuer: config.signIn.issuer,
+    clientSecret: config.signIn.clientSecret,
+    redirectUri: redirectUriFor(config.appOrigin),
+    fetch: deps.fetch,
+    now: deps.now,
+  });
+}
+
+/** What the page may know: whether sign-in is offered, and the signed-in display identity. Never a token. */
+async function getSession(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
+  if (fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
+  const signIn = config.signIn;
+  const body = {
+    signIn: signIn.available ? "available" : "unavailable",
+    reason: signIn.available ? null : signIn.reason,
+    issuer: signIn.available ? signIn.issuer : null,
+    session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string },
+    csrfToken: null as string | null,
+  };
+  const id = sessionId(request);
+  if (!id || !signIn.available) return jsonResponse(body);
+  const view = await deps.session(id).view();
+  if (!view) return withCookies(jsonResponse(body), clearSessionCookies());
+  body.session = { user: view.user, expiresAt: new Date(view.expiresAt).toISOString() };
+  body.csrfToken = view.csrf;
+  const maxAge = (view.expiresAt - deps.now()) / 1000;
+  return withCookies(jsonResponse(body), [sessionCookie(id, maxAge), csrfCookie(view.csrf, maxAge)]);
+}
+
+async function login(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
+  if (!config.signIn.available) return loginFailure("unavailable");
+  if (fromAnotherSite(request, true)) return errorResponse(403, "origin_not_allowed", "Start sign-in from this app.");
+  const loginId = randomToken();
+  const state = randomToken();
+  const codeVerifier = randomToken(48);
+  await deps.session(loginId).startLogin({
+    state,
+    codeVerifier,
+    returnTo: safeReturnPath(url.searchParams.get("return_to")),
+    expiresAt: deps.now() + LOGIN_TTL_MS,
+  });
+  const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier));
+  // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
+  const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });
+  return withCookies(redirect(target, 302), [cookie]);
+}
+
+async function callback(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
+  const clearLogin = serializeCookie(LOGIN_COOKIE, "", { maxAge: 0, httpOnly: true, sameSite: "Lax" });
+  const fail = (reason: SignInFailure) => withCookies(loginFailure(reason), [clearLogin]);
+  const tokens = tokenClient(config, deps);
+  if (!tokens) return fail("unavailable");
+
+  const loginId = readCookies(request).get(LOGIN_COOKIE);
+  if (!loginId || !OPAQUE_ID.test(loginId)) return fail("expired");
+  // One-time: whatever happens next, this pending sign-in cannot be completed again.
+  const pending = await deps.session(loginId).takeLogin();
+  if (!pending) return fail("expired");
+  const state = url.searchParams.get("state") ?? "";
+  if (!state || !safeEqual(state, pending.state)) {
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "state_mismatch" }));
+    return fail("failed");
+  }
+  const error = url.searchParams.get("error");
+  if (error) return fail(error === "access_denied" ? "denied" : "failed");
+  const code = url.searchParams.get("code") ?? "";
+  if (!/^[A-Za-z0-9._~-]{1,512}$/.test(code)) return fail("failed");
+
+  const exchanged = await tokens.exchange(code, pending.codeVerifier);
+  if (!exchanged.ok) {
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "exchange_failed", code: exchanged.code }));
+    return fail("failed");
+  }
+  const user = await tokens.me(exchanged.tokens.accessToken);
+  if (!user) {
+    await tokens.revoke(exchanged.tokens.refreshToken).catch(() => false);
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "identity_unavailable" }));
+    return fail("failed");
+  }
+
+  // A previous session in this browser ends here, so one browser never holds two sign-ins.
+  const previous = sessionId(request);
+  if (previous)
+    await deps
+      .session(previous)
+      .signOut()
+      .catch(() => undefined);
+
+  // A fresh id at sign-in: an id that existed before authentication is never promoted.
+  const id = randomToken();
+  const csrf = randomToken();
+  await deps.session(id).create({ tokens: exchanged.tokens, user, csrf });
+  const maxAge = (exchanged.tokens.refreshExpiresAt - deps.now()) / 1000;
+  return withCookies(redirect(pending.returnTo, 303), [clearLogin, sessionCookie(id, maxAge), csrfCookie(csrf, maxAge)]);
+}
+
+async function logout(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
+  const id = sessionId(request);
+  if (!id) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
+  const session = deps.session(id);
+  const view = await session.view();
+  if (!view) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
+  if (!csrfValid(request, config, view.csrf)) return errorResponse(403, "csrf_failed", "This request was refused. Reload the page.");
+  const { revoked } = await session.signOut();
+  return withCookies(jsonResponse({ signedOut: true, revoked }), clearSessionCookies());
+}
+
+async function callUpstream(op: RelayOperation, issuer: string, token: string, deps: Deps): Promise<Response | null> {
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${token}`,
+    accept: op.stream ? "text/event-stream" : "application/json",
+  };
+  if (op.body) headers["content-type"] = "application/json";
+  try {
+    return await deps.fetch(`${issuer}${CLIENT_API}${op.upstreamPath}`, {
+      method: op.method,
+      headers,
+      body: op.body ? JSON.stringify(op.body) : undefined,
+      redirect: "manual",
+      // A stream runs as long as the answer; it ends when either side closes it.
+      signal: op.stream ? undefined : AbortSignal.timeout(RELAY_TIMEOUT_MS),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Passes the upstream answer through with only its content type, retry hint and status. */
+function relayResponse(upstream: Response): Response {
+  const type = upstream.headers.get("content-type") ?? "";
+  const known = /^application\/json\b/i.test(type) || /^text\/event-stream\b/i.test(type);
+  if (upstream.status >= 300 && upstream.status < 400) {
+    void upstream.body?.cancel();
+    return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+  }
+  if (!known) {
+    void upstream.body?.cancel();
+    // The client API answers a plain 404 when it is switched off on this server.
+    if (upstream.status === 404)
+      return errorResponse(404, "client_api_unavailable", "Sign-in for this app is not available on this server.");
+    return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+  }
+  const headers = new Headers({ "content-type": type, "cache-control": "no-store" });
+  const retryAfter = upstream.headers.get("retry-after");
+  if (retryAfter && /^\d{1,6}$/.test(retryAfter)) headers.set("retry-after", retryAfter);
+  return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+async function relay(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
+  if (!config.signIn.available) return unavailable();
+  const id = sessionId(request);
+  if (!id) return errorResponse(401, "unauthenticated", "Sign in to continue.");
+  const unsafe = request.method !== "GET" && request.method !== "HEAD";
+  if (!unsafe && fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
+
+  const op = await resolveOperation(request, url.pathname.slice("/bff/api".length), url.searchParams);
+  if (op instanceof Response) return op;
+
+  const session = deps.session(id);
+  if (unsafe) {
+    const view = await session.view();
+    if (!view) return sessionEnded();
+    if (!csrfValid(request, config, view.csrf)) return errorResponse(403, "csrf_failed", "This request was refused. Reload the page.");
+  }
+
+  let access = await session.accessToken();
+  if (!access.ok)
+    return access.reason === "ended" ? sessionEnded() : errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
+  let upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
+  if (upstream?.status === 401) {
+    // The access token was refused before anything ran: refresh once (unless another request did) and retry.
+    void upstream.body?.cancel();
+    access = await session.refreshAfterReject(access.token);
+    if (!access.ok)
+      return access.reason === "ended" ? sessionEnded() : errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
+    upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
+    if (upstream?.status === 401) {
+      void upstream.body?.cancel();
+      await session.signOut().catch(() => undefined);
+      return sessionEnded();
+    }
+  }
+  if (!upstream) return errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
+  if (upstream.status >= 500) console.warn(JSON.stringify({ event: "bff.relay", op: op.name, status: upstream.status }));
+  return relayResponse(upstream);
+}

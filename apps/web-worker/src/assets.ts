@@ -1,0 +1,69 @@
+/**
+ * Static web/PWA assets with SPA fallback, served through this Worker so every response
+ * gets the security headers and a cache policy:
+ * - `/assets/*` (content-hashed by Vite): cached for a year, immutable.
+ * - everything else, including `index.html`, `sw.js`, `registerSW.js` and the web
+ *   manifest: revalidated on every load, so a PWA update is picked up at once.
+ */
+
+/** Fixed security headers for every response of this origin. */
+export function securityHeaders(): Record<string, string> {
+  return {
+    "content-security-policy": [
+      "default-src 'self'",
+      "script-src 'self'",
+      // React sets style attributes; the app shell still loads Google Fonts until local fonts land.
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data: blob:",
+      "connect-src 'self'",
+      "worker-src 'self'",
+      "manifest-src 'self'",
+      "frame-src 'none'",
+      "frame-ancestors 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "upgrade-insecure-requests",
+    ].join("; "),
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    "cross-origin-opener-policy": "same-origin",
+    "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  };
+}
+
+export function applySecurityHeaders(response: Response): Response {
+  const out = new Response(response.body, response);
+  for (const [k, v] of Object.entries(securityHeaders())) out.headers.set(k, v);
+  return out;
+}
+
+export const IMMUTABLE = "public, max-age=31536000, immutable";
+export const REVALIDATE = "no-cache";
+
+const HAS_EXTENSION = /\.[A-Za-z0-9]+$/;
+
+export interface AssetFetcher {
+  fetch(request: Request): Promise<Response>;
+}
+
+export async function serveAsset(request: Request, assets: AssetFetcher): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return applySecurityHeaders(new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } }));
+  }
+  const { pathname } = new URL(request.url);
+  const upstream = await assets.fetch(request);
+  const html = (upstream.headers.get("content-type") ?? "").startsWith("text/html");
+  // The SPA fallback answers unknown paths with index.html. A missing file (a stale
+  // chunk, a typo) must stay a 404, or the browser would run HTML as a script.
+  if (html && HAS_EXTENSION.test(pathname) && !pathname.endsWith(".html")) {
+    return applySecurityHeaders(new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }));
+  }
+  const res = new Response(upstream.body, upstream);
+  const hashed = pathname.startsWith("/assets/") && upstream.status === 200 && !html;
+  res.headers.set("cache-control", hashed ? IMMUTABLE : REVALIDATE);
+  return applySecurityHeaders(res);
+}

@@ -1,0 +1,187 @@
+/**
+ * One BFF session (or one pending sign-in), held in its own Durable Object.
+ *
+ * Why a Durable Object: the upstream rotates the refresh token on every refresh and
+ * treats a second use of a rotated token, even a concurrent legitimate one, as a replay
+ * that ends the whole sign-in. Refreshes must therefore be serialized per session in a
+ * strongly consistent store. A Durable Object is a single instance per id, so an
+ * in-memory single-flight promise plus storage writes before the result is handed out
+ * gives that guarantee. An encrypted cookie cannot (two tabs would each refresh), and KV
+ * is eventually consistent.
+ *
+ * This module is the whole logic and has no Cloudflare imports, so it is unit tested
+ * directly; `session-object.ts` only binds it to Durable Object storage.
+ */
+import type { TokenClient, TokenSet, UserIdentity } from "./oauth";
+
+/** The subset of Durable Object storage this store uses. */
+export interface SessionStorage {
+  get<T>(key: string): Promise<T | undefined>;
+  put<T>(key: string, value: T): Promise<void>;
+  deleteAll(): Promise<void>;
+}
+
+export interface PendingLogin {
+  state: string;
+  codeVerifier: string;
+  returnTo: string;
+  /** Epoch ms. */
+  expiresAt: number;
+}
+
+interface StoredSession {
+  tokens: TokenSet;
+  user: UserIdentity;
+  csrf: string;
+  createdAt: number;
+}
+
+export interface SessionView {
+  user: UserIdentity;
+  csrf: string;
+  /** Epoch ms when the session ends without a refresh (the refresh token's expiry). */
+  expiresAt: number;
+}
+
+export type AccessResult = { ok: true; token: string } | { ok: false; reason: "ended" | "unavailable" };
+
+/** The session API the Worker calls; the Durable Object exposes exactly these methods over RPC. */
+export interface SessionApi {
+  startLogin(pending: PendingLogin): Promise<void>;
+  takeLogin(): Promise<PendingLogin | null>;
+  create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
+  view(): Promise<SessionView | null>;
+  accessToken(): Promise<AccessResult>;
+  /** Called after the upstream refused `rejected`: refresh unless another request already did. */
+  refreshAfterReject(rejected: string): Promise<AccessResult>;
+  signOut(): Promise<{ revoked: boolean }>;
+  /** Deletes everything once its lifetime is over; returns the next expiry to wake up at, if any. */
+  expire(): Promise<number | null>;
+}
+
+const LOGIN_KEY = "login";
+const SESSION_KEY = "session";
+/** Refresh this long before the access token expires, so a request never races its expiry. */
+export const REFRESH_SKEW_MS = 60_000;
+
+export class SessionStore implements SessionApi {
+  private refreshing: Promise<AccessResult> | null = null;
+
+  constructor(
+    private readonly storage: SessionStorage,
+    private readonly tokens: () => TokenClient,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  async startLogin(pending: PendingLogin): Promise<void> {
+    await this.storage.put(LOGIN_KEY, pending);
+  }
+
+  /** One-time: a pending sign-in can be completed at most once, then it is gone. */
+  async takeLogin(): Promise<PendingLogin | null> {
+    const pending = await this.storage.get<PendingLogin>(LOGIN_KEY);
+    await this.storage.deleteAll();
+    if (!pending || pending.expiresAt <= this.now()) return null;
+    return pending;
+  }
+
+  async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
+    const session: StoredSession = { ...input, createdAt: this.now() };
+    await this.storage.put(SESSION_KEY, session);
+  }
+
+  private async load(): Promise<StoredSession | null> {
+    const s = await this.storage.get<StoredSession>(SESSION_KEY);
+    if (!s) return null;
+    if (s.tokens.refreshExpiresAt <= this.now()) {
+      await this.storage.deleteAll();
+      return null;
+    }
+    return s;
+  }
+
+  async view(): Promise<SessionView | null> {
+    const access = await this.accessToken();
+    if (!access.ok && access.reason === "ended") return null;
+    const s = await this.load();
+    return s ? { user: s.user, csrf: s.csrf, expiresAt: s.tokens.refreshExpiresAt } : null;
+  }
+
+  async accessToken(): Promise<AccessResult> {
+    const s = await this.load();
+    if (!s) return { ok: false, reason: "ended" };
+    if (s.tokens.accessExpiresAt - REFRESH_SKEW_MS > this.now()) return { ok: true, token: s.tokens.accessToken };
+    return this.refreshOnce();
+  }
+
+  async refreshAfterReject(rejected: string): Promise<AccessResult> {
+    const s = await this.load();
+    if (!s) return { ok: false, reason: "ended" };
+    // Compare-and-swap: only the token that was refused triggers a refresh.
+    if (s.tokens.accessToken !== rejected) return { ok: true, token: s.tokens.accessToken };
+    return this.refreshOnce();
+  }
+
+  /** Single flight: every caller during a refresh awaits the same upstream call. */
+  private refreshOnce(): Promise<AccessResult> {
+    if (!this.refreshing) {
+      this.refreshing = this.refresh().finally(() => {
+        this.refreshing = null;
+      });
+    }
+    return this.refreshing;
+  }
+
+  private async refresh(): Promise<AccessResult> {
+    // Read again inside the flight, so the newest refresh token is the one spent.
+    const s = await this.load();
+    if (!s) return { ok: false, reason: "ended" };
+    const result = await this.tokens().refresh(s.tokens.refreshToken);
+    if (result.ok) {
+      // Compare-and-swap: a sign-out during the call deleted the session, and must not be undone.
+      const latest = await this.storage.get<StoredSession>(SESSION_KEY);
+      if (latest?.tokens.refreshToken !== s.tokens.refreshToken) {
+        await this.tokens()
+          .revoke(result.tokens.refreshToken)
+          .catch(() => false);
+        return { ok: false, reason: "ended" };
+      }
+      // Persist the rotated pair before anyone can use it, so the old refresh token is never sent again.
+      await this.storage.put(SESSION_KEY, { ...s, tokens: result.tokens });
+      return { ok: true, token: result.tokens.accessToken };
+    }
+    if (result.kind === "rejected") {
+      await this.storage.deleteAll();
+      return { ok: false, reason: "ended" };
+    }
+    return { ok: false, reason: "unavailable" };
+  }
+
+  async signOut(): Promise<{ revoked: boolean }> {
+    // Wait for a refresh in flight, so the token revoked is the current one.
+    if (this.refreshing) await this.refreshing.catch(() => undefined);
+    const current = await this.storage.get<StoredSession>(SESSION_KEY);
+    await this.storage.deleteAll();
+    if (!current) return { revoked: false };
+    // Revoking the refresh token ends the whole sign-in, access tokens included.
+    const revoked = await this.tokens()
+      .revoke(current.tokens.refreshToken)
+      .catch(() => false);
+    return { revoked };
+  }
+
+  async expire(): Promise<number | null> {
+    const pending = await this.storage.get<PendingLogin>(LOGIN_KEY);
+    const session = await this.storage.get<StoredSession>(SESSION_KEY);
+    const due = Math.min(pending?.expiresAt ?? Number.POSITIVE_INFINITY, session?.tokens.refreshExpiresAt ?? Number.POSITIVE_INFINITY);
+    if (!Number.isFinite(due)) {
+      await this.storage.deleteAll();
+      return null;
+    }
+    if (due <= this.now()) {
+      await this.storage.deleteAll();
+      return null;
+    }
+    return due;
+  }
+}

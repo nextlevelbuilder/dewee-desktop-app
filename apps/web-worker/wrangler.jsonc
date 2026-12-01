@@ -1,0 +1,44 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The top level is for local `wrangler dev` only (port 5173 matches the upstream local
+  // redirect). Deploys always name an environment: `--env staging` or `--env production`.
+  "name": "dewee-chat-web-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // The web/PWA build. Every request runs the Worker first, so assets get the security
+  // headers and cache policy, and /bff/* never falls back to index.html.
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BffSession"] }],
+  "dev": { "port": 5173 },
+  // Secrets, never committed (`wrangler secret put <NAME> --env <env>`, or .dev.vars locally):
+  //   DEWEE_ISSUER                  Dewee issuer origin of the environment
+  //   DEWEE_CHAT_WEB_CLIENT_SECRET  confidential client secret (dcs_...)
+  "vars": { "APP_ORIGIN": "http://localhost:5173", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" },
+  "env": {
+    "staging": {
+      "name": "dewee-chat-web-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "staging.chat.dewee.sh", "custom_domain": true }],
+      "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+      // Sign-in ships dark: set "1" in a reviewed change once both secrets are in place.
+      "vars": { "APP_ORIGIN": "https://staging.chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" }
+    },
+    "production": {
+      "name": "dewee-chat-web",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "chat.dewee.sh", "custom_domain": true }],
+      "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+      "vars": { "APP_ORIGIN": "https://chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" }
+    }
+  }
+}

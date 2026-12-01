@@ -1,0 +1,140 @@
+# Dewee Chat web Worker
+
+One Cloudflare Worker per environment serves the Dewee Chat web/PWA build (`apps/web/dist`) and
+its server-side BFF under `/bff/*`. The BFF is the confidential first-party client
+`dewee-chat-web` of the Dewee first-party client contract (upstream nextlevelbuilder/dewee#3228,
+relay under `/api/client/v1`). The contract is proposed upstream and not enabled anywhere yet.
+
+| Environment | Worker | Hostname | Deployed by |
+| --- | --- | --- | --- |
+| staging | `dewee-chat-web-staging` | `staging.chat.dewee.sh` | every beta release from `dev` |
+| production | `dewee-chat-web` | `chat.dewee.sh` | stable releases from `main`, after the owner approves the release |
+
+The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deploy with `--env`.
+
+## Routes
+
+| Route | Purpose |
+| --- | --- |
+| `GET /bff/session` | Whether sign-in is offered, the signed-in display identity and the CSRF token. Never a token. |
+| `GET /bff/auth/login?return_to=/path` | Starts Authorization Code + PKCE (S256) with a fresh `state`, bound to this browser by a short-lived `__Host-dewee_login` cookie. |
+| `GET /bff/auth/callback` | The exact registered redirect URI. Checks the login cookie and `state`, exchanges the code with the client secret and opens a session. |
+| `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
+| `GET /bff/api/me`, `GET /bff/api/workspaces` | Relay. |
+| `GET /bff/api/workspaces/{id}/agents`, `GET …/sessions?agent_key=&limit=&offset=` | Relay. |
+| `POST /bff/api/workspaces/{id}/chat/history`, `…/chat/stream` (SSE), `…/chat/abort` | Relay. |
+
+Everything else under `/bff/` answers 404 and never falls back to the app page. The relay is a fixed
+operation table: it builds each upstream path itself, validates every body key, value and query
+parameter, and forwards only the bearer token and the validated JSON. It never forwards the
+browser's `Origin`, cookies or headers.
+
+## Security model
+
+- **Tokens stay server-side.** Access and refresh tokens and the client secret live only in this
+  Worker and its Durable Objects. The browser holds:
+  - `__Host-dewee_session`: an opaque random id. It is `Secure; HttpOnly; SameSite=Lax`, with
+    `Path=/` and no `Domain`.
+  - `__Host-dewee_csrf`: `HttpOnly; SameSite=Strict`.
+- **Session store: one Durable Object per session.** The upstream rotates the refresh token on
+  every refresh. A second use of a rotated token, including a concurrent legitimate one, revokes
+  the whole sign-in. Refreshes are therefore serialized in a strongly consistent store: a
+  single-flight refresh per Durable Object, and the rotated pair is written before it is used.
+  - An encrypted cookie cannot do this: two tabs would refresh with the same token.
+  - Workers KV cannot either, because it is eventually consistent.
+  - The Durable Object deletes itself with an alarm when the refresh lifetime ends. A pending
+    sign-in lives 10 minutes and can be completed once.
+- **CSRF.** Every state-changing request needs:
+  - an `Origin` exactly equal to `APP_ORIGIN`;
+  - no cross-site `Sec-Fetch-Site`;
+  - an `x-dewee-csrf` header equal to both the CSRF cookie and the token stored in the session.
+
+  Reads refuse a cross-site `Sec-Fetch-Site`. The page gets the token from `/bff/session`, and the
+  Worker sends no CORS headers.
+- **Session lifecycle.**
+  - A new session id is minted at sign-in, and a previous session in the same browser is signed
+    out.
+  - Sign-in returns only to a same-origin app path.
+- **Errors.** A refused access token triggers one compare-and-swap refresh and one retry. If the
+  refresh is refused, the session ends with `401 session_ended` and the cookies are cleared.
+  Upstream error envelopes, including `membership_suspended` and `client_unavailable`, pass
+  through unchanged. A plain upstream 404 (client API switched off) becomes
+  `client_api_unavailable`.
+- **Logs.** Logs carry only event names, operation names, status and error codes. They never
+  contain a token, a code, a cookie or a request body.
+- **Headers.** Every response carries:
+  - a CSP with `frame-ancestors 'none'`;
+  - HSTS;
+  - `X-Content-Type-Options`, `Referrer-Policy`, COOP and a `Permissions-Policy`.
+
+  Hashed `/assets/*` are cached for a year as immutable. Everything else, including `index.html`,
+  `sw.js`, `registerSW.js` and the manifest, is revalidated on every load.
+
+## Configuration
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `APP_ORIGIN` | var (`wrangler.jsonc`) | This app's exact origin. The redirect URI is `APP_ORIGIN` + `/bff/auth/callback`. |
+| `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Exactly `1` offers sign-in. Ships `0` (dark) in every environment. |
+| `DEWEE_ISSUER` | secret | The Dewee issuer origin of the environment. Not committed. |
+| `DEWEE_CHAT_WEB_CLIENT_SECRET` | secret | The confidential client secret (`dcs_` + 43 characters), issued by the Dewee operator. |
+
+Sign-in is offered only while all three are set: the variable is `1`, the issuer is an `https`
+origin, and the secret has the expected shape. Otherwise `/bff/session` reports `unavailable`, the
+relay answers 503, and the app explains that sign-in is not available.
+
+### Turning sign-in on (staging first, after the upstream contract is enabled there)
+
+```sh
+cd apps/web-worker
+pnpm exec wrangler secret put DEWEE_ISSUER --env staging
+pnpm exec wrangler secret put DEWEE_CHAT_WEB_CLIENT_SECRET --env staging
+```
+
+Then set `DEWEE_CHAT_SIGN_IN_ENABLED` to `"1"` for `env.staging` in a reviewed pull request. The
+next beta release deploys it. The upstream registers the redirect
+`https://staging.chat.dewee.sh/bff/auth/callback` for this client.
+
+**Kill switch.** `pnpm exec wrangler secret delete DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>` takes
+effect at once: no new sign-in, refresh or relay call. The upstream flags stay the authority.
+
+## Deploying
+
+The release workflow deploys after the web build:
+
+- `wrangler deploy --env staging` on beta releases;
+- `--env production` on stable releases from `main`.
+
+It uses the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. A failed deploy
+fails the `web` job, so the release stays a draft.
+
+Cloudflare change policy from the owner:
+
+- Add only new records or projects for `chat.dewee.sh` and `staging.chat.dewee.sh`.
+- Never change or delete existing records of other hosts.
+- Never change account or security settings.
+- Record every change on issue #36.
+
+The Worker custom domain creates the proxied DNS record for its hostname on the first deploy. The
+Durable Object class `BffSession` is created by migration `v1`.
+
+## Local development
+
+```sh
+pnpm --filter @dewee/web build
+cd apps/web-worker
+# .dev.vars (never committed): DEWEE_CHAT_SIGN_IN_ENABLED=1, DEWEE_ISSUER=<issuer>, DEWEE_CHAT_WEB_CLIENT_SECRET=<secret>
+pnpm exec wrangler dev   # http://localhost:5173, the upstream's local redirect
+pnpm test                # plain fetch-handler and session-store tests (no Workers runtime needed)
+```
+
+## Known limits
+
+- The web app opens the first active workspace; switching workspaces needs the shell's workspace
+  menu.
+- Several things wait on upstream follow-ups:
+  - run status;
+  - setup-card actions (`ui_action` frames are not shown);
+  - starting a brand-new conversation (session keys are generated server-side).
+- A failed browser step returns to `/login?sign_in=<reason>`. The sign-in screen does not show that
+  reason yet.

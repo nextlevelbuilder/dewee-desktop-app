@@ -1,0 +1,199 @@
+/**
+ * Calls to the confidential `dewee-chat-web` client endpoints of the Dewee first-party
+ * client contract (`/api/client/v1/auth/*`). The client secret and every token stay in
+ * this Worker; results carry only what the session store needs, never a raw upstream body.
+ */
+import { base64url } from "./http";
+
+export const CLIENT_ID = "dewee-chat-web";
+export const SCOPE = "workspaces chat";
+export const CALLBACK_PATH = "/bff/auth/callback";
+const CLIENT_API = "/api/client/v1";
+/** Upstream token bodies are tiny; anything larger is refused rather than buffered. */
+const MAX_TOKEN_BODY = 16 * 1024;
+const UPSTREAM_TIMEOUT_MS = 15_000;
+
+export interface TokenSet {
+  accessToken: string;
+  /** Epoch ms. */
+  accessExpiresAt: number;
+  refreshToken: string;
+  /** Epoch ms. */
+  refreshExpiresAt: number;
+  scope: string;
+}
+
+export interface UserIdentity {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+/**
+ * - rejected: the upstream refused the grant (bad, expired, replayed or revoked); the sign-in is over.
+ * - unavailable: no definitive answer (network, timeout, 5xx, 429, malformed); keep state and retry later.
+ */
+export type TokenResult = { ok: true; tokens: TokenSet } | { ok: false; kind: "rejected" | "unavailable"; code: string };
+
+export interface TokenClient {
+  exchange(code: string, codeVerifier: string): Promise<TokenResult>;
+  refresh(refreshToken: string): Promise<TokenResult>;
+  /** Revokes the whole sign-in. True only when the upstream confirmed it. */
+  revoke(token: string): Promise<boolean>;
+  me(accessToken: string): Promise<UserIdentity | null>;
+}
+
+export interface ClientConfig {
+  /** Issuer origin, e.g. `https://<issuer>`; never a path. */
+  issuer: string;
+  clientSecret: string;
+  /** Exact registered redirect URI. */
+  redirectUri: string;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+export function redirectUriFor(appOrigin: string): string {
+  return `${appOrigin}${CALLBACK_PATH}`;
+}
+
+/** PKCE S256 challenge for a verifier (RFC 7636). */
+export async function pkceChallenge(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return base64url(new Uint8Array(digest));
+}
+
+export function authorizeUrl(issuer: string, redirectUri: string, state: string, challenge: string): string {
+  const url = new URL("/oauth/client/authorize", issuer);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", CLIENT_ID);
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("state", state);
+  url.searchParams.set("scope", SCOPE);
+  return url.toString();
+}
+
+/** Reads a small JSON body, or null when it is missing, too large or not JSON. */
+async function readJson(res: Response): Promise<unknown> {
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (declared > MAX_TOKEN_BODY) return null;
+  const text = await res.text().catch(() => "");
+  if (!text || text.length > MAX_TOKEN_BODY) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function errorCode(body: unknown): string {
+  if (typeof body !== "object" || body === null) return "";
+  const raw = body as { error?: unknown };
+  if (typeof raw.error === "string") return raw.error;
+  if (typeof raw.error === "object" && raw.error !== null) {
+    const code = (raw.error as { code?: unknown }).code;
+    if (typeof code === "string") return code;
+  }
+  return "";
+}
+
+const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 4096;
+const isPositive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+
+function parseTokens(body: unknown, now: number): TokenSet | null {
+  if (typeof body !== "object" || body === null) return null;
+  const b = body as Record<string, unknown>;
+  if (!isStr(b.access_token) || !isStr(b.refresh_token) || !isPositive(b.expires_in) || !isPositive(b.refresh_expires_in)) return null;
+  if (typeof b.token_type !== "string" || b.token_type.toLowerCase() !== "bearer") return null;
+  return {
+    accessToken: b.access_token,
+    accessExpiresAt: now + b.expires_in * 1000,
+    refreshToken: b.refresh_token,
+    refreshExpiresAt: now + b.refresh_expires_in * 1000,
+    scope: typeof b.scope === "string" ? b.scope : SCOPE,
+  };
+}
+
+export function createTokenClient(config: ClientConfig): TokenClient {
+  const doFetch = config.fetch ?? fetch;
+  const now = config.now ?? Date.now;
+
+  const post = async (path: string, body: Record<string, string>): Promise<Response | null> => {
+    try {
+      return await doFetch(new URL(`${CLIENT_API}${path}`, config.issuer).toString(), {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body),
+        redirect: "manual",
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+    } catch {
+      return null;
+    }
+  };
+
+  const tokenCall = async (path: string, body: Record<string, string>): Promise<TokenResult> => {
+    const res = await post(path, body);
+    if (!res) return { ok: false, kind: "unavailable", code: "upstream_unreachable" };
+    const json = await readJson(res);
+    if (res.ok) {
+      const tokens = parseTokens(json, now());
+      return tokens ? { ok: true, tokens } : { ok: false, kind: "unavailable", code: "upstream_invalid" };
+    }
+    const code = errorCode(json) || `http_${res.status}`;
+    // 400 invalid_grant and any 401 end the sign-in; everything else is not a definitive refusal.
+    const rejected = res.status === 401 || (res.status === 400 && (code === "invalid_grant" || code === "invalid_client"));
+    return { ok: false, kind: rejected ? "rejected" : "unavailable", code };
+  };
+
+  return {
+    exchange: (code, codeVerifier) =>
+      tokenCall("/auth/exchange", {
+        grant_type: "authorization_code",
+        code,
+        code_verifier: codeVerifier,
+        redirect_uri: config.redirectUri,
+        client_id: CLIENT_ID,
+        client_secret: config.clientSecret,
+      }),
+    refresh: (refreshToken) =>
+      tokenCall("/auth/refresh", { refresh_token: refreshToken, client_id: CLIENT_ID, client_secret: config.clientSecret }),
+    async revoke(token) {
+      const res = await post("/auth/revoke", {
+        token,
+        client_id: CLIENT_ID,
+        client_secret: config.clientSecret,
+        token_type_hint: "refresh_token",
+      });
+      if (!res?.ok) return false;
+      const json = await readJson(res);
+      return typeof json === "object" && json !== null && (json as { revoked?: unknown }).revoked === true;
+    },
+    async me(accessToken) {
+      let res: Response;
+      try {
+        res = await doFetch(new URL(`${CLIENT_API}/me`, config.issuer).toString(), {
+          headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
+          redirect: "manual",
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        });
+      } catch {
+        return null;
+      }
+      if (!res.ok) return null;
+      const json = await readJson(res);
+      if (typeof json !== "object" || json === null) return null;
+      const user = (json as { user?: unknown }).user;
+      if (typeof user !== "object" || user === null) return null;
+      const u = user as Record<string, unknown>;
+      if (!isStr(u.id)) return null;
+      return {
+        id: u.id,
+        email: typeof u.email === "string" ? u.email : "",
+        displayName: typeof u.display_name === "string" ? u.display_name : "",
+      };
+    },
+  };
+}
