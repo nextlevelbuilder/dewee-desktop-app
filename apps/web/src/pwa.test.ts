@@ -1,0 +1,101 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createWebPwaHost } from "./pwa";
+
+type SwOptions = {
+  onNeedRefresh?: () => void;
+  onNeedReload?: () => void;
+  onRegisteredSW?: (url: string, reg: ServiceWorkerRegistration | undefined) => void;
+};
+
+const sw = vi.hoisted(() => ({
+  options: {} as SwOptions,
+  updateSW: vi.fn(async (_reload?: boolean) => {}),
+}));
+
+vi.mock("virtual:pwa-register", () => ({
+  registerSW: (options: SwOptions) => {
+    sw.options = options;
+    return sw.updateSW;
+  },
+}));
+
+/** A browser window as far as the host uses it; storage can be blocked like a strict privacy mode. */
+function stubBrowser({ blockedStorage = false } = {}) {
+  const reload = vi.fn();
+  const getRegistrations = vi.fn(async () => [] as ServiceWorkerRegistration[]);
+  const values = new Map<string, string>();
+  const storage = { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => void values.set(k, v) };
+  const read = () => {
+    if (blockedStorage) throw new DOMException("The operation is insecure.", "SecurityError");
+    return storage;
+  };
+  const win = { location: { reload }, addEventListener: vi.fn(), matchMedia: () => ({ matches: false }) };
+  Object.defineProperty(win, "localStorage", { get: read });
+  Object.defineProperty(win, "sessionStorage", { get: read });
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("navigator", { userAgent: "test", maxTouchPoints: 0, serviceWorker: { getRegistrations } });
+  return { reload, getRegistrations };
+}
+
+/** The service worker found a new version waiting, as every open tab sees it. */
+function updateWaiting() {
+  sw.options.onRegisteredSW?.("/sw.js", { waiting: {} } as ServiceWorkerRegistration);
+  sw.options.onNeedRefresh?.();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  sw.updateSW.mockClear();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("web PWA host updates", () => {
+  it("never reloads a tab because another tab accepted the update", async () => {
+    const browser = stubBrowser();
+    const host = createWebPwaHost();
+    updateWaiting();
+    expect(host.getSnapshot()).toMatchObject({ updateReady: true, reloadRequired: false });
+    // Another tab chose Reload now; the new version takes control of this one too.
+    sw.options.onNeedReload?.();
+    expect(browser.reload).not.toHaveBeenCalled();
+    expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: true });
+    // When this tab is ready, it only reloads: nothing is left to activate.
+    await host.applyUpdate();
+    expect(sw.updateSW).not.toHaveBeenCalled();
+    expect(browser.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads the tab where the user chose Reload now once the update controls it", async () => {
+    const browser = stubBrowser();
+    const host = createWebPwaHost();
+    updateWaiting();
+    await host.applyUpdate();
+    expect(sw.updateSW).toHaveBeenCalledWith(true);
+    expect(browser.reload).not.toHaveBeenCalled();
+    sw.options.onNeedReload?.();
+    expect(browser.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the offline app shell on a plain reload", () => {
+    const browser = stubBrowser();
+    createWebPwaHost().reload();
+    expect(browser.reload).toHaveBeenCalledTimes(1);
+    expect(browser.getRegistrations).not.toHaveBeenCalled();
+  });
+});
+
+describe("web PWA host with blocked storage", () => {
+  it("starts, remembers the hint for this page only, and can still reload from the network", async () => {
+    const browser = stubBrowser({ blockedStorage: true });
+    const host = createWebPwaHost();
+    expect(host.getSnapshot().installHintDismissed).toBe(false);
+    expect(() => host.dismissInstallHint()).not.toThrow();
+    expect(host.getSnapshot().installHintDismissed).toBe(true);
+    await host.reloadFromNetwork();
+    expect(browser.getRegistrations).toHaveBeenCalled();
+    expect(browser.reload).toHaveBeenCalledTimes(1);
+  });
+});

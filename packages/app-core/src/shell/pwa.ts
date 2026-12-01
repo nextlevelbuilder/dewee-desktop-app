@@ -16,6 +16,12 @@ export interface PwaSnapshot {
   installHintDismissed: boolean;
   /** A new app version is downloaded and waiting to activate. */
   updateReady: boolean;
+  /**
+   * Another tab activated a new version, which now controls this tab too while it still
+   * runs the old code. This tab reloads only when the user chooses to or on the next
+   * page change without unsent text; it is never reloaded from elsewhere.
+   */
+  reloadRequired: boolean;
 }
 
 /**
@@ -28,13 +34,21 @@ export interface PwaHost {
   subscribe(listener: () => void): () => void;
   promptInstall(): Promise<void>;
   dismissInstallHint(): void;
-  /** Activate the waiting version and reload into it; falls back to `reloadFromNetwork` if activation fails. */
+  /**
+   * Activate the waiting version and reload this tab into it; falls back to
+   * `reloadFromNetwork` if activation fails. With `reloadRequired` it only reloads.
+   */
   applyUpdate(): Promise<void>;
-  /** Full reload of the current network version, bypassing any cached app shell. */
+  /** Plain reload (Retry, a failed page). Keeps the installed app shell, so it works offline. */
+  reload(): void;
+  /**
+   * Full reload of the current network version, bypassing any cached app shell. Only for
+   * a failed update activation or a server that needs a different client version.
+   */
   reloadFromNetwork(): Promise<void>;
 }
 
-const INERT_SNAPSHOT: PwaSnapshot = { install: "unsupported", installHintDismissed: true, updateReady: false };
+const INERT_SNAPSHOT: PwaSnapshot = { install: "unsupported", installHintDismissed: true, updateReady: false, reloadRequired: false };
 
 export const NO_PWA: PwaHost = {
   getSnapshot: () => INERT_SNAPSHOT,
@@ -42,6 +56,7 @@ export const NO_PWA: PwaHost = {
   promptInstall: async () => {},
   dismissInstallHint: () => {},
   applyUpdate: async () => {},
+  reload: () => window.location.reload(),
   reloadFromNetwork: async () => window.location.reload(),
 };
 
@@ -73,13 +88,21 @@ export function useUnsentDraft(hasDraft: boolean): void {
 }
 
 /**
+ * Single-line fields that may hold typing worth keeping. Search fields, pickers,
+ * passwords and fields the user cannot edit are left out: losing them loses nothing.
+ */
+const TEXT_INPUTS =
+  'input:is(:not([type]),[type="text"],[type="email"],[type="url"],[type="tel"]):not([readonly],:disabled,[role="combobox"],[role="searchbox"])';
+
+/**
  * True when reloading now could lose typing. Besides drafts registered through
- * `useUnsentDraft`, any non-empty multi-line text field or rich-text editor on the page
- * counts, so composers that have not registered yet are still protected.
+ * `useUnsentDraft`, any non-empty text field (multi-line or single-line) or rich-text
+ * editor on the page counts, so composers that have not registered yet are still protected.
  */
 export function hasUnsentDraft(doc: Document = document): boolean {
   if (useDraftCount.getState().count > 0) return true;
   for (const el of doc.querySelectorAll<HTMLTextAreaElement>("textarea")) if (el.value.trim()) return true;
+  for (const el of doc.querySelectorAll<HTMLInputElement>(TEXT_INPUTS)) if (el.value.trim()) return true;
   for (const el of doc.querySelectorAll<HTMLElement>('[contenteditable="true"],[contenteditable=""]'))
     if (el.textContent?.trim()) return true;
   return false;

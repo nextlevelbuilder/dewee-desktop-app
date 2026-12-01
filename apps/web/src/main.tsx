@@ -9,10 +9,10 @@ const storage: PreferenceStorage = {
   set: (k, v) => window.localStorage.setItem(k, v),
 };
 
-// Listen for the browser's install offer before anything else can miss it.
-const pwa = createWebPwaHost();
-
 async function boot(): Promise<void> {
+  // Listen for the browser's install offer before the first await, so it is not missed.
+  // Inside boot, a failure here shows the start-up error instead of a blank page.
+  const pwa = createWebPwaHost();
   // Sign-in is not available yet (G1). Development and beta builds show labelled demo
   // data; stable builds start signed out and explain what is unavailable.
   // The condition is a build-time constant, so stable bundles contain no demo module.

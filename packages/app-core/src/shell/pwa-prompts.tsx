@@ -42,15 +42,23 @@ function UpdatePrompt() {
   const postponed = useUpdatePostponed((s) => s.postponed);
   const location = useLocation();
   const [blockedByDraft, setBlockedByDraft] = useState(false);
-  const firstPath = useRef(location.pathname);
+  const elsewhere = snapshot.reloadRequired;
+  // Reload on the next page change: after Later, or once another tab activated the update.
+  const onNextPage = elsewhere || (postponed && snapshot.updateReady);
+  const fromPath = useRef(location.pathname);
 
-  // A postponed update applies on the next navigation, unless the user is mid-draft.
+  // Remember the page where waiting began, so only a later page change applies it.
   useEffect(() => {
-    if (!postponed || !snapshot.updateReady || location.pathname === firstPath.current) return;
-    if (!hasUnsentDraft()) void host.applyUpdate();
-  }, [location.pathname, postponed, snapshot.updateReady, host]);
+    if (!onNextPage) fromPath.current = location.pathname;
+  }, [onNextPage, location.pathname]);
 
-  if (!snapshot.updateReady || postponed) return null;
+  // Never while the user is mid-draft; the next draft-free page change will do.
+  useEffect(() => {
+    if (!onNextPage || location.pathname === fromPath.current) return;
+    if (!hasUnsentDraft()) void host.applyUpdate();
+  }, [location.pathname, onNextPage, host]);
+
+  if (!(snapshot.updateReady || elsewhere) || postponed) return null;
   const reloadNow = () => {
     if (hasUnsentDraft()) {
       setBlockedByDraft(true);
@@ -61,17 +69,10 @@ function UpdatePrompt() {
   return (
     <div className="card lift pad" role="status">
       <div className="col grow" style={{ gap: 2 }}>
-        <b className="s13">{t("updateTitle")}</b>
-        <span className="small muted">{blockedByDraft ? t("updateDraft") : t("updateBody")}</span>
+        <b className="s13">{elsewhere ? t("updatedElsewhereTitle") : t("updateTitle")}</b>
+        <span className="small muted">{blockedByDraft ? t("updateDraft") : elsewhere ? t("updatedElsewhereBody") : t("updateBody")}</span>
       </div>
-      <Button
-        variant="ghost"
-        small
-        onClick={() => {
-          firstPath.current = location.pathname;
-          useUpdatePostponed.setState({ postponed: true });
-        }}
-      >
+      <Button variant="ghost" small onClick={() => useUpdatePostponed.setState({ postponed: true })}>
         {t("later")}
       </Button>
       <Button variant="primary" small onClick={reloadNow}>

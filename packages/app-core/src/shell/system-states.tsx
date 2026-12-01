@@ -29,11 +29,15 @@ function useTimedOut(ms: number): boolean {
   return timedOut;
 }
 
-function ReloadButton({ primary }: { primary?: boolean }) {
+/**
+ * Reload the page. A plain reload keeps the installed app shell, so it also works offline;
+ * `fromNetwork` bypasses it and is only for a server that needs a different client version.
+ */
+function ReloadButton({ primary, fromNetwork }: { primary?: boolean; fromNetwork?: boolean }) {
   const t = useT(shellMessages);
   const pwa = usePwaHost();
   return (
-    <Button variant={primary ? "primary" : "secondary"} onClick={() => void pwa.reloadFromNetwork()}>
+    <Button variant={primary ? "primary" : "secondary"} onClick={() => (fromNetwork ? void pwa.reloadFromNetwork() : pwa.reload())}>
       {t("reload")}
     </Button>
   );
@@ -48,7 +52,7 @@ function SlowNotice() {
       title={t("slowTitle")}
       body={t("slowBody")}
       action={
-        <Button variant="primary" onClick={() => void pwa.reloadFromNetwork()}>
+        <Button variant="primary" onClick={() => pwa.reload()}>
           {t("retry")}
         </Button>
       }
@@ -178,7 +182,7 @@ export function UnsupportedVersion() {
               {t("getLatest")}
             </Button>
           ) : (
-            <ReloadButton primary />
+            <ReloadButton primary fromNetwork />
           )
         }
       />

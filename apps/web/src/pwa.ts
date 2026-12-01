@@ -16,19 +16,24 @@ const ACTIVATION_TIMEOUT_MS = 10_000;
 /** Never reload from the network twice within this window (prevents reload loops). */
 const ROLLBACK_GUARD_MS = 60_000;
 
-function readFlag(storage: Storage | undefined, key: string): string | null {
+/** Storage is read through a getter: the getter itself throws when the browser blocks storage. */
+type StorageGetter = () => Storage | undefined;
+const local: StorageGetter = () => window.localStorage;
+const session: StorageGetter = () => window.sessionStorage;
+
+function readFlag(storage: StorageGetter, key: string): string | null {
   try {
-    return storage?.getItem(key) ?? null;
+    return storage()?.getItem(key) ?? null;
   } catch {
     return null;
   }
 }
 
-function writeFlag(storage: Storage | undefined, key: string, value: string): void {
+function writeFlag(storage: StorageGetter, key: string, value: string): void {
   try {
-    storage?.setItem(key, value);
+    storage()?.setItem(key, value);
   } catch {
-    /* storage unavailable (private mode): the flag lasts for this page only */
+    /* storage blocked or unavailable (private mode): the flag lasts for this page only */
   }
 }
 
@@ -46,9 +51,12 @@ function isIos(): boolean {
  * one-time `beforeinstallprompt` event is not missed.
  *
  * Update and rollback: a new service worker waits until the user chooses Reload now (or
- * the next navigation after Later). If activation fails or the new worker does not take
- * control in time, the app unregisters the worker and reloads the current network
- * version; a session flag stops this from looping. Only the public app shell is cached.
+ * the next navigation after Later). Only that tab reloads; other open tabs are told the
+ * update happened elsewhere and reload when the user is ready, never over unsent text.
+ * If activation fails or the new worker does not take control in time, the app
+ * unregisters the worker and reloads the current network version; a session flag stops
+ * this from looping. Retry and failed pages use a plain reload that keeps the offline
+ * app shell. Only the public app shell is cached.
  */
 export function createWebPwaHost(): PwaHost {
   const listeners = new Set<() => void>();
@@ -56,9 +64,12 @@ export function createWebPwaHost(): PwaHost {
   let registration: ServiceWorkerRegistration | undefined;
   let snapshot: PwaSnapshot = {
     install: isStandalone() ? "installed" : isIos() ? "ios-manual" : "unsupported",
-    installHintDismissed: readFlag(window.localStorage, HINT_KEY) === "1",
+    installHintDismissed: readFlag(local, HINT_KEY) === "1",
     updateReady: false,
+    reloadRequired: false,
   };
+  /** Set when the user chose Reload now in this tab. */
+  let accepted = false;
   const update = (patch: Partial<PwaSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
     for (const l of listeners) l();
@@ -75,12 +86,12 @@ export function createWebPwaHost(): PwaHost {
   });
 
   const reloadFromNetwork = async () => {
-    const last = Number(readFlag(window.sessionStorage, ROLLBACK_KEY) ?? 0);
+    const last = Number(readFlag(session, ROLLBACK_KEY) ?? 0);
     if (Date.now() - last < ROLLBACK_GUARD_MS) {
       window.location.reload();
       return;
     }
-    writeFlag(window.sessionStorage, ROLLBACK_KEY, String(Date.now()));
+    writeFlag(session, ROLLBACK_KEY, String(Date.now()));
     try {
       const regs = (await navigator.serviceWorker?.getRegistrations()) ?? [];
       await Promise.all(regs.map((r) => r.unregister()));
@@ -93,6 +104,12 @@ export function createWebPwaHost(): PwaHost {
   const updateSW = registerSW({
     immediate: true,
     onNeedRefresh: () => update({ updateReady: true }),
+    // Runs in every open tab once the new version takes control, including tabs that did
+    // not ask for it. Only the tab that accepted reloads; the others keep their drafts.
+    onNeedReload: () => {
+      if (accepted) window.location.reload();
+      else update({ updateReady: false, reloadRequired: true });
+    },
     onRegisteredSW: (_url, reg) => {
       registration = reg;
     },
@@ -114,10 +131,16 @@ export function createWebPwaHost(): PwaHost {
       update({ install: choice.outcome === "accepted" ? "installed" : "unsupported" });
     },
     dismissInstallHint() {
-      writeFlag(window.localStorage, HINT_KEY, "1");
+      writeFlag(local, HINT_KEY, "1");
       update({ installHintDismissed: true });
     },
     async applyUpdate() {
+      // The new version already controls this tab (activated in another one): just reload.
+      if (snapshot.reloadRequired) {
+        window.location.reload();
+        return;
+      }
+      accepted = true;
       // A successful activation reloads the page before this fires.
       const fallback = setTimeout(() => void reloadFromNetwork(), ACTIVATION_TIMEOUT_MS);
       try {
@@ -129,6 +152,7 @@ export function createWebPwaHost(): PwaHost {
         await reloadFromNetwork();
       }
     },
+    reload: () => window.location.reload(),
     reloadFromNetwork,
   };
 }

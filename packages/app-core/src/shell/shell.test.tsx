@@ -20,6 +20,7 @@ import { controlStarted, useDeviceControl } from "./device-control";
 import { useDock } from "./mini-app-dock";
 import { NO_PWA, type PwaHost, type PwaSnapshot, useUpdatePostponed } from "./pwa";
 import { useSession } from "./session";
+import { RouteError, UnsupportedVersion } from "./system-states";
 
 function runtime(caps: CapabilityMap, transport: Transport = createFixtureTransport({}), extra: Partial<Runtime> = {}): Runtime {
   return {
@@ -438,7 +439,7 @@ describe("account menu", () => {
 });
 
 function fakePwa(initial: Partial<PwaSnapshot>): PwaHost & { set(p: Partial<PwaSnapshot>): void } {
-  let snap: PwaSnapshot = { install: "unsupported", installHintDismissed: false, updateReady: false, ...initial };
+  let snap: PwaSnapshot = { install: "unsupported", installHintDismissed: false, updateReady: false, reloadRequired: false, ...initial };
   const listeners = new Set<() => void>();
   return {
     ...NO_PWA,
@@ -452,6 +453,8 @@ function fakePwa(initial: Partial<PwaSnapshot>): PwaHost & { set(p: Partial<PwaS
       for (const l of listeners) l();
     }),
     applyUpdate: vi.fn(async () => {}),
+    reload: vi.fn(),
+    reloadFromNetwork: vi.fn(async () => {}),
     promptInstall: vi.fn(async () => {}),
     set(p) {
       snap = { ...snap, ...p };
@@ -459,6 +462,40 @@ function fakePwa(initial: Partial<PwaSnapshot>): PwaHost & { set(p: Partial<PwaS
     },
   };
 }
+
+function Broken(): never {
+  throw new Error("chunk failed");
+}
+
+describe("reload actions", () => {
+  it("retries a failed page with a plain reload that keeps the offline app shell", () => {
+    const pwa = fakePwa({});
+    const router = createMemoryRouter([{ path: "/", element: <Broken />, errorElement: <RouteError /> }]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <RouterProvider router={router} />
+      </RuntimeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(pwa.reload).toHaveBeenCalledTimes(1);
+    expect(pwa.reloadFromNetwork).not.toHaveBeenCalled();
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it("reloads from the network only when the server needs a different client version", () => {
+    const pwa = fakePwa({});
+    useAppStatus.setState({ unsupported: { client: "3", server: "2" } });
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <UnsupportedVersion />
+      </RuntimeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(pwa.reloadFromNetwork).toHaveBeenCalledTimes(1);
+    expect(pwa.reload).not.toHaveBeenCalled();
+  });
+});
 
 describe("PWA prompts", () => {
   it("offers install once and remembers dismissal", () => {
@@ -487,6 +524,66 @@ describe("PWA prompts", () => {
     expect(screen.getByText(/Send or clear your unsent message first/)).toBeTruthy();
     draft.value = "";
     fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+    draft.remove();
+  });
+
+  it("counts a single-line composer as an unsent draft, but not a search box", () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    shell(runtime({}, undefined, { pwa }));
+    const search = document.createElement("input");
+    search.type = "search";
+    search.value = "kho";
+    const reply = document.createElement("input");
+    reply.value = "chưa gửi";
+    document.body.append(search, reply);
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    reply.remove();
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+    search.remove();
+  });
+
+  it("after an update in another tab, waits for a page change without a draft before reloading", async () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <AppShell>
+              <Outlet />
+            </AppShell>
+          ),
+          children: [
+            { path: "/", element: <p>first page</p> },
+            { path: "/next", element: <p>next page</p> },
+            { path: "/third", element: <p>third page</p> },
+          ],
+        },
+      ],
+      { initialEntries: ["/"] },
+    );
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <RouterProvider router={router} />
+      </RuntimeProvider>,
+    );
+    const draft = document.createElement("textarea");
+    draft.value = "chưa gửi";
+    document.body.append(draft);
+    // Another tab chose Reload now: this tab is told, not reloaded.
+    act(() => pwa.set({ updateReady: false, reloadRequired: true }));
+    expect(screen.getByText("Dewee Chat was updated in another tab")).toBeTruthy();
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    expect(screen.getByText(/Send or clear your unsent message first/)).toBeTruthy();
+    await act(async () => router.navigate("/next"));
+    expect(screen.getByText("next page")).toBeTruthy();
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    draft.value = "";
+    await act(async () => router.navigate("/third"));
     expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
     draft.remove();
   });
