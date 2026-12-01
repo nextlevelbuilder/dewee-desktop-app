@@ -32,14 +32,20 @@ WebView input becomes a path segment only after validation.
 
 - Access tokens live in process memory only. Refresh tokens live in the OS secure store (macOS
   Keychain, Windows Credential Manager, Linux Secret Service) under the service
-  `sh.dewee.desktop`, with the list of stored accounts.
+  `sh.dewee.desktop`. Each value is its own small entry, because Windows caps an entry at
+  2,560 bytes: `accounts` lists short account ids (24 hex characters of SHA-256 over issuer and
+  user id) and the active one, `account:<id>` holds display identity (text clipped to 128
+  characters), `refresh:<id>` the refresh token. A device keeps at most 20 accounts.
 - Refresh is single-flight: every use of an account's tokens goes through one lock, because the
   server ends the whole sign-in when a refresh token is presented twice. A second app instance
   hands over to the first for the same reason.
 - A rotated refresh token is stored before it is used. If storing fails, the host revokes it and
   ends the session.
-- Only a definitive refusal of the refresh token (400 or 401) ends the session. Network errors,
-  5xx and 429 keep it.
+- Only the server's own refusal of the refresh token ends the session: `invalid_grant`,
+  `invalid_client`, `unauthenticated`, `token_expired` or `token_revoked`. Network errors, 5xx,
+  429 and a 400 or 401 without the server's error envelope keep it.
+- At start the host loads the stored session, then confirms it with one refresh in the
+  background, so a sign-in that ended while the app was closed ends at the next start.
 - After a 401 on a relay call, the host refreshes once and retries once. A chat turn is retried
   only when the 401 came before the turn was accepted.
 
