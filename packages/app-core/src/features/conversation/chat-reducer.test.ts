@@ -123,10 +123,13 @@ describe("chatReducer outbox", () => {
     expect(visibleMessages(s).map((m) => m.delivery ?? "history")).toEqual(["history", "sending", "queued"]);
   });
 
-  it("drops confirmed local messages when history reloads but keeps unconfirmed ones", () => {
+  it("retires acknowledged messages once history holds them and keeps unconfirmed ones", () => {
     let s = run(initialChatState, send("a"), send("b"), send("c", true), { type: "delivery", id: "a", delivery: "sent" });
     s = run(s, { type: "delivery", id: "b", delivery: "unknown" }, ev("run.started"), ev("chunk", { content: "x" }), ev("run.completed"));
-    const reloaded = chatReducer(s, { type: "history", messages: [] });
+    // A history load that does not hold the acknowledged message yet keeps it on screen.
+    expect(chatReducer(s, { type: "history", messages: [] }).local.map((m) => m.id)).toEqual(["a", "b", "c"]);
+    const a = s.local.find((m) => m.id === "a")!;
+    const reloaded = chatReducer(s, { type: "history", messages: [{ ...a, id: "h-a", delivery: undefined }] });
     expect(reloaded.local.map((m) => m.id)).toEqual(["b", "c"]);
   });
 
@@ -140,6 +143,47 @@ describe("chatReducer outbox", () => {
 describe("reconciling without clocks", () => {
   const mine = (text: string, id = text): ChatMessage => ({ id, author: me, text });
   const sendText = (id: string, text: string): ChatAction => ({ type: "send", id, text, at: 5, author: me, queued: false });
+
+  describe("one rule whatever the timing", () => {
+    const match: ChatAction = { type: "history", messages: [mine("ok", "h1")] };
+    const empty: ChatAction = { type: "history", messages: [] };
+    const outcome = (delivery: "sent" | "unknown" | "failed"): ChatAction => ({
+      type: "delivery",
+      id: "x",
+      delivery,
+      failure: delivery === "failed" ? { retryable: false, reason: "No" } : undefined,
+    });
+    const both = (first: ChatAction[], second: ChatAction[]) => {
+      const start = run(initialChatState, sendText("x", "ok"));
+      return [run(start, ...first), run(start, ...second)] as const;
+    };
+
+    it("gives the same result when a matching history load comes before or after an unknown outcome", () => {
+      const [replyFirst, historyFirst] = both([outcome("unknown"), match], [match, outcome("unknown")]);
+      expect(historyFirst).toEqual(replyFirst);
+      // Shown, marked, and never retired or resent by the match alone.
+      expect(visibleMessages(replyFirst).at(-1)).toMatchObject({ id: "x", delivery: "unknown", unconfirmed: true });
+    });
+
+    it("gives the same result when a match appears and then disappears, in either order", () => {
+      const [replyFirst, historyFirst] = both([outcome("unknown"), match, empty], [match, outcome("unknown"), empty]);
+      expect(historyFirst).toEqual(replyFirst);
+      expect(visibleMessages(replyFirst).at(-1)).toMatchObject({ id: "x", delivery: "unknown" });
+      expect(replyFirst.local[0]?.unconfirmed).toBeUndefined();
+    });
+
+    it("retires an acknowledged message on a match in either order", () => {
+      const [replyFirst, historyFirst] = both([outcome("sent"), match], [match, outcome("sent")]);
+      expect(historyFirst).toEqual(replyFirst);
+      expect(replyFirst.local).toEqual([]);
+    });
+
+    it("keeps a refused message with its reason on a match in either order", () => {
+      const [replyFirst, historyFirst] = both([outcome("failed"), match], [match, outcome("failed")]);
+      expect(historyFirst).toEqual(replyFirst);
+      expect(visibleMessages(replyFirst).at(-1)).toMatchObject({ id: "x", delivery: "failed", failure: { reason: "No" } });
+    });
+  });
 
   it("hides an in-flight copy once history holds one more matching message", () => {
     const sent = run({ ...initialChatState, history: [mine("ok", "h1")] }, sendText("x", "ok"));

@@ -140,20 +140,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "resume":
       return state.run ? state : { ...state, run: emptyRun(action.runId) };
     case "history":
-      // Keep what history cannot contain yet: unconfirmed messages typed on this device.
-      // An uncertain one that has landed is done. One still in flight is only hidden: its
-      // own outcome decides, so a refusal can never make the message silently disappear.
+      // Agent replies streamed on this device are in history now; own messages follow the rule.
       return {
         ...state,
         history: action.messages,
         local: state.local.flatMap((m) => {
-          if (!m.delivery || m.delivery === "sent") return [];
-          if (m.delivery !== "unknown" && m.delivery !== "sending") return [m];
-          // A count match already proved ambiguous for this message: only the user's check settles it.
-          if (m.unconfirmed && m.delivery === "unknown") return [m];
-          const landed = hasLanded(action.messages, m);
-          if (m.delivery === "unknown") return landed ? [] : [{ ...m, landed: undefined }];
-          return [{ ...m, landed: landed || undefined }];
+          const kept = m.delivery ? reconcileLocal(m, action.messages) : null;
+          return kept ? [kept] : [];
         }),
       };
     case "send":
@@ -183,23 +176,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ],
       };
     case "delivery":
+      // The same rule as a history load, against the history this state already holds.
       return {
         ...state,
-        local: state.local.map((m) =>
-          m.id === action.id
-            ? {
-                ...m,
-                delivery: action.delivery,
-                failure: action.failure,
-                checkFailed: action.checkFailed,
-                // A refused send was not the copy history showed: bring it back with its reason.
-                // An unknown outcome cannot be settled by that match either: bring it back and
-                // let the user check, without resending.
-                landed: action.delivery === "failed" || action.delivery === "unknown" ? undefined : m.landed,
-                unconfirmed: action.delivery === "unknown" ? m.unconfirmed || m.landed || undefined : m.unconfirmed,
-              }
-            : m,
-        ),
+        local: state.local.flatMap((m) => {
+          if (m.id !== action.id) return [m];
+          const kept = reconcileLocal(
+            { ...m, delivery: action.delivery, failure: action.failure, checkFailed: action.checkFailed },
+            state.history,
+          );
+          return kept ? [kept] : [];
+        }),
       };
     case "serverIdle":
       return isRunActive(state.run) ? { ...state, run: null } : state;
@@ -215,6 +202,36 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return state.run?.status === "stopping" ? { ...state, run: { ...state.run, status: "running" } } : state;
     case "dismissRun":
       return state.run && (state.run.status === "failed" || state.run.status === "cancelled") ? { ...state, run: null } : state;
+  }
+}
+
+/**
+ * The one reconciliation rule for a message typed on this device, given its own delivery
+ * state and the history currently known. It depends only on those two, never on which of
+ * them arrived first, so a history load and a send reply give the same result in either order.
+ *
+ * A history match is evidence, not proof: it is counted (see `hasLanded`), and a message
+ * from someone else with the same words can look the same.
+ * - `sent`: the server acknowledged it. Retired once history holds it, shown until then.
+ * - `sending`: hidden while history appears to hold it (no duplicate on screen); its own
+ *   reply still decides, so it can reappear.
+ * - `unknown`: always shown and never resent on its own. Marked "Couldn't confirm" while
+ *   history appears to hold it. Only the user's check retires it (`hasLanded` in `retry`).
+ * - `queued`, `failed`: always shown. A queued message has not left this device; a refusal
+ *   outranks any match.
+ * Returns null when the message is retired.
+ */
+export function reconcileLocal(m: ChatMessage, history: ChatMessage[]): ChatMessage | null {
+  const clean = { ...m, landed: undefined, unconfirmed: undefined };
+  switch (m.delivery) {
+    case "sent":
+      return hasLanded(history, m) ? null : clean;
+    case "sending":
+      return { ...clean, landed: hasLanded(history, m) || undefined };
+    case "unknown":
+      return { ...clean, unconfirmed: hasLanded(history, m) || undefined };
+    default:
+      return clean;
   }
 }
 
