@@ -33,6 +33,8 @@ Web BFF enforces same-origin secure HttpOnly sessions, CSRF/origin checks, scope
 Unsent messages and drafts are kept in memory only, under a key built from the verified identity (server, account, user, workspace). They are hidden through an expiry or revocation and come back only for the same identity. They are discarded only when that account is signed out on purpose.
 
 - **Another window of the app.** Its sign-out reaches this window as a message that carries only a digest of the account. The message is a claim, not proof. This window discards only after its own sign-in adapter shows that the account is no longer stored on the device. The adapter must report the sign-out within 60 seconds (`SignInAdapter.subscribe` and `listAccounts`). After that the claim lapses, and the data stays hidden until the account signs out in this window.
+  - On the web, every tab shares one session cookie, and the adapter lists only the active account. So when this tab's session ends after it heard a claim for the same account, that counts as the sign-out: the cookie it used is the one the other tab's sign-out cleared. A session that ends with no claim heard is an expiry, and the work is kept.
+  - Desktop runs a single window, so no claim from another window reaches it.
 - **Closing and quitting.** Closing or reloading asks first when unsent work would be lost. On desktop, the window-close prompt also covers Cmd+Q and the app menu's Quit on macOS, which close the main window instead of ending the app at once.
 - **Known gap (#98).** No prompt runs for:
   - the macOS Dock's Quit, and logging out, restarting or shutting down on macOS, because the runtime ends the app without a hook;

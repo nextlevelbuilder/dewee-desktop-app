@@ -47,9 +47,19 @@ export interface SignInAdapter {
   reopen?(): void;
   /**
    * Accounts stored on this device (display identity only). An account signed out with
-   * `signOut` is no longer listed; one whose session expired or was revoked stays listed
-   * until it is signed out. Other windows of the app rely on this to tell a sign-out,
-   * which discards what this device keeps for the account, from an expiry, which keeps it.
+   * `signOut` is no longer listed. A host whose windows hold sessions of their own keeps an
+   * account whose session expired or was revoked listed until it is signed out: other
+   * windows rely on this to tell a sign-out, which discards what this device keeps for the
+   * account, from an expiry, which keeps it.
+   *
+   * Per host:
+   * - Web: all tabs share one first-party session cookie, so the adapter lists only the
+   *   active account. A session that ends after this tab heard another tab's sign-out
+   *   claim for the same account (within `HEARD_SIGN_OUT_MS`) counts as that sign-out: the
+   *   cookie this tab used is the one the sign-out cleared. A session that ends with no
+   *   claim heard is an expiry and keeps unsent work.
+   * - Desktop: a single window, so no claim from another window exists. The native host
+   *   removes an account once its sign-in has ended for good.
    */
   listAccounts(): Promise<readonly SignedInAccount[]>;
   /** Make a stored account the active session; same completion rule as `begin`. */

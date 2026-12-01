@@ -63,7 +63,9 @@ const stores = new Set<KeptPerIdentity>();
  * Registers `store` so that an explicit sign-out of an account, in this window or another
  * window of this app, discards that account's keys. A session that ends otherwise (expiry,
  * revocation) discards nothing: what is kept stays hidden until the same verified identity
- * signs in again, so signing back in restores context.
+ * signs in again, so signing back in restores context. (On the web host a session that ends
+ * right after another tab's sign-out claim for the account is that sign-out; see
+ * `SignInAdapter.listAccounts`.)
  */
 export function keepUntilSignOut(store: KeptPerIdentity): () => void {
   stores.add(store);
@@ -125,9 +127,11 @@ export async function signOutAccount(
  *   account active it is not (the adapter keeps several accounts and switches between
  *   them), so the account must also be gone from the accounts stored here.
  * - `"stored"` (a sign-out heard from another window): the account must be gone from the
- *   stored accounts even with no active session, because a session that merely expired
- *   leaves its account stored (`SignInAdapter.listAccounts`). So a heard claim, forged or
- *   not, never turns an expiry here into a discard.
+ *   stored accounts even with no active session. Where windows hold sessions of their own,
+ *   one that merely expired leaves its account stored, so a heard claim, forged or not,
+ *   never turns an expiry there into a discard. On the web host every tab shares one
+ *   session and only the active account is listed, so a session ending after a claim for
+ *   the same account counts as that sign-out (`SignInAdapter.listAccounts`).
  * A list that cannot be read, or not within `SIGN_OUT_CHECK_MS`, confirms nothing, so a
  * slow adapter never holds up a sign-out's time limit or a waiting send.
  */
@@ -243,9 +247,11 @@ async function tellOtherWindows(tag: string): Promise<void> {
  * Accounts another window said it signed out that this window's adapter has not confirmed
  * yet, with when the claim lapses. They are checked again on every session change here
  * until then, and confirmed only once the account is gone from the accounts stored here
- * (`isSignedOut` with `"stored"`): an expiry here leaves it stored, so a claim, forged or
- * not, never turns an expiry into a discard. A claim not confirmed in time lapses, and
- * what it named stays hidden until that account signs out here.
+ * (`isSignedOut` with `"stored"`). Where an expiry leaves the account stored, a claim, forged
+ * or not, never turns an expiry into a discard; on the web host, whose tabs share one
+ * session, the session ending after a claim confirms it. A claim not confirmed in time
+ * lapses, and what it named stays hidden until that account signs out here. With no claim
+ * heard, a session that ends discards nothing.
  */
 const heard = new Map<string, number>();
 /** How long a heard sign-out waits for this window's adapter to confirm it. */
