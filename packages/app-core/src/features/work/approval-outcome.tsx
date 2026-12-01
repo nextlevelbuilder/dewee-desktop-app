@@ -13,8 +13,9 @@ const OUTCOME_CHIP = {
 
 /**
  * The server's answer to a decision, from this dialog or an earlier one for the
- * same request. After an unknown outcome is re-checked and the request is still
- * waiting, the person may explicitly review it again; nothing is resent for them.
+ * same request. When the answer is not a confirmation and a re-check shows the
+ * request still waiting, the person may explicitly review it again (for example,
+ * to deny after a refused approval); nothing is resent for them.
  */
 export function ApprovalOutcome({
   settled,
@@ -32,7 +33,8 @@ export function ApprovalOutcome({
   const t = useT(workMessages);
   const { outcome, variables } = settled;
   const stillPending = list.data?.some((a) => a.id === approvalId) ?? false;
-  const canReviewAgain = outcome.kind === "unknown" && list.fetchStatus === "idle" && !list.isError && stillPending;
+  // Any answer other than a confirmation leaves a still-waiting request decidable once re-checked.
+  const canReviewAgain = outcome.kind !== "confirmed" && list.fetchStatus === "idle" && !list.isError && stillPending;
   return (
     <div role="status" className="col" style={{ gap: 10 }}>
       {outcome.kind === "confirmed" ? (

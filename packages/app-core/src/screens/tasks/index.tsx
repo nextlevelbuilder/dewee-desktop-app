@@ -119,7 +119,17 @@ export default function TasksScreen() {
           }
         />
       )}
-      {primaryError && <LoadError error={primaryError.error} onRetry={() => primaryError.refetch()} />}
+      {primaryError && (
+        <LoadError
+          error={primaryError.error}
+          onRetry={() => primaryError.refetch()}
+          next={
+            <Link className="btn" to="/chat">
+              {t("emptyAction")}
+            </Link>
+          }
+        />
+      )}
       {teamError && (
         <StateNotice
           tone="warn"

@@ -31,6 +31,7 @@ describe("inbox never shows a false empty state", () => {
     renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": NO_APPROVALS, "native_task.list": () => ({}) } });
     expect(await screen.findByText("This reply couldn't be read", undefined, { timeout: 4000 })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Chat" })).toBeTruthy();
     expect(screen.queryByText("Nothing needs you")).toBeNull();
   });
 

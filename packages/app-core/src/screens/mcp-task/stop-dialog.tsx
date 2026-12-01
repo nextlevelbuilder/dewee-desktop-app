@@ -96,7 +96,13 @@ function StopResult({
   const check = useNativeTask(task.id, false);
   const current = check.data ?? task;
   const unknown = outcome.kind === "unknown" || outcome.kind === "prior-unknown";
-  const stillRunning = unknown && check.fetchStatus === "idle" && !check.isError && current.state === "running";
+  // Any answer other than stopped or finished leaves a still-running task cancellable once re-checked.
+  const stillRunning =
+    outcome.kind !== "confirmed" &&
+    outcome.kind !== "finished" &&
+    check.fetchStatus === "idle" &&
+    !check.isError &&
+    current.state === "running";
   return (
     <div role="status" className="col" style={{ gap: 10 }}>
       <p className="s13" style={{ margin: 0 }}>

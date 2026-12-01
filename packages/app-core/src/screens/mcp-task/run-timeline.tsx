@@ -1,4 +1,5 @@
 import { Skeleton } from "@dewee/ui";
+import type { ReactNode } from "react";
 import { LoadError } from "../../features/work/parts";
 import type { RunStep, StepState } from "../../features/work/timeline";
 import { useT } from "../../runtime";
@@ -23,12 +24,14 @@ export interface TimelineProps {
   /** The failed read, if any; its kind decides whether Retry is offered. */
   error: unknown;
   onRetry: () => void;
+  /** Action offered when retrying cannot help. */
+  next?: ReactNode;
   note?: string;
   empty: string;
 }
 
 /** Run steps: done = success, current = accent and bold, pending = dashed and muted. Each carries a text state. */
-export function RunTimeline({ steps, planned = [], loading, error, onRetry, note, empty }: TimelineProps) {
+export function RunTimeline({ steps, planned = [], loading, error, onRetry, next, note, empty }: TimelineProps) {
   const t = useT(mcpTaskMessages);
   const typeLabel = (type: string) => {
     const k = TYPE_KEYS.find((x) => x === type);
@@ -49,7 +52,7 @@ export function RunTimeline({ steps, planned = [], loading, error, onRetry, note
         </div>
       ) : error ? (
         <div style={{ marginTop: 14 }}>
-          <LoadError error={error} onRetry={onRetry} />
+          <LoadError error={error} onRetry={onRetry} next={next} />
         </div>
       ) : rows.length === 0 ? (
         <p className="small muted">{empty}</p>

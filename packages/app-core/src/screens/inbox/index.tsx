@@ -135,14 +135,14 @@ export default function InboxScreen() {
               {approvalsLoading ? (
                 <Skeleton lines={3} />
               ) : approvalsOn && approvals.isError ? (
-                <LoadError error={approvals.error} onRetry={() => approvals.refetch()} />
+                <LoadError error={approvals.error} onRetry={() => approvals.refetch()} next={<ChatLink />} />
               ) : (
                 approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => setParam("review", a.id)} />)
               )}
               {tasksLoading ? (
                 <Skeleton lines={2} />
               ) : tasksOn && tasks.isError ? (
-                <LoadError error={tasks.error} onRetry={() => tasks.refetch()} />
+                <LoadError error={tasks.error} onRetry={() => tasks.refetch()} next={<ChatLink />} />
               ) : (
                 split.needsMe.map((task) => <TaskItem key={task.id} task={task} />)
               )}
@@ -181,6 +181,16 @@ export default function InboxScreen() {
   );
 }
 
+/** Where to go when a retry cannot help: agents still reach people in rooms. */
+function ChatLink() {
+  const t = useT(inboxMessages);
+  return (
+    <Link className="btn" to="/chat">
+      {t("openChat")}
+    </Link>
+  );
+}
+
 function TaskTab({
   tab,
   tasks,
@@ -197,7 +207,7 @@ function TaskTab({
   const t = useT(inboxMessages);
   if (!on) return <p className="small muted">{t("tasksOff")}</p>;
   if (query.isPending) return <Skeleton lines={3} />;
-  if (query.isError) return <LoadError error={query.error} onRetry={() => query.refetch()} />;
+  if (query.isError) return <LoadError error={query.error} onRetry={() => query.refetch()} next={<ChatLink />} />;
   return (
     <>
       {tasks.length === 0 && <p className="s13 muted">{tab === "waiting" ? t("waitingEmpty") : t("doneEmpty")}</p>}

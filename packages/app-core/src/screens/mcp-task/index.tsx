@@ -133,6 +133,7 @@ export default function McpTaskScreen() {
           loading={!!native.data?.runId && timeline.isPending}
           error={timeline.error}
           onRetry={() => timeline.refetch()}
+          next={backToTasks}
           note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
           empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}
         />

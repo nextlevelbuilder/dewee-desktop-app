@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import McpTaskScreen from "../../screens/mcp-task";
@@ -33,7 +34,10 @@ async function confirmStop() {
   return dialog;
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  onlineManager.setOnline(true);
+});
 
 describe("task stop flow", () => {
   it("shows pending until the server confirms the task stopped", async () => {
@@ -125,6 +129,38 @@ describe("task stop flow", () => {
     });
     const dialog = await confirmStop();
     expect(await within(dialog).findByText(/Dewee refused to stop this task/)).toBeTruthy();
+  });
+
+  it("can try again after a refusal, also after reopening, never on its own", async () => {
+    const stop = vi.fn(() => {
+      throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    await within(dialog).findByText(/Dewee refused to stop this task/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    const reopened = await screen.findByRole("dialog", { name: "Cancel this task?" });
+    expect(within(reopened).getByText(/Dewee refused to stop this task/)).toBeTruthy();
+    fireEvent.click(within(reopened).getByRole("button", { name: "Cancel again…" }));
+    expect(within(reopened).getByRole("button", { name: "Keep running" })).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("never queues a stop while offline or replays it on reconnect", async () => {
+    const stop = vi.fn(() => {
+      throw new Error("network down");
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+    expect(await within(dialog).findByText(/You're offline/)).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+    act(() => onlineManager.setOnline(true));
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 
   it("uses neutral words when the task can no longer be found", async () => {

@@ -174,6 +174,29 @@ describe("approval decision flow", () => {
     expect(await screen.findByText(/Dewee refused this decision/)).toBeTruthy();
   });
 
+  it("lets the person still deny after a refused approval, also after reopening", async () => {
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
+      },
+      "exec.approval.deny": deny,
+    });
+    await openApproval();
+    approveOnce();
+    await screen.findByText(/Dewee refused this decision/);
+    fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    await openApproval();
+    expect(screen.getByText(/Dewee refused this decision/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "Not this supplier" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(deny).toHaveBeenCalledTimes(1);
+  });
+
   it("explains a request that was already decided or expired", async () => {
     renderInbox({
       "exec.approval.list": () => ({ pending: [APPROVAL] }),
