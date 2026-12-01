@@ -8,13 +8,13 @@ import type { AppProfile, CatalogEntry } from "../types";
  * demo builds (see `panel-body.tsx`); stable builds never emit this module.
  *
  * The document never interpolates data into markup: every value arrives over the
- * bridge as a tool result and is written with `textContent`.
+ * bridge as a tool result and is written with `textContent`. It carries no content
+ * policy of its own; the host imposes one on every view (see `app-frame.tsx`).
  */
 export const SAMPLE_VIEW_DOCUMENT = `<!doctype html>
 <html lang="en" id="dewee-sample-mini-app">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
 <style>
   :root { color-scheme: light dark; font: 13px/1.45 system-ui, sans-serif; }
   body { margin: 0; padding: 12px; color: #1d1b26; background: #fff; }

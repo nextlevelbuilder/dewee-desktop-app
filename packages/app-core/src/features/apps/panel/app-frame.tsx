@@ -12,6 +12,43 @@ import { panelHostMessages } from "./messages";
  */
 export const FRAME_SANDBOX = "allow-scripts";
 
+/**
+ * The content policy the host imposes on every view, whatever the document says: inline
+ * script and style only, and no network, images, fonts, media, nested frames, workers,
+ * form targets or base URL. A view's own policy can only narrow this (policies
+ * intersect). It does not stop a view navigating its own frame; that needs the separate
+ * content origin docs/MCP.md describes, and real `ui://` views stay off until it exists.
+ */
+export const HOST_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
+
+/** The view document with the host policy as the first element, ahead of anything the view wrote. */
+export function withHostPolicy(html: string): string {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HOST_CSP}">${html.replace(/^\s*<!doctype html>/i, "")}`;
+}
+
+/** Distinct refusal kinds kept per session; the rest are counted together. */
+const MAX_REFUSAL_KEYS = 16;
+
+/**
+ * Counts refused messages for one session by kind and method name (never payload), and
+ * reports the tally once, when the session ends, in development builds only. No product
+ * diagnostics channel exists yet; this keeps the evidence bounded until one does.
+ */
+function refusalTally() {
+  const counts = new Map<string, number>();
+  return {
+    add(kind: Violation, method?: string) {
+      let key = method ? `${kind}:${method.slice(0, 64)}` : kind;
+      if (!counts.has(key) && counts.size >= MAX_REFUSAL_KEYS) key = "other";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    },
+    report() {
+      if (!import.meta.env.DEV || counts.size === 0) return;
+      console.debug("[mini-app] refused view messages", Object.fromEntries(counts));
+    },
+  };
+}
+
 function currentTheme(): HostContext["theme"] {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
@@ -29,13 +66,16 @@ export function AppFrame({
   document: html,
   toolResult,
   onViolation,
+  onReopen,
 }: {
   name: string;
   /** The view document, rendered as `srcdoc` inside the sandbox. */
   document: string;
   /** Sent once, after the view reports it is initialized. */
   toolResult: Record<string, unknown>;
-  onViolation?(kind: Violation): void;
+  onViolation?(kind: Violation, method?: string): void;
+  /** Reopen was pressed; the caller moves focus to a stable control, since the button goes away. */
+  onReopen?(): void;
 }) {
   const t = useT(panelHostMessages);
   const locale = useLocale();
@@ -55,6 +95,7 @@ export function AppFrame({
     // `session` restarts the bridge after Reopen; read it so the dependency is real.
     void session;
     loads.current = 0;
+    const refused = refusalTally();
     const b = createAppBridge({
       host: window,
       frame: () => ref.current?.contentWindow ?? null,
@@ -70,11 +111,15 @@ export function AppFrame({
         b.dispose("timeout");
         setStopped("timeout");
       },
-      onViolation: (kind) => latest.current.onViolation?.(kind),
+      onViolation: (kind, method) => {
+        refused.add(kind, method);
+        latest.current.onViolation?.(kind, method);
+      },
     });
     bridge.current = b;
     return () => {
       b.dispose("closed");
+      refused.report();
       bridge.current = null;
     };
   }, [session]);
@@ -92,6 +137,7 @@ export function AppFrame({
                 setStopped(null);
                 setHeight(null);
                 setSession((n) => n + 1);
+                onReopen?.();
               }}
             >
               {t("reopen")}
@@ -107,7 +153,7 @@ export function AppFrame({
       ref={ref}
       title={t("frameTitle", { name })}
       sandbox={FRAME_SANDBOX}
-      srcDoc={html}
+      srcDoc={withHostPolicy(html)}
       referrerPolicy="no-referrer"
       className="app-frame"
       style={{ width: "100%", border: 0, flex: height ? "none" : 1, height: height ?? undefined, minHeight: 120 }}
