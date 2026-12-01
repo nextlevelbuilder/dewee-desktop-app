@@ -1,0 +1,243 @@
+// @vitest-environment jsdom
+import {
+  type ConnectionState,
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  Emitter,
+  type FixtureHandler,
+  memoryStorage,
+  RpcError,
+  type Transport,
+} from "@dewee/core";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { RuntimeProvider } from "../../runtime";
+import { useSession } from "../../shell/session";
+import { failureKind } from "./errors";
+import { type ChatTarget, useChatSession } from "./use-chat-session";
+
+const target = { agentId: "a1", sessionKey: "s1", agentName: "Agent" };
+
+function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionState = "connected", chatTarget: ChatTarget = target) {
+  const base = createFixtureTransport(handlers);
+  const states = new Emitter<ConnectionState>();
+  let state = initial;
+  const transport: Transport = { ...base, state: () => state, onState: (l) => states.on(l) };
+  const setState = (s: ConnectionState) => {
+    state = s;
+    states.emit(s);
+  };
+  useSession.getState().setSession({ id: "me", name: "Duy" }, null);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <RuntimeProvider
+      runtime={{
+        platform: "web",
+        demo: false,
+        transport,
+        capabilities: createCapabilities({ chat: "live" }),
+        preferences: createPreferences(memoryStorage(), "en"),
+        openExternal: () => {},
+      }}
+    >
+      {children}
+    </RuntimeProvider>
+  );
+  return { setState, ...renderHook(() => useChatSession(chatTarget), { wrapper }) };
+}
+
+describe("useChatSession outbox", () => {
+  it("queues while offline and sends once connected", async () => {
+    const send = vi.fn((_params: unknown) => ({ runId: "r1" }));
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send }, "offline");
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    expect(result.current.messages.at(-1)?.delivery).toBe("queued");
+    expect(send).not.toHaveBeenCalled();
+    act(() => setState("connected"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("sent"));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toEqual({ agentId: "a1", sessionKey: "s1", message: "xin chào", stream: true });
+  });
+
+  it("reconciles an unknown outcome with history instead of sending twice", async () => {
+    let stored: unknown[] = [];
+    const send = vi.fn(() => {
+      // The server stored the message, but the reply was lost on the way back.
+      stored = [{ role: "user", content: "báo giá", author: { id: "me", name: "Duy" }, timestamp: Date.now() }];
+      throw new Error("socket closed");
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: stored }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    const id = result.current.messages.at(-1)!.id;
+    await act(() => result.current.retry(id));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.messages[0]).toMatchObject({ text: "báo giá", author: { kind: "me" } });
+    expect(result.current.messages[0]?.delivery).toBeUndefined();
+  });
+
+  it("never treats a colleague's identical message as my landed copy, even in my own session", async () => {
+    let stored: unknown[] = [];
+    const send = vi.fn(() => {
+      if (send.mock.calls.length === 1) {
+        // My send was lost; meanwhile a colleague posted the same words.
+        stored = [{ role: "user", content: "báo giá", author: { id: "lan", name: "Lan" } }];
+        throw new Error("socket closed");
+      }
+      return { runId: "r2" };
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: stored }), "chat.send": send }, "connected", {
+      ...target,
+      ownSession: true,
+    });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    await act(() => result.current.retry(result.current.messages.at(-1)!.id));
+    // History holds no copy of mine, so the check leads to exactly one resend.
+    expect(send).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(result.current.messages.find((m) => m.author.kind === "person")?.author.name).toBe("Lan"));
+  });
+
+  it("keeps an uncertain message unsent when the history check itself fails", async () => {
+    let historyDown = false;
+    const send = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    const { result } = harness({
+      "chat.history": () => {
+        if (historyDown) throw new RpcError({ code: "UNAVAILABLE", message: "history is down" });
+        return { messages: [] };
+      },
+      "chat.send": send,
+    });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    historyDown = true;
+    const id = result.current.messages.at(-1)!.id;
+    await act(() => result.current.retry(id));
+    // The check could not complete, so the message may or may not have landed: never send it again.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages.at(-1)).toMatchObject({ id, delivery: "unknown", checkFailed: true });
+  });
+
+  it("does not offer a resend the server refused for good", async () => {
+    const send = vi.fn(() => {
+      throw new RpcError({ code: "PERMISSION_DENIED", message: "You can't post here" });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    const m = result.current.messages.at(-1)!;
+    expect(m.failure).toMatchObject({ retryable: false, reason: "You can't post here" });
+    await act(() => result.current.retry(m.id));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports denied history without retrying it", async () => {
+    const history = vi.fn(() => {
+      throw new RpcError({ code: "PERMISSION_DENIED", message: "no access" });
+    });
+    const { result } = harness({ "chat.history": history });
+    await waitFor(() => expect(result.current.historyStatus).toBe("error"));
+    expect(failureKind(result.current.historyError)).toBe("denied");
+    expect(history).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-checks the run on reconnect and clears one that ended while offline", async () => {
+    let running = true;
+    const status = vi.fn(() => (running ? { status: "running", runId: "r1" } : { status: "idle" }));
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    await waitFor(() => expect(result.current.run?.runId).toBe("r1"));
+    act(() => setState("offline"));
+    // The end event was lost while offline.
+    running = false;
+    act(() => setState("connected"));
+    await waitFor(() => expect(result.current.run).toBeNull());
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks the agent that failed again, and never re-routes without room routing", async () => {
+    for (const routing of [true, false]) {
+      let emitRef: (e: string, p: unknown) => void = () => {};
+      const send = vi.fn((_params: unknown, emit: (e: string, p: unknown) => void) => {
+        emitRef = emit;
+        return { runId: "r1" };
+      });
+      const { result, unmount } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send }, "connected", {
+        ...target,
+        routing,
+      });
+      await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+      act(() => result.current.send("kiểm tra tồn kho"));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      // Another agent in the same conversation picked the question up and failed.
+      act(() => {
+        emitRef("agent", { type: "run.started", runId: "r1", sessionKey: "s1", agentId: "a2" });
+        emitRef("agent", { type: "run.failed", runId: "r1", sessionKey: "s1", agentId: "a2", payload: { error: "timeout" } });
+      });
+      expect(result.current.run).toMatchObject({ status: "failed", agentId: "a2" });
+      act(() => result.current.retryRun());
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ agentId: routing ? "a2" : "a1", message: "kiểm tra tồn kho" });
+      unmount();
+    }
+  });
+
+  it("starts clean when the workspace or account changes", async () => {
+    const send = vi.fn((_params: unknown) => ({ runId: "r1" }));
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send }, "offline");
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("draft for workspace A"));
+    expect(result.current.messages).toHaveLength(1);
+    act(() => useSession.getState().setSession({ id: "me", name: "Duy" }, { id: "ws-b", name: "B" }));
+    await waitFor(() => expect(result.current.messages).toHaveLength(0));
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("does not show a message twice when history and the send reply cross on reconnect", async () => {
+    let stored: unknown[] = [];
+    const send = vi.fn((params: unknown) => {
+      stored = [{ role: "user", content: (params as { message: string }).message, author: { id: "me", name: "Duy" } }];
+      return { runId: "r1" };
+    });
+    const { result, setState } = harness({ "chat.history": () => ({ messages: stored }), "chat.send": send }, "offline");
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    act(() => setState("connected"));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await act(() => result.current.reloadHistory());
+    // Once history holds the message, the local copy goes in the same update: one copy, from history.
+    await waitFor(() => expect(result.current.messages[0]?.delivery).toBeUndefined());
+    expect(result.current.messages.filter((m) => m.text === "xin chào")).toHaveLength(1);
+  });
+
+  it("streams agent events for this session only", async () => {
+    let emitRef: (e: string, p: unknown) => void = () => {};
+    const { result } = harness({
+      "chat.history": () => ({ messages: [] }),
+      "chat.send": (_p, emit) => {
+        emitRef = emit;
+        return { runId: "r1" };
+      },
+    });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("hi"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("sent"));
+    act(() => {
+      emitRef("agent", { type: "run.started", runId: "r1", sessionKey: "s1" });
+      emitRef("agent", { type: "chunk", runId: "r1", sessionKey: "other", payload: { content: "leak" } });
+      emitRef("agent", { type: "chunk", runId: "r1", sessionKey: "s1", payload: { content: "Chào anh" } });
+    });
+    expect(result.current.run?.text).toBe("Chào anh");
+    act(() => emitRef("agent", { type: "run.completed", runId: "r1", sessionKey: "s1" }));
+    expect(result.current.run).toBeNull();
+    expect(result.current.messages.at(-1)).toMatchObject({ text: "Chào anh", author: { kind: "agent", name: "Agent" } });
+  });
+});

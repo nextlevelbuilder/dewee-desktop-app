@@ -1,10 +1,6 @@
-import { StateNotice } from "@dewee/ui";
+import { ChatRoom } from "../../features/conversation/room";
 
-/** Placeholder until the "chat" screen from the design lands. */
-export default function Screen() {
-  return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="chat" body="This screen is being implemented." />
-    </main>
-  );
+/** Room · widgets, pins, mini-app panel (design board 04). */
+export default function ChatScreen() {
+  return <ChatRoom />;
 }
