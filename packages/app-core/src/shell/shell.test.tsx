@@ -51,6 +51,9 @@ function renderAt(rt: Runtime, element: ReactNode, extraRoutes: { path: string; 
   return router;
 }
 
+/** Lets pending promise chains (a switch answer, a stop) run to completion. */
+const settled = () => new Promise<void>((r) => setTimeout(r, 0));
+
 const stub = (text: string) => lazy(async () => ({ default: (() => <p>{text}</p>) as ComponentType }));
 
 beforeEach(() => {
@@ -265,9 +268,46 @@ describe("workspace menu", () => {
     expect(screen.getByText("Switching to Xưởng In…")).toBeTruthy();
     expect(screen.queryByText("workspace content")).toBeNull();
     expect(useDock.getState().apps).toEqual([]);
-    await act(async () => finish({ id: "w2", name: "Xưởng In" }));
+    await act(async () => {
+      finish({ id: "w2", name: "Xưởng In" });
+      await settled();
+    });
     expect(screen.getByText("workspace content")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Switch workspace: Xưởng In" })).toBeTruthy();
+  });
+
+  it.each([
+    ["refuses", () => Promise.reject(new Error("forbidden")), "Couldn't switch to Xưởng In. You're still in Nhà Sách Mây."],
+    [
+      "answers with another workspace",
+      async () => ({ id: "w9", name: "Elsewhere" }),
+      "The server's answer didn't match Xưởng In, so Dewee did not switch. Showing Nhà Sách Mây.",
+    ],
+  ])("stays in the current workspace with its dock and count when the server %s", async (_, switcher, banner) => {
+    const kho = { id: "kho", name: "Kho", mono: "KHO", trust: "official" as const, href: "/chat" };
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      switcher,
+    );
+    useDock.getState().setApps([kho]);
+    useAppStatus.setState({ degraded: { chat: { lastUpdate: null } } });
+    shell(runtime({}));
+    expect(screen.getByText("Chat couldn't be reached yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+      await settled();
+    });
+    expect(screen.getByText("workspace content")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch workspace: Nhà Sách Mây" })).toBeTruthy();
+    expect(screen.getAllByText(banner).length).toBeGreaterThan(0);
+    // The previous workspace's degraded banner does not come back; the count and dock do.
+    expect(screen.queryByText("Chat couldn't be reached yet.")).toBeNull();
+    expect(useDock.getState().apps).toEqual([kho]);
+    expect(useSession.getState().inboxCount).toBe(3);
   });
 });
 

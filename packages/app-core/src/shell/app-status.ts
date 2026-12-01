@@ -39,7 +39,12 @@ export type AppStatusEvent =
   | { type: "rate-limited"; now: number; retryAfterMs: number; autoRetry: boolean }
   | { type: "tick"; now: number }
   | { type: "request-ok"; area: StatusArea; now: number }
-  | { type: "request-failed"; area: StatusArea; transient: boolean };
+  | { type: "request-failed"; area: StatusArea; transient: boolean }
+  /** The workspace or principal changed: drop everything learned about the previous one. */
+  | { type: "scope-reset" };
+
+/** A stuck lazy load, bootstrap or workspace switch turns into an error with a way out instead of spinning forever. */
+export const LOAD_TIMEOUT_MS = 15_000;
 
 export const INITIAL_APP_STATUS: AppStatus = { boot: "ready", unsupported: null, rateLimit: null, degraded: {}, lastSuccess: {} };
 
@@ -83,6 +88,9 @@ export function reduceAppStatus(state: AppStatus, event: AppStatusEvent): AppSta
     case "request-failed":
       if (!event.transient) return state;
       return { ...state, degraded: { ...state.degraded, [event.area]: { lastUpdate: state.lastSuccess[event.area] ?? null } } };
+    case "scope-reset":
+      // Boot and protocol support belong to the server connection, not the workspace.
+      return { ...state, rateLimit: null, degraded: {}, lastSuccess: {} };
   }
 }
 
@@ -182,6 +190,19 @@ export function reportServerProtocol(server: number | null): void {
 
 const MAX_AUTO_RETRIES = 2;
 
+/** Bumped on every workspace switch and sign-out; outcomes of older requests are not reported. */
+let statusScope = 0;
+
+/**
+ * Forget the rate limit and degraded areas of the previous workspace or principal. Requests
+ * still in flight from before keep running for their callers but no longer report status
+ * or retry.
+ */
+export function resetScopedStatus(): void {
+  statusScope++;
+  useAppStatus.getState().dispatch({ type: "scope-reset" });
+}
+
 export interface StatusOptions {
   dispatch?: (event: AppStatusEvent) => void;
   getStatus?: () => Pick<AppStatus, "unsupported">;
@@ -211,23 +232,28 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
         throw new RpcError({ code: UNSUPPORTED_VERSION, message: "This server needs a different client version" });
       }
       const area = areaForMethod(method);
+      const scope = statusScope;
+      const current = () => scope === statusScope;
       for (let attempt = 0; ; attempt++) {
         try {
           const result = await inner.request<T>(method, params);
-          dispatch({ type: "request-ok", area, now: now() });
+          if (current()) dispatch({ type: "request-ok", area, now: now() });
           return result;
         } catch (err) {
           const info = errorInfo(err);
-          if (info?.code === RATE_LIMITED) {
-            const autoRetry = isReadMethod(method) || info.retryable;
-            const wait = clampRetryAfter(info.retryAfterMs);
-            dispatch({ type: "rate-limited", now: now(), retryAfterMs: wait, autoRetry });
-            if (autoRetry && attempt < MAX_AUTO_RETRIES) {
-              await sleep(wait);
-              continue;
-            }
-          } else if (info?.code === UNSUPPORTED_VERSION) {
+          if (info?.code === UNSUPPORTED_VERSION) {
             dispatch({ type: "server-version", server: null, supported: false });
+          } else if (!current()) {
+            // Started for a previous workspace or principal: nothing to report or retry.
+          } else if (info?.code === RATE_LIMITED) {
+            // The banner promises a retry only when one will actually follow.
+            const willRetry = (isReadMethod(method) || info.retryable) && attempt < MAX_AUTO_RETRIES;
+            const wait = clampRetryAfter(info.retryAfterMs);
+            dispatch({ type: "rate-limited", now: now(), retryAfterMs: wait, autoRetry: willRetry });
+            if (willRetry) {
+              await sleep(wait);
+              if (current()) continue;
+            }
           } else {
             dispatch({ type: "request-failed", area, transient: info?.retryable ?? false });
           }

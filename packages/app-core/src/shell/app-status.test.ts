@@ -11,6 +11,7 @@ import {
   RATE_LIMITED,
   rateLimitRemainingSeconds,
   reduceAppStatus,
+  resetScopedStatus,
   UNSUPPORTED_VERSION,
   withAppStatus,
 } from "./app-status";
@@ -58,6 +59,19 @@ describe("reduceAppStatus", () => {
     const recovered = run([{ type: "request-ok", area: "chat", now: 9_000 }], s);
     expect(recovered.degraded).toEqual({ usage: { lastUpdate: null } });
     expect(recovered.lastSuccess.chat).toBe(9_000);
+  });
+
+  it("clears workspace-scoped status on reset but keeps boot and protocol state", () => {
+    const s = run([
+      { type: "boot-pending" },
+      { type: "server-version", server: "2", supported: false },
+      { type: "rate-limited", now: 0, retryAfterMs: 5_000, autoRetry: true },
+      { type: "request-ok", area: "chat", now: 1 },
+      { type: "request-failed", area: "chat", transient: true },
+      { type: "scope-reset" },
+    ]);
+    expect(s).toMatchObject({ boot: "pending", rateLimit: null, degraded: {}, lastSuccess: {} });
+    expect(s.unsupported).not.toBeNull();
   });
 
   it("ignores permanent failures and times out only a pending boot", () => {
@@ -138,6 +152,32 @@ describe("withAppStatus", () => {
     });
     await expect(h.transport.request("chat.send")).rejects.toMatchObject({ code: RATE_LIMITED });
     expect(h.calls).toEqual(["chat.send", "chat.send", "chat.send"]);
+    // Only the attempts that are followed by a retry may say so; the last one hands back to the user.
+    expect(h.events.map((e) => e.type === "rate-limited" && e.autoRetry)).toEqual([true, true, false]);
+  });
+
+  it("drops outcomes of requests started before the workspace changed", async () => {
+    let fail: (e: unknown) => void = () => {};
+    const h = harness(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    const pending = h.transport.request("chat.history");
+    resetScopedStatus();
+    fail(new RpcError({ code: "TIMEOUT", message: "timeout", retryable: true }));
+    await expect(pending).rejects.toBeInstanceOf(RpcError);
+    expect(h.events).toEqual([]);
+  });
+
+  it("stops retrying a rate-limited read once the workspace changed", async () => {
+    const h = harness(() => {
+      throw rateLimited();
+    });
+    h.sleep.mockImplementationOnce(async () => resetScopedStatus());
+    await expect(h.transport.request("chat.history")).rejects.toMatchObject({ code: RATE_LIMITED });
+    expect(h.calls).toEqual(["chat.history"]);
   });
 
   it("refuses every request locally once the server is unsupported", async () => {

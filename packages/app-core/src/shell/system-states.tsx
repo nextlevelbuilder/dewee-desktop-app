@@ -3,16 +3,13 @@ import { Button, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useLocale, useRuntime, useT } from "../runtime";
-import { rateLimitRemainingSeconds, type StatusArea, useAppStatus } from "./app-status";
+import { LOAD_TIMEOUT_MS, rateLimitRemainingSeconds, type StatusArea, useAppStatus } from "./app-status";
 import { shellMessages } from "./messages";
 import { usePwaHost } from "./pwa";
-import { useSession } from "./session";
+import { type SessionWorkspace, type SwitchFailure, useSession } from "./session";
 
 type ShellKey = keyof (typeof shellMessages)["en"];
 type T = (key: ShellKey, vars?: Vars) => string;
-
-/** A stuck lazy load or bootstrap turns into an error with Retry instead of spinning forever. */
-export const LOAD_TIMEOUT_MS = 15_000;
 
 /** Public download page for desktop builds, used when the server needs a newer client. */
 const DESKTOP_RELEASES_URL = "https://github.com/nextlevelbuilder/dewee-desktop-app/releases";
@@ -252,6 +249,16 @@ function DegradedBanner() {
   );
 }
 
+const SWITCH_FAILURE_KEY: Record<SwitchFailure, ShellKey> = {
+  failed: "switchFailed",
+  mismatch: "switchMismatch",
+  timeout: "switchTimeout",
+};
+
+function switchFailedText(t: T, failed: { target: SessionWorkspace; reason: SwitchFailure }, current: SessionWorkspace | null): string {
+  return t(SWITCH_FAILURE_KEY[failed.reason], { name: failed.target.name, current: current?.name ?? "" });
+}
+
 function SwitchFailedBanner() {
   const t = useT(shellMessages);
   const failed = useSession((s) => s.switchFailed);
@@ -259,7 +266,7 @@ function SwitchFailedBanner() {
   if (!failed) return null;
   return (
     <div className="sysbanner bad">
-      <span className="grow">{t("switchFailed", { name: failed.name, current: current?.name ?? "" })}</span>
+      <span className="grow">{switchFailedText(t, failed, current)}</span>
       <Button small onClick={() => useSession.setState({ switchFailed: null })}>
         {t("close")}
       </Button>
@@ -289,7 +296,7 @@ function useAnnouncement(t: T): string {
       const names = (areas.split(",") as StatusArea[]).map((a) => t(AREA_KEY[a])).join(", ");
       parts.push(`${t("degradedTitle")}: ${names}`);
     }
-    if (failed) parts.push(t("switchFailed", { name: failed.name, current: current?.name ?? "" }));
+    if (failed) parts.push(switchFailedText(t, failed, current));
     setText(parts.join(" "));
   }, [until, auto, areas, failed, locale]);
   return text;
