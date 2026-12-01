@@ -31,6 +31,22 @@ export function resetAccountState(queryClient: QueryClient, next: SignedInAccoun
   void queryClient.resetQueries({ type: "active" });
 }
 
+type AccountSeed = (account: SignedInAccount) => void;
+const accountSeeds = new Set<AccountSeed>();
+
+/**
+ * Lets a runtime fill account-scoped shell state (the demo runtime's dock and inbox
+ * badge) for each account that becomes current. Seeds run after the previous
+ * account's state is reset, so they only ever add the new account's state. Returns
+ * a function that removes the seed.
+ */
+export function onAccountSignedIn(seed: AccountSeed): () => void {
+  accountSeeds.add(seed);
+  return () => {
+    accountSeeds.delete(seed);
+  };
+}
+
 function showIdentity(account: SignedInAccount): void {
   useSession.getState().setSession(account.user, account.workspace);
 }
@@ -40,7 +56,8 @@ function showIdentity(account: SignedInAccount): void {
  * router, for the whole app.
  *
  * - First observation: the session the adapter restored only fills in a missing identity.
- * - Account or workspace changed (sign-in, switch): reset, then show the new identity.
+ * - Account or workspace changed (sign-in, switch): reset, show the new identity, then
+ *   run the registered account seeds for it.
  * - Session ended (sign-out, expiry, revocation, another window): reset, then go to `/login`.
  *
  * It reacts inside the adapter's change notification, before React renders the new
@@ -67,6 +84,7 @@ export function SessionObserver(): null {
       if (keyOf(next) === keyOf(current)) return;
       current = next;
       resetAccountState(queryClient, next);
+      if (next) for (const seed of accountSeeds) seed(next);
       // Already on sign-in: stay, keeping the page it should return to.
       if (!next && pathnameRef.current !== "/login") navigateRef.current("/login", { replace: true });
     };
