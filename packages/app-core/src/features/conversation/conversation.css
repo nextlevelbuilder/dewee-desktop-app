@@ -48,6 +48,20 @@ label.cv-off {
   padding: 12px 22px;
   border-bottom: 1px solid var(--rule);
 }
+/* The room name stays on one line and truncates, so a narrow room column never breaks it word by word.
+   Below 240px for the name, the header's actions move to their own line instead of squeezing it. */
+.cv-head .cv-head-main {
+  flex: 1 1 240px;
+}
+.cv-head .cv-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-head .cv-title + .demo {
+  flex: none;
+}
 .cv-list-wrap {
   flex: 1;
   min-height: 0;

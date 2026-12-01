@@ -43,9 +43,9 @@ export function RoomHeader({
   }
   return (
     <div className="row wrap cv-head">
-      <div className="grow" style={{ minWidth: 0 }}>
+      <div className="grow cv-head-main">
         <div className="row" style={{ gap: 8 }}>
-          <h1 className="h2" style={{ fontSize: 22, margin: 0 }}>
+          <h1 className="h2 cv-title" style={{ fontSize: 22, margin: 0 }} title={title}>
             {title}
           </h1>
           {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
@@ -60,13 +60,16 @@ export function RoomHeader({
           </div>
         )}
       </div>
-      <Link className="btn btn-sm" to="/tasks">
-        {t("tasks", { n: taskCount })}
-      </Link>
-      <OffButton reason={t("filesOff")}>{t("files")}</OffButton>
-      <Link className="btn btn-sm" to="/workbench">
-        {t("workbench")}
-      </Link>
+      {/* One group, so the actions wrap together below the name rather than one by one. */}
+      <div className="row">
+        <Link className="btn btn-sm" to="/tasks">
+          {t("tasks", { n: taskCount })}
+        </Link>
+        <OffButton reason={t("filesOff")}>{t("files")}</OffButton>
+        <Link className="btn btn-sm" to="/workbench">
+          {t("workbench")}
+        </Link>
+      </div>
     </div>
   );
 }
