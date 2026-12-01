@@ -1,6 +1,7 @@
 import type { ThemePref } from "@dewee/core";
 import { Avatar, formatShortcut, Icon, Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "@dewee/ui";
 import { type NavigateFunction, useNavigate } from "react-router";
+import { announceSignOut } from "../features/conversation/verified-key";
 import { type SignInAdapter, useSignInAdapter } from "../features/start/sign-in-adapter";
 import { useRuntime, useT } from "../runtime";
 import { shellMessages } from "./messages";
@@ -27,15 +28,20 @@ async function signOutHere(adapter: SignInAdapter | null, clearScopedData: () =>
     navigate("/login");
     return;
   }
-  const accountId = session.account.id;
+  const leaving = session.account;
   useSession.setState({ signOutFailed: false });
   try {
-    await adapter.signOut(accountId, new AbortController().signal);
+    await adapter.signOut(leaving.id, new AbortController().signal);
   } catch {
-    // Checked below: what matters is whether the account is still signed in.
+    // Checked below, also after a rejection: what matters is whether the account is still signed in.
   }
   const after = adapter.getSession();
-  if (after.status === "signed-in" && after.account.id === accountId) useSession.setState({ signOutFailed: true });
+  if (after.status === "signed-in" && after.account.id === leaving.id) {
+    useSession.setState({ signOutFailed: true });
+    return;
+  }
+  // Signed out on purpose: what this device kept for the account (drafts, unsent text) goes with it.
+  announceSignOut(leaving);
 }
 
 /** Account menu from the avatar: identity, language, theme, settings, shortcuts, install, sign out. */

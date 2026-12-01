@@ -13,8 +13,11 @@ import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, buildRoutes, Gate } from "../app";
+import { Composer } from "../features/conversation/composer";
+import { announceSignOut } from "../features/conversation/verified-key";
+import { SessionScoped } from "../features/start/session-observer";
 import { type SignInAdapter, SignInAdapterProvider } from "../features/start/sign-in-adapter";
-import { createFakeAdapter, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
+import { createFakeAdapter, createTestRuntime, renderScreen, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import { AppShell } from "./app-shell";
 import { LOAD_TIMEOUT_MS, useAppStatus } from "./app-status";
@@ -427,6 +430,54 @@ describe("session end in the real app", () => {
     // Still the same person's session: control keeps running and stays fully shown.
     expect(stop).not.toHaveBeenCalled();
     expect(screen.getByRole("region", { name: "Device control" }).textContent).toContain("Mây is using MacBook");
+  });
+});
+
+describe("drafts on sign-out from the account menu", () => {
+  /** The real composer inside the shell, under the session scope and observer. */
+  function composerInShell(adapter: SignInAdapter) {
+    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    const { runtime } = createTestRuntime({ demo: false });
+    return renderScreen(
+      runtime,
+      <SessionScoped>
+        <AppShell>
+          <Composer draftKey="room:s-1" placeholder="Message" onSend={() => {}} />
+        </AppShell>
+      </SessionScoped>,
+      "/chat/s-1",
+      { adapter },
+    );
+  }
+  const box = () => screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+  /** Type a draft, sign out from the avatar menu, sign the same account back in and return to the room. */
+  async function draftAfterMenuSignOut(fake: ReturnType<typeof createFakeAdapter>) {
+    const { router } = composerInShell(fake.adapter);
+    fireEvent.change(box(), { target: { value: "nháp của Lan" } });
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+    expect(router.state.location.pathname).toBe("/login");
+    await act(async () => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT }));
+    await act(() => router.navigate("/chat/s-1"));
+    return box().value;
+  }
+
+  afterEach(() => announceSignOut(TEST_ACCOUNT));
+
+  it("discards the account's drafts, as signing out from Settings does", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    expect(await draftAfterMenuSignOut(fake)).toBe("");
+  });
+
+  it("discards them when the adapter rejects but the session did end", async () => {
+    const holder: { fake?: ReturnType<typeof createFakeAdapter> } = {};
+    const signOut = vi.fn(async () => {
+      holder.fake?.setSession({ status: "signed-out" });
+      throw new Error("server answered late");
+    });
+    holder.fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    expect(await draftAfterMenuSignOut(holder.fake)).toBe("");
   });
 });
 
