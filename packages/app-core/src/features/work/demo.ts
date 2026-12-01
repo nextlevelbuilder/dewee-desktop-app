@@ -43,6 +43,8 @@ interface DemoNative {
   subject: string;
   parent_agent_key: string;
   session_key: string;
+  /** Proposed field (not sent by current servers): the task's own run id. */
+  run_id?: string;
   progress_percent: number;
   progress_step?: string;
   trace: { trace_id: string };
@@ -60,6 +62,7 @@ const native: DemoNative[] = [
     subject: "Restock quote · 500 copies",
     parent_agent_key: "quote-agent",
     session_key: "demo-session-142",
+    run_id: "demo-run-142",
     progress_percent: 60,
     progress_step: "Waiting on your input (3 of 5)",
     trace: { trace_id: "tr_8f2a41c0" },
@@ -105,6 +108,12 @@ export const DEMO_TASK_CONTEXT: Record<
   "demo-tt-139": { acceptedBy: "Quản lý kho" },
 };
 
+/** Sample acceptance metrics (no client method serves metrics yet). */
+export const DEMO_METRICS = {
+  acceptedThisWeek: 12,
+  medianToAccept: { en: "2 h 10 m", vi: "2 giờ 10 phút" },
+};
+
 const teams = [
   { id: "demo-team-ops", name: "Vận hành cửa hàng", status: "active" },
   { id: "demo-team-mkt", name: "Marketing Tết", status: "active" },
@@ -123,11 +132,6 @@ const teamTask = (
   identifier,
   subject,
   status,
-  task_type: "general",
-  priority: 0,
-  comment_count: 0,
-  attachment_count: 0,
-  dispatch_attempts: 0,
   created_at: iso(-600),
   updated_at: iso(-30),
   ...extra,
@@ -152,7 +156,7 @@ const teamTasks: Record<string, Record<string, unknown>[]> = {
 };
 
 const timelines: Record<string, Record<string, unknown>[]> = {
-  "demo-session-142": [
+  "demo-run-142": [
     { id: "i1", seq: 1, item_type: "run.status", status: "running", created_at: iso(-45) },
     {
       id: "i2",
@@ -221,7 +225,7 @@ export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
     return { task, comments: [], events: [], attachments: [] };
   },
   "run.timeline.get": (params) => {
-    const sessionKey = String(rec(params).sessionKey ?? "");
-    return { sessionKey, items: timelines[sessionKey] ?? [], limit: 200, offset: 0 };
+    const runId = String(rec(params).runId ?? "");
+    return { runId, items: timelines[runId] ?? [], limit: 200, offset: 0 };
   },
 };

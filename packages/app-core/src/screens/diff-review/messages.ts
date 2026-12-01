@@ -28,7 +28,7 @@ export const reviewMessages = defineMessages({
     decideNoMethod: "Accepting results needs a server method this client doesn't have yet.",
     acceptNote: "Accepting marks {ref} done and shares the PR link to # {room}. It does not merge.",
     sealNote: "After you accept, this seal shows in the room and counts as accepted work.",
-    requestedBy: "Requested by you · reviewers: you, the tech lead",
+    devbox: "DevBox {name}",
   },
   vi: {
     back: "← Workbench chat",
@@ -57,6 +57,6 @@ export const reviewMessages = defineMessages({
     decideNoMethod: "Nghiệm thu cần một phương thức máy chủ mà ứng dụng này chưa có.",
     acceptNote: "Nghiệm thu sẽ đánh dấu {ref} là xong và chia sẻ liên kết PR vào # {room}. Không tự động hợp nhất.",
     sealNote: "Sau khi bạn nghiệm thu, con dấu này hiện trong phòng và được tính là việc đã nghiệm thu.",
-    requestedBy: "Bạn yêu cầu · người duyệt: bạn, trưởng nhóm kỹ thuật",
+    devbox: "DevBox {name}",
   },
 });

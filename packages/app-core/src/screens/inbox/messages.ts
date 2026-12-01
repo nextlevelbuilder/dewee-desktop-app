@@ -53,7 +53,6 @@ export const inboxMessages = defineMessages({
     prefsOff: "Your server doesn't sync notification settings yet. These are the defaults.",
     prefsDemo: "Preview only · not saved",
     quietTitle: "Quiet hours",
-    quietBody: "22:00–07:00. Security alerts and active device control still show.",
     lockNote: "Private message previews are hidden on the lock screen.",
   },
   vi: {
@@ -107,7 +106,6 @@ export const inboxMessages = defineMessages({
     prefsOff: "Máy chủ của bạn chưa đồng bộ cài đặt thông báo. Đây là mặc định.",
     prefsDemo: "Chỉ xem trước · không lưu",
     quietTitle: "Giờ yên tĩnh",
-    quietBody: "22:00–07:00. Cảnh báo bảo mật và phiên điều khiển thiết bị vẫn hiển thị.",
     lockNote: "Bản xem trước tin nhắn riêng được ẩn trên màn hình khoá.",
   },
 });

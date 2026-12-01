@@ -3,9 +3,9 @@ import { Avatar, Button, ProgressBar } from "@dewee/ui";
 import { useState } from "react";
 import { Link } from "react-router";
 import type { BoardCard } from "../../features/work/board";
-import { DEMO_APPROVAL_CONTEXT, DEMO_TASK_CONTEXT } from "../../features/work/demo";
 import { workMessages } from "../../features/work/messages";
 import { StatusChip } from "../../features/work/parts";
+import { useWorkSamples } from "../../features/work/samples";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { tasksMessages } from "./messages";
 
@@ -19,8 +19,9 @@ export function cardHref(card: BoardCard): string {
 export function useCardContext(card: BoardCard) {
   const { demo } = useRuntime();
   const tw = useT(workMessages);
-  const a = demo && card.source === "approval" ? DEMO_APPROVAL_CONTEXT[card.id] : undefined;
-  const c = demo ? DEMO_TASK_CONTEXT[card.id] : undefined;
+  const samples = useWorkSamples();
+  const a = card.source === "approval" ? samples?.DEMO_APPROVAL_CONTEXT[card.id] : undefined;
+  const c = samples?.DEMO_TASK_CONTEXT[card.id];
   const agent = a?.agent ?? c?.agent ?? card.agentKey;
   return {
     ref: card.ref ?? a?.ref ?? c?.ref,

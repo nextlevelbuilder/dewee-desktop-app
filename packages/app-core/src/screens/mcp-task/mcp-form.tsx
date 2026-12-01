@@ -30,7 +30,7 @@ export function McpForm({ server, title, schema }: { server: string; title: stri
   return (
     <section aria-label={t("formRegion")} className="widget lift" style={{ maxWidth: "none" }}>
       <div className="whead">
-        <span className="trust mcp">MCP FORM · {server}</span>
+        <span className="trust mcp">{t("formBadge", { server })}</span>
         <b className="grow">{title}</b>
         <span className="small">{t("formNotApproval")}</span>
       </div>

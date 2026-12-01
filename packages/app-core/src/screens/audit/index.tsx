@@ -1,15 +1,16 @@
-import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
+import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
-import { DisabledAction } from "../../features/work/parts";
+import { DisabledAction, WorkDemoBadge } from "../../features/work/parts";
+import { useSamples } from "../../features/work/samples";
 import { useLocale, useRuntime, useT } from "../../runtime";
-import { demoAuditRows } from "./demo";
 import { AUDIT_RESULTS, type AuditRow, countByResult, filterAudit, formatAuditTime, parseResultFilter, type ResultFilter } from "./filter";
 import { auditMessages } from "./messages";
 import { SettingsNav } from "./settings-nav";
 
 const RESULT_TONE = { allowed: "ok", blocked: "bad", cancelled: "neutral", unknown: "warn" } as const;
 const FILTERS: ResultFilter[] = ["all", ...AUDIT_RESULTS];
+const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1" ? import("./demo") : null);
 
 /**
  * Audit log: every attempt with its result and trace. No client method reads the
@@ -18,10 +19,12 @@ const FILTERS: ResultFilter[] = ["all", ...AUDIT_RESULTS];
 export default function AuditScreen() {
   const t = useT(auditMessages);
   const { demo } = useRuntime();
+  const locale = useLocale();
+  const samples = useSamples("audit", loadSamples);
   const [params, setParams] = useSearchParams();
   const result = parseResultFilter(params.get("result"));
   const query = params.get("q") ?? "";
-  const rows = useMemo(() => (demo ? demoAuditRows() : []), [demo]);
+  const rows = useMemo(() => samples?.demoAuditRows() ?? [], [samples]);
   const visible = useMemo(() => filterAudit(rows, result, query), [rows, result, query]);
   const counts = useMemo(() => countByResult(rows), [rows]);
 
@@ -54,7 +57,7 @@ export default function AuditScreen() {
           <div className="grow">
             <div className="row">
               <div className="eyebrow">{t("eyebrow")}</div>
-              {demo && <DemoBadge />}
+              {demo && <WorkDemoBadge />}
             </div>
             <h1 id="audit-title" className="h1" style={{ marginTop: 6 }}>
               {t("title")} <span className="em">{t("titleEm")}</span>
@@ -63,7 +66,9 @@ export default function AuditScreen() {
           <DisabledAction label={t("exportCsv")} reason={t("exportOff")} />
         </div>
         <div className="tile-band thin" aria-hidden="true" />
-        {!demo ? (
+        {demo && !samples ? (
+          <Skeleton lines={5} />
+        ) : !samples ? (
           <StateNotice
             title={t("offTitle")}
             body={t("offBody")}
@@ -111,7 +116,7 @@ export default function AuditScreen() {
               <AuditTable rows={visible} />
             )}
             <div className="small muted">
-              {t("privacy")} {t("retentionDemo")}
+              {t("privacy")} {samples.DEMO_RETENTION[locale]}
             </div>
           </>
         )}

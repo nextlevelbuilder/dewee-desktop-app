@@ -74,3 +74,6 @@ export function demoAuditRows(now: Date = new Date()): AuditRow[] {
     },
   ];
 }
+
+/** Sample retention note; the server does not report audit retention to this client yet. */
+export const DEMO_RETENTION = { en: "Sample retention: kept 1 year.", vi: "Thời hạn lưu mẫu: 1 năm." };

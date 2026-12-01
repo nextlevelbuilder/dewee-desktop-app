@@ -1,23 +1,26 @@
-import { DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
+import { Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks } from "../../features/work/hooks";
 import type { Approval } from "../../features/work/parse";
-import { LoadError, Segmented } from "../../features/work/parts";
+import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { useSamples } from "../../features/work/samples";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
-import { DEMO_NEEDS_ME_EXTRA } from "./demo";
 import { inboxMessages } from "./messages";
 import { PrefsPanel } from "./prefs-panel";
 
 type Tab = "needs-me" | "waiting" | "done";
 const parseTab = (v: string | null): Tab => (v === "waiting" || v === "done" ? v : "needs-me");
+const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1" ? import("./demo") : null);
+export type InboxSamples = typeof import("./demo");
 
 export default function InboxScreen() {
   const t = useT(inboxMessages);
   const { demo } = useRuntime();
+  const samples = useSamples("inbox", loadSamples);
   const approvalsOn = canQuery(useAvailability("approvals"));
   const tasksOn = canQuery(useAvailability("tasks"));
   const approvals = useApprovals(approvalsOn);
@@ -53,7 +56,7 @@ export default function InboxScreen() {
   }, [setParam]);
 
   const split = splitInboxTasks(tasks.data ?? []);
-  const extra = demo ? DEMO_NEEDS_ME_EXTRA : 0;
+  const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
   const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
   const [headKey, emKey] =
     needsCount === 0
@@ -81,7 +84,7 @@ export default function InboxScreen() {
           <div className="grow">
             <div className="row">
               <div className="eyebrow">{t("eyebrow")}</div>
-              {demo && <DemoBadge />}
+              {demo && <WorkDemoBadge />}
             </div>
             <h1 id="inbox-title" className="h1" style={{ marginTop: 6 }}>
               {t(headKey, { n: needsCount })} <span className="em">{t(emKey)}</span>
@@ -106,14 +109,14 @@ export default function InboxScreen() {
               {approvalsLoading ? (
                 <Skeleton lines={3} />
               ) : approvals.isError ? (
-                <LoadError onRetry={() => approvals.refetch()} />
+                <LoadError error={approvals.error} onRetry={() => approvals.refetch()} />
               ) : (
-                approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} demo={demo} onReview={() => setParam("review", a.id)} />)
+                approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => setParam("review", a.id)} />)
               )}
               {split.needsMe.map((task) => (
-                <TaskItem key={task.id} task={task} demo={demo} />
+                <TaskItem key={task.id} task={task} />
               ))}
-              {demo && <DemoExtraItems />}
+              {samples && <DemoExtraItems samples={samples} />}
               {needsCount === 0 && !approvalsLoading && !approvals.isError && (
                 <StateNotice
                   tone="ok"
@@ -126,13 +129,15 @@ export default function InboxScreen() {
                   }
                 />
               )}
-              {demo && <DemoResolved />}
+              {samples && <DemoResolved samples={samples} />}
             </>
           )}
-          {tab !== "needs-me" && <TaskTab tab={tab} tasks={tab === "waiting" ? split.waiting : split.done} query={tasks} on={tasksOn} />}
+          {tab !== "needs-me" && (
+            <TaskTab tab={tab} tasks={tab === "waiting" ? split.waiting : split.done} query={tasks} on={tasksOn} samples={samples} />
+          )}
         </div>
       </section>
-      <PrefsPanel />
+      <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />
       <ApprovalDialog approval={selected} onClose={closeReview} />
     </main>
   );
@@ -143,24 +148,25 @@ function TaskTab({
   tasks,
   query,
   on,
+  samples,
 }: {
   tab: "waiting" | "done";
   tasks: ReturnType<typeof splitInboxTasks>["done"];
   query: ReturnType<typeof useNativeTasks>;
   on: boolean;
+  samples: InboxSamples | null;
 }) {
   const t = useT(inboxMessages);
-  const { demo } = useRuntime();
   if (!on) return <p className="small muted">{t("tasksOff")}</p>;
   if (query.isPending) return <Skeleton lines={3} />;
-  if (query.isError) return <LoadError onRetry={() => query.refetch()} />;
+  if (query.isError) return <LoadError error={query.error} onRetry={() => query.refetch()} />;
   return (
     <>
       {tasks.length === 0 && <p className="s13 muted">{tab === "waiting" ? t("waitingEmpty") : t("doneEmpty")}</p>}
       {tasks.map((task) => (
-        <TaskItem key={task.id} task={task} demo={demo} />
+        <TaskItem key={task.id} task={task} />
       ))}
-      {tab === "done" && demo && <DemoResolved />}
+      {tab === "done" && samples && <DemoResolved samples={samples} />}
     </>
   );
 }

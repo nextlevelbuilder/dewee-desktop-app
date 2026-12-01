@@ -1,10 +1,11 @@
-import { Chip, DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
+import { Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { type Board, type BoardCard, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
 import { formatWhen } from "../../features/work/format";
 import { canQuery, useApprovals, useNativeTasks, useTeams, useTeamTasks } from "../../features/work/hooks";
-import { DisabledAction, LoadError, Segmented, StatusChip } from "../../features/work/parts";
+import { DisabledAction, LoadError, Segmented, StatusChip, WorkDemoBadge } from "../../features/work/parts";
+import { useWorkSamples } from "../../features/work/samples";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { tasksMessages } from "./messages";
@@ -59,7 +60,7 @@ export default function TasksScreen() {
         <div className="grow">
           <div className="row">
             <div className="eyebrow">{t("eyebrow")}</div>
-            {demo && <DemoBadge />}
+            {demo && <WorkDemoBadge />}
           </div>
           <h1 id="tasks-title" className="h1" style={{ marginTop: 6 }}>
             {t("title")} <span className="em">{t("titleEm")}</span>
@@ -100,7 +101,7 @@ export default function TasksScreen() {
         </div>
       </div>
       <div className="tile-band thin" aria-hidden="true" />
-      {primaryError && <LoadError onRetry={() => primaryError.refetch()} />}
+      {primaryError && <LoadError error={primaryError.error} onRetry={() => primaryError.refetch()} />}
       {(teams.isError || teamTasks.isError) && <p className="small muted">{t("teamsError")}</p>}
       {teams.data?.length === 0 && <p className="small muted">{t("noTeams")}</p>}
       {!loading && !primaryError && boardSize(board) === 0 ? (
@@ -124,7 +125,8 @@ export default function TasksScreen() {
 
 function BoardView({ board, loading }: { board: Board; loading: boolean }) {
   const t = useT(tasksMessages);
-  const { demo } = useRuntime();
+  const locale = useLocale();
+  const metrics = useWorkSamples()?.DEMO_METRICS;
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(250px, 100%), 1fr))", gap: 16, alignItems: "start" }}>
       {COLUMNS.map((col: ColumnId) => (
@@ -133,7 +135,9 @@ function BoardView({ board, loading }: { board: Board; loading: boolean }) {
             <h2 id={`col-${col}`} style={{ font: "inherit", fontWeight: 600, margin: 0 }}>
               {t(`col.${col}`)}
             </h2>
-            <Chip tone={COLUMN_TONE[col]}>{col === "done" && demo ? t("thisWeek", { n: 12 }) : board[col].length}</Chip>
+            <Chip tone={COLUMN_TONE[col]}>
+              {col === "done" && metrics ? t("thisWeek", { n: metrics.acceptedThisWeek }) : board[col].length}
+            </Chip>
           </div>
           {loading ? (
             <Skeleton lines={2} />
@@ -142,9 +146,9 @@ function BoardView({ board, loading }: { board: Board; loading: boolean }) {
           ) : (
             board[col].map((card) => <TaskCard key={card.key} card={card} />)
           )}
-          {col === "done" && demo && (
+          {col === "done" && metrics && (
             <div className="card pad small muted">
-              {t("median")} <b className="sub">{t("medianValue")}</b>
+              {t("median")} <b className="sub">{metrics.medianToAccept[locale]}</b>
             </div>
           )}
         </section>

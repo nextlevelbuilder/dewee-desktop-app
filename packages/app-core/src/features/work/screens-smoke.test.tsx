@@ -61,15 +61,15 @@ describe("demo screens render", () => {
     expect(await screen.findByText("Read stock")).toBeTruthy();
   });
 
-  it("review stays read-only while the workbench is dark", () => {
+  it("review stays read-only while the workbench is dark", async () => {
     renderAt("/review", "/review/:runId?", DiffReviewScreen, true);
-    expect(screen.getByText("Off in this build")).toBeTruthy();
+    expect(await screen.findByText("Off in this build")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Accept result" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("audit log lists sample records with export gated", () => {
+  it("audit log lists sample records with export gated", async () => {
     renderAt("/audit", "/audit", AuditScreen, true);
-    expect(screen.getAllByRole("row").length).toBeGreaterThan(1);
+    expect((await screen.findAllByRole("row")).length).toBeGreaterThan(1);
     expect((screen.getByRole("button", { name: "Export CSV" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

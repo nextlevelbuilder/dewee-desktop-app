@@ -20,6 +20,10 @@ export const DEMO_REVIEW = {
   room: "web-nhasach",
   title: "Fix combo cart double discount",
   trace: "tr_91bd07e2",
+  requestedBy: {
+    en: "Requested by you · reviewers: you, the tech lead",
+    vi: "Bạn yêu cầu · người duyệt: bạn, trưởng nhóm kỹ thuật",
+  },
   files: [
     {
       path: "src/cart/combo.ts",

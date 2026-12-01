@@ -27,6 +27,12 @@ export const DEMO_BLOCKED = {
 /** Items in "Needs me" that the person decides (the access request is an admin's call). */
 export const DEMO_NEEDS_ME_EXTRA = 3;
 
+/** Sample quiet hours; the server does not sync notification settings yet. */
+export const DEMO_QUIET_HOURS = {
+  en: "22:00–07:00. Security alerts and active device control still show.",
+  vi: "22:00–07:00. Cảnh báo bảo mật và phiên điều khiển thiết bị vẫn hiển thị.",
+};
+
 export const DEMO_RESOLVED = {
   count: 6,
   accepted: { seal: "10", text: "T-139 Inventory count · accepted by Quản lý kho · 08:10" },

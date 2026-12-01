@@ -4,8 +4,8 @@ import { formatWhen } from "./format";
 import { classifyError } from "./outcome";
 import { isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
 import { parseTeamTask, parseTeamTaskList, parseTimeline, TEAM_STATUSES } from "./parse-team";
-import { toDate, WireError } from "./wire";
 import { buildRunView } from "./timeline";
+import { toDate, WireError } from "./wire";
 
 describe("approval parsing", () => {
   const row = {

@@ -9,7 +9,7 @@ import {
   memoryStorage,
   RpcError,
 } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
@@ -76,7 +76,9 @@ describe("approval decision flow", () => {
     expect(screen.getByText(APPROVAL.command)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
     fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
-    expect(await screen.findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    // Pending shows in the trusted dialog and on the inbox card behind it.
+    expect(await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    expect(screen.getAllByText("Waiting for Dewee to confirm…")).toHaveLength(2);
     expect(screen.queryByText("Approved · runs once")).toBeNull();
     pending = [];
     await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
@@ -111,6 +113,29 @@ describe("approval decision flow", () => {
     expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
     expect(approve).toHaveBeenCalledTimes(1);
     expect(list.mock.calls.length).toBeGreaterThan(listCalls);
+  });
+
+  it("says so when the re-check also fails, and only re-checks on request", async () => {
+    let listFails = false;
+    const list = vi.fn(() => {
+      if (listFails) throw new Error("offline");
+      return { pending: [APPROVAL] };
+    });
+    const approve = vi.fn(() => {
+      listFails = true;
+      throw new Error("socket closed");
+    });
+    renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
+    expect(await screen.findByText(/couldn't re-check yet/, undefined, { timeout: 4000 })).toBeTruthy();
+    const calls = list.mock.calls.length;
+    listFails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
+    expect(list.mock.calls.length).toBeGreaterThan(calls);
+    expect(approve).toHaveBeenCalledTimes(1);
   });
 
   it("explains a server refusal", async () => {

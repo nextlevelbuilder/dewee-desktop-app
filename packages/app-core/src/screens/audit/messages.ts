@@ -45,7 +45,6 @@ export const auditMessages = defineMessages({
     noMatchBody: "Try another result filter or search.",
     clear: "Clear filters",
     privacy: "Message text, secrets and screenshots are never stored here.",
-    retentionDemo: "Sample retention: kept 1 year.",
     offTitle: "Audit log isn't available in this client yet",
     offBody: "Your workspace's records stay on the Dewee server. They show here once your server offers a read method for this client.",
     offAction: "Back to Settings",
@@ -94,7 +93,6 @@ export const auditMessages = defineMessages({
     noMatchBody: "Hãy thử bộ lọc kết quả hoặc từ khoá khác.",
     clear: "Xoá bộ lọc",
     privacy: "Nội dung tin nhắn, bí mật và ảnh chụp màn hình không bao giờ được lưu ở đây.",
-    retentionDemo: "Thời hạn lưu mẫu: 1 năm.",
     offTitle: "Ứng dụng này chưa hiển thị nhật ký kiểm toán",
     offBody:
       "Bản ghi của không gian làm việc vẫn nằm trên máy chủ Dewee. Chúng sẽ hiện ở đây khi máy chủ cung cấp phương thức đọc cho ứng dụng này.",

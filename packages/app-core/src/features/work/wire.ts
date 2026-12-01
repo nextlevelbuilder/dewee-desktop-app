@@ -37,4 +37,3 @@ export function list(payload: unknown, key: string): unknown[] {
 }
 
 export const clampPct = (v: unknown) => Math.max(0, Math.min(100, Math.round(num(v))));
-

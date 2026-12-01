@@ -1,6 +1,6 @@
 import { mascotUrl } from "@dewee/ui";
 import { useState } from "react";
-import { useRuntime, useT } from "../../runtime";
+import { useLocale, useRuntime, useT } from "../../runtime";
 import { inboxMessages } from "./messages";
 
 const PREFS = [
@@ -18,9 +18,10 @@ type PrefKey = (typeof PREFS)[number]["key"];
  * the toggles move locally (labelled, not saved); otherwise they show the
  * defaults read-only with the reason.
  */
-export function PrefsPanel() {
+export function PrefsPanel({ quiet }: { quiet?: { en: string; vi: string } }) {
   const t = useT(inboxMessages);
   const { demo } = useRuntime();
+  const locale = useLocale();
   const [prefs, setPrefs] = useState<Record<PrefKey, boolean>>(
     () => Object.fromEntries(PREFS.map((p) => [p.key, p.on])) as Record<PrefKey, boolean>,
   );
@@ -43,9 +44,9 @@ export function PrefsPanel() {
         ))}
       </fieldset>
       <div className="small muted">{demo ? t("prefsDemo") : t("prefsOff")}</div>
-      {demo && (
+      {quiet && (
         <div className="card pad s13 sub">
-          <b style={{ color: "var(--ink)" }}>{t("quietTitle")}</b> {t("quietBody")}
+          <b style={{ color: "var(--ink)" }}>{t("quietTitle")}</b> {quiet[locale]}
         </div>
       )}
       <div className="small muted">{t("lockNote")}</div>

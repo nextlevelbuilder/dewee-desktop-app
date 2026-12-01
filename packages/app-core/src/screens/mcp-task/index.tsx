@@ -1,19 +1,20 @@
-import { Button, DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
+import { Button, Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BoardCard, nativeCard, teamCard } from "../../features/work/board";
-import { DEMO_TASK_CONTEXT } from "../../features/work/demo";
-import { canQuery, useNativeTask, useRunTimeline, useTeamTask } from "../../features/work/hooks";
+import { canQuery, useNativeTask, usePendingStops, useRunTimeline, useTeamTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
-import { DisabledAction, LoadError, StatusChip, TechDetails } from "../../features/work/parts";
+import { DisabledAction, LoadError, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
+import { useSamples, useWorkSamples } from "../../features/work/samples";
 import { buildRunView } from "../../features/work/timeline";
 import { useAvailability, useRuntime, useT } from "../../runtime";
-import { DEMO_APP_TITLE, DEMO_FORM, DEMO_MCP_TASK_ID, DEMO_NEXT_STEP, DEMO_PLANNED_STEPS } from "./demo";
 import { McpForm } from "./mcp-form";
 import { mcpTaskMessages } from "./messages";
 import { AuthorityPanel, McpAppFrame, NextStep } from "./panels";
 import { RunTimeline } from "./run-timeline";
 import { StopDialog } from "./stop-dialog";
+
+const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1" ? import("./demo") : null);
 
 export default function McpTaskScreen() {
   const t = useT(mcpTaskMessages);
@@ -25,14 +26,17 @@ export default function McpTaskScreen() {
   const native = useNativeTask(taskId, on && teamId === "");
   const team = useTeamTask(teamId, taskId, on && teamId !== "");
   const query = teamId ? team : native;
-  const timeline = useRunTimeline(native.data?.sessionKey, on && !!native.data);
+  const timeline = useRunTimeline(native.data?.runId, on && !!native.data);
   const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
   const [stopOpen, setStopOpen] = useState(false);
   const closeStop = useCallback(() => setStopOpen(false), []);
+  const stopping = usePendingStops().has(taskId);
+  const workSamples = useWorkSamples();
+  const mcp = useSamples("mcp-task", loadSamples);
 
   const card: BoardCard | null = native.data ? nativeCard(native.data) : team.data ? teamCard(team.data) : null;
-  const ctx = demo && card ? DEMO_TASK_CONTEXT[card.id] : undefined;
-  const isSample = demo && taskId === DEMO_MCP_TASK_ID;
+  const ctx = card ? workSamples?.DEMO_TASK_CONTEXT[card.id] : undefined;
+  const sample = mcp && taskId === mcp.DEMO_MCP_TASK_ID ? mcp : null;
 
   if (query.isPending && on) {
     return (
@@ -46,7 +50,7 @@ export default function McpTaskScreen() {
     return (
       <main className="main" style={{ padding: 28 }}>
         {query.isError && !notFound ? (
-          <LoadError onRetry={() => query.refetch()} />
+          <LoadError error={query.error} onRetry={() => query.refetch()} />
         ) : (
           <StateNotice
             title={t("notFound")}
@@ -79,7 +83,7 @@ export default function McpTaskScreen() {
         <div className="grow" style={{ minWidth: 220 }}>
           <div className="row">
             <span className="mono small muted">{meta}</span>
-            {demo && <DemoBadge />}
+            {demo && <WorkDemoBadge />}
           </div>
           <h1 id="task-title" className="h2" style={{ margin: 0 }}>
             {card.title}
@@ -90,7 +94,7 @@ export default function McpTaskScreen() {
         </StatusChip>
         <DisabledAction label={t("pause")} reason={t("pauseOff")} />
         {native.data ? (
-          <Button onClick={() => setStopOpen(true)} disabled={!running} style={{ color: "var(--danger)" }}>
+          <Button onClick={() => setStopOpen(true)} disabled={!running || stopping} style={{ color: "var(--danger)" }}>
             {t("cancelTask")}
           </Button>
         ) : (
@@ -100,12 +104,12 @@ export default function McpTaskScreen() {
       <div className="row" style={{ alignItems: "stretch", flex: 1, gap: 0, flexWrap: "wrap" }}>
         <RunTimeline
           steps={view.steps}
-          planned={isSample ? DEMO_PLANNED_STEPS : []}
-          loading={!!native.data?.sessionKey && timeline.isPending}
+          planned={sample?.DEMO_PLANNED_STEPS ?? []}
+          loading={!!native.data?.runId && timeline.isPending}
           error={timeline.isError}
           onRetry={() => timeline.refetch()}
-          note={isSample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
-          empty={native.data ? t("noSteps") : t("teamSteps")}
+          note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
+          empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}
         />
         <section
           style={{
@@ -122,24 +126,24 @@ export default function McpTaskScreen() {
               {native.data.description}
             </p>
           )}
-          {isSample ? (
+          {sample ? (
             <>
-              <McpForm server={DEMO_FORM.server} title={DEMO_FORM.title} schema={DEMO_FORM.schema} />
-              <McpAppFrame title={DEMO_APP_TITLE} />
-              <NextStep title={DEMO_NEXT_STEP} />
+              <McpForm server={sample.DEMO_FORM.server} title={sample.DEMO_FORM.title} schema={sample.DEMO_FORM.schema} />
+              <McpAppFrame title={sample.DEMO_APP_TITLE} />
+              <NextStep title={sample.DEMO_NEXT_STEP} />
             </>
           ) : (
             <p className="small muted">{t("mcpOff")}</p>
           )}
           <TechDetails
             rows={[
-              { label: "task", value: card.id },
-              { label: "trace", value: native.data?.traceId },
-              { label: "session", value: native.data?.sessionKey },
+              { label: tw("idTask"), value: card.id },
+              { label: tw("idTrace"), value: native.data?.traceId },
+              { label: tw("idSession"), value: native.data?.sessionKey },
             ]}
           />
         </section>
-        <AuthorityPanel demo={isSample} />
+        <AuthorityPanel authority={sample?.DEMO_AUTHORITY} />
       </div>
       {native.data && <StopDialog task={native.data} open={stopOpen} onClose={closeStop} />}
     </main>

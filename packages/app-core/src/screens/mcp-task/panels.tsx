@@ -2,7 +2,6 @@ import { formatVnd } from "@dewee/core";
 import { Button, Icon, mascotUrl, StateNotice } from "@dewee/ui";
 import { workMessages } from "../../features/work/messages";
 import { useT } from "../../runtime";
-import { DEMO_AUTHORITY } from "./demo";
 import { mcpTaskMessages } from "./messages";
 
 /**
@@ -45,8 +44,11 @@ export function NextStep({ title }: { title: string }) {
   );
 }
 
-/** What the run may do and where results go. Sample framing only in demo. */
-export function AuthorityPanel({ demo }: { demo: boolean }) {
+/** Sample authority framing; supplied only by a demo runtime. */
+type Authority = typeof import("./demo").DEMO_AUTHORITY;
+
+/** What the run may do and where results go. */
+export function AuthorityPanel({ authority }: { authority?: Authority }) {
   const t = useT(mcpTaskMessages);
   const tw = useT(workMessages);
   const you = tw("you");
@@ -59,16 +61,16 @@ export function AuthorityPanel({ demo }: { demo: boolean }) {
       <h2 id="authority-title" className="eyebrow" style={{ margin: 0 }}>
         {t("authority")}
       </h2>
-      {demo ? (
+      {authority ? (
         <>
           <ul className="col s13 sub" style={{ listStyle: "none", margin: 0, padding: 0, gap: 6 }}>
             <li>{t("actsFor", { who: you })}</li>
-            <li>{t("canRead", { what: DEMO_AUTHORITY.canRead })}</li>
-            <li>{DEMO_AUTHORITY.gated}</li>
-            <li>{t("budget", { pct: DEMO_AUTHORITY.budgetPct, cap: formatVnd(DEMO_AUTHORITY.budgetCapVnd) })}</li>
+            <li>{t("canRead", { what: authority.canRead })}</li>
+            <li>{authority.gated}</li>
+            <li>{t("budget", { pct: authority.budgetPct, cap: formatVnd(authority.budgetCapVnd) })}</li>
           </ul>
           <div className="small muted" style={{ borderTop: "1px solid var(--rule)", paddingTop: 12 }}>
-            {t("results", { room: DEMO_AUTHORITY.room, who: you })}
+            {t("results", { room: authority.room, who: you })}
           </div>
         </>
       ) : (

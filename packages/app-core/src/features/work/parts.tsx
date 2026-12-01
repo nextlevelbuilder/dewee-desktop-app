@@ -1,6 +1,7 @@
-import { Button, Chip, StateNotice } from "@dewee/ui";
+import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
 import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { useT } from "../../runtime";
+import { shellMessages } from "../../shell/messages";
 import { type CardStatus, STATUS_VIEW } from "./board";
 import { workMessages } from "./messages";
 
@@ -67,11 +68,24 @@ export function DisabledAction({
   );
 }
 
-export function LoadError({ onRetry }: { onRetry: () => void }) {
+const NO_ACCESS = new Set(["UNAUTHORIZED", "PERMISSION_DENIED", "POLICY_DENIED", "TENANT_ACCESS_REVOKED"]);
+
+/** Load failure with one next action. A refusal is not retryable, so it explains access instead. */
+export function LoadError({ error, onRetry }: { error?: unknown; onRetry: () => void }) {
   const t = useT(workMessages);
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  if (typeof code === "string" && NO_ACCESS.has(code)) {
+    return <StateNotice title={t("noAccess")} body={t("noAccessBody")} />;
+  }
   return (
     <StateNotice tone="bad" title={t("loadError")} body={t("loadErrorBody")} action={<Button onClick={onRetry}>{t("retry")}</Button>} />
   );
+}
+
+/** Localized DEMO DATA marker for screens that render samples. */
+export function WorkDemoBadge() {
+  const t = useT(shellMessages);
+  return <DemoBadge label={t("demo")} title={t("demoTitle")} />;
 }
 
 /** Segmented control for tabs and view toggles. */

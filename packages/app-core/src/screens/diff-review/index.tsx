@@ -1,9 +1,11 @@
-import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
+import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useId, useState } from "react";
 import { Link } from "react-router";
-import { TechDetails } from "../../features/work/parts";
-import { useAvailability, useRuntime, useT } from "../../runtime";
-import { DEMO_REVIEW, type DiffFile } from "./demo";
+import { workMessages } from "../../features/work/messages";
+import { TechDetails, WorkDemoBadge } from "../../features/work/parts";
+import { useSamples } from "../../features/work/samples";
+import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
+import type { DiffFile } from "./demo";
 import { reviewMessages } from "./messages";
 
 /**
@@ -12,14 +14,25 @@ import { reviewMessages } from "./messages";
  * stay disabled with the reason. No client method serves review data yet, so only
  * a demo runtime shows the sample.
  */
+type Review = typeof import("./demo").DEMO_REVIEW;
+
+const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1" ? import("./demo") : null);
+
 export default function DiffReviewScreen() {
   const t = useT(reviewMessages);
   const { demo } = useRuntime();
   const dark = useAvailability("workbench") === "dark";
-  const r = DEMO_REVIEW;
+  const r = useSamples("diff-review", loadSamples)?.DEMO_REVIEW;
 
   const offNotice = dark && <StateNotice tone="warn" title={t("offTitle")} body={t("offBody")} />;
-  if (!demo) {
+  if (demo && !r) {
+    return (
+      <main className="main" style={{ padding: 28 }}>
+        <Skeleton lines={5} />
+      </main>
+    );
+  }
+  if (!r) {
     return (
       <main className="main col" style={{ padding: 28, gap: 16 }}>
         {offNotice}
@@ -48,8 +61,8 @@ export default function DiffReviewScreen() {
           </Link>
           <div className="grow" style={{ minWidth: 200 }}>
             <div className="row">
-              <span className="mono small muted">{`${r.ref} · ${r.agent} · devbox ${r.devbox}`}</span>
-              <DemoBadge />
+              <span className="mono small muted">{`${r.ref} · ${r.agent} · ${t("devbox", { name: r.devbox })}`}</span>
+              <WorkDemoBadge />
             </div>
             <h1 id="review-title" className="h2" style={{ margin: 0 }}>
               {r.title}
@@ -76,7 +89,7 @@ export default function DiffReviewScreen() {
           </section>
         </div>
       </section>
-      <DecisionPanel reason={dark ? t("decideOff") : t("decideNoMethod")} />
+      <DecisionPanel review={r} reason={dark ? t("decideOff") : t("decideNoMethod")} />
     </main>
   );
 }
@@ -140,11 +153,12 @@ function FileDiff({ file }: { file: DiffFile }) {
 }
 
 /** Deciding has no client method yet and is dark here, so both actions stay disabled with the reason shown. */
-function DecisionPanel({ reason }: { reason: string }) {
+function DecisionPanel({ review: r, reason }: { review: Review; reason: string }) {
   const t = useT(reviewMessages);
+  const tw = useT(workMessages);
+  const locale = useLocale();
   const noteId = useId();
   const reasonId = useId();
-  const r = DEMO_REVIEW;
   return (
     <aside
       className="panel"
@@ -178,8 +192,8 @@ function DecisionPanel({ reason }: { reason: string }) {
         </span>
         <div className="small sub">{t("sealNote")}</div>
       </div>
-      <div className="small muted">{t("requestedBy")}</div>
-      <TechDetails rows={[{ label: "trace", value: r.trace }]} />
+      <div className="small muted">{r.requestedBy[locale]}</div>
+      <TechDetails rows={[{ label: tw("idTrace"), value: r.trace }]} />
     </aside>
   );
 }

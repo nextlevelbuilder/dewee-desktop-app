@@ -1,5 +1,5 @@
 import type { Availability } from "@dewee/core";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRuntime } from "../../runtime";
 import { classifyError, type SideEffectOutcome } from "./outcome";
 import { isResolved, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
@@ -12,8 +12,25 @@ export const workKeys = {
   teams: ["work", "teams"] as const,
   teamTasks: (teamId: string) => ["work", "team-tasks", teamId] as const,
   teamTask: (teamId: string, taskId: string) => ["work", "team-tasks", teamId, taskId] as const,
-  timeline: (sessionKey: string) => ["work", "timeline", sessionKey] as const,
+  timeline: (runId: string) => ["work", "timeline", runId] as const,
+  decide: ["work", "decide"] as const,
+  stop: ["work", "stop"] as const,
 };
+
+/**
+ * Ids with a side effect still waiting for the server. Survives the dialog closing,
+ * so a second decision or stop for the same item cannot be sent meanwhile.
+ */
+function usePendingIds(mutationKey: readonly string[], pick: (vars: unknown) => string | undefined): Set<string> {
+  const ids = useMutationState({
+    filters: { mutationKey, status: "pending" },
+    select: (m) => pick(m.state.variables),
+  });
+  return new Set(ids.filter((id): id is string => typeof id === "string"));
+}
+
+export const usePendingDecisions = () => usePendingIds(workKeys.decide, (v) => (v as Decision | undefined)?.id);
+export const usePendingStops = () => usePendingIds(workKeys.stop, (v) => (v as { taskId?: string } | undefined)?.taskId);
 
 /** Data is requested only when the server serves the feature or a demo runtime renders fixtures. */
 export const canQuery = (a: Availability) => a === "live" || a === "demo";
@@ -39,6 +56,7 @@ export function useDecision() {
   const { transport } = useRuntime();
   const qc = useQueryClient();
   return useMutation({
+    mutationKey: workKeys.decide,
     retry: false,
     mutationFn: async (d: Decision): Promise<SideEffectOutcome> => {
       try {
@@ -78,11 +96,14 @@ export function useStopTask() {
   const { transport } = useRuntime();
   const qc = useQueryClient();
   return useMutation({
+    mutationKey: workKeys.stop,
     retry: false,
     mutationFn: async ({ taskId, reason }: { taskId: string; reason: string }): Promise<SideEffectOutcome> => {
       try {
         const res = await transport.request("native_task.stop", { taskId, reason });
-        return parseNativeTask(res) ? { kind: "confirmed" } : { kind: "unknown" };
+        // Confirmed only when the server reports the task is no longer running.
+        const after = parseNativeTask(res);
+        return after && after.state !== "running" ? { kind: "confirmed" } : { kind: "unknown" };
       } catch (err) {
         return classifyError(err);
       }
@@ -122,11 +143,15 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
   });
 }
 
-export function useRunTimeline(sessionKey: string | undefined, enabled: boolean) {
+/**
+ * Timeline of one run. Requested by run id only: a task's session key names the
+ * conversation it started from, which would mix in every other run there.
+ */
+export function useRunTimeline(runId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
   return useQuery({
-    queryKey: workKeys.timeline(sessionKey ?? ""),
-    enabled: enabled && !!sessionKey,
-    queryFn: async () => parseTimeline(await transport.request("run.timeline.get", { sessionKey, limit: 200 })),
+    queryKey: workKeys.timeline(runId ?? ""),
+    enabled: enabled && !!runId,
+    queryFn: async () => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 })),
   });
 }

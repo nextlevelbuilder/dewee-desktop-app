@@ -3,12 +3,13 @@ import { Button, Chip } from "@dewee/ui";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { nativeCard } from "../../features/work/board";
-import { DEMO_APPROVAL_CONTEXT, DEMO_TASK_CONTEXT } from "../../features/work/demo";
+import { usePendingDecisions } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { Approval, NativeTask } from "../../features/work/parse";
 import { DisabledAction, StatusChip } from "../../features/work/parts";
+import { useWorkSamples } from "../../features/work/samples";
 import { useLocale, useT } from "../../runtime";
-import { DEMO_ACCESS_REQUEST, DEMO_BLOCKED, DEMO_QUESTION, DEMO_RESOLVED, DEMO_RESULT } from "./demo";
+import type { InboxSamples } from "./index";
 import { inboxMessages } from "./messages";
 
 const KIND_TONE = { approval: "accent", question: "warn", result: "ok", miniapp: "neutral", blocked: "bad", task: "neutral" } as const;
@@ -39,11 +40,12 @@ function Item({ kind, title, meta, side, accent }: { kind: Kind; title: string; 
   );
 }
 
-export function ApprovalItem({ approval, demo, onReview }: { approval: Approval; demo: boolean; onReview: () => void }) {
+export function ApprovalItem({ approval, onReview }: { approval: Approval; onReview: () => void }) {
   const t = useT(inboxMessages);
   const tw = useT(workMessages);
   const locale = useLocale();
-  const ctx = demo ? DEMO_APPROVAL_CONTEXT[approval.id] : undefined;
+  const ctx = useWorkSamples()?.DEMO_APPROVAL_CONTEXT[approval.id];
+  const deciding = usePendingDecisions().has(approval.id);
   const expired = !!approval.expiresAt && approval.expiresAt.getTime() < Date.now();
   const meta = ctx
     ? [ctx.agent, ctx.ref, `# ${ctx.room}`, ctx.amountVnd !== undefined ? formatVnd(ctx.amountVnd) : null].filter(Boolean).join(" · ")
@@ -61,7 +63,8 @@ export function ApprovalItem({ approval, demo, onReview }: { approval: Approval;
               {expired ? tw("expired") : tw("expires", { time: formatTime(approval.expiresAt, locale) })}
             </Chip>
           )}
-          <Button variant="primary" onClick={onReview}>
+          {deciding && <Chip tone="warn">{tw("pending")}</Chip>}
+          <Button variant="primary" onClick={onReview} disabled={deciding}>
             {t("review")}
           </Button>
         </>
@@ -70,9 +73,9 @@ export function ApprovalItem({ approval, demo, onReview }: { approval: Approval;
   );
 }
 
-export function TaskItem({ task, demo }: { task: NativeTask; demo: boolean }) {
+export function TaskItem({ task }: { task: NativeTask }) {
   const t = useT(inboxMessages);
-  const ctx = demo ? DEMO_TASK_CONTEXT[task.id] : undefined;
+  const ctx = useWorkSamples()?.DEMO_TASK_CONTEXT[task.id];
   const card = nativeCard(task);
   const meta = [ctx?.agent ?? task.agentKey, ctx?.ref, task.step].filter(Boolean).join(" · ");
   return (
@@ -93,7 +96,8 @@ export function TaskItem({ task, demo }: { task: NativeTask; demo: boolean }) {
 }
 
 /** Demo-only cards: no client method exists for these yet, so actions stay local and labelled. */
-export function DemoExtraItems() {
+export function DemoExtraItems({ samples }: { samples: InboxSamples }) {
+  const { DEMO_QUESTION, DEMO_RESULT, DEMO_ACCESS_REQUEST, DEMO_BLOCKED } = samples;
   const t = useT(inboxMessages);
   const tw = useT(workMessages);
   const [answer, setAnswer] = useState<string | null>(null);
@@ -158,7 +162,8 @@ export function DemoExtraItems() {
   );
 }
 
-export function DemoResolved() {
+export function DemoResolved({ samples }: { samples: InboxSamples }) {
+  const { DEMO_RESOLVED } = samples;
   const t = useT(inboxMessages);
   const [undoAsked, setUndoAsked] = useState(false);
   return (

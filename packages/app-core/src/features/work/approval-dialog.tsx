@@ -1,12 +1,12 @@
 import { formatTime, formatVnd } from "@dewee/core";
 import { Button, Chip, Dialog, Icon } from "@dewee/ui";
 import { useId, useState } from "react";
-import { useLocale, useRuntime, useT } from "../../runtime";
-import { DEMO_APPROVAL_CONTEXT } from "./demo";
-import { useApprovals, useDecision } from "./hooks";
+import { useLocale, useT } from "../../runtime";
+import { useApprovals, useDecision, usePendingDecisions } from "./hooks";
 import { workMessages } from "./messages";
 import type { Approval } from "./parse";
 import { TechDetails } from "./parts";
+import { useWorkSamples } from "./samples";
 
 /**
  * Trusted approval detail. Shows the exact command and scope, asks for a named
@@ -34,8 +34,7 @@ const OUTCOME_CHIP = {
 function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () => void }) {
   const t = useT(workMessages);
   const locale = useLocale();
-  const { demo } = useRuntime();
-  const ctx = demo ? DEMO_APPROVAL_CONTEXT[approval.id] : undefined;
+  const ctx = useWorkSamples()?.DEMO_APPROVAL_CONTEXT[approval.id];
   const [step, setStep] = useState<Step>("review");
   const [reason, setReason] = useState("");
   const reasonId = useId();
@@ -44,7 +43,9 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
   const expired = !!approval.expiresAt && approval.expiresAt.getTime() < Date.now();
   const agent = ctx?.agent ?? t("agent");
   const outcome = decision.data;
-  const busy = decision.isPending;
+  // A decision sent from an earlier, closed dialog is still in flight for this id.
+  const pendingElsewhere = usePendingDecisions().has(approval.id);
+  const busy = decision.isPending || pendingElsewhere;
 
   return (
     <div className="col drum-corner" style={{ gap: 14, padding: 20 }}>
@@ -60,7 +61,7 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
           </Chip>
         )}
       </div>
-      <div className="small sub">{ctx ? t("onlyYou") : t("onlyRequester")}</div>
+      <div className="small sub">{ctx ? t("onlyYou") : t("authorityCheck")}</div>
       <h2 className="h2" style={{ margin: 0 }}>
         {approval.summary}
       </h2>
@@ -86,8 +87,8 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
       </div>
       <TechDetails
         rows={[
-          { label: "approval", value: approval.id },
-          { label: "agent", value: approval.agentId },
+          { label: t("idApproval"), value: approval.id },
+          { label: t("idAgent"), value: approval.agentId },
         ]}
       />
 
@@ -97,8 +98,22 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
             <Chip tone={step === "deny" ? "neutral" : "ok"}>{step === "deny" ? t("outcome.denied") : t("outcome.approved")}</Chip>
           ) : outcome.kind === "unknown" ? (
             <p className="s13" style={{ margin: 0 }}>
-              <Chip tone="warn">{t("status.outcome-unknown")}</Chip> {t("outcome.unknown")}{" "}
-              {list.data?.some((a) => a.id === approval.id) ? t("outcome.stillPending") : t("outcome.notPending")}
+              <Chip tone="warn">{t("status.outcome-unknown")}</Chip>{" "}
+              {list.isFetching ? (
+                t("checking")
+              ) : list.isError ? (
+                <>
+                  {t("outcome.recheckFailed")}{" "}
+                  <Button small onClick={() => list.refetch()}>
+                    {t("checkAgain")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {t("outcome.unknown")}{" "}
+                  {list.data?.some((a) => a.id === approval.id) ? t("outcome.stillPending") : t("outcome.notPending")}
+                </>
+              )}
             </p>
           ) : (
             <p className="s13" style={{ margin: 0 }}>
