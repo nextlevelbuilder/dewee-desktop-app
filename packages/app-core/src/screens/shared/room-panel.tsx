@@ -104,7 +104,7 @@ export function RoomPanel({
         </legend>
         {POLICIES.map(([key, body]) => (
           <label key={key} className="row s13" style={{ alignItems: "flex-start" }}>
-            <input type="radio" name="approval-policy" value={key} checked={room.approvalPolicy === key} readOnly />
+            <input type="radio" name="approval-policy" value={key} checked={room.approvalPolicy === key} disabled readOnly />
             <span>
               <b>{t(key)}</b>
               {key === "risk" && (
