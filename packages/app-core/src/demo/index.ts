@@ -7,6 +7,7 @@ import {
   type Transport,
 } from "@dewee/core";
 import { appAgentBrainUrl, appAgentWikiUrl } from "@dewee/ui";
+import { DEMO_ACCOUNT_IDS } from "../features/start/demo";
 import { onAccountSignedIn } from "../features/start/session-observer";
 import { type DockApp, useDock } from "../shell/mini-app-dock";
 import { useSession } from "../shell/session";
@@ -65,16 +66,16 @@ const DEMO_APPS = {
   },
 } satisfies Record<string, DockApp>;
 
-/** The demo account the runtime starts signed in as (account ids from `features/start/demo.ts`). */
-const DEMO_START_ACCOUNT = "acc-cloud";
+/** The demo account the runtime starts signed in as. */
+const DEMO_START_ACCOUNT = DEMO_ACCOUNT_IDS.cloud;
 
 /** Each demo account's own shell state: its workspace's dock and inbox badge. */
 const DEMO_SHELL: Readonly<Record<string, { inboxCount: number; dock: readonly DockApp[] }>> = {
-  "acc-cloud": {
+  [DEMO_ACCOUNT_IDS.cloud]: {
     inboxCount: 4,
     dock: [DEMO_APPS.kho, DEMO_APPS.lich, DEMO_APPS.don, DEMO_APPS.ghi, DEMO_APPS.agentbrain, DEMO_APPS.agentwiki],
   },
-  "acc-self": { inboxCount: 1, dock: [DEMO_APPS.don, DEMO_APPS.ghi] },
+  [DEMO_ACCOUNT_IDS.selfHosted]: { inboxCount: 1, dock: [DEMO_APPS.don, DEMO_APPS.ghi] },
 };
 
 /**
