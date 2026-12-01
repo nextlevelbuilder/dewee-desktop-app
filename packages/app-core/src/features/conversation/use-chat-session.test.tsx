@@ -80,6 +80,42 @@ describe("useChatSession outbox", () => {
     expect(result.current.messages[0]?.delivery).toBeUndefined();
   });
 
+  it("surfaces a hidden message whose send ends unknown, without resending until the user checks", async () => {
+    let stored: unknown[] = [];
+    let fail: (e: Error) => void = () => {};
+    const send = vi.fn(
+      () =>
+        new Promise((_resolve, reject) => {
+          // The server stored it, but the reply never comes back cleanly.
+          stored = [{ role: "user", content: "báo giá", author: { id: "me", name: "Duy" } }];
+          fail = reject;
+        }),
+    );
+    const { result } = harness({ "chat.history": () => ({ messages: stored }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+
+    // History shows a matching copy while the send is in flight: the local one is hidden.
+    await act(() => result.current.reloadHistory());
+    await waitFor(() => expect(result.current.messages.map((m) => m.delivery)).toEqual([undefined]));
+
+    act(() => fail(new Error("socket closed")));
+    await waitFor(() => expect(result.current.messages.at(-1)).toMatchObject({ delivery: "unknown", unconfirmed: true }));
+    const id = result.current.messages.at(-1)!.id;
+
+    // Another history load does not settle it, and nothing is resent on its own.
+    await act(() => result.current.reloadHistory());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.messages.at(-1)).toMatchObject({ id, delivery: "unknown", unconfirmed: true });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // The user's check finds it in history and retires the local copy, still without resending.
+    await act(() => result.current.retry(id));
+    await waitFor(() => expect(result.current.messages.map((m) => m.delivery)).toEqual([undefined]));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("never treats a colleague's identical message as my landed copy, even in my own session", async () => {
     let stored: unknown[] = [];
     const send = vi.fn(() => {
