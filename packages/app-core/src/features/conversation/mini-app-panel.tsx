@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
 import { type DockApp, useDock } from "../../shell/mini-app-dock";
+import { MiniAppPanelBody } from "../apps/panel/panel-body";
 import { useDemoPins } from "./demo-store";
 import { type ConversationSamples, useConversationSamples } from "./samples";
 import { OffButton } from "./ui-helpers";
@@ -196,17 +197,22 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
     samples && app.id === samples.STOCK_APP_ID ? (
       <StockApp samples={samples} />
     ) : (
-      <div style={{ padding: 12 }}>
-        <StateNotice
-          title={t("unavailableTitle", { name: app.name })}
-          body={t("unavailableBody")}
-          action={
-            <Link className="btn btn-sm" to={app.href}>
-              {t("openPage")}
-            </Link>
-          }
-        />
-      </div>
+      <MiniAppPanelBody
+        appId={app.id}
+        fallback={
+          <div style={{ padding: 12 }}>
+            <StateNotice
+              title={t("unavailableTitle", { name: app.name })}
+              body={t("unavailableBody")}
+              action={
+                <Link className="btn btn-sm" to={app.href}>
+                  {t("openPage")}
+                </Link>
+              }
+            />
+          </div>
+        }
+      />
     );
   const head = (
     <div className="apphead">
