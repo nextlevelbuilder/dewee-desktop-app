@@ -41,8 +41,12 @@ export interface BridgeOptions {
   onSizeChanged?(height: number): void;
   /** The view did not finish the handshake in time. */
   onTimeout?(): void;
-  /** A message was refused; for tests and bounded diagnostics, never shown to the view. */
-  onViolation?(kind: Violation): void;
+  /**
+   * A message was refused; for bounded diagnostics, never shown to the view. `method` is
+   * the refused method's name when the message got far enough to have one; payloads are
+   * never passed on.
+   */
+  onViolation?(kind: Violation, method?: string): void;
   initTimeoutMs?: number;
   maxMessageChars?: number;
   /** At most this many messages per second; the rest are dropped. */
@@ -83,12 +87,41 @@ function parse(data: unknown): Message | null {
   return m as Message;
 }
 
-function size(data: unknown): number {
-  try {
-    return JSON.stringify(data)?.length ?? 0;
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
+const MAX_DEPTH = 8;
+
+/**
+ * A cheap, bounded check of a message before anything reads it: string lengths and
+ * binary byte lengths are added as they are met, and the walk stops as soon as `budget`
+ * is passed, so nothing is serialised. Anything that is not plain JSON-like data (a Blob,
+ * Map, Date, class instance, or nesting deeper than eight levels) is malformed.
+ */
+function screenMessage(data: unknown, budget: number): "size" | "malformed" | null {
+  let total = 0;
+  const visit = (v: unknown, depth: number): "size" | "malformed" | null => {
+    if (v === null || v === undefined || typeof v === "boolean" || typeof v === "number") total += 8;
+    else if (typeof v === "string") total += v.length;
+    else if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) total += v.byteLength;
+    else if (typeof v !== "object" || depth > MAX_DEPTH) return "malformed";
+    else if (Array.isArray(v)) {
+      total += 2;
+      for (const item of v) {
+        if (total > budget) return "size";
+        const verdict = visit(item, depth + 1);
+        if (verdict) return verdict;
+      }
+    } else {
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null) return "malformed";
+      for (const key in v) {
+        total += key.length;
+        if (total > budget) return "size";
+        const verdict = visit((v as Record<string, unknown>)[key], depth + 1);
+        if (verdict) return verdict;
+      }
+    }
+    return total > budget ? "size" : null;
+  };
+  return visit(data, 0);
 }
 
 export function createAppBridge(options: BridgeOptions): AppBridge {
@@ -103,7 +136,7 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     // An opaque-origin frame cannot be addressed by origin; the target is its own window.
     frame()?.postMessage({ jsonrpc: "2.0", ...message }, "*");
   };
-  const refuse = (kind: Violation) => options.onViolation?.(kind);
+  const refuse = (kind: Violation, method?: string) => options.onViolation?.(kind, method);
 
   const timer = setTimeout(() => {
     if (!initialized && !disposed) options.onTimeout?.();
@@ -121,7 +154,8 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     }
     windowCount += 1;
     if (windowCount > maxPerSecond) return refuse("rate");
-    if (size(event.data) > maxMessageChars) return refuse("size");
+    const verdict = screenMessage(event.data, maxMessageChars);
+    if (verdict) return refuse(verdict);
     const message = parse(event.data);
     if (!message) return refuse("malformed");
     // A reply from the view (to teardown) needs no handling.
@@ -145,14 +179,14 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
         case "ping":
           return post({ id, result: {} });
         default:
-          refuse("unknown-method");
+          refuse("unknown-method", method);
           return post({ id, error: { code: -32601, message: "Method not found" } });
       }
     }
 
     switch (method) {
       case "ui/notifications/initialized":
-        if (!answeredInitialize) return refuse("early");
+        if (!answeredInitialize) return refuse("early", method);
         if (!initialized) {
           initialized = true;
           clearTimeout(timer);
@@ -166,7 +200,7 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
         return;
       }
       default:
-        return refuse("unknown-method");
+        return refuse("unknown-method", method);
     }
   }
 

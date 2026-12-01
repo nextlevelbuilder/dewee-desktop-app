@@ -170,6 +170,41 @@ describe("MCP Apps bridge", () => {
     expect(sent).toHaveBeenCalledTimes(2);
   });
 
+  it("checks size without serialising: long strings and binary buffers are too big, non-plain values malformed", () => {
+    const stringify = vi.spyOn(JSON, "stringify");
+    const { from, sent, violations } = setup({ maxMessageChars: 1000 });
+    const ping = (params: unknown) => from({ jsonrpc: "2.0", id: 1, method: "ping", params });
+    ping({ text: "x".repeat(5_000_000) });
+    ping({ buf: new ArrayBuffer(10_000_000) });
+    ping({ bytes: new Uint8Array(2000) });
+    ping({ blob: new Blob(["x"]) });
+    ping({ when: new Date() });
+    ping({ map: new Map() });
+    ping({ list: Array.from({ length: 10_000 }, () => 0) });
+    let deep: Record<string, unknown> = {};
+    for (let i = 0; i < 20; i++) deep = { deep };
+    ping(deep);
+    expect(violations).toEqual(["size", "size", "size", "malformed", "malformed", "malformed", "size", "malformed"]);
+    expect(sent).not.toHaveBeenCalled();
+    expect(stringify).not.toHaveBeenCalled();
+    ping({ small: new Uint8Array(16), note: "ok", n: 1, nested: [{ a: null }] });
+    expect(sent).toHaveBeenCalledTimes(1);
+    stringify.mockRestore();
+  });
+
+  it("names the refused method, and nothing from its payload, to the diagnostics callback", () => {
+    const onViolation = vi.fn();
+    const { from } = setup({ onViolation });
+    from({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: { token: "secret" } });
+    from({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { token: "secret" } });
+    from({ jsonrpc: "2.0", id: 2, method: "ping", params: { pad: "x".repeat(70_000) } });
+    expect(onViolation.mock.calls).toEqual([
+      ["early", "ui/notifications/initialized"],
+      ["unknown-method", "tools/call"],
+      ["size", undefined],
+    ]);
+  });
+
   it("ends the session on dispose: tells the view why, stops listening and cancels its timer", () => {
     vi.useFakeTimers();
     const onTimeout = vi.fn();
