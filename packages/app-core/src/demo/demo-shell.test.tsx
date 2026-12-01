@@ -64,7 +64,10 @@ describe("demo shell per account", () => {
     fireEvent.click(await screen.findByLabelText("Switch to Duy · Nhà Sách Mây"));
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)", "AgentWiki (community)"]);
+    // The router moves before React commits the new page, so wait for the shell to show the dock.
+    await waitFor(() =>
+      expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)", "AgentWiki (community)"]),
+    );
     expect(inboxBadge()).toBe("4");
   });
 
