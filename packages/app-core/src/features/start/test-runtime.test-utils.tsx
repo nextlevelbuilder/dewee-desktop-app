@@ -1,12 +1,14 @@
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, type Locale, memoryStorage } from "@dewee/core";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { type ReactElement, StrictMode } from "react";
-import { createMemoryRouter, type RouteObject, RouterProvider } from "react-router";
+import { createMemoryRouter, Outlet, type RouteObject, RouterProvider } from "react-router";
 import { vi } from "vitest";
 import type { Platform, Runtime } from "../../runtime";
 import { RuntimeProvider } from "../../runtime";
 import { startDemo } from "./demo-registry";
-import type { SignInAdapter, SignInSession } from "./sign-in-adapter";
+import { SessionObserver } from "./session-observer";
+import { type SignInAdapter, SignInAdapterProvider, type SignInSession } from "./sign-in-adapter";
 import { type ServerChoice, type ServerInfo, type SignedInAccount, SignInFailure } from "./sign-in-flow";
 // Registers the start demo content, as the demo module loader does in demo builds.
 import "./demo";
@@ -33,18 +35,38 @@ export function createTestRuntime(opts: { demo: boolean; platform?: Platform; lo
  * Render `element` at `path` in StrictMode (as both apps do) with a memory router.
  * `routes` adds more screens; any other path renders a marker.
  */
-export function renderScreen(runtime: Runtime, element: ReactElement, path = "/", routes: RouteObject[] = []) {
-  const router = createMemoryRouter([{ path, element }, ...routes, { path: "*", element: <output data-testid="navigated" /> }], {
-    initialEntries: [path],
-  });
+export function renderScreen(
+  runtime: Runtime,
+  element: ReactElement,
+  path = "/",
+  opts: { routes?: RouteObject[]; adapter?: SignInAdapter; state?: unknown } = {},
+) {
+  const probe: { queryClient: QueryClient | null } = { queryClient: null };
+  // Same shape as the app: every route renders under the session observer.
+  const root = (
+    <>
+      <SessionObserver />
+      <QueryClientProbe into={probe} />
+      <Outlet />
+    </>
+  );
+  const children = [{ path, element }, ...(opts.routes ?? []), { path: "*", element: <output data-testid="navigated" /> }];
+  const router = createMemoryRouter([{ element: root, children }], { initialEntries: [{ pathname: path, state: opts.state }] });
+  const app = <RouterProvider router={router} />;
   const view = render(
     <StrictMode>
       <RuntimeProvider runtime={runtime}>
-        <RouterProvider router={router} />
+        {opts.adapter ? <SignInAdapterProvider adapter={opts.adapter}>{app}</SignInAdapterProvider> : app}
       </RuntimeProvider>
     </StrictMode>,
   );
-  return { ...view, router };
+  return { ...view, router, queryClient: () => probe.queryClient as QueryClient };
+}
+
+/** Hands the runtime's query client to a test, to seed and inspect account-scoped cache. */
+function QueryClientProbe({ into }: { into: { queryClient: QueryClient | null } }) {
+  into.queryClient = useQueryClient();
+  return null;
 }
 
 export const TEST_ACCOUNT: SignedInAccount = {
@@ -106,10 +128,13 @@ export function createFakeAdapter(over: Partial<SignInAdapter> = {}, initial: Si
   return { adapter, signals, setSession };
 }
 
-/** Puts the simulated demo session back on the sample account after a test signed it out. */
+/** Puts the simulated demo session back on the sample account after a test signed out or switched. */
 export async function restoreDemoSession(): Promise<void> {
   const { signIn } = await startDemo();
-  if (signIn.getSession().status === "signed-out") await signIn.switchTo("acc-cloud", new AbortController().signal);
+  const session = signIn.getSession();
+  if (session.status === "signed-out" || session.account.id !== "acc-cloud") {
+    await signIn.switchTo("acc-cloud", new AbortController().signal);
+  }
 }
 
 /** jsdom lacks matchMedia; screens read it for theme and motion preferences. */

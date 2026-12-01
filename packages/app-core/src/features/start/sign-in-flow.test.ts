@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatBytes } from "./build-info";
 import { formatCountdown, secondsLeft } from "./countdown";
-import { initialSignInState, parseServerAddress, type ServerInfo, type SignInState, signInReducer } from "./sign-in-flow";
+import { initialSignInState, parseServerAddress, type ServerInfo, type SignInState, safeReturnPath, signInReducer } from "./sign-in-flow";
 
 const server: ServerInfo = {
   origin: "https://dewee.acme.example",
@@ -35,6 +35,35 @@ describe("parseServerAddress", () => {
     expect(parseServerAddress("ftp://dewee.acme.example")).toEqual({ ok: false, reason: "not-https" });
     expect(parseServerAddress("https://user:pw@dewee.acme.example")).toEqual({ ok: false, reason: "invalid" });
     expect(parseServerAddress("https://")).toEqual({ ok: false, reason: "invalid" });
+  });
+});
+
+describe("safeReturnPath", () => {
+  it("keeps an in-app path with its query and hash", () => {
+    expect(safeReturnPath("/devices")).toBe("/devices");
+    expect(safeReturnPath("/chat/ops?tab=files#m1")).toBe("/chat/ops?tab=files#m1");
+  });
+  it.each([
+    undefined,
+    null,
+    42,
+    { pathname: "/devices" },
+    "",
+    "devices",
+    "//evil.example/x",
+    "/\\evil.example",
+    "\\\\evil.example",
+    "https://evil.example/",
+    "javascript:alert(1)",
+    "data:text/html,x",
+    "/\u0000x",
+    "/\tx",
+    "/login",
+  ])("rejects %j", (value) => {
+    expect(safeReturnPath(value)).toBeNull();
+  });
+  it("rejects an overlong path", () => {
+    expect(safeReturnPath(`/${"a".repeat(2048)}`)).toBeNull();
   });
 });
 

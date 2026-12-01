@@ -33,6 +33,29 @@ export function parseServerAddress(input: string): AddressResult {
   return { ok: true, origin: url.origin, host: url.host };
 }
 
+const RETURN_BASE = "https://return.invalid";
+
+/**
+ * The in-app page to return to after sign-in, from untrusted navigation state.
+ * Accepts only an app path with a single leading "/": rejects "//" (another host),
+ * schemes, backslashes, control characters and anything that resolves off the app.
+ * `/login` itself is refused so sign-in never returns to sign-in. Null means Home.
+ */
+export function safeReturnPath(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  if (!value.startsWith("/") || value.startsWith("//")) return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this rejects.
+  if (/[\\\u0000-\u001f\u007f]/.test(value)) return null;
+  let url: URL;
+  try {
+    url = new URL(value, RETURN_BASE);
+  } catch {
+    return null;
+  }
+  if (url.origin !== RETURN_BASE || url.pathname === "/login") return null;
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 export function resolveServer(choice: ServerChoice): AddressResult {
   return choice.kind === "cloud" ? parseServerAddress(DEWEE_CLOUD_ORIGIN) : parseServerAddress(choice.address);
 }

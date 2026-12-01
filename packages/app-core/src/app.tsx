@@ -1,6 +1,7 @@
 import { StateNotice } from "@dewee/ui";
 import { Suspense } from "react";
-import { createBrowserRouter, createHashRouter, Link, type RouteObject, RouterProvider } from "react-router";
+import { createBrowserRouter, createHashRouter, Link, Outlet, type RouteObject, RouterProvider } from "react-router";
+import { SessionObserver } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useT } from "./runtime";
 import { AppShell, PageFallback, Unavailable } from "./shell/app-shell";
@@ -29,7 +30,21 @@ function NotFound() {
   );
 }
 
+/** Every route renders under the session observer, so session changes are handled app-wide. */
+function SessionRoot() {
+  return (
+    <>
+      <SessionObserver />
+      <Outlet />
+    </>
+  );
+}
+
 function buildRoutes(): RouteObject[] {
+  return [{ element: <SessionRoot />, children: screenRoutes() }];
+}
+
+function screenRoutes(): RouteObject[] {
   return [
     ...ROUTES.filter((r) => r.bare).map((r) => ({
       path: r.path,

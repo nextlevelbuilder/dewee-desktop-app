@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
 import { useSession } from "../../shell/session";
-import { type SignInAdapter, SignInAdapterProvider } from "./sign-in-adapter";
+import type { SignInAdapter } from "./sign-in-adapter";
 import { SignInFailure } from "./sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT, testServer } from "./test-runtime.test-utils";
 
@@ -17,10 +16,16 @@ afterEach(() => {
 });
 
 /** Login (and Home at "/") on a stable runtime whose host provides `adapter`. */
-function renderWithAdapter(adapter: SignInAdapter) {
+function renderWithAdapter(adapter: SignInAdapter, state?: unknown) {
   const { runtime } = createTestRuntime({ demo: false });
-  const wrap = (el: ReactElement) => <SignInAdapterProvider adapter={adapter}>{el}</SignInAdapterProvider>;
-  return renderScreen(runtime, wrap(<LoginScreen />), "/login", [{ path: "/", element: wrap(<HomeScreen />) }]);
+  return renderScreen(runtime, <LoginScreen />, "/login", {
+    adapter,
+    state,
+    routes: [
+      { path: "/", element: <HomeScreen /> },
+      { path: "/devices", element: <output data-testid="devices" /> },
+    ],
+  });
 }
 
 async function settle(ms = 50) {
@@ -61,8 +66,62 @@ describe("sign-in adapter seam", () => {
     fireEvent.click(screen.getByText("Continue with Dewee"));
     await settle();
     expect(router.state.location.pathname).toBe("/");
-    expect(screen.getByText("Your Home summary isn't available on this server yet")).toBeTruthy();
+    expect(screen.getByText("Your Home summary isn't available in this version of the app yet")).toBeTruthy();
     expect(useSession.getState().user?.name).toBe("Lan");
+  });
+
+  describe("returning after sign-in", () => {
+    function completingAdapter() {
+      const fake = createFakeAdapter({
+        begin: async () => {
+          fake.setSession({ status: "signed-in", account: TEST_ACCOUNT });
+          return TEST_ACCOUNT;
+        },
+      });
+      return fake.adapter;
+    }
+
+    it("returns to the page that sent the user to sign in", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { router } = renderWithAdapter(completingAdapter(), { from: "/devices" });
+      fireEvent.click(screen.getByText("Continue with Dewee"));
+      await settle();
+      expect(router.state.location.pathname).toBe("/devices");
+      expect(screen.getByTestId("devices")).toBeTruthy();
+      expect(router.state.historyAction).toBe("REPLACE");
+    });
+
+    it("falls back to Home without a return page", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { router } = renderWithAdapter(completingAdapter());
+      fireEvent.click(screen.getByText("Continue with Dewee"));
+      await settle();
+      expect(router.state.location.pathname).toBe("/");
+    });
+
+    it("ignores a return page that could leave the app", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { router } = renderWithAdapter(completingAdapter(), { from: "//evil.example/steal" });
+      fireEvent.click(screen.getByText("Continue with Dewee"));
+      await settle();
+      expect(router.state.location.pathname).toBe("/");
+    });
+  });
+
+  it("reports a failed account list with retry instead of claiming there are none", async () => {
+    let fail = true;
+    const { adapter } = createFakeAdapter({
+      listAccounts: async () => {
+        if (fail) throw new Error("storage locked");
+        return [TEST_ACCOUNT];
+      },
+    });
+    renderWithAdapter(adapter);
+    expect((await screen.findByText("Couldn't load the accounts on this device.")).closest("[role=alert]")).toBeTruthy();
+    expect(screen.queryByText("No accounts yet. Accounts you sign in to appear here.")).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByText("Try again"));
+    expect(await screen.findByLabelText("Switch to Lan · Test Workspace")).toBeTruthy();
   });
 
   it("explains an unreachable server and keeps nobody signed in", async () => {
