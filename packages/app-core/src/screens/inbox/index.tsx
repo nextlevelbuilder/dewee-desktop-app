@@ -6,6 +6,7 @@ import { splitInboxTasks } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks } from "../../features/work/hooks";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { safeReturnPath } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
@@ -28,6 +29,13 @@ export default function InboxScreen() {
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
   const reviewId = params.get("review");
+  // Where the person came from, such as a conversation's approval card. Unsafe values fall back to the plain inbox.
+  const from = safeReturnPath(params.get("from"));
+  const backLink = from ? (
+    <Link className="btn" to={from}>
+      {t("backToConversation")}
+    </Link>
+  ) : undefined;
   const [selected, setSelected] = useState<Approval | null>(null);
 
   // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is known.
@@ -99,6 +107,7 @@ export default function InboxScreen() {
             <div className="row">
               <div className="eyebrow">{t("eyebrow")}</div>
               {demo && <WorkDemoBadge />}
+              {backLink && !reviewId && <span style={{ marginLeft: "auto" }}>{backLink}</span>}
             </div>
             <h1 id="inbox-title" className="h1" style={{ marginTop: 6 }}>
               {t(headKey, { n: needsCount })} <span className="em">{t(emKey)}</span>
@@ -168,12 +177,13 @@ export default function InboxScreen() {
         </div>
       </section>
       <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />
-      <ApprovalDialog approval={selected} onClose={closeReview} />
+      <ApprovalDialog approval={selected} onClose={closeReview} returnAction={backLink} />
       <Dialog open={missing} onClose={closeReview} title={t("reviewMissingTitle")}>
         <div className="col" style={{ gap: 12, padding: 20 }}>
           <StateNotice title={t("reviewMissingTitle")} body={t("reviewMissingBody")} />
           <div className="row">
             <Button onClick={closeReview}>{t("close")}</Button>
+            {backLink}
           </div>
         </div>
       </Dialog>
