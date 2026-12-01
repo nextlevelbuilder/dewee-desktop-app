@@ -798,6 +798,9 @@ body {
 .shell {
   height: 100vh;
   min-height: 0;
+  /* Paint from the shell's own tokens so a route-scoped theme covers the whole window. */
+  background: var(--paper);
+  color: var(--ink);
 }
 .body {
   overflow: hidden;

@@ -11,7 +11,17 @@ import { DeviceStopBar } from "./device-control";
 import { useDockPersistence } from "./dock-persistence";
 import { shellMessages } from "./messages";
 import { MiniAppDock } from "./mini-app-dock";
-import { activeNavTarget, COMPACT_ITEMS, type NavEntry, type NavItem, navEntries, RAIL_ITEMS, SETTINGS_ITEM, showsDock } from "./nav";
+import {
+  activeNavTarget,
+  COMPACT_ITEMS,
+  type NavEntry,
+  type NavItem,
+  navEntries,
+  RAIL_ITEMS,
+  SETTINGS_ITEM,
+  shellThemeFor,
+  showsDock,
+} from "./nav";
 import { IosInstallHelp, PwaPrompts, useInstallAction } from "./pwa-prompts";
 import { useSession } from "./session";
 import { isTypingTarget, ShortcutHelp } from "./shortcut-help";
@@ -202,7 +212,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const switchingTo = useSession((s) => s.switchingTo);
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
-  const dock = showsDock(useCurrentScreen());
+  const screen = useCurrentScreen();
+  const dock = showsDock(screen);
   useDockPersistence(workspaceId);
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
@@ -229,7 +240,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (switchingTo) return <ShellSkeleton label={t("switchingTo", { name: switchingTo.name })} />;
 
   return (
-    <div className="shell">
+    // Scoped override: the Workbench board draws the whole shell dark. Tokens resolve from
+    // this attribute inside the shell only; <html> and the saved preference stay untouched.
+    <div className="shell" data-theme={shellThemeFor(screen)}>
       <Topbar onOpenPalette={() => setPaletteOpen(true)} onShowShortcuts={showShortcuts} onInstall={install} />
       <div className="body">
         <Rail />

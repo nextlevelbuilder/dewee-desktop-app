@@ -100,6 +100,14 @@ export function showsDock(screen: ScreenId | undefined): boolean {
   return screen === undefined || DOCK_SCREENS.has(screen);
 }
 
+/** Boards that draw the whole shell dark whatever the theme preference: the Workbench. */
+const DARK_SHELL_SCREENS = new Set<ScreenId>(["workbench", "workbench-chat"]);
+
+/** Theme the shell must use on a screen, or undefined to follow the user's preference. */
+export function shellThemeFor(screen: ScreenId | undefined): "dark" | undefined {
+  return screen !== undefined && DARK_SHELL_SCREENS.has(screen) ? "dark" : undefined;
+}
+
 export const SETTINGS_SECTIONS = [
   { to: "/settings", label: "navAccount" },
   { to: "/members", label: "navMembers" },

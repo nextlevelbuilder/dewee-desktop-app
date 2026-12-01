@@ -1,6 +1,16 @@
 import { type Availability, type CapabilityMap, createCapabilities, DEMO_CAPABILITIES } from "@dewee/core";
 import { describe, expect, it } from "vitest";
-import { activeNavTarget, COMPACT_ITEMS, featureFor, navEntries, RAIL_ITEMS, SETTINGS_ITEM, SETTINGS_SECTIONS, showsDock } from "./nav";
+import {
+  activeNavTarget,
+  COMPACT_ITEMS,
+  featureFor,
+  navEntries,
+  RAIL_ITEMS,
+  SETTINGS_ITEM,
+  SETTINGS_SECTIONS,
+  shellThemeFor,
+  showsDock,
+} from "./nav";
 
 const labels = (map: CapabilityMap, fallback: Availability = "gated", items = RAIL_ITEMS) => {
   const caps = createCapabilities(map, fallback);
@@ -86,5 +96,15 @@ describe("showsDock", () => {
 
   it("links every settings section to a real route", () => {
     for (const section of SETTINGS_SECTIONS) expect(featureFor(section.to) !== undefined || section.to === "/settings").toBe(true);
+  });
+});
+
+describe("shellThemeFor", () => {
+  it("forces dark only on the Workbench boards", () => {
+    expect(shellThemeFor("workbench")).toBe("dark");
+    expect(shellThemeFor("workbench-chat")).toBe("dark");
+    expect(shellThemeFor("diff-review")).toBeUndefined();
+    expect(shellThemeFor("chat")).toBeUndefined();
+    expect(shellThemeFor(undefined)).toBeUndefined();
   });
 });

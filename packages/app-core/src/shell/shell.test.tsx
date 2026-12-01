@@ -171,6 +171,7 @@ function shellAt(path: string, rt: Runtime = runtime({ chat: "demo", members: "d
           { path: "/chat", handle: { screen: "chat" }, element: <p>chat page</p> },
           { path: "/members", handle: { screen: "members" }, element: <p>members page</p> },
           { path: "/settings", handle: { screen: "settings" }, element: <p>settings page</p> },
+          { path: "/workbench", handle: { screen: "workbench" }, element: <p>workbench page</p> },
         ],
       },
     ],
@@ -201,6 +202,24 @@ describe("shell chrome per screen", () => {
     await act(async () => router.navigate("/settings"));
     expect(screen.queryByRole("navigation", { name: "Mini-apps" })).toBeNull();
     expect(chatLinks().map((a) => a.getAttribute("aria-current"))).toEqual([null, null]);
+  });
+
+  it("draws the whole shell dark on the Workbench without touching the theme preference", async () => {
+    const rt = runtime({ chat: "demo", workbench: "demo" });
+    rt.preferences.getState().setTheme("light");
+    const router = shellAt("/chat", rt);
+    const shellEl = () => document.querySelector(".shell");
+    await act(async () => {});
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(shellEl()?.getAttribute("data-theme")).toBeNull();
+    await act(async () => router.navigate("/workbench"));
+    expect(shellEl()?.getAttribute("data-theme")).toBe("dark");
+    expect(shellEl()?.contains(screen.getByRole("navigation", { name: "Main navigation" }))).toBe(true);
+    expect(rt.preferences.getState().theme).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    await act(async () => router.navigate("/chat"));
+    expect(shellEl()?.getAttribute("data-theme")).toBeNull();
+    expect(rt.preferences.getState().theme).toBe("light");
   });
 
   it("shows the device stop bar on any screen while an agent controls a device", async () => {
