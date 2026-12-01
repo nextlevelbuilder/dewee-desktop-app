@@ -7,6 +7,7 @@
  */
 import type { SignInAdapter } from "@dewee/app-core";
 import { type Capabilities, createCapabilities, RpcError, type Transport } from "@dewee/core";
+import { safeReturnPath } from "@dewee/web-worker/return-path";
 import { BffClient } from "./bff-client";
 import { type BffAdapterOptions, BffSignInAdapter, type Navigator, WORKSPACE_READ_MS } from "./bff-sign-in-adapter";
 import { BffTransport } from "./bff-transport";
@@ -59,7 +60,8 @@ export function browserNavigator(): Navigator {
     assign: (url) => window.location.assign(url),
     returnPath() {
       const from = (window.history.state as { usr?: { from?: unknown } } | null)?.usr?.from;
-      return typeof from === "string" && from.startsWith("/") && !from.startsWith("//") ? from : "/";
+      // The Worker checks `return_to` again; this keeps an unsafe path from being sent at all.
+      return typeof from === "string" ? safeReturnPath(from) : "/";
     },
   };
 }

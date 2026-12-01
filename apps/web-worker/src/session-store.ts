@@ -12,6 +12,7 @@
  * This module is the whole logic and has no Cloudflare imports, so it is unit tested
  * directly; `session-object.ts` only binds it to Durable Object storage.
  */
+import { safeEqual } from "./http";
 import type { TokenClient, TokenSet, UserIdentity } from "./oauth";
 
 /** The subset of Durable Object storage this store uses. */
@@ -44,12 +45,19 @@ export interface SessionView {
   expiresAt: number;
 }
 
+/**
+ * The outcome of returning to a pending sign-in: `taken` (it is now spent), `expired` (none,
+ * already spent, or past its lifetime), or `mismatch` (wrong `state`; the pending sign-in is
+ * kept, so a forged or stale callback cannot burn the one in progress).
+ */
+export type TakeLoginResult = { ok: true; pending: PendingLogin } | { ok: false; reason: "expired" | "mismatch" };
+
 export type AccessResult = { ok: true; token: string } | { ok: false; reason: "ended" | "unavailable" };
 
 /** The session API the Worker calls; the Durable Object exposes exactly these methods over RPC. */
 export interface SessionApi {
   startLogin(pending: PendingLogin): Promise<void>;
-  takeLogin(): Promise<PendingLogin | null>;
+  takeLogin(state: string): Promise<TakeLoginResult>;
   create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
   view(): Promise<SessionView | null>;
   accessToken(): Promise<AccessResult>;
@@ -87,12 +95,19 @@ export class SessionStore implements SessionApi {
     await this.storage.put(LOGIN_KEY, pending);
   }
 
-  /** One-time: a pending sign-in can be completed at most once, then it is gone. */
-  async takeLogin(): Promise<PendingLogin | null> {
+  /**
+   * One-time: a pending sign-in is spent by the first return that carries its `state`, and
+   * by its expiry. A return with another `state` leaves it in place for the real one.
+   */
+  async takeLogin(state: string): Promise<TakeLoginResult> {
     const pending = await this.storage.get<PendingLogin>(LOGIN_KEY);
+    if (!pending || pending.expiresAt <= this.now()) {
+      await this.storage.deleteAll();
+      return { ok: false, reason: "expired" };
+    }
+    if (!state || !safeEqual(state, pending.state)) return { ok: false, reason: "mismatch" };
     await this.storage.deleteAll();
-    if (!pending || pending.expiresAt <= this.now()) return null;
-    return pending;
+    return { ok: true, pending };
   }
 
   async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
@@ -167,6 +182,12 @@ export class SessionStore implements SessionApi {
     // Read again inside the flight, so the newest refresh token is the one spent.
     const s = await this.load();
     if (!s) return { ok: false, reason: "ended" };
+    // Known limit, tracked upstream in nextlevelbuilder/dewee#3377: when the upstream rotated
+    // the pair but its answer never arrived (network loss, the refresh timeout, this object
+    // restarting during a deploy), the next refresh sends the old token, the upstream treats it
+    // as a replay (`token_revoked`) and the sign-in ends. The app then asks to sign in again and
+    // restores the page. Nothing here can recover the lost pair until the upstream offers a
+    // grace window or an idempotent refresh.
     const result = await this.tokens().refresh(s.tokens.refreshToken);
     if (result.ok) {
       // Compare-and-swap: a sign-out during the call deleted the session, and must not be undone.
@@ -187,6 +208,9 @@ export class SessionStore implements SessionApi {
       await this.storage.deleteAll();
       return { ok: false, reason: "ended" };
     }
+    // The session is kept; operators alert on this event (wrong or half-rotated client secret).
+    if (result.kind === "client_auth")
+      console.error(JSON.stringify({ event: "bff.client_auth_failed", step: "refresh", code: result.code }));
     return { ok: false, reason: "unavailable" };
   }
 

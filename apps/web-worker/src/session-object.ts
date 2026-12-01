@@ -6,7 +6,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { resolveConfig, type WorkerVars } from "./config";
 import { createTokenClient, redirectUriFor, type TokenClient, type TokenSet, type UserIdentity } from "./oauth";
-import { type AccessResult, type PendingLogin, type SessionApi, SessionStore, type SessionView } from "./session-store";
+import {
+  type AccessResult,
+  type PendingLogin,
+  type SessionApi,
+  SessionStore,
+  type SessionView,
+  type TakeLoginResult,
+} from "./session-store";
 
 /** Used while sign-in is switched off or not configured: nothing is refreshed or revoked. */
 const offline: TokenClient = {
@@ -47,8 +54,8 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
     await this.schedule();
   }
 
-  takeLogin(): Promise<PendingLogin | null> {
-    return this.store.takeLogin();
+  takeLogin(state: string): Promise<TakeLoginResult> {
+    return this.store.takeLogin(state);
   }
 
   async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {

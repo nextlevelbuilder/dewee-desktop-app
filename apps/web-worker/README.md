@@ -7,8 +7,8 @@ relay under `/api/client/v1`). The contract is proposed upstream and not enabled
 
 | Environment | Worker | Hostname | Deployed by |
 | --- | --- | --- | --- |
-| staging | `dewee-chat-web-staging` | `staging.chat.dewee.sh` | every beta release from `dev` |
-| production | `dewee-chat-web` | `chat.dewee.sh` | stable releases from `main`, after the owner approves the release |
+| staging | `dewee-chat-web-staging` | `staging.chat.dewee.sh` | every beta release from `dev` (no demo data) |
+| production | `dewee-chat-web` | `chat.dewee.sh` | stable releases from `main`, once the release is published |
 
 The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deploy with `--env`.
 
@@ -44,6 +44,11 @@ browser's `Origin`, cookies or headers.
   - Workers KV cannot either, because it is eventually consistent.
   - The Durable Object deletes itself with an alarm when the refresh lifetime ends. A pending
     sign-in lives 10 minutes and can be completed once.
+  - A callback is checked against the pending sign-in's `state` before anything is spent. A
+    return with another `state` (a forged cross-site callback, or a tab whose sign-in a newer
+    one replaced) answers `sign_in=failed`, keeps the pending sign-in and the login cookie, and
+    the real return still completes. One browser holds one pending sign-in: of two started in
+    parallel, the later one completes.
 - **CSRF.** Every state-changing request needs:
   - an `Origin` exactly equal to `APP_ORIGIN`;
   - no cross-site `Sec-Fetch-Site`;
@@ -54,14 +59,23 @@ browser's `Origin`, cookies or headers.
 - **Session lifecycle.**
   - A new session id is minted at sign-in, and a previous session in the same browser is signed
     out.
-  - Sign-in returns only to a same-origin app path.
-- **Sign-in rate limits.** Two Workers rate limiting bindings run before a sign-in creates or
-  reads a Durable Object:
+  - Sign-in returns only to a same-origin app path (`src/return-path.ts`, shared with the web
+    app). A `return_to` with `//` or a backslash anywhere, a control or whitespace character, a
+    dot segment (`.`, `..`, or percent-encoded), or an encoded slash, backslash or `%` in the path
+    is refused, not normalized, and sign-in returns to `/`. The final `Location` is checked again
+    to start with exactly one `/`.
+- **Rate limits.** Workers rate limiting bindings run before a request creates or reads a
+  Durable Object:
   - `AUTH_IP_LIMIT`: 20 sign-in starts and callbacks per client address per 60 seconds;
-  - `AUTH_PENDING_LIMIT`: 5 callbacks per pending sign-in cookie per 60 seconds.
+  - `AUTH_PENDING_LIMIT`: 5 callbacks per pending sign-in cookie per 60 seconds;
+  - `SESSION_IP_LIMIT`: 600 session reads (`/bff/session` with a session cookie, `/bff/api/*`,
+    sign-out) per client address per 60 seconds. Any well-formed cookie reaches a Durable Object,
+    so this bounds what made-up session ids can cost. A miss writes nothing.
 
-  Over the limit, or when the limiter cannot answer, the request is refused (fail closed) with a
-  redirect to `/login?sign_in=rate_limited` and `Retry-After: 60`. The limits are per Cloudflare
+  Over a sign-in limit, or when that limiter cannot answer, the request is refused (fail closed)
+  with a redirect to `/login?sign_in=rate_limited` and `Retry-After: 60`. Over the session limit
+  the answer is `429 rate_limited` with `Retry-After: 60`; when that limiter cannot answer, the
+  request goes through (signed-in people keep working) and `bff.session_limit` is logged. The limits are per Cloudflare
   location and approximate, a guard against floods rather than an exact quota. Each environment
   has its own `namespace_id`; they must not be reused by another Worker in the account.
 - **Workspace list cache.** A list that names no open workspace is kept in the session's Durable
@@ -69,8 +83,19 @@ browser's `Origin`, cookies or headers.
   dropped at sign-in, on every token refresh and on `?fresh=1`, and never outlives the session.
 - **Sign-in failure reasons** live in `src/sign-in-reasons.ts`, which the web app imports
   (`@dewee/web-worker/sign-in-reasons`), so the redirect and the app's copy share one list.
-- **Errors.** A refused access token triggers one compare-and-swap refresh and one retry. If the
-  refresh is refused, the session ends with `401 session_ended` and the cookies are cleared.
+- **Errors.** A refused access token triggers one compare-and-swap refresh and one retry.
+  - Only a refusal of the grant ends the session: `invalid_grant`, or `token_revoked` (a replayed
+    refresh token). The answer is `401 session_ended` and the cookies are cleared.
+  - A refusal of the client itself (`invalid_client`, `unauthorized_client`: a wrong or
+    half-rotated client secret) keeps every session and answers `503 upstream_unavailable`. It is
+    logged as `bff.client_auth_failed`, which operators should alert on. Once the secret is fixed,
+    sessions continue. At sign-in it shows `sign_in=unavailable`.
+  - A lost refresh answer ends the sign-in (upstream nextlevelbuilder/dewee#3377). If the
+    upstream rotated the pair but the answer never arrived (network loss, the 15 s refresh
+    timeout, the Durable Object restarting during a deploy), the next refresh sends the old token,
+    the upstream treats it as a replay and revokes the sign-in. The app asks to sign in again and
+    restores the page. A fix needs the upstream grace window or idempotent refresh that #3377
+    proposes.
   Upstream error envelopes, including `membership_suspended` and `client_unavailable`, pass
   through unchanged. A plain upstream 404 (client API switched off) becomes
   `client_api_unavailable`.
@@ -100,8 +125,11 @@ browser's `Origin`, cookies or headers.
 | `DEWEE_ISSUER` | secret | The Dewee issuer origin of the environment. Not committed. |
 | `DEWEE_CHAT_WEB_CLIENT_SECRET` | secret | The confidential client secret (`dcs_` + 43 characters), issued by the Dewee operator. |
 
-Sign-in is offered only while all three are set: the variable is `1`, the issuer is an `https`
-origin, and the secret has the expected shape. Otherwise `/bff/session` reports `unavailable`, the
+Sign-in is offered only while all three are set: the variable is `1`, the issuer is an exact
+origin (`https`, or `http://localhost` / `http://127.0.0.1` for local development only), and the
+secret has the expected shape. `DEWEE_ISSUER` is a secret only to keep the issuer hostname out of
+this repository. It is not confidential: `/bff/session` and the sign-in redirect show it to
+every visitor, so nothing may rely on it being hidden. Otherwise `/bff/session` reports `unavailable`, the
 relay answers 503, and the app explains that sign-in is not available.
 
 ### Turning sign-in on (staging first, after the upstream contract is enabled there)
@@ -121,13 +149,19 @@ effect at once: no new sign-in, refresh or relay call. The upstream flags stay t
 
 ## Deploying
 
-The release workflow deploys after the web build:
+The release workflow (`.github/workflows/release.yml`) deploys:
 
-- `wrangler deploy --env staging` on beta releases;
-- `--env production` on stable releases from `main`.
+- **staging, on beta releases,** from the `web` job, before the release is published. The bundle
+  attached to a beta release is the labelled demo build, but staging is public, so the job
+  rebuilds without demo data (`VITE_DEWEE_DEMO` empty) and deploys that: until sign-in is turned
+  on there, staging shows the real app explaining that sign-in is not available yet. A failed
+  deploy fails the `web` job, so the release stays a draft.
+- **production, on stable releases from `main`,** from the `web-production` job, only after
+  `publish` succeeded: the owner approved the release and every artifact (web and desktop)
+  built. It deploys exactly the web bundle attached to the published release. A failed deploy
+  leaves the release published and chat.dewee.sh on its previous build; re-run the job.
 
-It uses the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. A failed deploy
-fails the `web` job, so the release stays a draft.
+Both use the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 
 Cloudflare change policy from the owner:
 

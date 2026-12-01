@@ -176,6 +176,19 @@ describe("no open workspace in the real app", () => {
   }, 15_000);
 });
 
+describe("return path sent to sign-in", () => {
+  it("sends only a safe app path, the same rule the Worker applies", () => {
+    const from = (value: unknown) => {
+      window.history.replaceState({ usr: { from: value }, key: "k", idx: 0 }, "");
+      return browserNavigator().returnPath();
+    };
+    expect(from("/agents?tab=all")).toBe("/agents?tab=all");
+    for (const bad of ["/.//evil.example", "/%2e//evil.example", "/a/..//evil.example", "/%252e%252e/x", "//evil.example", 42]) {
+      expect(from(bad)).toBe("/");
+    }
+  });
+});
+
 describe("session ended in the real app", () => {
   it("asks to sign in again and signs in back to the page the user was on", async () => {
     const notify = vi.fn<(r: NoticeReason) => void>();

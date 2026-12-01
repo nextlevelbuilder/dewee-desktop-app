@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { handle, safeReturnPath } from "./handler";
+import { describe, expect, it, vi } from "vitest";
+import { handle } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
 import { pkceChallenge } from "./oauth";
+import { safeReturnPath } from "./return-path";
 import { EMPTY_WORKSPACES_TTL_MS } from "./session-store";
 import { SIGN_IN_FAILURES, SIGN_IN_QUERY } from "./sign-in-reasons";
 import { APP, cookieValue, createHarness, type Harness, ISSUER, SECRET, setCookies, VARS } from "./test-harness";
@@ -178,6 +179,40 @@ describe("sign-in", () => {
     expect(h.upstream.callsTo("/api/client/v1/auth/exchange")).toHaveLength(0);
   });
 
+  it("lets a forged cross-site callback burn nothing: the real return still signs in", async () => {
+    const h = createHarness();
+    const start = await handle(req("/bff/auth/login?return_to=/chat"), h.deps);
+    const login = cookieValue(start, LOGIN_COOKIE)!;
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    // A top-level navigation from another site carries the Lax login cookie.
+    for (const forged of ["/bff/auth/callback?state=x", "/bff/auth/callback?code=c&state=x", "/bff/auth/callback?error=access_denied"]) {
+      const res = await handle(req(forged, { headers: { "sec-fetch-site": "cross-site" }, cookies: { [LOGIN_COOKIE]: login } }), h.deps);
+      expect(res.headers.get("location")).toBe("/login?sign_in=failed");
+      // The browser keeps its login cookie: nothing is cleared for a return that is not this sign-in's.
+      expect(setCookies(res).some((c) => c.startsWith(`${LOGIN_COOKIE}=`))).toBe(false);
+    }
+    const back = await handle(req(`/bff/auth/callback?code=dfc_code&state=${state}`, { cookies: { [LOGIN_COOKIE]: login } }), h.deps);
+    expect(back.headers.get("location")).toBe("/chat");
+    expect(cookieValue(back, SESSION_COOKIE)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(h.upstream.callsTo("/api/client/v1/auth/exchange")).toHaveLength(1);
+  });
+
+  it("lets the latest of two parallel sign-ins finish, whichever tab returns first", async () => {
+    const h = createHarness();
+    const a = await handle(req("/bff/auth/login?return_to=/a"), h.deps);
+    const b = await handle(req("/bff/auth/login?return_to=/b"), h.deps);
+    const stateOf = (res: Response) => new URL(res.headers.get("location")!).searchParams.get("state")!;
+    // One browser has one login cookie: the second start replaced the first.
+    const cookie = { [LOGIN_COOKIE]: cookieValue(b, LOGIN_COOKIE)! };
+    const firstBack = await handle(req(`/bff/auth/callback?code=dfc_code&state=${stateOf(a)}`, { cookies: cookie }), h.deps);
+    expect(firstBack.headers.get("location")).toBe("/login?sign_in=failed");
+    expect(h.upstream.callsTo("/api/client/v1/auth/exchange")).toHaveLength(0);
+    // Tab A's stray return did not spend tab B's sign-in.
+    const secondBack = await handle(req(`/bff/auth/callback?code=dfc_code&state=${stateOf(b)}`, { cookies: cookie }), h.deps);
+    expect(secondBack.headers.get("location")).toBe("/b");
+    expect(cookieValue(secondBack, SESSION_COOKIE)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
   it("refuses a callback without the browser's login cookie, and a replayed callback", async () => {
     const h = createHarness();
     const start = await handle(req("/bff/auth/login"), h.deps);
@@ -216,8 +251,45 @@ describe("sign-in", () => {
 
   it("only returns to same-origin app paths", () => {
     expect(safeReturnPath("/chat?a=1#b")).toBe("/chat?a=1#b");
-    for (const bad of ["//evil.example", "https://evil.example", "/\\evil", "/bff/auth/logout", "chat", "/a\nb", null]) {
+    expect(safeReturnPath("/apps/com.example.crm")).toBe("/apps/com.example.crm");
+    expect(safeReturnPath("/chat?q=50%25")).toBe("/chat?q=50%25");
+    for (const bad of ["//evil.example", "https://evil.example", "/\\evil", "/bff/auth/logout", "chat", "/a\nb", "/a\tb", null]) {
       expect(safeReturnPath(bad)).toBe("/");
+    }
+  });
+
+  // Each of these used to pass the raw checks and normalize to `//evil.example`, a
+  // protocol-relative Location that leaves the site right after a genuine sign-in.
+  const DOT_SEGMENT_REDIRECTS = [
+    "/.//evil.example",
+    "/%2e//evil.example/phish",
+    "/%2E//evil.example",
+    "/a/..//evil.example",
+    "/%252e//evil.example",
+    "/%252e%252e/evil.example",
+    "/./evil.example",
+    "/a/../evil.example",
+    "/%2e%2e/evil.example",
+    "/a%2f%2fevil.example",
+    "/a%5cevil.example",
+  ];
+
+  it("refuses dot segments and encoded dots, slashes and percents instead of normalizing them", () => {
+    for (const bad of DOT_SEGMENT_REDIRECTS) expect(safeReturnPath(bad), bad).toBe("/");
+  });
+
+  it("never answers a completed sign-in with a Location off this site", async () => {
+    for (const bad of DOT_SEGMENT_REDIRECTS) {
+      const h = createHarness();
+      const start = await handle(req(`/bff/auth/login?return_to=${encodeURIComponent(bad)}`), h.deps);
+      const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      const back = await handle(
+        req(`/bff/auth/callback?code=dfc_code&state=${state}`, { cookies: { [LOGIN_COOKIE]: cookieValue(start, LOGIN_COOKIE)! } }),
+        h.deps,
+      );
+      expect(back.status, bad).toBe(303);
+      expect(back.headers.get("location"), bad).toBe("/");
+      expect(new URL(back.headers.get("location")!, APP).origin).toBe(APP);
     }
   });
 });
@@ -262,6 +334,46 @@ describe("sign-in rate limits", () => {
     const res = await handle(fromIp("/bff/auth/login"), h.deps);
     expect(res.headers.get("location")).toBe("/login?sign_in=rate_limited");
     expect(h.stores.size).toBe(0);
+  });
+});
+
+describe("session read rate limit", () => {
+  const madeUp = () => "m".repeat(43);
+  const read = (path: string, init: RequestInit = {}) =>
+    req(path, { ...init, headers: { "cf-connecting-ip": "203.0.113.9", ...init.headers }, cookies: { [SESSION_COOKIE]: madeUp() } });
+
+  it("stops made-up session cookies from one address before any Durable Object is reached", async () => {
+    const h = createHarness();
+    for (let i = 0; i < 600; i++) await handle(read("/bff/session"), h.deps);
+    const touched = h.stores.size;
+    for (const res of [
+      await handle(read("/bff/session"), h.deps),
+      await handle(read("/bff/api/me"), h.deps),
+      await handle(read("/bff/auth/logout", { method: "POST", headers: { origin: APP } }), h.deps),
+    ]) {
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).toBe("60");
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("rate_limited");
+    }
+    expect(h.stores.size).toBe(touched);
+    // Another address is not affected.
+    const other = await handle(req("/bff/session", { headers: { "cf-connecting-ip": "203.0.113.10" } }), h.deps);
+    expect(other.status).toBe(200);
+  });
+
+  it("never counts a request without a session cookie", async () => {
+    const h = createHarness();
+    await handle(req("/bff/session", { headers: { "cf-connecting-ip": "203.0.113.9" } }), h.deps);
+    await handle(req("/bff/api/me", { headers: { "cf-connecting-ip": "203.0.113.9" } }), h.deps);
+    expect(h.limits.session.counts.size).toBe(0);
+  });
+
+  it("lets signed-in people keep working when the limiter cannot answer", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    h.limits.session.failing = true;
+    const res = await handle(req("/bff/api/me", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(res.status).toBe(200);
   });
 });
 
@@ -431,6 +543,54 @@ describe("relay allowlist", () => {
     expect(res.status).toBe(401);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe("session_ended");
     expect(setCookies(res).every((v) => v.includes("Max-Age=0"))).toBe(true);
+  });
+
+  it("keeps the session when the client secret is refused on refresh, answering unavailable", async () => {
+    const h = createHarness();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.upstream.routes.set("GET /api/client/v1/workspaces", () =>
+        Response.json({ error: { code: "token_expired", message: "Expired" } }, { status: 401 }),
+      );
+      const c = await signIn(h);
+      h.upstream.routes.set("POST /api/client/v1/auth/refresh", () =>
+        Response.json({ error: { code: "invalid_client", message: "Client authentication failed." } }, { status: 401 }),
+      );
+      const res = await handle(req("/bff/api/workspaces", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status).toBe(503);
+      expect(setCookies(res)).toEqual([]);
+      const session = (await (await handle(req("/bff/session", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps)).json()) as {
+        session: unknown;
+      };
+      expect(session.session).not.toBeNull();
+      expect(errors.mock.calls.map(([line]) => String(line))).toContain(
+        JSON.stringify({ event: "bff.client_auth_failed", step: "refresh", code: "invalid_client" }),
+      );
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("explains a refused client secret at sign-in as unavailable, not as a failed sign-in", async () => {
+    const h = createHarness();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.upstream.routes.set("POST /api/client/v1/auth/exchange", () =>
+        Response.json({ error: { code: "invalid_client", message: "Client authentication failed." } }, { status: 401 }),
+      );
+      const start = await handle(req("/bff/auth/login"), h.deps);
+      const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      const back = await handle(
+        req(`/bff/auth/callback?code=dfc_code&state=${state}`, { cookies: { [LOGIN_COOKIE]: cookieValue(start, LOGIN_COOKIE)! } }),
+        h.deps,
+      );
+      expect(back.headers.get("location")).toBe("/login?sign_in=unavailable");
+      expect(errors.mock.calls.map(([line]) => String(line))).toContain(
+        JSON.stringify({ event: "bff.client_auth_failed", step: "exchange", code: "invalid_client" }),
+      );
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("is unavailable when sign-in is switched off, even with a session cookie", async () => {

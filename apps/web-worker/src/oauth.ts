@@ -30,10 +30,20 @@ export interface UserIdentity {
 }
 
 /**
- * - rejected: the upstream refused the grant (bad, expired, replayed or revoked); the sign-in is over.
- * - unavailable: no definitive answer (network, timeout, 5xx, 429, malformed); keep state and retry later.
+ * - rejected: the upstream refused the grant itself (`invalid_grant`: bad, expired or unknown;
+ *   `token_revoked`: a replayed refresh token, the sign-in already revoked); the sign-in is over.
+ * - client_auth: the upstream refused this Worker as a client (`invalid_client`,
+ *   `unauthorized_client`), a verdict on the client secret, not on the person's grant. Keep the
+ *   session: once the secret is fixed, the same refresh token still works.
+ * - unavailable: no definitive answer (network, timeout, 5xx, 429, malformed, any other error);
+ *   keep state and retry later.
  */
-export type TokenResult = { ok: true; tokens: TokenSet } | { ok: false; kind: "rejected" | "unavailable"; code: string };
+export type TokenResult = { ok: true; tokens: TokenSet } | { ok: false; kind: "rejected" | "client_auth" | "unavailable"; code: string };
+
+/** Error codes that refuse the grant (the sign-in is over), as the upstream sends them on 400 or 401. */
+const GRANT_REFUSED = new Set(["invalid_grant", "token_revoked"]);
+/** Error codes that refuse the client's own authentication. */
+const CLIENT_REFUSED = new Set(["invalid_client", "unauthorized_client"]);
 
 export interface TokenClient {
   exchange(code: string, codeVerifier: string): Promise<TokenResult>;
@@ -143,9 +153,12 @@ export function createTokenClient(config: ClientConfig): TokenClient {
       return tokens ? { ok: true, tokens } : { ok: false, kind: "unavailable", code: "upstream_invalid" };
     }
     const code = errorCode(json) || `http_${res.status}`;
-    // 400 invalid_grant and any 401 end the sign-in; everything else is not a definitive refusal.
-    const rejected = res.status === 401 || (res.status === 400 && (code === "invalid_grant" || code === "invalid_client"));
-    return { ok: false, kind: rejected ? "rejected" : "unavailable", code };
+    // Only a refusal of the grant ends the sign-in. A refusal of the client (a wrong or rotated
+    // secret) and anything unrecognised keep it, so a configuration error never signs people out.
+    const refused = res.status === 400 || res.status === 401;
+    if (refused && GRANT_REFUSED.has(code)) return { ok: false, kind: "rejected", code };
+    if (refused && CLIENT_REFUSED.has(code)) return { ok: false, kind: "client_auth", code };
+    return { ok: false, kind: "unavailable", code };
   };
 
   return {

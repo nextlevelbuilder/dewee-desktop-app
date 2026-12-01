@@ -28,6 +28,7 @@ import {
 } from "./http";
 import { authorizeUrl, createTokenClient, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
 import { type RelayOperation, resolveOperation } from "./relay";
+import { safeReturnPath } from "./return-path";
 import type { SessionApi } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
 
@@ -39,10 +40,11 @@ export interface RateLimiter {
 export interface Deps {
   vars: WorkerVars;
   /**
-   * Sign-in throttles, checked before a pending sign-in (a Durable Object) is created or read:
-   * `ip` per client address, `pending` per browser's pending sign-in cookie.
+   * Throttles, each checked before a Durable Object is created or read. Sign-in: `ip` per
+   * client address, `pending` per browser's pending sign-in cookie. `session`: session reads
+   * (`/bff/session`, `/bff/api/*`, sign-out) per client address.
    */
-  limits: { ip: RateLimiter; pending: RateLimiter };
+  limits: { ip: RateLimiter; pending: RateLimiter; session: RateLimiter };
   assets: AssetFetcher;
   /** The session (or pending sign-in) with this opaque id. */
   session(id: string): SessionApi;
@@ -53,20 +55,6 @@ export interface Deps {
 const LOGIN_TTL_MS = 10 * 60_000;
 const CLIENT_API = "/api/client/v1";
 const RELAY_TIMEOUT_MS = 30_000;
-
-/** Where sign-in may return to: a same-origin app path, never `//host`, a backslash path or the BFF itself. */
-export function safeReturnPath(raw: string | null): string {
-  if (!raw || raw.length > 512 || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused
-  if (/[\u0000-\u001f\u007f]/.test(raw)) return "/";
-  try {
-    const url = new URL(raw, "https://app.invalid");
-    if (url.origin !== "https://app.invalid" || url.pathname.startsWith("/bff")) return "/";
-    return `${url.pathname}${url.search}${url.hash}`;
-  } catch {
-    return "/";
-  }
-}
 
 const loginFailure = (reason: SignInFailure) => redirect(`/login?${SIGN_IN_QUERY}=${reason}`, 303);
 
@@ -117,6 +105,26 @@ const rateLimited = () => {
   const res = loginFailure("rate_limited");
   res.headers.set("retry-after", "60");
   return res;
+};
+
+/**
+ * True when this address may reach a session's Durable Object now. Any well-formed cookie
+ * reaches one, so this bounds what a flood of made-up session ids can cost. A limiter that
+ * fails lets the request through: signed-in people keep working, and a miss writes nothing.
+ */
+async function sessionReadAllowed(request: Request, deps: Deps): Promise<boolean> {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  try {
+    return (await deps.limits.session.limit({ key: `session:${ip}` })).success;
+  } catch {
+    console.warn(JSON.stringify({ event: "bff.session_limit", outcome: "limiter_failed" }));
+    return true;
+  }
+}
+
+const sessionLimited = () => {
+  console.warn(JSON.stringify({ event: "bff.session_limit", outcome: "rate_limited" }));
+  return errorResponse(429, "rate_limited", "Too many requests. Try again in a minute.", { retryAfterSeconds: 60 });
 };
 
 const sessionEnded = () =>
@@ -183,6 +191,7 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
   };
   const id = sessionId(request);
   if (!id || !signIn.available) return jsonResponse(body);
+  if (!(await sessionReadAllowed(request, deps))) return sessionLimited();
   const view = await deps.session(id).view();
   if (!view) return withCookies(jsonResponse(body), clearSessionCookies());
   body.session = { user: view.user, expiresAt: new Date(view.expiresAt).toISOString() };
@@ -225,20 +234,27 @@ async function callback(request: Request, url: URL, config: BffConfig, deps: Dep
   }
   const loginId = readCookies(request).get(LOGIN_COOKIE);
   if (!loginId || !OPAQUE_ID.test(loginId)) return fail("expired");
-  // One-time: whatever happens next, this pending sign-in cannot be completed again.
-  const pending = await deps.session(loginId).takeLogin();
-  if (!pending) return fail("expired");
-  const state = url.searchParams.get("state") ?? "";
-  if (!state || !safeEqual(state, pending.state)) {
+  // One-time, but only for the return that carries this sign-in's `state`: whatever happens
+  // next, it cannot be completed again. A return with another `state` (a superseded tab, a
+  // forged cross-site callback) spends nothing and leaves the login cookie for the real one.
+  const taken = await deps.session(loginId).takeLogin(url.searchParams.get("state") ?? "");
+  if (!taken.ok && taken.reason === "mismatch") {
     console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "state_mismatch" }));
-    return fail("failed");
+    return loginFailure("failed");
   }
+  if (!taken.ok) return fail("expired");
+  const pending = taken.pending;
   const error = url.searchParams.get("error");
   if (error) return fail(error === "access_denied" ? "denied" : "failed");
   const code = url.searchParams.get("code") ?? "";
   if (!/^[A-Za-z0-9._~-]{1,512}$/.test(code)) return fail("failed");
 
   const exchanged = await tokens.exchange(code, pending.codeVerifier);
+  if (!exchanged.ok && exchanged.kind === "client_auth") {
+    // The Worker's own credentials were refused: nothing the person can fix by trying again.
+    console.error(JSON.stringify({ event: "bff.client_auth_failed", step: "exchange", code: exchanged.code }));
+    return fail("unavailable");
+  }
   if (!exchanged.ok) {
     console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "exchange_failed", code: exchanged.code }));
     return fail("failed");
@@ -269,6 +285,7 @@ async function callback(request: Request, url: URL, config: BffConfig, deps: Dep
 async function logout(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
   const id = sessionId(request);
   if (!id) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
+  if (!(await sessionReadAllowed(request, deps))) return sessionLimited();
   const session = deps.session(id);
   const view = await session.view();
   if (!view) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
@@ -360,6 +377,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   const op = await resolveOperation(request, url.pathname.slice("/bff/api".length), url.searchParams);
   if (op instanceof Response) return op;
 
+  if (!(await sessionReadAllowed(request, deps))) return sessionLimited();
   const session = deps.session(id);
   if (unsafe) {
     const view = await session.view();

@@ -13,13 +13,15 @@ export interface Env extends WorkerVars {
   AUTH_IP_LIMIT: RateLimit;
   /** Sign-in starts and callbacks per pending sign-in cookie. */
   AUTH_PENDING_LIMIT: RateLimit;
+  /** Session reads (`/bff/session`, `/bff/api/*`, sign-out) per client address. */
+  SESSION_IP_LIMIT: RateLimit;
 }
 
 function sessionFor(env: Env, id: string): SessionApi {
   const stub = env.SESSIONS.get(env.SESSIONS.idFromName(id));
   return {
     startLogin: (pending) => stub.startLogin(pending),
-    takeLogin: () => stub.takeLogin(),
+    takeLogin: (state) => stub.takeLogin(state),
     create: (input) => stub.create(input),
     view: () => stub.view(),
     accessToken: () => stub.accessToken(),
@@ -36,7 +38,7 @@ export default {
   fetch(request, env): Promise<Response> {
     return handle(request, {
       vars: env,
-      limits: { ip: env.AUTH_IP_LIMIT, pending: env.AUTH_PENDING_LIMIT },
+      limits: { ip: env.AUTH_IP_LIMIT, pending: env.AUTH_PENDING_LIMIT, session: env.SESSION_IP_LIMIT },
       assets: env.ASSETS,
       session: (id) => sessionFor(env, id),
       fetch: (input, init) => fetch(input, init),

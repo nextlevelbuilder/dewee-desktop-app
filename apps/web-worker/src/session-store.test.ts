@@ -75,6 +75,50 @@ describe("session store refresh", () => {
     expect(await t.store.view()).toBeNull();
   });
 
+  it("keeps the session when the upstream refuses the client rather than the grant, and says so in the log", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const [status, code] of [
+        [401, "invalid_client"],
+        [400, "invalid_client"],
+        [400, "unauthorized_client"],
+      ] as const) {
+        const t = setup(30_000);
+        await t.create();
+        const working = t.upstream.routes.get("POST /api/client/v1/auth/refresh")!;
+        t.upstream.routes.set("POST /api/client/v1/auth/refresh", () => Response.json({ error: { code, message: "no" } }, { status }));
+        expect(await t.store.accessToken()).toEqual({ ok: false, reason: "unavailable" });
+        expect(t.storage.data.size).toBe(1);
+        expect(await t.store.view()).not.toBeNull();
+        expect(errors).toHaveBeenLastCalledWith(JSON.stringify({ event: "bff.client_auth_failed", step: "refresh", code }));
+        // Once the secret is fixed, the same refresh token still works.
+        t.upstream.routes.set("POST /api/client/v1/auth/refresh", working);
+        expect(await t.store.accessToken()).toEqual({ ok: true, token: "dfa_access_1" });
+      }
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("ends the session only for a refusal of the grant", async () => {
+    for (const [status, code, outcome] of [
+      [400, "invalid_grant", "ended"],
+      [401, "invalid_grant", "ended"],
+      [401, "token_revoked", "ended"],
+      [401, "", "unavailable"],
+      [401, "unauthenticated", "unavailable"],
+      [400, "invalid_request", "unavailable"],
+    ] as const) {
+      const t = setup(30_000);
+      await t.create();
+      t.upstream.routes.set("POST /api/client/v1/auth/refresh", () =>
+        code ? Response.json({ error: { code, message: "no" } }, { status }) : new Response(null, { status }),
+      );
+      expect(await t.store.accessToken(), `${status} ${code}`).toEqual({ ok: false, reason: outcome });
+      expect(t.storage.data.size, `${status} ${code}`).toBe(outcome === "ended" ? 0 : 1);
+    }
+  });
+
   it("keeps the session when the upstream cannot be reached", async () => {
     const t = setup(30_000);
     await t.create();
@@ -97,11 +141,19 @@ describe("session store lifecycle", () => {
     const t = setup();
     const pending = { state: "s", codeVerifier: "v", returnTo: "/", expiresAt: t.clock.now + 600_000 };
     await t.store.startLogin(pending);
-    expect(await t.store.takeLogin()).toEqual(pending);
-    expect(await t.store.takeLogin()).toBeNull();
+    expect(await t.store.takeLogin("s")).toEqual({ ok: true, pending });
+    expect(await t.store.takeLogin("s")).toEqual({ ok: false, reason: "expired" });
     await t.store.startLogin(pending);
     t.clock.now += 601_000;
-    expect(await t.store.takeLogin()).toBeNull();
+    expect(await t.store.takeLogin("s")).toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("keeps a pending sign-in when a return carries another state", async () => {
+    const t = setup();
+    const pending = { state: "s", codeVerifier: "v", returnTo: "/", expiresAt: t.clock.now + 600_000 };
+    await t.store.startLogin(pending);
+    for (const other of ["", "x", "s2"]) expect(await t.store.takeLogin(other)).toEqual({ ok: false, reason: "mismatch" });
+    expect(await t.store.takeLogin("s")).toEqual({ ok: true, pending });
   });
 
   it("deletes an abandoned pending sign-in when its alarm fires", async () => {

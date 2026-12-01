@@ -142,7 +142,7 @@ export interface Harness {
   stores: Map<string, SessionStore>;
   storages: Map<string, MemoryStorage>;
   clock: { now: number };
-  limits: { ip: MemoryLimiter; pending: MemoryLimiter };
+  limits: { ip: MemoryLimiter; pending: MemoryLimiter; session: MemoryLimiter };
 }
 
 export function createHarness(vars: WorkerVars = VARS): Harness {
@@ -153,7 +153,7 @@ export function createHarness(vars: WorkerVars = VARS): Harness {
   const now = () => clock.now;
   const tokens = () =>
     createTokenClient({ issuer: ISSUER, clientSecret: SECRET, redirectUri: redirectUriFor(APP), fetch: upstream.fetch, now });
-  const limits = { ip: new MemoryLimiter(20), pending: new MemoryLimiter(5) };
+  const limits = { ip: new MemoryLimiter(20), pending: new MemoryLimiter(5), session: new MemoryLimiter(600) };
   const deps: Deps = {
     vars,
     limits,
