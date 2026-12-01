@@ -109,8 +109,17 @@ export async function signOutAccount(
     // The session read below is the outcome; the caller reports a sign-out that did not happen.
     console.warn("Sign-out did not complete", error);
   }
-  const after = adapter.getSession();
-  const ended = after.status === "signed-out" || accountTag(after.account) !== accountTag(account);
+  return discardIfSignedOut(adapter, account);
+}
+
+/**
+ * The decision `signOutAccount` makes once the adapter answers: when `account` is no longer
+ * signed in, discards what this device keeps for it and resolves true. A sign-out flow that
+ * stops waiting on a slow adapter (a time limit) calls it to settle the outcome it can see.
+ */
+export async function discardIfSignedOut(adapter: SignInAdapter, account: SignedInAccount): Promise<boolean> {
+  const now = adapter.getSession();
+  const ended = now.status === "signed-out" || accountTag(now.account) !== accountTag(account);
   if (ended) await announceSignOut(account);
   return ended;
 }
