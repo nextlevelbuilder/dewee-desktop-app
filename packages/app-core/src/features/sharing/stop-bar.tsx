@@ -5,9 +5,10 @@ import { sharingMessages } from "./messages";
 import { stopKeys } from "./parts";
 
 /**
- * Local stop affordance for Computer Use screens. This build never starts control, so
- * the bar states that nothing is running and the stop action reports exactly that.
- * The real stop lane lives in the native broker, not in this UI.
+ * Local stop affordance for Computer Use screens. This build cannot start or observe
+ * device control, so the bar says only that; it never claims what a device or agent is
+ * doing, because no allowlisted status method exists yet. Pressing Stop (or the
+ * shortcut) reports that this preview has no session to stop and changes nothing.
  */
 export function useStopShortcut(onStop: () => void) {
   useEffect(() => {
@@ -24,17 +25,29 @@ export function useStopShortcut(onStop: () => void) {
 
 export function StopBar({ reasonId }: { reasonId: string }) {
   const t = useT(sharingMessages);
-  const [stopped, setStopped] = useState(false);
-  const stop = useCallback(() => setStopped(true), []);
+  const [presses, setPresses] = useState(0);
+  const [announce, setAnnounce] = useState(false);
+  // Clear the live region first, then refill it on the next frame, so every press is
+  // announced again instead of only the first.
+  const stop = useCallback(() => {
+    setAnnounce(false);
+    setPresses((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    if (presses === 0) return;
+    const id = requestAnimationFrame(() => setAnnounce(true));
+    return () => cancelAnimationFrame(id);
+  }, [presses]);
   useStopShortcut(stop);
   const keys = stopKeys();
   return (
-    <section className="cu-statusbar" aria-label={t("stopNow")}>
+    <section className="cu-statusbar" aria-label={t("controlLabel")}>
       <span className="cu-dot" aria-hidden="true" />
       <span className="col" style={{ gap: 0, flex: "1 1 220px", minWidth: 0 }}>
-        <b>{t("stopBarIdle")}</b>
+        <b>{t("offInBuild")}</b>
+        <span className="s13">{t("stopBarDetail")}</span>
         <span className="s13" role="status">
-          {stopped ? t("stopNothing") : t("stopBarIdleDetail")}
+          {announce ? t("stopNothing") : ""}
         </span>
       </span>
       <span className="row">

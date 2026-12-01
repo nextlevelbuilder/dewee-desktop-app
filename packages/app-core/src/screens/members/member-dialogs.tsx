@@ -4,6 +4,7 @@ import {
   type AssignableRole,
   checkInviteEmail,
   checkMemberChange,
+  distinctLabel,
   type Member,
   memberLabel,
   type Role,
@@ -53,7 +54,7 @@ export function RoleDialog({
   onConfirm,
 }: Base & { member: Member; role: AssignableRole; onConfirm(): void }) {
   const t = useT(membersMessages);
-  const name = memberLabel(member);
+  const name = distinctLabel(member, members);
   const roleName = t(`role_${role}`);
   const check = checkMemberChange(members, actorRole, member.id, { kind: "role", role });
   return (
@@ -69,6 +70,9 @@ export function RoleDialog({
       <p className="s13" style={{ margin: 0 }}>
         {t("roleBody", { name, role: roleName, workspace })}
       </p>
+      <p className="small muted" style={{ margin: 0 }}>
+        {t("account", { email: member.email })}
+      </p>
       <p className="s13 sub" style={{ margin: 0 }}>
         {t(`roleDesc_${role}`)}
       </p>
@@ -82,19 +86,25 @@ export function RemoveDialog({ member, workspace, members, actorRole, onCancel, 
   const common = useT(sharingMessages);
   const inputId = useId();
   const [typed, setTyped] = useState("");
+  // Typed confirmation uses the plain name; the title, button and e-mail line tell
+  // same-name people apart.
   const name = memberLabel(member);
+  const label = distinctLabel(member, members);
   const check = checkMemberChange(members, actorRole, member.id, { kind: "remove" });
   const ready = check.ok && confirmsName(typed, name);
   return (
     <Frame
-      title={t("removeTitle", { name, workspace })}
+      title={t("removeTitle", { name: label, workspace })}
       onCancel={onCancel}
       footer={
         <Button variant="danger" className="btn" disabled={!ready} onClick={onConfirm}>
-          {t("removeConfirm", { name })}
+          {t("removeConfirm", { name: label })}
         </Button>
       }
     >
+      <p className="small muted" style={{ margin: 0 }}>
+        {t("account", { email: member.email })}
+      </p>
       <div className="s13">
         {t("removeLead")}
         <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>

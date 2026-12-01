@@ -1,10 +1,14 @@
 import { formatTime } from "@dewee/core";
-import { Avatar, StateNotice, Tag, TrustBadge, Widget } from "@dewee/ui";
+import { Avatar, Skeleton, StateNotice, Tag, TrustBadge, Widget } from "@dewee/ui";
 import { useCallback, useState } from "react";
-import { Link } from "react-router";
-import { demoSharedRoom, type SharedMessage, type SharedRoomSample } from "../../features/sharing/demo";
+import { Link, useParams } from "react-router";
+import { canManageMembers, type Member } from "../../features/sharing/members";
+import { sharingMessages } from "../../features/sharing/messages";
+import type { SharedMessage, SharedRoomSample } from "../../features/sharing/partners";
 import { LocalDemoBadge } from "../../features/sharing/parts";
+import { useSharingSamples } from "../../features/sharing/samples";
 import { useLocale, useRuntime, useT } from "../../runtime";
+import { useSession } from "../../shell/session";
 import { sharedMessages } from "./messages";
 import { RoomPanel } from "./room-panel";
 
@@ -46,9 +50,11 @@ function MessageItem({ m }: { m: SharedMessage }) {
   );
 }
 
-function SharedRoom() {
+function SharedRoom({ initial, members }: { initial: SharedRoomSample; members: Member[] }) {
   const t = useT(sharedMessages);
-  const [room, setRoom] = useState<SharedRoomSample>(demoSharedRoom);
+  const userId = useSession((s) => s.user?.id ?? null);
+  const actorRole = members.find((m) => m.id === userId && m.status === "active")?.role;
+  const [room, setRoom] = useState(initial);
   const [ending, setEnding] = useState(false);
   const [notice, setNotice] = useState("");
   const cancelEnd = useCallback(() => setEnding(false), []);
@@ -91,6 +97,7 @@ function SharedRoom() {
         </div>
         <RoomPanel
           room={room}
+          canManage={canManageMembers(actorRole)}
           ending={ending}
           onAskEnd={() => setEnding(true)}
           onCancelEnd={cancelEnd}
@@ -105,16 +112,14 @@ function SharedRoom() {
   );
 }
 
-export default function SharedScreen() {
+function Notice({ title, body }: { title: string; body: string }) {
   const t = useT(sharedMessages);
-  const { demo } = useRuntime();
-  if (demo) return <SharedRoom />;
   return (
     <main className="main" style={{ padding: 28 }}>
-      <h1 className="sr">{t("unavailableTitle")}</h1>
+      <h1 className="sr">{title}</h1>
       <StateNotice
-        title={t("unavailableTitle")}
-        body={t("unavailableBody")}
+        title={title}
+        body={body}
         action={
           <Link className="btn" to="/chat">
             {t("backToChat")}
@@ -123,4 +128,26 @@ export default function SharedScreen() {
       />
     </main>
   );
+}
+
+export default function SharedScreen() {
+  const t = useT(sharedMessages);
+  const common = useT(sharingMessages);
+  const { demo } = useRuntime();
+  const { roomId } = useParams();
+  const { samples, pending, failed } = useSharingSamples();
+  if (pending) {
+    return (
+      <main className="main" style={{ padding: 28 }} aria-busy="true">
+        <h1 className="sr">{common("loading")}</h1>
+        <Skeleton lines={6} />
+      </main>
+    );
+  }
+  if (failed) return <Notice title={common("samplesFailedTitle")} body={common("samplesFailedBody")} />;
+  if (!demo || !samples) return <Notice title={t("unavailableTitle")} body={t("unavailableBody")} />;
+  const room = samples.demoSharedRoom();
+  // An id that is not the sample room never falls back to it.
+  if (roomId !== undefined && roomId !== room.id) return <Notice title={t("notFoundTitle")} body={t("notFoundBody")} />;
+  return <SharedRoom initial={room} members={samples.demoMembers(Date.now())} />;
 }

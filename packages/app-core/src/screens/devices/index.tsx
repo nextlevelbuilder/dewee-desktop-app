@@ -1,4 +1,4 @@
-import { Button, Chip, logoUrl } from "@dewee/ui";
+import { Button, Chip } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
 import { LocalDemoBadge, OffNotice, stopKeys, TrustedPreview } from "../../features/sharing/parts";
@@ -37,6 +37,7 @@ function ModeCards() {
 
 function ConsentPreview() {
   const t = useT(devicesMessages);
+  const noteId = useId();
   const rows = [
     ["kvTask", "kvTaskVal"],
     ["kvOnly", "kvOnlyVal"],
@@ -45,37 +46,31 @@ function ConsentPreview() {
     ["kvDuration", "kvDurationVal"],
   ] as const;
   return (
-    <TrustedPreview label={t("consentLabel")}>
-      <div className="card float col drum-corner" style={{ padding: 22, gap: 14 }}>
-        <div className="row small" style={{ color: "var(--accent-ink)", fontWeight: 600 }}>
-          <img src={logoUrl} alt="" style={{ width: 22 }} />
-          {t("brandLine")}
-        </div>
-        <div className="h2">
-          {t("consentBefore")} <span className="em">{t("consentEm")}</span> {t("consentAfter")}
-        </div>
-        <dl className="sh-kv s13" style={{ margin: 0 }}>
-          {rows.map(([k, v]) => (
-            <div key={k} style={{ display: "contents" }}>
-              <dt className="muted">{t(k)}</dt>
-              <dd style={{ margin: 0 }}>{t(v)}</dd>
-            </div>
-          ))}
-        </dl>
-        <label className="row s13 sub">
-          <input type="checkbox" disabled />
-          {t("watchOnly")}
-        </label>
-        <div className="row">
-          <Button className="grow" disabled style={{ justifyContent: "center" }}>
-            {t("dontAllow")}
-          </Button>
-          <Button variant="primary" className="grow" disabled style={{ justifyContent: "center" }}>
-            {t("allow")}
-          </Button>
-        </div>
-        <div className="small muted">{t("consentFoot", { keys: stopKeys() })}</div>
+    <TrustedPreview label={t("consentLabel")} noteId={noteId}>
+      <div className="h2">
+        {t("consentBefore")} <span className="em">{t("consentEm")}</span> {t("consentAfter")}
       </div>
+      <dl className="sh-kv s13" style={{ margin: 0 }}>
+        {rows.map(([k, v]) => (
+          <div key={k} style={{ display: "contents" }}>
+            <dt className="muted">{t(k)}</dt>
+            <dd style={{ margin: 0 }}>{t(v)}</dd>
+          </div>
+        ))}
+      </dl>
+      <label className="row s13 sub">
+        <input type="checkbox" disabled aria-describedby={noteId} />
+        {t("watchOnly")}
+      </label>
+      <div className="row">
+        <Button className="grow" disabled aria-describedby={noteId} style={{ justifyContent: "center" }}>
+          {t("dontAllow")}
+        </Button>
+        <Button variant="primary" className="grow" disabled aria-describedby={noteId} style={{ justifyContent: "center" }}>
+          {t("allow")}
+        </Button>
+      </div>
+      <div className="small muted">{t("consentFoot", { keys: stopKeys() })}</div>
     </TrustedPreview>
   );
 }

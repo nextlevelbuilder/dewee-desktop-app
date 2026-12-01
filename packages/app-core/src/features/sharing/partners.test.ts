@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEMO_PARTNERS } from "./demo";
+import { DEMO_PARTNERS } from "./demo-samples";
 import { formatDayMonth, formatRelative } from "./format";
 import { checkPartnerHandle, confirmsName, findPartner, shareStatusView } from "./partners";
 
@@ -34,10 +34,25 @@ describe("share status", () => {
 });
 
 describe("precise name confirmation", () => {
-  it("needs the exact name, ignoring case and outer spaces", () => {
-    expect(confirmsName(" Giao-Nhận-Chung ", "giao-nhận-chung")).toBe(true);
+  it("needs the exact name; outer and repeated spaces are ignored", () => {
+    expect(confirmsName(" giao-nhận-chung ", "giao-nhận-chung")).toBe(true);
+    expect(confirmsName("Nguyễn  Văn An", "Nguyễn Văn An")).toBe(true);
     expect(confirmsName("giao", "giao-nhận-chung")).toBe(false);
     expect(confirmsName("", "")).toBe(false);
+    expect(confirmsName("   ", "   ")).toBe(false);
+  });
+
+  it("is case-sensitive", () => {
+    expect(confirmsName("Giao-Nhận-Chung", "giao-nhận-chung")).toBe(false);
+    expect(confirmsName("nguyễn văn an", "Nguyễn Văn An")).toBe(false);
+  });
+
+  it("matches decomposed Vietnamese input against the precomposed name (NFC)", () => {
+    const decomposed = "Nguyễn Văn An".normalize("NFD");
+    expect(decomposed).not.toBe("Nguyễn Văn An");
+    expect(confirmsName(decomposed, "Nguyễn Văn An")).toBe(true);
+    expect(confirmsName("giao-nhận-chung".normalize("NFD"), "giao-nhận-chung")).toBe(true);
+    expect(confirmsName("Nguyễn Văn An", "Nguyễn Văn An".normalize("NFD"))).toBe(true);
   });
 });
 

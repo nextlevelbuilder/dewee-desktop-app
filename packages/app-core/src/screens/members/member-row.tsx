@@ -1,7 +1,7 @@
 import { Avatar, Button, Chip } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { formatDayMonth, formatRelative } from "../../features/sharing/format";
-import { type AssignableRole, checkMemberChange, type Member, memberLabel, type Role } from "../../features/sharing/members";
+import { type AssignableRole, checkMemberChange, distinctLabel, type Member, memberLabel, type Role } from "../../features/sharing/members";
 import { useLocale, useT } from "../../runtime";
 import { membersMessages } from "./messages";
 
@@ -20,14 +20,22 @@ function MoreMenu({ label, itemLabel, onSelect }: { label: string; itemLabel: st
         button.current?.focus();
       }
     };
+    const inside = (target: EventTarget | null) =>
+      target instanceof Node && (menu.current?.contains(target) === true || button.current?.contains(target) === true);
     const onDown = (e: MouseEvent) => {
-      if (!menu.current?.contains(e.target as Node) && e.target !== button.current) setOpen(false);
+      if (!inside(e.target)) setOpen(false);
+    };
+    // Tab or any other focus move out of the menu and its button closes it.
+    const onFocus = (e: FocusEvent) => {
+      if (!inside(e.target)) setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
+    window.addEventListener("focusin", onFocus);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("focusin", onFocus);
     };
   }, [open]);
   return (
@@ -68,6 +76,9 @@ function MoreMenu({ label, itemLabel, onSelect }: { label: string; itemLabel: st
             className="btn-d"
             style={{ width: "100%", textAlign: "left", padding: "6px 10px" }}
             onClick={() => {
+              // Return focus to the menu button first, so the dialog that opens next
+              // restores focus there on Cancel or Escape instead of losing it.
+              button.current?.focus();
               setOpen(false);
               onSelect();
             }}
@@ -93,6 +104,7 @@ export function MemberRow({ member: m, members, actorRole, onRole, onRemove, onR
   const t = useT(membersMessages);
   const locale = useLocale();
   const label = memberLabel(m);
+  const a11yName = distinctLabel(m, members);
   const check = checkMemberChange(members, actorRole, m.id, { kind: "remove" });
   const canManage = actorRole === "owner" || actorRole === "admin";
   const roles: Role[] = m.role === "owner" ? ["owner", "admin", "member"] : ["admin", "member"];
@@ -121,7 +133,7 @@ export function MemberRow({ member: m, members, actorRole, onRole, onRemove, onR
         ) : check.ok ? (
           <select
             className="input"
-            aria-label={t("roleFor", { name: label })}
+            aria-label={t("roleFor", { name: a11yName })}
             style={{ width: "auto", padding: "5px 10px" }}
             value={m.role}
             onChange={(e) => {
@@ -147,7 +159,7 @@ export function MemberRow({ member: m, members, actorRole, onRole, onRemove, onR
       </td>
       <td style={{ width: "1%", whiteSpace: "nowrap" }}>
         {m.status === "active" && check.ok && (
-          <MoreMenu label={t("moreFor", { name: label })} itemLabel={t("removeItem")} onSelect={() => onRemove(m)} />
+          <MoreMenu label={t("moreFor", { name: a11yName })} itemLabel={t("removeItem")} onSelect={() => onRemove(m)} />
         )}
         {m.status === "pending" && canManage && (
           <Button variant="ghost" small aria-label={t("resendFor", { email: m.email })} onClick={() => onResend(m)}>

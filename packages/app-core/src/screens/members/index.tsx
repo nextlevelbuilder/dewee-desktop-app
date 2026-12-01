@@ -1,10 +1,18 @@
-import { Button, StateNotice } from "@dewee/ui";
-import { useCallback, useMemo, useReducer, useState } from "react";
+import { Button, Skeleton, StateNotice } from "@dewee/ui";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router";
-import { DEMO_AGENT_COUNT, demoMembers } from "../../features/sharing/demo";
-import { type AssignableRole, canManageMembers, type Member, memberLabel, membersReducer } from "../../features/sharing/members";
+import {
+  type AssignableRole,
+  canManageMembers,
+  distinctLabel,
+  type Member,
+  type MembersAction,
+  membersReducer,
+  refusalOf,
+} from "../../features/sharing/members";
 import { sharingMessages } from "../../features/sharing/messages";
 import { LocalDemoBadge, SettingsLayout } from "../../features/sharing/parts";
+import { useSharingSamples } from "../../features/sharing/samples";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { InviteDialog, RemoveDialog, RoleDialog } from "./member-dialogs";
@@ -13,11 +21,11 @@ import { membersMessages } from "./messages";
 
 type Pending = { kind: "role"; member: Member; role: AssignableRole } | { kind: "remove"; member: Member } | { kind: "invite" } | null;
 
-function MembersTable() {
+function MembersTable({ initial, agentCount }: { initial: Member[]; agentCount: number }) {
   const t = useT(membersMessages);
   const common = useT(sharingMessages);
   const session = useSession();
-  const [members, dispatch] = useReducer(membersReducer, undefined, () => demoMembers());
+  const [members, setMembers] = useState(initial);
   const [pending, setPending] = useState<Pending>(null);
   const [notice, setNotice] = useState("");
   const close = useCallback(() => setPending(null), []);
@@ -26,6 +34,20 @@ function MembersTable() {
   const people = useMemo(() => members.filter((m) => m.status !== "removed").length, [members]);
   const at = () => new Date();
   const base = { workspace, members, actorRole, onCancel: close };
+
+  /** Announces what actually happened: the success text only when the state changed. */
+  const apply = (action: MembersAction, success: string) => {
+    const refusal = refusalOf(members, action);
+    if (refusal !== null) {
+      const reason =
+        refusal === "invalid" || refusal === "duplicate" ? t(`err_${refusal}`) : t(`reason_${refusal === "no-op" ? "unknown" : refusal}`);
+      setNotice(t("refused", { reason }));
+    } else {
+      setMembers(membersReducer(members, action));
+      setNotice(success);
+    }
+    close();
+  };
 
   return (
     <main className="sh-primary" style={{ gap: 16 }}>
@@ -37,7 +59,7 @@ function MembersTable() {
           </div>
           <h1 className="h1" style={{ marginTop: 6 }}>
             {t(people === 1 ? "peopleOne" : "peopleMany", { count: people })}{" "}
-            <span className="em">{t("agents", { count: DEMO_AGENT_COUNT })}</span>
+            <span className="em">{t("agents", { count: agentCount })}</span>
           </h1>
         </div>
         <Button variant="primary" disabled={!canManageMembers(actorRole)} onClick={() => setPending({ kind: "invite" })}>
@@ -71,10 +93,9 @@ function MembersTable() {
                 actorRole={actorRole}
                 onRole={(member, role) => setPending({ kind: "role", member, role })}
                 onRemove={(member) => setPending({ kind: "remove", member })}
-                onResend={(member) => {
-                  dispatch({ type: "resend", actorRole, id: member.id, at: at() });
-                  setNotice(t("done_resend", { email: member.email }));
-                }}
+                onResend={(member) =>
+                  apply({ type: "resend", actorRole, id: member.id, at: at() }, t("done_resend", { email: member.email }))
+                }
               />
             ))}
           </tbody>
@@ -88,59 +109,74 @@ function MembersTable() {
           {...base}
           member={pending.member}
           role={pending.role}
-          onConfirm={() => {
-            dispatch({ type: "set-role", actorRole, id: pending.member.id, role: pending.role });
-            setNotice(t("done_role", { name: memberLabel(pending.member), role: t(`role_${pending.role}`) }));
-            close();
-          }}
+          onConfirm={() =>
+            apply(
+              { type: "set-role", actorRole, id: pending.member.id, role: pending.role },
+              t("done_role", { name: distinctLabel(pending.member, members), role: t(`role_${pending.role}`) }),
+            )
+          }
         />
       )}
       {pending?.kind === "remove" && (
         <RemoveDialog
           {...base}
           member={pending.member}
-          onConfirm={() => {
-            dispatch({ type: "remove", actorRole, id: pending.member.id, at: at() });
-            setNotice(t("done_remove", { name: memberLabel(pending.member) }));
-            close();
-          }}
+          onConfirm={() =>
+            apply(
+              { type: "remove", actorRole, id: pending.member.id, at: at() },
+              t("done_remove", { name: distinctLabel(pending.member, members) }),
+            )
+          }
         />
       )}
       {pending?.kind === "invite" && (
         <InviteDialog
           {...base}
-          onConfirm={(email, role) => {
-            dispatch({ type: "invite", actorRole, email, role, at: at() });
-            setNotice(t("done_invite", { email }));
-            close();
-          }}
+          onConfirm={(email, role) => apply({ type: "invite", actorRole, email, role, at: at() }, t("done_invite", { email }))}
         />
       )}
     </main>
   );
 }
 
+function Unavailable({ title, body }: { title: string; body: string }) {
+  const t = useT(membersMessages);
+  return (
+    <main className="sh-primary">
+      <h1 className="sr">{t("eyebrow")}</h1>
+      <StateNotice
+        title={title}
+        body={body}
+        action={
+          <Link className="btn" to="/settings">
+            {t("backToSettings")}
+          </Link>
+        }
+      />
+    </main>
+  );
+}
+
 export default function MembersScreen() {
   const t = useT(membersMessages);
+  const common = useT(sharingMessages);
   const { demo } = useRuntime();
-  return (
-    <SettingsLayout>
-      {demo ? (
-        <MembersTable />
-      ) : (
-        <main className="sh-primary">
-          <h1 className="sr">{t("eyebrow")}</h1>
-          <StateNotice
-            title={t("unavailableTitle")}
-            body={t("unavailableBody")}
-            action={
-              <Link className="btn" to="/settings">
-                {t("backToSettings")}
-              </Link>
-            }
-          />
-        </main>
-      )}
-    </SettingsLayout>
-  );
+  const { samples, pending, failed } = useSharingSamples();
+  let body: ReactNode;
+  if (pending) {
+    body = (
+      <main className="sh-primary" aria-busy="true">
+        <h1 className="sr">{t("eyebrow")}</h1>
+        <span className="sr">{common("loading")}</span>
+        <Skeleton lines={6} />
+      </main>
+    );
+  } else if (failed) {
+    body = <Unavailable title={common("samplesFailedTitle")} body={common("samplesFailedBody")} />;
+  } else if (demo && samples) {
+    body = <MembersTable initial={samples.demoMembers(Date.now())} agentCount={samples.DEMO_AGENT_COUNT} />;
+  } else {
+    body = <Unavailable title={t("unavailableTitle")} body={t("unavailableBody")} />;
+  }
+  return <SettingsLayout>{body}</SettingsLayout>;
 }

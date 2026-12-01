@@ -12,7 +12,7 @@ export function OffNotice({ id, title, body }: { id: string; title?: string; bod
   return (
     <div className="card pad col" id={id} role="note" style={{ gap: 6 }}>
       <div className="row wrap">
-        <Chip tone="warn">{title ?? t("offInBuild")}</Chip>
+        <Chip tone="warn">{title ?? t("offNoticeTitle")}</Chip>
       </div>
       <div className="s13 sub">{body ?? t("offInBuildBody")}</div>
     </div>
@@ -52,21 +52,38 @@ export function SettingsLayout({ children }: { children: ReactNode }) {
 }
 
 /**
- * Reference copy of a trusted native prompt. On desktop it is labelled as a preview of
- * the separate trusted window with every control disabled; on web it is replaced by an explanation.
+ * Reference copy of a trusted native surface, drawn as a dashed specimen whose header is
+ * the preview marker (never the brand line of the real window). Disabled controls inside
+ * point at `noteId` with aria-describedby. On web the specimen is replaced by an
+ * explanation, because a browser tab cannot show the trusted window at all; pass
+ * `hideOnWeb` to the second preview on a screen so web shows that explanation once.
  */
-export function TrustedPreview({ label, children }: { label: string; children: ReactNode }) {
+export function TrustedPreview({
+  label,
+  noteId,
+  hideOnWeb = false,
+  children,
+}: {
+  label: string;
+  noteId: string;
+  hideOnWeb?: boolean;
+  children: ReactNode;
+}) {
   const t = useT(sharingMessages);
   const { platform } = useRuntime();
-  if (platform === "web") return <StateNotice title={t("trustedWebTitle")} body={t("trustedWebBody")} />;
+  if (platform === "web") return hideOnWeb ? null : <StateNotice title={t("trustedWebTitle")} body={t("trustedWebBody")} />;
   return (
-    <section className="col" aria-label={label} style={{ gap: 10 }}>
-      <div className="sh-preview-label">
-        <Chip tone="neutral">{t("preview")}</Chip>
-        <span className="small sub">{t("trustedWindow")}</span>
+    <section className="col" aria-label={label} style={{ gap: 8 }}>
+      <div className="card col sh-specimen">
+        <div className="sh-preview-label small">
+          <Chip tone="warn">{t("previewMarker")}</Chip>
+          <span className="sub">{t("trustedWindow")}</span>
+        </div>
+        {children}
       </div>
-      <div>{children}</div>
-      <div className="small muted">{t("trustedWindowNote")}</div>
+      <div id={noteId} className="small muted">
+        {t("trustedWindowNote")}
+      </div>
     </section>
   );
 }

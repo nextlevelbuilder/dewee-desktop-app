@@ -38,11 +38,14 @@ export function partnerSummary(p: PartnerWorkspace, verifiedLabel: string): stri
 /** Step 1: find the partner workspace. Lookup is local in demo and unavailable otherwise. */
 export function PartnerStep({
   partners,
+  demoHandle,
   found,
   onFound,
   offId,
 }: {
   partners: readonly PartnerWorkspace[] | null;
+  /** Sample handle suggested in the demo hint. */
+  demoHandle?: string;
   found: PartnerWorkspace | null;
   onFound(p: PartnerWorkspace | null): void;
   offId: string;
@@ -91,7 +94,7 @@ export function PartnerStep({
         style={error ? { color: "var(--danger)" } : undefined}
       >
         {error ? t(`err_${error}`) : t("partnerHint")}
-        {partners && !error && ` ${t("demoHint")}`}
+        {partners && demoHandle && !error && ` ${t("demoHint", { handle: demoHandle })}`}
       </div>
       {found && (
         <div className="card pad col" style={{ gap: 6 }}>

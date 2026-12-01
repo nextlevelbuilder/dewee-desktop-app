@@ -2,30 +2,47 @@ import type { Availability } from "@dewee/core";
 
 /**
  * Device list as read by the Devices screen. The `browser.device.list` payload shape
- * is not documented in this repository, so this mapping is a proposal: every field is
- * read defensively from `unknown`, malformed rows are dropped and missing facts are
- * omitted rather than guessed. The Gateway and the Device Broker stay authoritative.
+ * is not documented in this repository, so this mapping is a proposal. Fields are read
+ * defensively from `unknown`; a fact the payload does not state stays `undefined`
+ * ("unknown") instead of being guessed, and an unrecognised envelope is an error, never
+ * an empty list. The Gateway and the Device Broker stay authoritative.
  */
 export type DeviceOs = "macos" | "windows" | "linux" | "other";
+export type KnownPermission = "screen" | "accessibility";
 
 export interface DeviceView {
   id: string;
   name: string;
   os: DeviceOs;
   osLabel?: string;
-  online: boolean;
+  /** undefined: connectivity not reported. */
+  online?: boolean;
   lastSeenAt?: Date;
   brokerVersion?: string;
-  /** OS permissions the broker reports as granted (e.g. "screen", "accessibility"). */
+  /** OS permissions the broker reports as granted. */
   permissions: string[];
-  /** False when the platform cannot do desktop control (browser and files only). */
-  desktopControl: boolean;
-  activeGrants: number;
+  /** undefined: platform capability not reported. false: browser and files only. */
+  desktopControl?: boolean;
+  /** undefined: grant state not reported. */
+  activeGrants?: number;
+}
+
+export class DeviceListError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DeviceListError";
+  }
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
+
+function toId(v: unknown): string | undefined {
+  const n = num(v);
+  return n !== undefined && Number.isInteger(n) && n >= 0 ? String(n) : str(v);
+}
 
 function toOs(v: unknown): DeviceOs {
   const s = str(v)?.toLowerCase() ?? "";
@@ -35,40 +52,82 @@ function toOs(v: unknown): DeviceOs {
   return "other";
 }
 
+/** Numbers below 1e12 are Unix seconds; larger ones are milliseconds. */
 function toDate(v: unknown): Date | undefined {
-  const raw = typeof v === "number" ? v : str(v);
+  const n = num(v);
+  const raw = n !== undefined ? (n < 1e12 ? n * 1000 : n) : str(v);
   if (raw === undefined) return undefined;
   const d = new Date(raw);
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
+const ONLINE = new Set(["online", "connected"]);
+const OFFLINE = new Set(["offline", "disconnected"]);
+
+function toOnline(raw: Record<string, unknown>): boolean | undefined {
+  const explicit = bool(raw.online);
+  if (explicit !== undefined) return explicit;
+  const status = str(raw.status)?.toLowerCase();
+  if (status && ONLINE.has(status)) return true;
+  if (status && OFFLINE.has(status)) return false;
+  return undefined;
+}
+
+/** Prefers an explicit count; otherwise counts only grants whose state says active. */
+function toActiveGrants(raw: Record<string, unknown>): number | undefined {
+  const explicit = num(raw.activeGrants);
+  if (explicit !== undefined) return Math.max(0, Math.floor(explicit));
+  if (!Array.isArray(raw.grants)) return undefined;
+  const states = raw.grants.map((g) => (isRecord(g) ? (str(g.state) ?? str(g.status))?.toLowerCase() : undefined));
+  if (states.some((s) => s === undefined)) return undefined;
+  return states.filter((s) => s === "active").length;
+}
+
 export function toDeviceView(raw: unknown): DeviceView | null {
   if (!isRecord(raw)) return null;
-  const id = str(raw.id);
+  const id = toId(raw.id);
   const name = str(raw.name) ?? str(raw.label);
   if (!id || !name) return null;
   const caps = isRecord(raw.capabilities) ? raw.capabilities : {};
   const perms = Array.isArray(raw.permissions) ? raw.permissions.filter((p): p is string => typeof p === "string" && p !== "") : [];
-  const grants = Array.isArray(raw.grants) ? raw.grants.length : (num(raw.activeGrants) ?? 0);
-  const status = str(raw.status)?.toLowerCase();
   return {
     id,
     name,
     os: toOs(raw.os ?? raw.platform),
     osLabel: str(raw.osLabel) ?? str(raw.osVersion),
-    online: raw.online === true || status === "online" || status === "connected",
+    online: toOnline(raw),
     lastSeenAt: toDate(raw.lastSeenAt ?? raw.lastSeen),
     brokerVersion: str(raw.brokerVersion),
     permissions: perms,
-    desktopControl: caps.desktopControl !== false,
-    activeGrants: Math.max(0, Math.floor(grants)),
+    desktopControl: bool(caps.desktopControl),
+    activeGrants: toActiveGrants(raw),
   };
 }
 
-/** Accepts `{ devices: [...] }` or a bare array; anything else is an empty list. */
+/**
+ * Accepts `{ devices: [...] }` or a bare array. Any other envelope, or a non-empty
+ * list where no row maps, throws so the screen shows an error instead of claiming
+ * "no devices". Rows are de-duplicated by id (first wins).
+ */
 export function toDeviceList(payload: unknown): DeviceView[] {
-  const rows = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : [];
-  return rows.map(toDeviceView).filter((d): d is DeviceView => d !== null);
+  const rows = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : null;
+  if (rows === null) throw new DeviceListError("Unrecognised device list response");
+  const seen = new Set<string>();
+  const views: DeviceView[] = [];
+  for (const row of rows) {
+    const view = toDeviceView(row);
+    if (!view || seen.has(view.id)) continue;
+    seen.add(view.id);
+    views.push(view);
+  }
+  if (rows.length > 0 && views.length === 0) throw new DeviceListError("No readable device in the response");
+  return views;
+}
+
+/** Only known OS permissions are named; prototype keys and unknown values are ignored. */
+const PERMISSIONS: Record<KnownPermission, true> = { screen: true, accessibility: true };
+export function knownPermissions(perms: readonly string[]): KnownPermission[] {
+  return [...new Set(perms.filter((p): p is KnownPermission => Object.hasOwn(PERMISSIONS, p)))];
 }
 
 export type DeviceStatus =
@@ -77,12 +136,13 @@ export type DeviceStatus =
   | { kind: "limited"; tone: "neutral" }
   | { kind: "online"; tone: "ok" };
 
-/** One status per row, most important first: an active grant outranks connectivity. */
-export function deviceStatus(d: DeviceView): DeviceStatus {
-  if (d.activeGrants > 0) return { kind: "grants", tone: "warn", count: d.activeGrants };
-  if (!d.online) return { kind: "offline", tone: "neutral" };
-  if (!d.desktopControl) return { kind: "limited", tone: "neutral" };
-  return { kind: "online", tone: "ok" };
+/** One status per row, most important first. Returns null when nothing is known. */
+export function deviceStatus(d: DeviceView): DeviceStatus | null {
+  if (d.activeGrants !== undefined && d.activeGrants > 0) return { kind: "grants", tone: "warn", count: d.activeGrants };
+  if (d.online === false) return { kind: "offline", tone: "neutral" };
+  if (d.desktopControl === false) return { kind: "limited", tone: "neutral" };
+  if (d.online === true) return { kind: "online", tone: "ok" };
+  return null;
 }
 
 /**

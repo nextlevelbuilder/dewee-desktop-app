@@ -51,8 +51,44 @@ export function shareStatusView(status: ShareStatus): { tone: Tone; key: `share_
   }
 }
 
-/** Precise-name confirmation: exact match after trimming, case-insensitive. */
+/** Canonical form for typed confirmations: NFC, trimmed, inner whitespace collapsed. */
+export function normalizeTyped(value: string): string {
+  return value.normalize("NFC").trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Precise-name confirmation: exact match after NFC normalisation and whitespace
+ * trimming. Case matters, so the typed text must be the name as shown. NFC makes
+ * decomposed Vietnamese input (combining marks) match the precomposed name.
+ */
 export function confirmsName(typed: string, expected: string): boolean {
-  const t = typed.trim().toLocaleLowerCase();
-  return t !== "" && t === expected.trim().toLocaleLowerCase();
+  const t = normalizeTyped(typed);
+  return t !== "" && t === normalizeTyped(expected);
+}
+
+/** Shared room as rendered by the client (sample-backed until a federation method exists). */
+export interface SharedMessage {
+  id: string;
+  author: string;
+  org: string;
+  partner: boolean;
+  agent: boolean;
+  at: Date;
+  text?: string;
+  /** Mention inside `text` to highlight. */
+  mention?: string;
+  status?: { title: string; body: string };
+}
+
+export interface SharedRoomSample {
+  id: string;
+  name: string;
+  ownerOrg: string;
+  partner: PartnerWorkspace;
+  status: ShareStatus;
+  retentionYears: number;
+  filesToPartner: "blocked" | "allowed";
+  partnerMiniApps: string[];
+  approvalPolicy: "every" | "task" | "risk";
+  messages: SharedMessage[];
 }

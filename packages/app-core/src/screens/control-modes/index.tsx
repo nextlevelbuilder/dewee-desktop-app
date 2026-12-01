@@ -1,4 +1,4 @@
-import { Button, Chip, Icon, logoUrl } from "@dewee/ui";
+import { Button, Chip, Icon } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
 import { OffNotice, stopKeys, TrustedPreview } from "../../features/sharing/parts";
@@ -23,53 +23,47 @@ function Heading({ id, eyebrow, title, em }: { id: string; eyebrow: string; titl
 function ModeB() {
   const t = useT(controlModesMessages);
   const keys = stopKeys();
+  const consentNote = useId();
+  const activeNote = useId();
   return (
     <section className="sh-primary" aria-labelledby="mode-b" style={{ borderRight: "1px solid var(--rule)", flex: "1 1 460px" }}>
       <Heading id="mode-b" eyebrow={t("bEyebrow")} title={t("bTitle")} em={t("bTitleEm")} />
-      <TrustedPreview label={t("consentLabel")}>
-        <div className="card float pad col drum-corner" style={{ gap: 12, padding: 20 }}>
-          <div className="row small" style={{ color: "var(--accent-ink)", fontWeight: 600 }}>
-            <img src={logoUrl} alt="" style={{ width: 22 }} />
-            {t("brandLine")}
-          </div>
-          <b style={{ fontSize: 16 }}>{t("consentTitle")}</b>
-          <div className="s13 sub">{t("consentBody")}</div>
-          <div className="row wrap">
-            <Chip tone="neutral">{t("chipApp")}</Chip>
-            <Chip tone="neutral">{t("chipTime")}</Chip>
-            <Chip tone="neutral">{t("chipNo")}</Chip>
-          </div>
-          <div className="row">
-            <Button className="grow" disabled style={{ justifyContent: "center" }}>
-              {t("notNow")}
-            </Button>
-            <Button variant="primary" className="grow" disabled style={{ justifyContent: "center" }}>
-              {t("handOver")}
-            </Button>
-          </div>
+      <TrustedPreview label={t("consentLabel")} noteId={consentNote}>
+        <b style={{ fontSize: 16 }}>{t("consentTitle")}</b>
+        <div className="s13 sub">{t("consentBody")}</div>
+        <div className="row wrap">
+          <Chip tone="neutral">{t("chipApp")}</Chip>
+          <Chip tone="neutral">{t("chipTime")}</Chip>
+          <Chip tone="neutral">{t("chipNo")}</Chip>
+        </div>
+        <div className="row">
+          <Button className="grow" disabled aria-describedby={consentNote} style={{ justifyContent: "center" }}>
+            {t("notNow")}
+          </Button>
+          <Button variant="primary" className="grow" disabled aria-describedby={consentNote} style={{ justifyContent: "center" }}>
+            {t("handOver")}
+          </Button>
         </div>
       </TrustedPreview>
-      <section className="col" aria-label={t("activeLabel")} style={{ gap: 8 }}>
-        <div className="sh-preview-label">
-          <Chip tone="neutral">{t("activeCaption")}</Chip>
+      <TrustedPreview label={t("activeLabel")} noteId={activeNote} hideOnWeb>
+        <div className="small sub">{t("activeCaption")}</div>
+        <div className="row">
+          <span className="cu-dot" aria-hidden="true" style={{ background: "var(--seal)" }} />
+          <b>{t("activeTitle")}</b>
+          <span className="mono small muted" style={{ marginLeft: "auto" }}>
+            {t("activeLeft", { time: "10:00" })}
+          </span>
         </div>
-        <div className="card pad col">
-          <div className="row">
-            <span className="cu-dot" aria-hidden="true" style={{ background: "var(--seal)" }} />
-            <b>{t("activeTitle")}</b>
-            <span className="mono small muted" style={{ marginLeft: "auto" }}>
-              {t("activeLeft", { time: "10:00" })}
-            </span>
-          </div>
-          <div className="s13 sub">{t("activeBody")}</div>
-          <div className="row">
-            <Button disabled>{t("pause")}</Button>
-            <Button className="cu-stop-outline" disabled>
-              {t("stop", { keys })}
-            </Button>
-          </div>
+        <div className="s13 sub">{t("activeBody")}</div>
+        <div className="row">
+          <Button disabled aria-describedby={activeNote}>
+            {t("pause")}
+          </Button>
+          <Button className="cu-stop-outline" disabled aria-describedby={activeNote}>
+            {t("stop", { keys })}
+          </Button>
         </div>
-      </section>
+      </TrustedPreview>
       <div className="small muted">{t("autoStop")}</div>
     </section>
   );

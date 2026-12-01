@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeOwnerCount, checkInviteEmail, checkMemberChange, type Member, membersReducer } from "./members";
+import { activeOwnerCount, checkInviteEmail, checkMemberChange, distinctLabel, type Member, membersReducer, refusalOf } from "./members";
 
 const owner = (id: string, status: Member["status"] = "active"): Member => ({
   id,
@@ -97,5 +97,33 @@ describe("invites", () => {
     const later = new Date(AT.getTime() + 1000);
     const next = membersReducer([pending, member], { type: "resend", actorRole: "admin", id: "pending", at: later });
     expect(next[0]?.invitedAt).toEqual(later);
+  });
+});
+
+describe("refusals", () => {
+  it("reports why an action does not apply, and the reducer returns the same state", () => {
+    const list = [owner("o1"), member];
+    const demote = { type: "set-role", actorRole: "owner", id: "o1", role: "member" } as const;
+    expect(refusalOf(list, demote)).toBe("last-owner");
+    expect(membersReducer(list, demote)).toBe(list);
+    expect(refusalOf(list, { type: "remove", actorRole: "member", id: "member", at: AT })).toBe("insufficient-role");
+    expect(refusalOf(list, { type: "invite", actorRole: "owner", email: "member@x.example", role: "member", at: AT })).toBe("duplicate");
+    expect(refusalOf(list, { type: "resend", actorRole: "owner", id: "member", at: AT })).toBe("unknown");
+    expect(refusalOf(list, { type: "set-role", actorRole: "owner", id: "member", role: "admin" })).toBeNull();
+  });
+});
+
+describe("same-name people", () => {
+  const an1: Member = { id: "a1", name: "Nguyễn Văn An", email: "an@one.example", role: "member", status: "active" };
+  const an2: Member = { id: "a2", name: "nguyễn văn an".normalize("NFD"), email: "an@two.example", role: "admin", status: "active" };
+
+  it("adds the e-mail only when another listed person has the same name", () => {
+    expect(distinctLabel(an1, [an1, member])).toBe("Nguyễn Văn An");
+    expect(distinctLabel(an1, [an1, an2])).toBe("Nguyễn Văn An (an@one.example)");
+    expect(distinctLabel(an2, [an1, an2])).toContain("(an@two.example)");
+  });
+
+  it("falls back to the e-mail for people without a name", () => {
+    expect(distinctLabel(pending, [pending])).toBe("p@x.example");
   });
 });

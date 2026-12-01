@@ -1,8 +1,7 @@
 import { Button, Chip, Dialog } from "@dewee/ui";
 import { type ReactNode, useId, useState } from "react";
-import type { SharedRoomSample } from "../../features/sharing/demo";
 import { sharingMessages } from "../../features/sharing/messages";
-import { confirmsName, shareStatusView } from "../../features/sharing/partners";
+import { confirmsName, type SharedRoomSample, shareStatusView } from "../../features/sharing/partners";
 import { useT } from "../../runtime";
 import { sharedMessages } from "./messages";
 
@@ -54,12 +53,15 @@ const POLICIES = [
 
 export function RoomPanel({
   room,
+  canManage,
   onEnd,
   onCancelEnd,
   ending,
   onAskEnd,
 }: {
   room: SharedRoomSample;
+  /** Owners and admins only; others get a read-only view with the reason. */
+  canManage: boolean;
   ending: boolean;
   onAskEnd(): void;
   onCancelEnd(): void;
@@ -68,6 +70,7 @@ export function RoomPanel({
   const t = useT(sharedMessages);
   const common = useT(sharingMessages);
   const policyNote = useId();
+  const roleNote = useId();
   const status = shareStatusView(room.status);
   const p = room.partner;
   return (
@@ -90,9 +93,20 @@ export function RoomPanel({
           </Row>
         </dl>
         {room.status === "active" && (
-          <Button variant="danger" style={{ alignSelf: "flex-start", padding: "4px 0" }} onClick={onAskEnd}>
+          <Button
+            variant="danger"
+            style={{ alignSelf: "flex-start", padding: "4px 0" }}
+            disabled={!canManage}
+            aria-describedby={canManage ? undefined : roleNote}
+            onClick={onAskEnd}
+          >
             {t("endSharing")}
           </Button>
+        )}
+        {!canManage && (
+          <div id={roleNote} className="small sub">
+            {common("managersOnly")}
+          </div>
         )}
       </div>
       <h2 className="eyebrow" style={{ margin: 0 }}>
@@ -123,7 +137,7 @@ export function RoomPanel({
         {t("policyOff")}
       </div>
       <div className="small muted">{t("ceiling")}</div>
-      {ending && <EndSharingDialog room={room} onCancel={onCancelEnd} onConfirm={onEnd} />}
+      {ending && canManage && <EndSharingDialog room={room} onCancel={onCancelEnd} onConfirm={onEnd} />}
     </aside>
   );
 }

@@ -43,6 +43,9 @@ export const sharedMessages = defineMessages({
     unavailableBody:
       "Sharing a room with another company needs both owners to approve, and your Dewee server to support it. Nothing is shared until then.",
     backToChat: "Back to chat",
+    notFoundTitle: "This shared room isn’t here",
+    notFoundBody:
+      "The link may be old, or the room may belong to a workspace you can’t see. Nothing is shown rather than a different room.",
   },
   vi: {
     ownedBy: "Thuộc {owner} · chia sẻ với {partner}",
@@ -87,5 +90,8 @@ export const sharedMessages = defineMessages({
     unavailableBody:
       "Chia sẻ phòng với công ty khác cần chủ sở hữu hai bên đồng ý và máy chủ Dewee của bạn hỗ trợ. Trước đó, không có gì được chia sẻ.",
     backToChat: "Quay lại trò chuyện",
+    notFoundTitle: "Không tìm thấy phòng chung này",
+    notFoundBody:
+      "Liên kết có thể đã cũ, hoặc phòng thuộc không gian làm việc mà bạn không xem được. Ứng dụng không hiển thị gì thay vì mở một phòng khác.",
   },
 });

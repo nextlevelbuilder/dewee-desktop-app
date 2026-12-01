@@ -62,29 +62,61 @@ export type MembersAction =
   | { type: "invite"; actorRole: Role | undefined; email: string; role: AssignableRole; at: Date }
   | { type: "resend"; actorRole: Role | undefined; id: string; at: Date };
 
-/** Local (demo) member list. Every action re-runs the same guards and is a no-op when refused. */
-export function membersReducer(state: Member[], action: MembersAction): Member[] {
+export type Refusal = Exclude<GuardResult, { ok: true }>["reason"] | "invalid" | "duplicate";
+
+/** Why an action would be refused (null when it applies). The reducer and the announcements share it. */
+export function refusalOf(members: readonly Member[], action: MembersAction): Refusal | null {
   switch (action.type) {
     case "set-role": {
-      if (!checkMemberChange(state, action.actorRole, action.id, { kind: "role", role: action.role }).ok) return state;
-      return state.map((m) => (m.id === action.id ? { ...m, role: action.role } : m));
+      const check = checkMemberChange(members, action.actorRole, action.id, { kind: "role", role: action.role });
+      return check.ok ? null : check.reason;
     }
     case "remove": {
-      if (!checkMemberChange(state, action.actorRole, action.id, { kind: "remove" }).ok) return state;
-      return state.map((m) => (m.id === action.id ? { ...m, status: "removed", removedAt: action.at } : m));
+      const check = checkMemberChange(members, action.actorRole, action.id, { kind: "remove" });
+      return check.ok ? null : check.reason;
     }
     case "invite": {
-      if (!canManageMembers(action.actorRole)) return state;
-      const check = checkInviteEmail(state, action.email);
-      if (!check.ok) return state;
-      const id = `invite-${check.email}`;
-      return [...state.filter((m) => m.id !== id), { id, email: check.email, role: action.role, status: "pending", invitedAt: action.at }];
+      if (!canManageMembers(action.actorRole)) return "insufficient-role";
+      const check = checkInviteEmail(members, action.email);
+      return check.ok ? null : check.reason;
     }
     case "resend": {
-      if (!canManageMembers(action.actorRole)) return state;
-      return state.map((m) => (m.id === action.id && m.status === "pending" ? { ...m, invitedAt: action.at } : m));
+      if (!canManageMembers(action.actorRole)) return "insufficient-role";
+      return members.some((m) => m.id === action.id && m.status === "pending") ? null : "unknown";
     }
   }
 }
 
+/** Local (demo) member list. Every action re-runs the same guards and returns the same state when refused. */
+export function membersReducer(state: Member[], action: MembersAction): Member[] {
+  if (refusalOf(state, action) !== null) return state;
+  switch (action.type) {
+    case "set-role":
+      return state.map((m) => (m.id === action.id ? { ...m, role: action.role } : m));
+    case "remove":
+      return state.map((m) => (m.id === action.id ? { ...m, status: "removed", removedAt: action.at } : m));
+    case "invite": {
+      const email = action.email.trim().toLowerCase();
+      const id = `invite-${email}`;
+      return [...state.filter((m) => m.id !== id), { id, email, role: action.role, status: "pending", invitedAt: action.at }];
+    }
+    case "resend":
+      return state.map((m) => (m.id === action.id ? { ...m, invitedAt: action.at } : m));
+  }
+}
+
 export const memberLabel = (m: Member) => m.name ?? m.email;
+
+const sameName = (a: string, b: string) => a.normalize("NFC").trim().toLocaleLowerCase() === b.normalize("NFC").trim().toLocaleLowerCase();
+
+/**
+ * Label that tells people apart: the display name, plus the e-mail when another listed
+ * person (any status) has the same name after normalisation. Used for accessible names,
+ * dialog titles and announcements so a destructive action never names an ambiguous person.
+ */
+export function distinctLabel(m: Member, members: readonly Member[]): string {
+  const name = m.name;
+  if (name === undefined) return m.email;
+  const clash = members.some((o) => o.id !== m.id && o.name !== undefined && sameName(o.name, name));
+  return clash ? `${name} (${m.email})` : name;
+}

@@ -59,6 +59,8 @@ export const membersMessages = defineMessages({
     done_remove: "{name} was removed.",
     done_invite: "Invite added for {email}.",
     done_resend: "Invite resent to {email}.",
+    refused: "Nothing changed. {reason}",
+    account: "Account e-mail: {email}",
   },
   vi: {
     eyebrow: "— Thành viên & vai trò",
@@ -119,5 +121,7 @@ export const membersMessages = defineMessages({
     done_remove: "Đã xóa {name}.",
     done_invite: "Đã thêm lời mời cho {email}.",
     done_resend: "Đã gửi lại lời mời tới {email}.",
+    refused: "Không có gì thay đổi. {reason}",
+    account: "E-mail tài khoản: {email}",
   },
 });

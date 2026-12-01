@@ -1,10 +1,11 @@
-import { Button, Icon } from "@dewee/ui";
-import { useId, useMemo, useState } from "react";
+import { Button, Icon, Skeleton } from "@dewee/ui";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
-import { DEMO_PARTNERS, demoSharedRoom } from "../../features/sharing/demo";
+import { canManageMembers } from "../../features/sharing/members";
 import { sharingMessages } from "../../features/sharing/messages";
 import type { PartnerWorkspace, ShareScope } from "../../features/sharing/partners";
 import { LocalDemoBadge, OffNotice, SettingsLayout } from "../../features/sharing/parts";
+import { useSharingSamples } from "../../features/sharing/samples";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { partnerInviteMessages } from "./messages";
@@ -24,13 +25,32 @@ export default function PartnerInviteScreen() {
   const common = useT(sharingMessages);
   const { demo } = useRuntime();
   const owner = useSession((s) => s.workspace?.name ?? "");
+  const userId = useSession((s) => s.user?.id ?? null);
   const offId = useId();
-  const sample = useMemo(() => (demo ? demoSharedRoom() : null), [demo]);
+  const { samples, pending, failed } = useSharingSamples();
+  const local = demo && samples !== undefined;
+  const sample = useMemo(() => samples?.demoSharedRoom() ?? null, [samples]);
+  const actorRole = useMemo(
+    () => samples?.demoMembers(Date.now()).find((m) => m.id === userId && m.status === "active")?.role,
+    [samples, userId],
+  );
+  // Only owners and admins may look up or invite partners; others see a read-only view.
+  const canManage = local && canManageMembers(actorRole);
+  const partners = canManage ? (samples?.DEMO_PARTNERS ?? null) : null;
   const [step, setStep] = useState<Step>(1);
+  // The button that changed the step is replaced by the next step's buttons, so move
+  // focus to the new step's content instead of letting it fall back to the page.
+  const stepBody = useRef<HTMLDivElement>(null);
+  const shownStep = useRef(step);
+  useEffect(() => {
+    if (shownStep.current === step) return;
+    shownStep.current = step;
+    stepBody.current?.focus();
+  }, [step]);
   const [partner, setPartner] = useState<PartnerWorkspace | null>(null);
   const [scope, setScope] = useState<ShareScope>("room");
   const [notice, setNotice] = useState("");
-  const canSend = demo && partner?.verifiedDomain !== undefined;
+  const canSend = canManage && partner?.verifiedDomain !== undefined;
 
   return (
     <SettingsLayout>
@@ -54,7 +74,7 @@ export default function PartnerInviteScreen() {
             <div className="grow">
               <div className="row wrap">
                 <div className="eyebrow">{t("eyebrow")}</div>
-                {demo && <LocalDemoBadge />}
+                {local && <LocalDemoBadge />}
               </div>
               <h1 className="h2" style={{ margin: 0 }}>
                 {partner ? t("titleNamed", { name: partner.name }) : t("title")}
@@ -65,9 +85,20 @@ export default function PartnerInviteScreen() {
             </Link>
           </div>
           <Stepper step={step} />
-          <div className="col" style={{ padding: "20px 24px", gap: 14 }}>
-            {!demo && <OffNotice id={offId} title={t("lookupOffTitle")} body={t("lookupOff")} />}
-            {step === 1 && <PartnerStep partners={demo ? DEMO_PARTNERS : null} found={partner} onFound={setPartner} offId={offId} />}
+          <div ref={stepBody} tabIndex={-1} className="col" style={{ padding: "20px 24px", gap: 14 }}>
+            {pending && <Skeleton lines={2} />}
+            {!pending && failed && <OffNotice id={offId} title={common("samplesFailedTitle")} body={common("samplesFailedBody")} />}
+            {!pending && !failed && !local && <OffNotice id={offId} title={t("lookupOffTitle")} body={t("lookupOff")} />}
+            {local && !canManage && <OffNotice id={offId} title={t("viewOnly")} body={common("managersOnly")} />}
+            {step === 1 && (
+              <PartnerStep
+                partners={partners}
+                demoHandle={samples?.DEMO_PARTNERS[0]?.handle}
+                found={partner}
+                onFound={setPartner}
+                offId={offId}
+              />
+            )}
             {step === 2 && partner && (
               <ShareStep
                 partner={partner}
@@ -82,11 +113,11 @@ export default function PartnerInviteScreen() {
             <div className="sr" role="status">
               {notice}
             </div>
-            {demo && <div className="small muted">{common("demoLocal")}</div>}
+            {local && <div className="small muted">{common("demoLocal")}</div>}
           </div>
           <div className="row wrap" style={{ padding: "14px 24px", borderTop: "1px solid var(--rule)", justifyContent: "flex-end" }}>
             {step === 1 && (
-              <Button variant="primary" disabled={!canSend} onClick={() => setStep(2)}>
+              <Button variant="primary" disabled={!canSend} aria-describedby={canManage ? undefined : offId} onClick={() => setStep(2)}>
                 {t("next")}
               </Button>
             )}
@@ -98,7 +129,7 @@ export default function PartnerInviteScreen() {
                 <Button
                   variant="primary"
                   disabled={!canSend}
-                  aria-describedby={demo ? undefined : offId}
+                  aria-describedby={canManage ? undefined : offId}
                   onClick={() => {
                     setNotice("");
                     setStep(3);
