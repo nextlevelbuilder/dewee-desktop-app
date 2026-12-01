@@ -9,4 +9,6 @@ export { default as logoUrl } from "./assets/logo.svg";
 export { default as mascotUrl } from "./assets/mascot.svg";
 export { default as mascotConciergeUrl } from "./assets/mascot-concierge.svg";
 export { Icon, type IconName } from "./icons";
+export { Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "./menu";
 export * from "./primitives";
+export { detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut, type ShortcutPlatform } from "./shortcuts";

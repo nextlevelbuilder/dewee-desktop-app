@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut } from "./shortcuts";
+
+const ev = (key: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
+  key,
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...mods,
+});
+
+describe("formatShortcut", () => {
+  it("uses macOS glyphs without separators on mac", () => {
+    expect(formatShortcut("Mod+K", "mac")).toBe("⌘K");
+    expect(formatShortcut("Mod+Shift+.", "mac")).toBe("⇧⌘.");
+    expect(formatShortcut("Ctrl+C", "mac")).toBe("⌃C");
+    expect(formatShortcut("Mod+Enter", "mac")).toBe("⌘↵");
+    expect(formatShortcut("Alt+Enter", "mac")).toBe("⌥↵");
+  });
+
+  it("uses Ctrl/Alt/Shift names joined with + elsewhere", () => {
+    expect(formatShortcut("Mod+K", "other")).toBe("Ctrl+K");
+    expect(formatShortcut("Mod+Shift+.", "other")).toBe("Ctrl+Shift+.");
+    expect(formatShortcut("Mod+Enter", "other")).toBe("Ctrl+Enter");
+    expect(formatShortcut("Ctrl+Mod+K", "other")).toBe("Ctrl+K");
+    expect(formatShortcut("Escape", "other")).toBe("Esc");
+    expect(formatShortcut("?", "other")).toBe("?");
+  });
+
+  it("rejects unknown modifiers and empty keys", () => {
+    expect(() => parseShortcut("Hyper+K")).toThrow(/Unknown modifier/);
+    expect(() => parseShortcut("Mod+")).toThrow(/no key/);
+    expect(parseShortcut("Mod+Plus").key).toBe("+");
+  });
+});
+
+describe("detectShortcutPlatform", () => {
+  it("recognises Apple platforms", () => {
+    expect(detectShortcutPlatform({ platform: "MacIntel" })).toBe("mac");
+    expect(detectShortcutPlatform({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" })).toBe("mac");
+    expect(detectShortcutPlatform({ userAgentData: { platform: "macOS" } })).toBe("mac");
+  });
+  it("treats Windows, Linux, Android and unknown as other", () => {
+    expect(detectShortcutPlatform({ platform: "Win32" })).toBe("other");
+    expect(detectShortcutPlatform({ platform: "Linux x86_64" })).toBe("other");
+    expect(detectShortcutPlatform(undefined)).toBe("other");
+  });
+});
+
+describe("matchesShortcut", () => {
+  it("maps Mod to Command on mac and Control elsewhere", () => {
+    expect(matchesShortcut(ev("k", { metaKey: true }), "Mod+K", "mac")).toBe(true);
+    expect(matchesShortcut(ev("k", { ctrlKey: true }), "Mod+K", "mac")).toBe(false);
+    expect(matchesShortcut(ev("K", { ctrlKey: true }), "Mod+K", "other")).toBe(true);
+    expect(matchesShortcut(ev("k", { metaKey: true }), "Mod+K", "other")).toBe(false);
+  });
+  it("requires named modifiers and refuses extra ones", () => {
+    expect(matchesShortcut(ev("k", { ctrlKey: true, altKey: true }), "Mod+K", "other")).toBe(false);
+    expect(matchesShortcut(ev(".", { ctrlKey: true }), "Mod+Shift+.", "other")).toBe(false);
+    expect(matchesShortcut(ev(".", { ctrlKey: true, shiftKey: true }), "Mod+Shift+.", "other")).toBe(true);
+  });
+  it("matches symbol keys regardless of the shift needed to type them", () => {
+    expect(matchesShortcut(ev("?", { shiftKey: true }), "?", "other")).toBe(true);
+    expect(matchesShortcut(ev("?", { ctrlKey: true, shiftKey: true }), "?", "other")).toBe(false);
+    expect(matchesShortcut(ev("Escape"), "Esc", "mac")).toBe(true);
+  });
+});

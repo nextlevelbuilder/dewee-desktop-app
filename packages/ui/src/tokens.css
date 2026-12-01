@@ -869,3 +869,200 @@ body {
     padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
   }
 }
+/* Menus (workspace switcher, account menu). */
+.menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 240px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 6px;
+  border-radius: 14px;
+  outline: none;
+}
+.menu.end {
+  left: auto;
+  right: 0;
+}
+.menu-item,
+.menu-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: var(--ink);
+  cursor: pointer;
+  outline: none;
+}
+.menu-note {
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: default;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.menu-note b {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+.menu-item:hover,
+.menu-item:focus,
+.menu-note:focus {
+  background: var(--paper-3);
+}
+.menu-item:focus-visible,
+.menu-note:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.menu-item[aria-disabled="true"] {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.menu-check {
+  width: 14px;
+  flex: none;
+  color: var(--accent-ink);
+}
+.menu-hint {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.menu-label {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  padding: 8px 10px 4px;
+}
+.menu-sep {
+  border: 0;
+  height: 1px;
+  background: var(--rule);
+  margin: 6px 4px;
+}
+.av-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+/* Rail state markers: unread count and features switched off in this build. */
+.ri .count {
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--seal);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  padding: 0 4px;
+}
+.ri.off {
+  color: var(--ink-3);
+}
+.ri .off-mark {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--warning);
+  background: var(--paper-2);
+}
+/* Shell content column: system banners above the routed screen. */
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.shell-main > * {
+  min-height: 0;
+}
+.sysbanner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.sysbanner.warn {
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+}
+.sysbanner.bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.tech {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.tech pre {
+  font-family: "JetBrains Mono", monospace;
+  white-space: pre-wrap;
+  margin: 6px 0 0;
+}
+/* Shell skeleton for bootstrap and workspace switches. */
+.skel-ri {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--paper-3);
+}
+/* Non-blocking prompts (install, update). They never steal focus. */
+.toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, calc(100vw - 32px));
+}
+.toast-stack .card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.shortcut-list {
+  margin: 0;
+  padding: 8px 16px 16px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px 16px;
+  align-items: center;
+}
+.shortcut-list dd {
+  margin: 0;
+}
+@media (max-width: 767px) {
+  .toast-stack {
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+}
