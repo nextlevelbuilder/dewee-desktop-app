@@ -313,6 +313,8 @@ jobs:
           VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
         with:
           projectPath: apps/desktop
+          # The workspace uses pnpm; without this the action runs `npm run tauri`.
+          tauriScript: pnpm tauri
           releaseId: ${{ needs.draft.outputs.release_id }}
           # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only.
           args: ${{ matrix.args }} ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
