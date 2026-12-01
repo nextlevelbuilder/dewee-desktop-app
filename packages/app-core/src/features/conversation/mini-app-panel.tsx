@@ -231,7 +231,7 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
           <Icon name="expand" size={16} label={t("openInWindow")} />
         </OffButton>
       )}
-      <button type="button" className="btn-g" aria-label={t("close")} title={t("close")} onClick={onClose}>
+      <button type="button" className="btn-g" aria-label={t("close")} aria-keyshortcuts="Escape" title={t("close")} onClick={onClose}>
         <Icon name="close" size={16} />
       </button>
     </div>

@@ -227,13 +227,42 @@ describe("mini-app panel host", () => {
     remove.mockRestore();
   });
 
+  it.each(["panel", "sheet"] as const)(
+    "%s: Escape anywhere in the panel's own controls closes it, and Close names the key",
+    async (variant) => {
+      const { onClose } = show({ variant });
+      await frame();
+      // The sheet's backdrop is a second, pointer-only close control; the header button is the one with the shortcut.
+      const close = screen
+        .getAllByRole("button", { name: "Close app (Esc)" })
+        .find((b) => b.hasAttribute("aria-keyshortcuts")) as HTMLElement;
+      expect(close.getAttribute("aria-keyshortcuts")).toBe("Escape");
+      const about = screen.getByRole("link", { name: "About this app" });
+      act(() => about.focus());
+      fireEvent.keyDown(about, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      act(() => close.focus());
+      fireEvent.keyDown(close, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("leaves Escape to a control inside the panel that handles it first", async () => {
+    const { onClose } = show();
+    await frame();
+    const about = screen.getByRole("link", { name: "About this app" });
+    about.addEventListener("keydown", (e) => e.preventDefault());
+    fireEvent.keyDown(about, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("keeps Tab inside the narrow-window sheet around the frame, and labels the frame", async () => {
     show({ variant: "sheet" });
     const sheet = screen.getByRole("dialog", { name: "Lịch" });
     const el = await frame();
     expect(sheet.contains(el)).toBe(true);
     const about = within(sheet).getByRole("link", { name: "About this app" });
-    const close = within(sheet).getByRole("button", { name: "Close mini-app" });
+    const close = within(sheet).getByRole("button", { name: "Close app (Esc)" });
     act(() => about.focus());
     fireEvent.keyDown(window, { key: "Tab" });
     expect(document.activeElement).toBe(close);
