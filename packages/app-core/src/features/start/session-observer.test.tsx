@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { MutationObserver, QueryClient, useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useEffect } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
@@ -200,10 +200,13 @@ describe("session observer", () => {
       const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
       const { runtime } = createTestRuntime({ demo: false });
       renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+      // Subscribed after the observer: a seed that threw would starve it.
+      const later = vi.fn();
+      fake.adapter.subscribe(later);
 
       act(() => fake.setSession({ status: "signed-in", account: ACCOUNT_B }));
 
-      // Home's own adapter subscription comes after the observer's; a seed that threw would starve it.
+      expect(later).toHaveBeenCalled();
       expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Minh");
       expect(error).toHaveBeenCalledWith("Account seed failed", expect.any(Error));
     } finally {
@@ -250,6 +253,52 @@ describe("session observer", () => {
       renderScreen(second.runtime, scopedRoutes(<SettingsScreen />), "/settings", { adapter: signedOut.adapter });
 
       expect(screen.getByText("You're not signed in")).toBeTruthy();
+    });
+  });
+
+  describe("two app roots in one JS context", () => {
+    /** Counts how often its root's scoped screen mounted. */
+    function MountProbe({ label, mounts }: { label: string; mounts: Record<string, number> }) {
+      useEffect(() => {
+        mounts[label] = (mounts[label] ?? 0) + 1;
+      }, [label, mounts]);
+      return <output>{label}</output>;
+    }
+
+    function renderRoot(label: string, mounts: Record<string, number>) {
+      const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const { runtime } = createTestRuntime({ demo: false });
+      const view = renderScreen(
+        runtime,
+        <SessionScoped>
+          <MountProbe label={label} mounts={mounts} />
+        </SessionScoped>,
+        "/chat",
+        { adapter: fake.adapter },
+      );
+      return { fake, router: view.router };
+    }
+
+    it.each([
+      ["switches account", { status: "signed-in", account: ACCOUNT_B } as const],
+      ["ends its session", { status: "signed-out" } as const],
+    ])("rebuild or blank only the root that %s", async (_case, next) => {
+      const mounts: Record<string, number> = {};
+      const one = renderRoot("root one", mounts);
+      const two = renderRoot("root two", mounts);
+      const before = { ...mounts };
+
+      act(() => one.fake.setSession(next));
+
+      if (next.status === "signed-out") {
+        expect(screen.queryByText("root one")).toBeNull();
+        await waitFor(() => expect(one.router.state.location.pathname).toBe("/login"));
+      } else {
+        expect(mounts["root one"]).toBeGreaterThan(before["root one"] ?? 0);
+      }
+      expect(screen.getByText("root two")).toBeTruthy();
+      expect(mounts["root two"]).toBe(before["root two"]);
+      expect(two.router.state.location.pathname).toBe("/chat");
     });
   });
 });
