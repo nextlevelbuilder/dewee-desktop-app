@@ -64,6 +64,11 @@ describe("static assets", () => {
     const h = createHarness();
     const chunk = await handle(req("/assets/missing-chunk.js"), h.deps);
     expect(chunk.status).toBe(404);
+    expect((await handle(req("/missing-icon.png"), h.deps)).status).toBe(404);
+    // An app route whose last segment has a dot is still the app.
+    const deepLink = await handle(req("/apps/com.example.crm"), h.deps);
+    expect(deepLink.status).toBe(200);
+    expect(await deepLink.text()).toContain("<!doctype");
     const bff = await handle(req("/bff/unknown"), h.deps);
     expect(bff.status).toBe(404);
     expect(bff.headers.get("content-type")).toContain("application/json");

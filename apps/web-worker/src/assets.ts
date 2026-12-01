@@ -44,7 +44,8 @@ export function applySecurityHeaders(response: Response): Response {
 export const IMMUTABLE = "public, max-age=31536000, immutable";
 export const REVALIDATE = "no-cache";
 
-const HAS_EXTENSION = /\.[A-Za-z0-9]+$/;
+/** Files a missing build output would be asked for; app routes such as `/apps/com.example.crm` are not. */
+const STATIC_FILE = /\.(?:m?js|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|json|webmanifest|txt|xml|wasm)$/i;
 
 export interface AssetFetcher {
   fetch(request: Request): Promise<Response>;
@@ -59,7 +60,7 @@ export async function serveAsset(request: Request, assets: AssetFetcher): Promis
   const html = (upstream.headers.get("content-type") ?? "").startsWith("text/html");
   // The SPA fallback answers unknown paths with index.html. A missing file (a stale
   // chunk, a typo) must stay a 404, or the browser would run HTML as a script.
-  if (html && HAS_EXTENSION.test(pathname) && !pathname.endsWith(".html")) {
+  if (html && (pathname.startsWith("/assets/") || STATIC_FILE.test(pathname))) {
     return applySecurityHeaders(new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }));
   }
   const res = new Response(upstream.body, upstream);
