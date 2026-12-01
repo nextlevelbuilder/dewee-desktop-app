@@ -1,7 +1,7 @@
 import { Button, Chip, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import { useUnsettledCount } from "../../features/conversation/unsettled";
 import { formatDaysAgo, RELEASE_NOTES_URL } from "../../features/start/build-info";
 import { ConfirmDialog } from "../../features/start/confirm-dialog";
@@ -10,7 +10,6 @@ import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
 import { useLocale, useRuntime, useT } from "../../runtime";
-import { useSession } from "../../shell/session";
 import { settingsMessages } from "./messages";
 
 export function SessionsSection({ version }: { version: string }) {
@@ -73,16 +72,16 @@ export function UpdateSection({ version }: { version: string }) {
   );
 }
 
-/** Sign out through the sign-in adapter, which owns the session; local state is cleared only after it succeeds. */
+/**
+ * Sign out through the sign-in adapter, which owns the session. When the session
+ * ends, the app's session observer clears identity and caches and opens `/login`,
+ * also when this screen has closed in the meantime.
+ */
 export function SignOutSection() {
   const t = useT(settingsMessages);
   const { session, adapter, simulated } = useSignInSession();
-  const setSession = useSession((s) => s.setSession);
-  const setInboxCount = useSession((s) => s.setInboxCount);
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
-  // Messages whose delivery is not settled live in memory only; sign-out discards them.
+  // Messages whose delivery is not settled live in memory only; the session ending discards them.
   const unsettled = useUnsettledCount();
   const [phase, setPhase] = useState<"idle" | "busy" | "failed">("idle");
   const mounted = useRef(true);
@@ -101,7 +100,7 @@ export function SignOutSection() {
         title={t("signedOutTitle")}
         body={t("sessionsSignedOut")}
         action={
-          <Link className="btn-p" to="/login">
+          <Link className="btn-p" to="/login" state={{ from: "/settings" }}>
             {t("signIn")}
           </Link>
         }
@@ -110,22 +109,21 @@ export function SignOutSection() {
   }
 
   const { user, workspace } = session.account;
-  // Sign-out is not cancelled by leaving Settings: once the adapter finishes, local
-  // identity and caches are always cleared; only the UI updates need this screen.
+  // Leaving Settings does not cancel sign-out; the session observer finishes the job.
   const signOut = async () => {
+    const accountId = session.account.id;
     setConfirming(false);
     setPhase("busy");
+    let ended = false;
     try {
-      await adapter.signOut(session.account.id, new AbortController().signal);
+      await adapter.signOut(accountId, new AbortController().signal);
+      const after = adapter.getSession();
+      ended = after.status === "signed-out" || after.account.id !== accountId;
     } catch {
-      if (mounted.current) setPhase("failed");
-      return;
+      ended = false;
     }
-    // Clear identity first so no screen renders the previous account's data, then drop caches.
-    setSession(null, null);
-    setInboxCount(0);
-    queryClient.clear();
-    if (mounted.current) navigate("/login", { replace: true });
+    // A sign-out that left the same account signed in did not happen: say so.
+    if (!ended && mounted.current) setPhase("failed");
   };
   const account = workspace ? `${user.name} · ${workspace.name}` : user.name;
   return (
