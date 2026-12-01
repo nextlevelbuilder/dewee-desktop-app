@@ -1,6 +1,7 @@
 import { Icon } from "@dewee/ui";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { create } from "zustand";
+import { panelHref } from "../features/apps/panel/panel-link";
 import { useT } from "../runtime";
 import { shellMessages } from "./messages";
 
@@ -33,12 +34,14 @@ export const useDock = create<DockState>((set) => ({
 export function MiniAppDock() {
   const t = useT(shellMessages);
   const { apps, activeId } = useDock();
+  // Each pinned app opens as a panel beside the current room.
+  const location = useLocation();
   const official = apps.filter((a) => a.trust === "official");
   const community = apps.filter((a) => a.trust === "community");
   const item = (a: DockApp) => (
     <Link
       key={a.id}
-      to={a.href}
+      to={panelHref(a.id, location)}
       aria-label={a.trust === "community" ? `${a.name} (community)` : a.name}
       title={a.name}
       className={["app-ic", a.iconUrl ? "img" : "", a.id === activeId ? "on" : ""].filter(Boolean).join(" ")}
