@@ -24,10 +24,12 @@ const APPROVAL = {
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function renderInbox(handlers: Partial<Record<ClientMethod, FixtureHandler>>, path = "/inbox") {
@@ -490,8 +492,9 @@ describe("opening a review from the Inbox", () => {
       act(() => vi.advanceTimersByTime(1_000));
       expect(screen.queryByText(copy.checking)).toBeNull();
       expect(screen.getByText(copy.failed)).toBeTruthy();
-      // A late answer does not open the review by itself.
-      await answer(0, { pending: [APPROVAL] });
+      // A late answer updates the list but does not open the review by itself.
+      await answer(0, { pending: [{ ...APPROVAL, commandSummary: "Send revised restock quote" }] });
+      expect(await screen.findByText("Send revised restock quote")).toBeTruthy();
       expect(screen.queryByRole("dialog")).toBeNull();
       // Trying again sends a new read, and the review opens on its answer.
       fireEvent.click(screen.getByRole("button", { name: copy.retry }));
@@ -502,6 +505,98 @@ describe("opening a review from the Inbox", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("ends the wait and the list skeleton for a link whose first read never answers, and recovers on Try again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const hung = deferred<unknown>();
+      let calls = 0;
+      const list = vi.fn(() => (++calls === 1 ? hung.promise : { pending: [APPROVAL] }));
+      const { container } = renderInbox({ "exec.approval.list": list }, "/inbox?review=apv-1");
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      expect(screen.getByText("Couldn't load this")).toBeTruthy();
+      expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+      // The read that never answered is dropped, not joined again.
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText("Couldn't load this")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows one notice when a read that ran out of time then fails, and its Try again opens the review", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const reads: ReturnType<typeof deferred<unknown>>[] = [];
+      let calls = 0;
+      const list = vi.fn(() => {
+        if (++calls === 1) return { pending: [APPROVAL] };
+        if (calls > 3) return { pending: [APPROVAL] };
+        const read = deferred<unknown>();
+        reads.push(read);
+        return read.promise;
+      });
+      renderInbox({ "exec.approval.list": list });
+      fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      expect(screen.getAllByText("Couldn't load this")).toHaveLength(1);
+      // The transport gives up on the read later, and on its one retry.
+      await act(async () => reads[0]?.reject(new Error("socket closed")));
+      await act(async () => vi.advanceTimersByTime(1_000));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      await act(async () => reads[1]?.reject(new Error("socket closed")));
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Couldn't load this"));
+      expect(screen.getAllByText("Couldn't load this")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+      expect(screen.queryByText("Couldn't load this")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tries again, without a new history entry, when Review is clicked after the wait ran out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { list, answer } = heldReads();
+      const { router } = renderInbox({ "exec.approval.list": list });
+      const review = await screen.findByRole("button", { name: "Review" });
+      fireEvent.click(review);
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      expect(screen.getByText("Couldn't load this")).toBeTruthy();
+      const entry = router.state.location.key;
+      fireEvent.click(review);
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      expect(router.state.location.key).toBe(entry);
+      await answer(1, { pending: [APPROVAL] });
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows no wait behind an open review while the list is read again", async () => {
+    const { list, answer } = heldReads();
+    renderInbox({ "exec.approval.list": list });
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await answer(0, { pending: [APPROVAL] });
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(screen.queryByText("Checking with Dewee…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve once…" })).toBeTruthy();
   });
 
   it("keeps the waiting line's status region mounted, so the line is announced when it appears", async () => {

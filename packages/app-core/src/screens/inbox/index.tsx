@@ -79,7 +79,10 @@ export default function InboxScreen() {
     (id: string, restart: boolean) => {
       const key = workKeys.approvals(scope);
       setAsked({ id, reads: qc.getQueryState(key)?.dataUpdateCount ?? 0, timedOut: false });
-      void qc.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: restart });
+      // A restart drops the read under way first: a refetch alone would join it while the list
+      // has no data yet. The cancel takes effect at once, so the refetch below sends a new read.
+      if (restart) void qc.cancelQueries({ queryKey: key, exact: true });
+      void qc.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
     },
     [qc, scope],
   );
@@ -101,7 +104,9 @@ export default function InboxScreen() {
       ? reviewId
       : null;
   // While that read runs, or waits for the connection, say so rather than showing nothing.
-  const reviewRead = reviewId !== null && freshReview === null && !timedOut && approvalsOn ? approvals.fetchStatus : "idle";
+  // Once the review shows, a later refetch is the dialog's business, not a wait.
+  const reviewRead =
+    reviewId !== null && selected === null && freshReview === null && !timedOut && approvalsOn ? approvals.fetchStatus : "idle";
   // A read that never answers ends the wait like any stuck load. Waiting offline has its own
   // honest wording and no limit. A late answer no longer opens the review.
   useEffect(() => {
@@ -185,6 +190,7 @@ export default function InboxScreen() {
   const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   const approvalsLoading = approvalsOn && approvals.isPending;
+  const listFailed = approvalsOn && approvals.isError;
   const tasksLoading = tasksOn && tasks.isPending;
   const anyOn = approvalsOn || tasksOn;
   // The count is a claim about every enabled source; make it only when all of them answered.
@@ -243,7 +249,8 @@ export default function InboxScreen() {
         <p role="status" aria-live="polite" className={reviewRead === "idle" ? "sr" : "small muted"} style={{ margin: 0 }}>
           {reviewRead === "idle" ? "" : tw(reviewRead === "paused" ? "recheckOffline" : "checking")}
         </p>
-        {timedOut && <LoadError onRetry={retryReview} />}
+        {/* One notice: once the read itself fails, the list's own error says so on this tab. */}
+        {timedOut && !(tab === "needs-me" && listFailed) && <LoadError onRetry={retryReview} />}
         <div role="tabpanel" aria-label={tabLabel[tab]} className="col" style={{ gap: 12 }}>
           {tab === "needs-me" && (
             <>
@@ -262,8 +269,8 @@ export default function InboxScreen() {
               {anyOn && !tasksOn && <p className="small muted">{t("tasksOff")}</p>}
               {approvalsLoading && !timedOut ? (
                 <Skeleton lines={3} />
-              ) : approvalsOn && approvals.isError ? (
-                <LoadError error={approvals.error} onRetry={() => approvals.refetch()} next={<ChatLink />} />
+              ) : listFailed ? (
+                <LoadError error={approvals.error} onRetry={timedOut ? retryReview : () => approvals.refetch()} next={<ChatLink />} />
               ) : (
                 approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
