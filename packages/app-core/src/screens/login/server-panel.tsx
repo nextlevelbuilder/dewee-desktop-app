@@ -126,10 +126,12 @@ export function ServerPanel({
                     : t("foundSupported")}
               </span>
             </div>
-            <div className="row">
-              <Chip tone="neutral">{t("signInChip")}</Chip>
-              <span className="grow">{server.signInMethod}</span>
-            </div>
+            {server.signInMethod && (
+              <div className="row">
+                <Chip tone="neutral">{t("signInChip")}</Chip>
+                <span className="grow">{server.signInMethod}</span>
+              </div>
+            )}
             {server.privateCa && (
               <div className="row" style={{ alignItems: "flex-start" }}>
                 <Chip tone="warn">{t("certificate")}</Chip>
