@@ -97,11 +97,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS and Windows use the same runner images as the release build.
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        # The same runner images as the release build, so the gate links against
+        # the same system libraries (WebKitGTK, libsoup, GTK) the release uses.
+        os: [ubuntu-22.04, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     # Cold Tauri builds are slower on the macOS and Windows runners.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 30 || 45 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'ubuntu') && 30 || 45 }}
     defaults:
       run:
         shell: bash
