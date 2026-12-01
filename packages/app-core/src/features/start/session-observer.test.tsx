@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MutationObserver, QueryClient, useQuery } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { type ReactElement, useEffect } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
@@ -9,7 +9,7 @@ import SettingsScreen from "../../screens/settings";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { onAccountSignedIn, resetAccountState, SessionScoped } from "./session-observer";
-import type { SignedInAccount } from "./sign-in-flow";
+import { type SignedInAccount, SignInFailure } from "./sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "./test-runtime.test-utils";
 
 const ACCOUNT_B: SignedInAccount = {
@@ -264,7 +264,51 @@ describe("session observer", () => {
     });
   });
 
-  describe("two app roots in one JS context", () => {
+  it("rebuilds nothing when a sign-out fails", async () => {
+    const mounts: Record<string, number> = {};
+    const signOut = vi.fn(async () => {
+      throw new SignInFailure("failed");
+    });
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { router } = renderScreen(
+      runtime,
+      <SessionScoped>
+        <MountProbe label="settings" mounts={mounts} />
+        <SettingsScreen />
+      </SessionScoped>,
+      "/settings",
+      { adapter: fake.adapter },
+    );
+    const before = mounts.settings;
+
+    fireEvent.click(screen.getByText("Sign out of this account"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("Couldn't sign out. You're still signed in on this device; try again.");
+    expect(signOut).toHaveBeenCalled();
+    expect(mounts.settings).toBe(before);
+    expect(router.state.location.pathname).toBe("/settings");
+  });
+
+  it("refuses to render a scoped route outside a session observer", () => {
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() =>
+        render(
+          <SessionScoped>
+            <output>chat</output>
+          </SessionScoped>,
+        ),
+      ).toThrow("SessionScoped must render inside SessionObserver");
+    } finally {
+      reported.mockRestore();
+    }
+  });
+
+  // Only the session counter and ended marker are per root; identity, the dock and the
+  // query cache are app-wide, because shipped builds run one root per tab or window.
+  describe("session counter of two app roots in one JS context", () => {
     function renderRoot(label: string, mounts: Record<string, number>) {
       const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
       const { runtime } = createTestRuntime({ demo: false });

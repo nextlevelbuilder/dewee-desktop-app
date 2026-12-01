@@ -27,9 +27,10 @@ interface SessionScope {
 type SessionScopeStore = StoreApi<SessionScope>;
 
 /**
- * Each app root owns its scope: the observer creates it and provides it to the routes
- * below, so a session change in one root never rebuilds or blanks another root that
- * shares the JS context (tests, hot reload, an embedded second root).
+ * Each app root owns its session counter and ended marker: the observer creates them and
+ * provides them to the routes below, so a marker or counter never outlives its root.
+ * Only these are per root. Identity, the inbox count, the dock, the query cache and the
+ * shell's session state stay app-wide: shipped builds run one root per tab or window.
  */
 const SessionScopeContext = createContext<SessionScopeStore | null>(null);
 
@@ -132,8 +133,8 @@ function ScopedBy({ store, children }: { store: SessionScopeStore; children: Rea
  *
  * It reacts inside the adapter's change notification, so the shell stores change before
  * React renders the new session. It wraps every route of its app root (and owns that
- * root's session scope), so a sign-out that finishes after its screen closed still
- * ends on `/login`.
+ * root's session counter and ended marker), so a sign-out that finishes after its
+ * screen closed still ends on `/login`.
  */
 export function SessionObserver({ children }: { children?: ReactNode }) {
   const [scope] = useState<SessionScopeStore>(() => createStore<SessionScope>(() => ({ epoch: 0, ended: null })));
