@@ -1,10 +1,122 @@
-import { StateNotice } from "@dewee/ui";
+import { Button, Chip, DemoBadge, logoUrl } from "@dewee/ui";
+import { useId } from "react";
+import { Link } from "react-router";
+import { OffNotice, stopKeys, TrustedPreview } from "../../features/sharing/parts";
+import { StopBar } from "../../features/sharing/stop-bar";
+import { useRuntime, useT } from "../../runtime";
+import { DeviceList } from "./device-list";
+import { devicesMessages } from "./messages";
 
-/** Placeholder until the "devices" screen from the design lands. */
-export default function Screen() {
+function ModeCards() {
+  const t = useT(devicesMessages);
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="devices" body="This screen is being implemented." />
+    <nav className="sh-grid" aria-label={t("modes")}>
+      <div className="card pad" style={{ border: "1.5px solid var(--accent)" }}>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <span className="mono small" style={{ color: "var(--accent-ink)" }}>
+            {t("modeA")}
+          </span>
+          <Chip>{t("modeDefault")}</Chip>
+        </div>
+        <b>{t("modeATitle")}</b>
+        <div className="s13 sub">{t("modeABody")}</div>
+      </div>
+      <Link className="card pad sh-card-link" to="/devices/control">
+        <div className="mono small muted">{t("modeB")}</div>
+        <b>{t("modeBTitle")}</b>
+        <div className="s13 sub">{t("modeBBody")}</div>
+      </Link>
+      <Link className="card pad sh-card-link" to="/devices/control" style={{ borderStyle: "dashed" }}>
+        <div className="mono small muted">{t("modeC")}</div>
+        <b>{t("modeCTitle")}</b>
+        <div className="s13 sub">{t("modeCBody")}</div>
+      </Link>
+    </nav>
+  );
+}
+
+function ConsentPreview() {
+  const t = useT(devicesMessages);
+  const rows = [
+    ["kvTask", "kvTaskVal"],
+    ["kvOnly", "kvOnlyVal"],
+    ["kvCan", "kvCanVal"],
+    ["kvCannot", "kvCannotVal"],
+    ["kvDuration", "kvDurationVal"],
+  ] as const;
+  return (
+    <TrustedPreview label={t("consentLabel")}>
+      <div className="card float col drum-corner" style={{ padding: 22, gap: 14 }}>
+        <div className="row small" style={{ color: "var(--accent-ink)", fontWeight: 600 }}>
+          <img src={logoUrl} alt="" style={{ width: 22 }} />
+          {t("brandLine")}
+        </div>
+        <div className="h2">
+          {t("consentBefore")} <span className="em">{t("consentEm")}</span> {t("consentAfter")}
+        </div>
+        <dl className="sh-kv s13" style={{ margin: 0 }}>
+          {rows.map(([k, v]) => (
+            <div key={k} style={{ display: "contents" }}>
+              <dt className="muted">{t(k)}</dt>
+              <dd style={{ margin: 0 }}>{t(v)}</dd>
+            </div>
+          ))}
+        </dl>
+        <label className="row s13 sub">
+          <input type="checkbox" disabled />
+          {t("watchOnly")}
+        </label>
+        <div className="row">
+          <Button className="grow" disabled style={{ justifyContent: "center" }}>
+            {t("dontAllow")}
+          </Button>
+          <Button variant="primary" className="grow" disabled style={{ justifyContent: "center" }}>
+            {t("allow")}
+          </Button>
+        </div>
+        <div className="small muted">{t("consentFoot", { keys: stopKeys() })}</div>
+      </div>
+    </TrustedPreview>
+  );
+}
+
+export default function DevicesScreen() {
+  const t = useT(devicesMessages);
+  const { demo } = useRuntime();
+  const reasonId = useId();
+  return (
+    <main className="main">
+      <StopBar reasonId={reasonId} />
+      <div className="sh-split">
+        <div className="sh-primary">
+          <span className="drum-face" aria-hidden="true" style={{ width: 600, right: -260, top: -260 }} />
+          <div className="row wrap" style={{ alignItems: "flex-end", gap: 16, position: "relative" }}>
+            <div className="grow">
+              <div className="row wrap">
+                <div className="eyebrow">{t("eyebrow")}</div>
+                {demo && <DemoBadge />}
+              </div>
+              <h1 className="h1" style={{ marginTop: 6 }}>
+                {t("title")} <span className="em">{t("titleEm")}</span>
+              </h1>
+            </div>
+            <Button variant="primary" disabled aria-describedby={reasonId}>
+              {t("enrol")}
+            </Button>
+          </div>
+          <div className="tile-band thin" aria-hidden="true" />
+          <OffNotice id={reasonId} />
+          <ModeCards />
+          <h2 className="divider eyebrow" style={{ margin: 0 }}>
+            {t("devices")}
+          </h2>
+          <DeviceList reasonId={reasonId} />
+          <div className="small muted">{t("activity")}</div>
+        </div>
+        <aside className="sh-aside">
+          <ConsentPreview />
+        </aside>
+      </div>
     </main>
   );
 }

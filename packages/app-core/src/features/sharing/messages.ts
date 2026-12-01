@@ -4,10 +4,12 @@ import { defineMessages } from "@dewee/core";
 export const sharingMessages = defineMessages({
   en: {
     offInBuild: "Device control is off in this build",
-    offInBuildBody: "You can look around, but nothing here can act on a device. Buttons that would enrol, grant or start control stay disabled.",
+    offInBuildBody:
+      "You can look around, but nothing here can act on a device. Buttons that would enrol, grant or start control stay disabled.",
     preview: "Preview",
     trustedWindow: "Shown by the desktop app in a separate trusted window",
-    trustedWindowNote: "This copy is for reference only. Its buttons do nothing; the real prompt cannot be drawn or answered by a web page or an agent.",
+    trustedWindowNote:
+      "This copy is for reference only. Its buttons do nothing; the real prompt cannot be drawn or answered by a web page or an agent.",
     trustedWebTitle: "Permission prompts appear only in Dewee Desktop",
     trustedWebBody:
       "A browser tab cannot show a trusted permission prompt or control a computer. Open Dewee Desktop on the device you want an agent to use.",

@@ -55,7 +55,14 @@ export function demoMembers(now = Date.now()): Member[] {
     { id: "demo-an", name: "Nguyễn Văn An", email: "an@nhasachmay.example", role: "admin", status: "active" },
     { id: "demo-binh", name: "Trần Thị Bình", email: "binh@nhasachmay.example", role: "member", status: "active" },
     { id: "demo-cuong", email: "cuong@nhasachmay.example", role: "member", status: "pending", invitedAt: new Date(now - 2 * DAY) },
-    { id: "demo-dung", name: "Lê Văn Dũng", email: "dung@nhasachmay.example", role: "member", status: "removed", removedAt: new Date(now - 7 * DAY) },
+    {
+      id: "demo-dung",
+      name: "Lê Văn Dũng",
+      email: "dung@nhasachmay.example",
+      role: "member",
+      status: "removed",
+      removedAt: new Date(now - 7 * DAY),
+    },
   ];
 }
 

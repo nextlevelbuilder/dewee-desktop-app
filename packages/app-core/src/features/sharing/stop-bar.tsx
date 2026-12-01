@@ -41,7 +41,13 @@ export function StopBar({ reasonId }: { reasonId: string }) {
         <Button small disabled title={t("takeOverReason")} aria-describedby={reasonId}>
           {t("takeOver")}
         </Button>
-        <button type="button" className="cu-stop row" style={{ gap: 6 }} onClick={stop} aria-keyshortcuts={keys === "⌘⇧." ? "Meta+Shift+." : "Control+Shift+."}>
+        <button
+          type="button"
+          className="cu-stop row"
+          style={{ gap: 6 }}
+          onClick={stop}
+          aria-keyshortcuts={keys === "⌘⇧." ? "Meta+Shift+." : "Control+Shift+."}
+        >
           <Icon name="stop" size={14} />
           {t("stopNow")}
           <span className="mono small" aria-hidden="true">

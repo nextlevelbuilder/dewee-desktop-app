@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { activeOwnerCount, checkInviteEmail, checkMemberChange, type Member, membersReducer } from "./members";
 
-const owner = (id: string, status: Member["status"] = "active"): Member => ({ id, name: id, email: `${id}@x.example`, role: "owner", status });
+const owner = (id: string, status: Member["status"] = "active"): Member => ({
+  id,
+  name: id,
+  email: `${id}@x.example`,
+  role: "owner",
+  status,
+});
 const admin: Member = { id: "admin", name: "Admin", email: "admin@x.example", role: "admin", status: "active" };
 const member: Member = { id: "member", name: "Member", email: "member@x.example", role: "member", status: "active" };
 const pending: Member = { id: "pending", email: "p@x.example", role: "member", status: "pending" };
@@ -9,7 +15,10 @@ const AT = new Date("2026-12-02T03:00:00Z");
 
 describe("last-owner guard", () => {
   it("blocks demoting the sole owner", () => {
-    expect(checkMemberChange([owner("o1"), admin], "owner", "o1", { kind: "role", role: "admin" })).toEqual({ ok: false, reason: "last-owner" });
+    expect(checkMemberChange([owner("o1"), admin], "owner", "o1", { kind: "role", role: "admin" })).toEqual({
+      ok: false,
+      reason: "last-owner",
+    });
   });
 
   it("blocks removing the sole owner", () => {
