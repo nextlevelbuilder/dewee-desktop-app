@@ -5,7 +5,6 @@ export const laneMessages = defineMessages({
   en: {
     demo: "DEMO DATA",
     demoTitle: "Sample business data for this preview",
-    retry: "Try again",
     errorTitle: "Couldn't load this",
     errorBody: "The server didn't answer. Your data is safe; try again in a moment.",
     errorFinalBody: "The server couldn't complete this request. Nothing was changed.",
@@ -28,8 +27,6 @@ export const laneMessages = defineMessages({
     invalidBody: "Your server didn't accept the way this version of the app asked. Nothing was changed; go back Home to carry on.",
     rateLimitedTitle: "Too many requests",
     rateLimitedBody: "Dewee asked this app to slow down for a moment. Your data is safe; try again shortly.",
-    retryIn: "You can try again in {s} s.",
-    retryReady: "You can try again now.",
     backHome: "Back to Home",
     offTitle: "Off in this build",
     notReported: "Not reported by your server",
@@ -42,7 +39,6 @@ export const laneMessages = defineMessages({
   vi: {
     demo: "DỮ LIỆU MẪU",
     demoTitle: "Dữ liệu doanh nghiệp mẫu cho bản xem trước này",
-    retry: "Thử lại",
     errorTitle: "Không tải được",
     errorBody: "Máy chủ chưa phản hồi. Dữ liệu của bạn vẫn an toàn; hãy thử lại sau giây lát.",
     errorFinalBody: "Máy chủ không hoàn tất được yêu cầu này. Chưa có gì bị thay đổi.",
@@ -66,8 +62,6 @@ export const laneMessages = defineMessages({
     invalidBody: "Máy chủ không chấp nhận cách phiên bản ứng dụng này gửi yêu cầu. Chưa có gì bị thay đổi; hãy về Trang chủ để tiếp tục.",
     rateLimitedTitle: "Quá nhiều yêu cầu",
     rateLimitedBody: "Dewee đề nghị ứng dụng tạm chậm lại. Dữ liệu của bạn vẫn an toàn; hãy thử lại sau giây lát.",
-    retryIn: "Bạn có thể thử lại sau {s} giây.",
-    retryReady: "Bạn có thể thử lại ngay.",
     backHome: "Về Trang chủ",
     offTitle: "Đang tắt trong bản này",
     notReported: "Máy chủ chưa báo số liệu này",

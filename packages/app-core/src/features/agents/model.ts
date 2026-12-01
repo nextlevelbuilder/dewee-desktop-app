@@ -1,4 +1,4 @@
-import { type ConnectionState, classifyError, type ErrorKind, formatNumber, formatVnd, type Locale, RpcError } from "@dewee/core";
+import { formatNumber, formatVnd, type Locale } from "@dewee/core";
 import { isRec, num, PayloadShapeError, type Rec, readEntries, requireList, str } from "./payload";
 
 /**
@@ -181,42 +181,4 @@ export function relativeTime(minutesAgo: number, locale: Locale): string {
   if (m < 24 * 60) return fmt.format(-Math.round(m / 60), "hour");
   if (m < 7 * 24 * 60) return fmt.format(-Math.round(m / (24 * 60)), "day");
   return fmt.format(-Math.round(m / (7 * 24 * 60)), "week");
-}
-
-/** A failed read as these screens explain it: one shared error kind, or a reply this client cannot read. */
-export type ReadFailureKind = ErrorKind | "unreadable";
-
-export interface ReadFailure {
-  kind: ReadFailureKind;
-  /**
-   * Whether asking again can help. These screens only read, so this follows the
-   * shared classifier's `retryable`; nothing here repeats a side effect, so
-   * `serverRetryable` is never needed.
-   */
-  retryable: boolean;
-  /** How long the server asked the client to wait before asking again, when it said. */
-  retryAfterMs?: number;
-  /** Set when no server answer arrived at all (lost connection, timeout), so the words can say so. */
-  noAnswer?: true;
-}
-
-/**
- * Explains a failed read with the shared classifier. `connection` is the
- * transport's current state, read again whenever the failure is handled or
- * shown, so an ambiguous denial reads as signed out once the transport is
- * signed out, even if it failed while connected. Two lane rules sit on top:
- * - a reply this client cannot read (`PayloadShapeError`) will not improve on retry;
- * - a failure that never got a server answer (no error code: lost connection,
- *   timeout) may be read again, because a read has no side effect to repeat.
- */
-export function readFailure(err: unknown, connection: ConnectionState): ReadFailure {
-  if (err instanceof PayloadShapeError) return { kind: "unreadable", retryable: false };
-  const c = classifyError(err, { connection });
-  const noServerAnswer = c.code === undefined && !(err instanceof RpcError);
-  const retryable = c.retryable || noServerAnswer;
-  const wait = err instanceof RpcError ? err.retryAfterMs : undefined;
-  const failure: ReadFailure = { kind: c.kind, retryable };
-  if (retryable && wait !== undefined) failure.retryAfterMs = wait;
-  if (noServerAnswer) failure.noAnswer = true;
-  return failure;
 }

@@ -1,11 +1,8 @@
-import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { demoHandlers } from "./demo";
-import { formatMoney, parseAgentList, parseAgentProfile, parseSkills, readFailure, relativeTime } from "./model";
+import { formatMoney, parseAgentList, parseAgentProfile, parseSkills, relativeTime } from "./model";
 import { PayloadShapeError } from "./payload";
 import { capStatus, monthName, parseQuota, parseUsageSummary, spendShares } from "./usage-model";
-
-const rpc = (code: string, retryable?: boolean, retryAfterMs?: number) => new RpcError({ code, message: "", retryable, retryAfterMs });
 
 describe("parseAgentList", () => {
   it("maps names, statuses and partner agents, dropping unidentifiable or duplicate entries", () => {
@@ -187,52 +184,6 @@ describe("relativeTime", () => {
     expect(relativeTime(10, "en")).toBe("10 minutes ago");
     expect(relativeTime(26 * 60, "en")).toBe("yesterday");
     expect(relativeTime(7 * 24 * 60, "en")).toBe("last week");
-  });
-});
-
-describe("readFailure", () => {
-  const live = (err: unknown) => readFailure(err, "connected");
-
-  it("explains every shared kind, plus a reply this client cannot read", () => {
-    expect(live(rpc("UNAUTHENTICATED"))).toEqual({ kind: "signed-out", retryable: false });
-    expect(live(rpc("PERMISSION_DENIED"))).toEqual({ kind: "denied", retryable: false });
-    expect(live(rpc("TENANT_ACCESS_REVOKED"))).toEqual({ kind: "not-member", retryable: false });
-    expect(live(rpc("NOT_FOUND"))).toEqual({ kind: "not-found", retryable: false });
-    expect(live(rpc("NOT_IMPLEMENTED"))).toEqual({ kind: "unsupported", retryable: false });
-    expect(live(rpc("INVALID_REQUEST"))).toEqual({ kind: "invalid", retryable: false });
-    expect(live(rpc("RATE_LIMITED", true, 2000))).toEqual({ kind: "rate-limited", retryable: true, retryAfterMs: 2000 });
-    expect(live(rpc("UNAVAILABLE", true))).toEqual({ kind: "unavailable", retryable: true });
-    expect(live(rpc("INTERNAL"))).toEqual({ kind: "unknown", retryable: false });
-    expect(live(new PayloadShapeError("agents.list"))).toEqual({ kind: "unreadable", retryable: false });
-  });
-
-  it("follows the Gateway where the old lane mapping disagreed", () => {
-    // The Gateway's real denial code used to fall through to a generic error.
-    expect(live(rpc("UNAUTHORIZED"))).toEqual({ kind: "denied", retryable: false });
-    // Not a Gateway code, so no longer read as a denial.
-    expect(live(rpc("FORBIDDEN"))).toEqual({ kind: "unknown", retryable: false });
-    // An unknown method is unsupported, not unavailable.
-    expect(live(rpc("METHOD_NOT_FOUND"))).toEqual({ kind: "unsupported", retryable: false });
-    // An unflagged UNAVAILABLE is unavailable and worth reading again.
-    expect(live(rpc("UNAVAILABLE"))).toEqual({ kind: "unavailable", retryable: true });
-    // An explicit "retrying will not help" still wins, as sent by the demo fixture transport.
-    expect(live(rpc("UNAVAILABLE", false))).toEqual({ kind: "unavailable", retryable: false });
-  });
-
-  it("reads an ambiguous denial on a signed-out transport as signed out", () => {
-    expect(readFailure(rpc("UNAUTHORIZED"), "signed-out").kind).toBe("signed-out");
-    expect(readFailure(rpc("TENANT_ACCESS_REVOKED"), "signed-out").kind).toBe("signed-out");
-    expect(readFailure(rpc("PERMISSION_DENIED"), "signed-out").kind).toBe("denied");
-  });
-
-  it("retries a read only when it can help", () => {
-    // No server answer at all: asking again is harmless for a read.
-    expect(live(new TypeError("Failed to fetch"))).toEqual({ kind: "unknown", retryable: true, noAnswer: true });
-    // A server answer with no known meaning is retried only when the server says so, and it did answer.
-    expect(live(rpc("INTERNAL", true))).toEqual({ kind: "unknown", retryable: true });
-    expect(live(rpc("CHALLENGE_REQUIRED", true)).retryable).toBe(false);
-    // A server wait is kept only when retrying is offered at all.
-    expect(live(rpc("PERMISSION_DENIED", false, 5000))).toEqual({ kind: "denied", retryable: false });
   });
 });
 

@@ -42,7 +42,7 @@ afterEach(() => {
 describe("work screens without a signed-in user", () => {
   it.each(SCREENS)("$name shows the signed-out state with sign-in, then loads once someone signs in", async ({ Screen, path, pattern }) => {
     const { router, request } = renderScreen(Screen, { path, pattern, handlers: HANDLERS, signedOut: true });
-    expect(screen.getByText("Sign in to see this")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Sign in to see this");
     expect(request).not.toHaveBeenCalled();
 
     // Sign-in returns to this exact page.
@@ -71,5 +71,19 @@ describe("work screens without a signed-in user", () => {
     expect(screen.getByText(off)).toBeTruthy();
     expect(screen.queryByText("Sign in to see this")).toBeNull();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(SCREENS)("$name keeps its loading state while the sign-in adapter is still loading", ({ Screen, path, pattern }) => {
+    // A demo runtime's simulated adapter is loading until the demo module registers, which it never does here.
+    const { container, request } = renderScreen(Screen, { path, pattern, handlers: HANDLERS, signedOut: true, demo: true });
+    expect(screen.queryByText("Sign in to see this")).toBeNull();
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(SCREENS)("$name names the signed-out page with a heading", ({ Screen, path, pattern }) => {
+    renderScreen(Screen, { path, pattern, handlers: HANDLERS, signedOut: true });
+    const heading = screen.getByRole("heading", { level: 1, name: "Sign in to see this" });
+    expect(screen.getByRole("main", { name: "Sign in to see this" }).contains(heading)).toBe(true);
   });
 });

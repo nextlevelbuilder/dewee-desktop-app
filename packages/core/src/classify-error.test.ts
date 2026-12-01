@@ -42,7 +42,8 @@ const EXPECTED: ReadonlyArray<readonly [code: string, kind: ErrorKind, retryable
   ["SOURCE_UNAVAILABLE", "unavailable", true],
   ["AGENT_TIMEOUT", "unavailable", true],
   ["WORKSPACE_UNCONFIRMED", "unavailable", true],
-  ["INTERNAL", "unknown", false],
+  // A read by default: an unflagged INTERNAL is transient there (see the operation tests).
+  ["INTERNAL", "unknown", true],
   ["ALREADY_EXISTS", "unknown", false],
   ["VERSION_CONFLICT", "unknown", false],
   ["SESSION_CONFLICT", "unknown", false],
@@ -121,6 +122,43 @@ describe("classifyError: expired session versus denial", () => {
     expect(classifyError(rpc("UNAUTHORIZED", { details: { remediation: "reauthenticate" } })).kind).toBe("denied");
     expect(classifyError(rpc("UNAUTHORIZED", { details: { remediation: null } })).kind).toBe("denied");
     expect(classifyError(rpc("UNAUTHORIZED", { details: "reauthenticate" })).kind).toBe("denied");
+  });
+});
+
+describe("classifyError: read or side effect", () => {
+  it("treats an unflagged INTERNAL as transient on a read, which is the default", () => {
+    const read = { kind: "unknown", retryable: true, serverRetryable: false, code: "INTERNAL" };
+    expect(classifyError(rpc("INTERNAL"))).toEqual(read);
+    expect(classifyError(rpc("INTERNAL"), { operation: "read" })).toEqual(read);
+    expect(classifyError({ code: "INTERNAL" }, { connection: "connected" })).toEqual(read);
+  });
+
+  it("keeps an explicit retryable: false final on a read", () => {
+    expect(classifyError(rpc("INTERNAL", { retryable: false }))).toEqual({
+      kind: "unknown",
+      retryable: false,
+      serverRetryable: false,
+      code: "INTERNAL",
+    });
+  });
+
+  it("never makes INTERNAL retryable for a side effect, whose outcome is unknown", () => {
+    expect(classifyError(rpc("INTERNAL"), { operation: "effect" })).toEqual({
+      kind: "unknown",
+      retryable: false,
+      serverRetryable: false,
+      code: "INTERNAL",
+    });
+    expect(classifyError(rpc("INTERNAL", { retryable: true }), { operation: "effect" }).serverRetryable).toBe(true);
+  });
+
+  it("changes nothing else between a read and a side effect", () => {
+    for (const [code, kind, retryable] of EXPECTED) {
+      if (code === "INTERNAL") continue;
+      expect(classifyError(rpc(code), { operation: "effect" })).toEqual({ kind, retryable, serverRetryable: false, code });
+    }
+    expect(classifyError(rpc("SOMETHING_NEW")).retryable).toBe(false);
+    expect(classifyError(new Error("socket closed"), { operation: "read" }).retryable).toBe(false);
   });
 });
 

@@ -29,7 +29,8 @@ function ModeB() {
     <section className="sh-primary" aria-labelledby="mode-b" style={{ borderRight: "1px solid var(--rule)", flex: "1 1 460px" }}>
       <Heading id="mode-b" eyebrow={t("bEyebrow")} title={t("bTitle")} em={t("bTitleEm")} />
       <TrustedPreview label={t("consentLabel")} noteId={consentNote}>
-        <b style={{ fontSize: 16 }}>{t("consentTitle")}</b>
+        {/* A static preview with no real request, so no agent is named. */}
+        <b style={{ fontSize: 16 }}>{t("consentTitle", { agent: t("previewAgent") })}</b>
         <div className="s13 sub">{t("consentBody")}</div>
         <div className="row wrap">
           <Chip tone="neutral">{t("chipApp")}</Chip>

@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage, RpcError } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router";
+import { RpcError } from "@dewee/core";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
-import { RetryAction } from "../../features/agents/ui";
-import { type Runtime, RuntimeProvider } from "../../runtime";
 import AgentsScreen from ".";
 
 afterEach(() => {
@@ -49,7 +47,8 @@ describe("the agents screen explains every kind of failed read", () => {
       "Dewee couldn't accept this request",
       "Your server didn't accept the way this version of the app asked. Nothing was changed; go back Home to carry on.",
     ],
-    ["unknown", "INTERNAL", "Couldn't load this", "The server couldn't complete this request. Nothing was changed."],
+    // An unknown code the server did not flag. (An unflagged INTERNAL is transient on a read; see below.)
+    ["unknown", "ALREADY_EXISTS", "Couldn't load this", "The server couldn't complete this request. Nothing was changed."],
   ])("%s: a human message and a way back Home, with no retry that cannot help", async (_kind, code, title, body) => {
     show({ "agents.list": rejectWith(code) });
     await screen.findByText(title);
@@ -132,7 +131,7 @@ describe("the agents screen explains every kind of failed read", () => {
     expect(request.mock.calls.length).toBe(before);
   });
 
-  it("rate-limited: a short server wait is used for the automatic retry", async () => {
+  it("rate-limited: a short server wait is used for the automatic retry, never shorter than the default backoff", async () => {
     let calls = 0;
     const { request } = show({
       "agents.list": () => {
@@ -141,8 +140,26 @@ describe("the agents screen explains every kind of failed read", () => {
         return { agents: [{ id: "a1", displayName: "Alpha", status: "idle" }] };
       },
     });
-    expect(await screen.findByText("Alpha")).toBeTruthy();
+    // The retry waits max(50 ms, the 1 s default), so allow for that.
+    expect(await screen.findByText("Alpha", undefined, { timeout: 4000 })).toBeTruthy();
     expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(2);
+  });
+
+  it("unknown: a server-side failure of a read (unflagged INTERNAL) is retried once, then offers Try again", async () => {
+    const { request } = show({ "agents.list": rejectWith("INTERNAL") });
+    expect(
+      await screen.findByText("This didn't work. Nothing was changed; try again in a moment.", undefined, { timeout: 4000 }),
+    ).toBeTruthy();
+    expect(retry()).toBeTruthy();
+    expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(2);
+  });
+
+  it("unknown: an INTERNAL the server flags as not retryable stays final", async () => {
+    const { request } = show({ "agents.list": rejectWith("INTERNAL", false) });
+    expect(await screen.findByText("The server couldn't complete this request. Nothing was changed.")).toBeTruthy();
+    expect(retry()).toBeNull();
+    expect(home()).toBeTruthy();
+    expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(1);
   });
 
   it("unknown: a server-flagged retry does not claim the server didn't answer", async () => {
@@ -162,76 +179,5 @@ describe("the agents screen explains every kind of failed read", () => {
     });
     expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 })).toBeTruthy();
     expect(screen.getByText("The server didn't answer. Your data is safe; try again in a moment.")).toBeTruthy();
-  });
-});
-
-describe("RetryAction", () => {
-  function renderRetry(onRetry: () => void, retryAfterMs: number) {
-    const runtime: Runtime = {
-      platform: "web",
-      demo: false,
-      transport: createFixtureTransport({}),
-      capabilities: createCapabilities(DEMO_CAPABILITIES),
-      preferences: createPreferences(memoryStorage(), "en"),
-      openExternal: () => {},
-    };
-    const error = new RpcError({ code: "RATE_LIMITED", message: "", retryable: true, retryAfterMs });
-    render(
-      <RuntimeProvider runtime={runtime}>
-        <MemoryRouter>
-          <RetryAction failure={{ kind: "rate-limited", retryable: true, retryAfterMs }} error={error} onRetry={onRetry} />
-        </MemoryRouter>
-      </RuntimeProvider>,
-    );
-  }
-
-  it("counts down the server's wait, then retries on request", () => {
-    vi.useFakeTimers();
-    const onRetry = vi.fn();
-    renderRetry(onRetry, 2000);
-    const button = screen.getByRole("button", { name: "Try again" });
-    expect(screen.getByText("You can try again in 2 s.")).toBeTruthy();
-    fireEvent.click(button);
-    expect(onRetry).not.toHaveBeenCalled();
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(screen.getByText("You can try again in 1 s.")).toBeTruthy();
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    const ready = screen.getByRole("button", { name: "Try again" });
-    expect(ready.getAttribute("aria-disabled")).toBeNull();
-    fireEvent.click(ready);
-    expect(onRetry).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps focus on the same button when the wait ends, and says once that it works now", () => {
-    vi.useFakeTimers();
-    const onRetry = vi.fn();
-    renderRetry(onRetry, 1000);
-    const button = screen.getByRole("button", { name: "Try again" });
-    const status = screen.getByRole("status");
-    expect(status.getAttribute("aria-live")).toBe("polite");
-    expect(status.textContent).toBe("");
-    button.focus();
-    expect(document.activeElement).toBe(button);
-    act(() => {
-      vi.advanceTimersByTime(1100);
-    });
-    const ready = screen.getByRole("button", { name: "Try again" });
-    expect(ready).toBe(button);
-    expect(document.activeElement).toBe(button);
-    expect(button.getAttribute("aria-disabled")).toBeNull();
-    expect(button.getAttribute("aria-describedby")).toBeNull();
-    expect(status.textContent).toBe("You can try again now.");
-    fireEvent.click(button);
-    expect(onRetry).toHaveBeenCalledTimes(1);
-  });
-
-  it("announces nothing when there was no wait", () => {
-    renderRetry(vi.fn(), 0);
-    expect(screen.getByRole("button", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("");
   });
 });
