@@ -84,15 +84,18 @@ describe("approval decision flow", () => {
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
-  it("requires a reason before denying", async () => {
+  it("keeps deny reachable with an 'add a reason' hint until a reason is given", async () => {
     const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
-    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.deny": deny });
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.deny": deny });
     await openApproval();
     fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
-    const confirm = screen.getByRole("button", { name: "Deny request" }) as HTMLButtonElement;
-    expect(confirm.disabled).toBe(true);
+    const confirm = screen.getByRole("button", { name: "Deny request" });
+    expectBlocked(confirm, "Add a reason to deny this request.", request);
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "   " } });
+    expectBlocked(confirm, "Add a reason to deny this request.", request);
     fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "  Use the other supplier  " } });
-    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryByText("Add a reason to deny this request.")).toBeNull();
     fireEvent.click(confirm);
     expect(await screen.findByText("Denied")).toBeTruthy();
     expect(deny).toHaveBeenCalledWith({ id: "apv-1", reason: "Use the other supplier" }, expect.any(Function));
@@ -221,6 +224,22 @@ describe("approval decision flow", () => {
     const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, approveAllowed: false }] }) });
     await openApproval();
     expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /doesn't allow approving this request/, request);
+  });
+
+  it("switches to the expired state when the request expires during the confirm step", async () => {
+    const approve = vi.fn(() => ({ resolved: true, decision: "allow-once" }));
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expiresAt: Date.now() + 1500 }] }),
+      "exec.approval.approve": approve,
+    });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    expect(screen.getByRole("button", { name: "Approve and run once" })).toBeTruthy();
+    expect(await screen.findByText("This request expired. Ask the agent to try again.", undefined, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve and run once" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), "Expired requests can't be approved.");
+    expect(approve).not.toHaveBeenCalled();
   });
 
   it("blocks approving an expired request, with the reason", async () => {

@@ -1,4 +1,5 @@
 import { Button, Chip } from "@dewee/ui";
+import type { ReactNode } from "react";
 import { useT } from "../../runtime";
 import type { Decision, Settled, useApprovals } from "./hooks";
 import { workMessages } from "./messages";
@@ -23,12 +24,14 @@ export function ApprovalOutcome({
   list,
   onClose,
   onReviewAgain,
+  returnAction,
 }: {
   settled: Settled<Decision, SideEffectOutcome>;
   approvalId: string;
   list: ReturnType<typeof useApprovals>;
   onClose: () => void;
   onReviewAgain: () => void;
+  returnAction?: ReactNode;
 }) {
   const t = useT(workMessages);
   const { outcome, variables } = settled;
@@ -57,6 +60,7 @@ export function ApprovalOutcome({
       <div className="row">
         <Button onClick={onClose}>{t("close")}</Button>
         {canReviewAgain && <Button onClick={onReviewAgain}>{t("reviewAgain")}</Button>}
+        {returnAction}
       </div>
     </div>
   );
