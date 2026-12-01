@@ -270,9 +270,9 @@ describe("unsettled messages for the app session", () => {
     await waitFor(() => expect(unsettledCount()).toBe(1));
     act(() => useSession.getState().setSession(null, null));
     expect(unsettledCount()).toBe(1);
-    act(() => announceSignOut(ACC_OTHER_USER));
+    await act(() => announceSignOut(ACC_OTHER_USER));
     expect(unsettledCount()).toBe(1);
-    act(() => announceSignOut(ACC_A));
+    await act(() => announceSignOut(ACC_A));
     expect(unsettledCount()).toBe(0);
   });
 });

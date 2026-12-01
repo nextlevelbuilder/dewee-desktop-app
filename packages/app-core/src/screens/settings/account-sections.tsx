@@ -2,8 +2,9 @@ import { Button, Chip, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
+import { useDraftCount } from "../../features/conversation/drafts";
 import { useUnsettledCount } from "../../features/conversation/unsettled";
-import { announceSignOut } from "../../features/conversation/verified-key";
+import { signOutAccount } from "../../features/conversation/verified-key";
 import { formatDaysAgo, RELEASE_NOTES_URL } from "../../features/start/build-info";
 import { ConfirmDialog } from "../../features/start/confirm-dialog";
 import { startDemo } from "../../features/start/demo-registry";
@@ -82,8 +83,10 @@ export function SignOutSection() {
   const t = useT(settingsMessages);
   const { session, adapter, simulated } = useSignInSession();
   const [confirming, setConfirming] = useState(false);
-  // Messages whose delivery is not settled live in memory only; signing this account out discards its own.
-  const unsettled = useUnsettledCount(session.status === "signed-in" ? session.account : null);
+  // Unsent messages and drafts live in memory only; signing this account out discards its own.
+  const leaving = session.status === "signed-in" ? session.account : null;
+  const unsettled = useUnsettledCount(leaving);
+  const drafts = useDraftCount(leaving);
   const [phase, setPhase] = useState<"idle" | "busy" | "failed">("idle");
   const mounted = useRef(true);
   const cancel = useCallback(() => setConfirming(false), []);
@@ -112,20 +115,10 @@ export function SignOutSection() {
   const { user, workspace } = session.account;
   // Leaving Settings does not cancel sign-out; the session observer finishes the job.
   const signOut = async () => {
-    const leaving = session.account;
-    const accountId = leaving.id;
     setConfirming(false);
     setPhase("busy");
-    let ended = false;
-    try {
-      await adapter.signOut(accountId, new AbortController().signal);
-      const after = adapter.getSession();
-      ended = after.status === "signed-out" || after.account.id !== accountId;
-      // Signed out on purpose: what this device kept for the account goes with it.
-      if (ended) announceSignOut(leaving);
-    } catch {
-      ended = false;
-    }
+    // Signed out on purpose: what this device kept for the account goes with it.
+    const ended = await signOutAccount(adapter, session.account);
     // A sign-out that left the same account signed in did not happen: say so.
     if (!ended && mounted.current) setPhase("failed");
   };
@@ -149,6 +142,7 @@ export function SignOutSection() {
             {t("signOutBody", { workspace: workspace?.name ?? user.name })}
             {simulated && <span style={{ display: "block", marginTop: 6 }}>{t("signOutDemoNote")}</span>}
             {unsettled > 0 && <strong style={{ display: "block", marginTop: 6 }}>{t("signOutUnsettled", { n: unsettled })}</strong>}
+            {drafts > 0 && <strong style={{ display: "block", marginTop: 6 }}>{t("signOutDrafts", { n: drafts })}</strong>}
           </>
         }
         cancelLabel={t("cancel")}

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { peekDraft, writeDraft } from "../../features/conversation/drafts";
 import { discardUnsettled, recordUnsettled, unsettledCount } from "../../features/conversation/unsettled";
+import { announceSignOut, verifiedKey } from "../../features/conversation/verified-key";
 import { type SignedInAccount, SignInFailure } from "../../features/start/sign-in-flow";
 import {
   createFakeAdapter,
@@ -16,10 +18,22 @@ import {
 import { useSession } from "../../shell/session";
 import SettingsScreen from "./index";
 
+const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
+const message = (id: string) => ({ id, author: { kind: "me" as const, name: "Lan" }, text: "chưa gửi", delivery: "unknown" as const });
+
+/** One unsent message and one draft kept on this device for `account`. */
+function keepUnsent(account: SignedInAccount) {
+  recordUnsettled(verifiedKey(account, "conversation"), [message(`m-${account.id}`)], true);
+  writeDraft(verifiedKey(account, "room:s-1"), "|room:s-1", `nháp của ${account.user.name}`);
+}
+const draftOf = (account: SignedInAccount) => peekDraft(verifiedKey(account, "room:s-1"), "|room:s-1");
+
 beforeAll(stubMatchMedia);
 afterEach(async () => {
   cleanup();
   discardUnsettled();
+  await announceSignOut(TEST_ACCOUNT);
+  await announceSignOut(OTHER_ACCOUNT);
   useSession.getState().setSession(null, null);
   await restoreDemoSession();
 });
@@ -75,8 +89,9 @@ describe("settings", () => {
     expect(router.state.historyAction).toBe("REPLACE");
   });
 
-  it("asks the host adapter to sign out and keeps the session when that fails", async () => {
+  it("asks the host adapter to sign out and keeps the session and everything kept for it when that fails", async () => {
     useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    keepUnsent(TEST_ACCOUNT);
     const signOut = vi.fn(async () => {
       throw new SignInFailure("failed");
     });
@@ -90,20 +105,21 @@ describe("settings", () => {
     expect(signOut).toHaveBeenCalledWith(TEST_ACCOUNT.id, expect.any(AbortSignal));
     expect(useSession.getState().user?.name).toBe("Lan");
     expect(router.state.location.pathname).toBe("/settings");
+    expect(unsettledCount()).toBe(1);
+    expect(draftOf(TEST_ACCOUNT)).toBe("nháp của Lan");
   });
 
-  it("warns before sign-out discards this account's unsent messages, and discards only those once it completes", async () => {
+  it("warns before sign-out discards this account's unsent messages and drafts, and discards only those once it completes", async () => {
     useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
-    const keyOf = (a: SignedInAccount) => JSON.stringify([a.server, a.where, a.id, a.user.id, a.workspace?.id ?? null, "conversation"]);
-    const message = (id: string) => ({ id, author: { kind: "me" as const, name: "Lan" }, text: "chưa gửi", delivery: "unknown" as const });
-    recordUnsettled(keyOf(TEST_ACCOUNT), [message("m1")], true);
-    // Another account's hidden messages are not this sign-out's to discard.
-    recordUnsettled(keyOf({ ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } }), [message("m2")], true);
+    keepUnsent(TEST_ACCOUNT);
+    // Another account's hidden messages and drafts are not this sign-out's to discard.
+    keepUnsent(OTHER_ACCOUNT);
     const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
     const { runtime } = createTestRuntime({ demo: false });
     renderScreen(runtime, <SettingsScreen />, "/settings", { adapter: fake.adapter });
     fireEvent.click(screen.getByText("Sign out of this account"));
     expect(within(screen.getByRole("dialog")).getByText(/Unsent messages on this device: 1\./)).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText(/Drafts on this device: 1\./)).toBeTruthy();
     fireEvent.click(screen.getByText("Cancel"));
     expect(unsettledCount()).toBe(2);
 
@@ -111,6 +127,8 @@ describe("settings", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(useSession.getState().user).toBeNull());
     await waitFor(() => expect(unsettledCount()).toBe(1));
+    expect(draftOf(TEST_ACCOUNT)).toBe("");
+    expect(draftOf(OTHER_ACCOUNT)).toBe("nháp của Minh");
   });
 
   it("ends on sign-in with nothing left when sign-out finishes after Settings closed", async () => {

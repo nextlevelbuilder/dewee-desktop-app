@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+import { waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SignedInAccount } from "../start/sign-in-flow";
+import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
+import { announceSignOut, keepUntilSignOut, signOutAccount, verifiedKey } from "./verified-key";
+
+const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
+const CHANNEL = "dewee:sign-out";
+const mine = verifiedKey(TEST_ACCOUNT, "room:s-1");
+const minesElsewhere = verifiedKey({ ...TEST_ACCOUNT, workspace: { id: "ws-2", name: "Two" } }, "dm:u-9");
+const theirs = verifiedKey(OTHER_ACCOUNT, "room:s-1");
+
+/** A store holding `keys`, registered for sign-out like the drafts and unsent messages are. */
+function store(register: typeof keepUntilSignOut = keepUntilSignOut) {
+  const held = new Set([mine, minesElsewhere, theirs]);
+  const stop = register({
+    keys: () => held.keys(),
+    discard: (keys) => {
+      for (const key of keys) held.delete(key);
+    },
+  });
+  cleanups.push(stop);
+  return held;
+}
+
+/** Another window of the app, on the same channel. */
+function otherWindow() {
+  const heard: unknown[] = [];
+  const peer = new BroadcastChannel(CHANNEL);
+  peer.onmessage = (e) => heard.push(e.data);
+  cleanups.push(() => peer.close());
+  return { peer, heard };
+}
+
+let cleanups: (() => void)[] = [];
+beforeEach(() => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  for (const c of cleanups) c();
+  cleanups = [];
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("signOutAccount", () => {
+  const signedIn = { status: "signed-in", account: TEST_ACCOUNT } as const;
+
+  it("signs the account out, then discards only that account's keys, in all of its workspaces", async () => {
+    const held = store();
+    const fake = createFakeAdapter({}, signedIn);
+    expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(true);
+    expect(fake.adapter.signOut).toHaveBeenCalledWith(TEST_ACCOUNT.id, expect.any(AbortSignal));
+    expect([...held]).toEqual([theirs]);
+  });
+
+  it("drops nothing when the sign-out fails and the account is still signed in", async () => {
+    const held = store();
+    let keysWhenSignOutRan: string[] = [];
+    const fake = createFakeAdapter(
+      {
+        signOut: vi.fn(async () => {
+          keysWhenSignOutRan = [...held];
+          throw new Error("server unreachable");
+        }),
+      },
+      signedIn,
+    );
+    expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(false);
+    // Nothing went before the sign-out ran, and nothing after it failed.
+    expect(keysWhenSignOutRan).toEqual([mine, minesElsewhere, theirs]);
+    expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+  });
+
+  it("discards when the session ended even though the sign-out then rejected", async () => {
+    const held = store();
+    const fake = createFakeAdapter({}, signedIn);
+    fake.adapter.signOut = vi.fn(async () => {
+      // Credentials gone on this device, then the server revoke failed.
+      fake.setSession({ status: "signed-out" });
+      throw new Error("revoke failed");
+    });
+    expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(true);
+    expect([...held]).toEqual([theirs]);
+  });
+
+  it("counts a sign-out that left another account signed in as done", async () => {
+    const held = store();
+    const fake = createFakeAdapter({}, signedIn);
+    fake.adapter.signOut = vi.fn(async () => fake.setSession({ status: "signed-in", account: OTHER_ACCOUNT }));
+    expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(true);
+    expect([...held]).toEqual([theirs]);
+  });
+});
+
+describe("a sign-out in another window", () => {
+  it("is announced with an opaque digest only, and discards that account's keys where it is heard", async () => {
+    const { peer, heard } = otherWindow();
+    const held = store();
+    await announceSignOut(TEST_ACCOUNT);
+    await waitFor(() => expect(heard).toHaveLength(1));
+    const message = heard[0];
+    expect(message).toEqual({ v: 1, account: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    const wire = JSON.stringify(message);
+    for (const part of [TEST_ACCOUNT.id, TEST_ACCOUNT.user.id, TEST_ACCOUNT.where, TEST_ACCOUNT.user.name])
+      expect(wire).not.toContain(part);
+
+    // This window, holding the account's keys again, hears the same message from the other window.
+    held.add(mine).add(minesElsewhere);
+    peer.postMessage(message);
+    await waitFor(() => expect([...held]).toEqual([theirs]));
+  });
+
+  it("ignores messages that are not a sign-out", async () => {
+    const { peer, heard } = otherWindow();
+    const held = store();
+    await announceSignOut(OTHER_ACCOUNT);
+    await waitFor(() => expect(heard).toHaveLength(1));
+    held.add(theirs);
+    for (const junk of [
+      "sign-out",
+      null,
+      { v: 2, account: "0".repeat(64) },
+      { v: 1, account: "acc-1" },
+      { v: 1, account: TEST_ACCOUNT.id },
+    ]) {
+      peer.postMessage(junk);
+    }
+    // Messages arrive in order: once the real one is applied, the junk before it was not.
+    peer.postMessage(heard[0]);
+    await waitFor(() => expect(held.has(theirs)).toBe(false));
+    expect(held.has(mine) && held.has(minesElsewhere)).toBe(true);
+  });
+
+  it("uses the storage event where BroadcastChannel is missing, and leaves nothing stored", async () => {
+    vi.stubGlobal("BroadcastChannel", undefined);
+    vi.resetModules();
+    const fresh = await import("./verified-key");
+    const held = store(fresh.keepUntilSignOut);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    await fresh.announceSignOut(TEST_ACCOUNT);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    const [key, value] = setItem.mock.calls[0] ?? [];
+    expect(key).toBe(CHANNEL);
+    const written: unknown = JSON.parse(value ?? "");
+    expect(written).toEqual({ v: 1, account: expect.stringMatching(/^[0-9a-f]{64}$/), nonce: expect.any(String) });
+    expect(localStorage.getItem(CHANNEL)).toBeNull();
+    expect([...held]).toEqual([theirs]);
+
+    // Another window writes the same entry: the storage event carries it here.
+    held.add(mine);
+    window.dispatchEvent(new StorageEvent("storage", { key: CHANNEL, newValue: "not json" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: CHANNEL, newValue: value }));
+    await waitFor(() => expect([...held]).toEqual([theirs]));
+  });
+});

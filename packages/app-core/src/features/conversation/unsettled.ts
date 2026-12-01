@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import type { ChatMessage, DeliveryState } from "./types";
-import { keyBelongsTo, onSignOut } from "./verified-key";
+import { keepUntilSignOut, keyBelongsTo } from "./verified-key";
 
 /**
  * Messages typed on this device whose delivery is not settled yet (queued, sending,
@@ -29,7 +29,7 @@ export interface DeliveryPatch {
   checkFailed?: boolean;
 }
 
-/** The outcome of a send or a check: a new delivery state, or retired (history holds it). */
+/** The outcome of a send or a check: a new delivery state, or retired (history holds it, or its account signed out). */
 export type Settlement = DeliveryPatch | { retired: true };
 
 type Listener = () => void;
@@ -140,14 +140,14 @@ export function discardUnsettled(): void {
   changed();
 }
 
-// Signed out on purpose: that account's messages go, in all of its workspaces. Other
-// accounts' hidden messages stay, and an expired or revoked session discards nothing.
-onSignOut((account) => {
-  let dropped = false;
-  for (const key of [...kept.keys()]) {
-    if (keyBelongsTo(key, account)) dropped = kept.delete(key) || dropped;
-  }
-  if (dropped) changed();
+// Signed out on purpose (here or in another window): that account's messages go, in all of
+// its workspaces, including from any view of them still open. Other accounts' hidden
+// messages stay, and an expired or revoked session discards nothing.
+keepUntilSignOut({
+  keys: () => kept.keys(),
+  discard(keys) {
+    for (const key of keys) for (const m of kept.get(key) ?? []) settleSend(key, m.id, { retired: true });
+  },
 });
 
 function subscribe(listener: Listener): () => void {
