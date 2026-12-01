@@ -1,0 +1,165 @@
+import { StateNotice } from "@dewee/ui";
+import { useCallback, useEffect, useMemo } from "react";
+import { Link, Navigate, useParams, useSearchParams } from "react-router";
+import { useRuntime, useT } from "../../runtime";
+import { useDock } from "../../shell/mini-app-dock";
+import { useSession } from "../../shell/session";
+import { isRunActive } from "./chat-reducer";
+import { ConversationView, PinStrip } from "./conversation-view";
+import { DEMO_PEOPLE, useDemoPins, useDemoRooms } from "./demo-data";
+import { convMessages, roomMessages } from "./messages";
+import { MiniAppPanel } from "./mini-app-panel";
+import { RoomHeader } from "./room-header";
+import { type ConversationEntry, RoomSidebar } from "./room-sidebar";
+import { COMPACT_QUERY, mentionedAgent, useMediaQuery } from "./ui-helpers";
+import { type ChatTarget, useChatSession } from "./use-chat-session";
+import { useAgents, useSessions } from "./use-directory";
+
+/**
+ * Team room (design board 04) and its narrow-window layout (board 31). Demo builds show
+ * the sample rooms; live builds list the user's agent conversations from `sessions.list`.
+ * `?app=<id>` opens a dock mini-app in the side panel, or as a sheet on narrow windows.
+ */
+export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?: boolean; roomId?: string }) {
+  const t = useT(roomMessages);
+  const tc = useT(convMessages);
+  const { demo } = useRuntime();
+  const params = useParams();
+  const [search, setSearch] = useSearchParams();
+  const narrow = useMediaQuery(COMPACT_QUERY);
+  const compact = !!forceCompact || narrow;
+  const me = useSession((s) => s.user);
+  const dockApps = useDock((s) => s.apps);
+  const pins = useDemoPins((s) => s.pins);
+  const rooms = useDemoRooms((s) => s.rooms);
+  const agentsQ = useAgents();
+  const sessionsQ = useSessions(!demo);
+  const agents = agentsQ.data ?? [];
+  const nameOf = useMemo(() => Object.fromEntries(agents.map((a) => [a.id, a.name])), [agents]);
+
+  const entries: ConversationEntry[] = demo
+    ? rooms.map((r) => ({
+        id: r.id,
+        label: `# ${r.name}`,
+        href: r.href ?? `/chat/${encodeURIComponent(r.id)}`,
+        unread: r.unread,
+        hasTask: r.hasTask,
+        shared: r.shared,
+      }))
+    : (sessionsQ.data ?? []).map((s) => ({ id: s.key, label: s.title, href: `/chat/${encodeURIComponent(s.key)}` }));
+  const selectedId = fixedRoomId ?? params.roomId;
+  const room = demo ? rooms.find((r) => r.id === selectedId) : undefined;
+  const session = demo ? undefined : sessionsQ.data?.find((s) => s.key === selectedId);
+  // Never fall back to another agent: a conversation without its agent stays unopened.
+  const agentId = room?.agentId ?? session?.agentId;
+  const sessionKey = room?.sessionKey ?? session?.key;
+  const target: ChatTarget | null =
+    agentId && sessionKey ? { agentId, sessionKey, agentName: nameOf[agentId] ?? agentId, agentNames: nameOf } : null;
+  const chat = useChatSession(target);
+
+  const appId = search.get("app");
+  const openApp = useCallback(
+    (id: string) =>
+      setSearch((p) => {
+        p.set("app", id);
+        return p;
+      }),
+    [setSearch],
+  );
+  const closeApp = useCallback(
+    () =>
+      setSearch((p) => {
+        p.delete("app");
+        return p;
+      }),
+    [setSearch],
+  );
+  useEffect(() => {
+    useDock.getState().setActive(appId);
+    return () => useDock.getState().setActive(null);
+  }, [appId]);
+
+  const listStatus = demo ? "success" : sessionsQ.status;
+  const sidebar = (alone?: boolean) => (
+    <RoomSidebar
+      title={demo ? t("rooms") : t("conversations")}
+      entries={entries}
+      status={listStatus}
+      onRetry={() => void sessionsQ.refetch()}
+      agents={agents}
+      workingAgent={isRunActive(chat.run) ? chat.run?.agentName : undefined}
+      alone={alone}
+    />
+  );
+
+  // Wide windows open the first conversation; narrow windows show the list first.
+  if (!selectedId) {
+    const first = entries[0];
+    if (!compact && first) return <Navigate replace to={`/chat/${encodeURIComponent(first.id)}${appId ? `?app=${appId}` : ""}`} />;
+    return (
+      <div className="cv-room">
+        {sidebar(true)}
+        {!compact && listStatus === "success" && (
+          <div className="cv-main" style={{ padding: 28 }}>
+            <StateNotice title={t("noSessions")} body={t("noSessionsBody")} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const missing = listStatus === "success" && !room && !session;
+  const title = room ? `# ${room.name}` : (session?.title ?? "");
+  const names = [...agents.map((a) => a.name), ...(demo ? DEMO_PEOPLE : []), me?.name ?? ""];
+  const taskCount = chat.messages.filter((m) => m.widget?.kind === "task").length;
+  const model = { ...chat, send: (text: string) => chat.send(text, mentionedAgent(text, agents)?.id) };
+
+  return (
+    <div className={appId && !compact ? "cv-room has-panel" : "cv-room"}>
+      {!compact && sidebar()}
+      {missing || !target ? (
+        <div className="cv-main" style={{ padding: 28 }}>
+          {missing ? (
+            <StateNotice
+              title={t("roomNotFound")}
+              body={t("roomNotFoundBody")}
+              action={
+                <Link className="btn" to="/chat">
+                  {t("yourRooms")}
+                </Link>
+              }
+            />
+          ) : (
+            <StateNotice title={t("pickTitle")} body={t("pickBody")} />
+          )}
+        </div>
+      ) : (
+        <ConversationView
+          key={target.sessionKey}
+          label={title}
+          model={model}
+          header={
+            <RoomHeader
+              title={title}
+              room={room}
+              taskCount={taskCount}
+              compact={compact}
+              onOpenApps={dockApps.length ? () => openApp(appId ?? dockApps[0]!.id) : undefined}
+            />
+          }
+          pins={demo ? <PinStrip pins={compact ? pins.filter((p) => p.live) : pins} onOpenApp={openApp} /> : undefined}
+          agentName={target.agentName}
+          names={names}
+          agents={agents.map((a) => ({ id: a.id, label: a.name }))}
+          apps={dockApps.map((a) => ({ id: a.id, label: a.name }))}
+          onOpenApp={openApp}
+          draftKey={`room:${target.sessionKey}`}
+          placeholder={tc("placeholder", { name: title })}
+          emptyBody={room ? tc("emptyRoomBody") : tc("emptyAgent", { agent: target.agentName })}
+          compact={compact}
+        />
+      )}
+      {appId && <MiniAppPanel appId={appId} onClose={closeApp} variant={compact ? "sheet" : "panel"} />}
+    </div>
+  );
+}

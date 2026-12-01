@@ -1,0 +1,133 @@
+import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
+import type { ReactNode } from "react";
+import { Link, NavLink } from "react-router";
+import { useRuntime, useT } from "../../runtime";
+import { DEMO_PEERS } from "./demo-data";
+import { AuthorAvatar } from "./message-item";
+import { convMessages, roomMessages } from "./messages";
+import type { AgentSummary } from "./types";
+
+export interface ConversationEntry {
+  id: string;
+  label: string;
+  href: string;
+  unread?: number;
+  hasTask?: boolean;
+  shared?: boolean;
+}
+
+function Heading({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="row" style={{ padding: "0 10px 6px" }}>
+      <h2 className="eyebrow grow" style={{ margin: 0 }}>
+        {children}
+      </h2>
+      {action}
+    </div>
+  );
+}
+
+/** Rooms, direct messages and agents for the chat surface (design board 04, left column). */
+export function RoomSidebar({
+  title,
+  entries,
+  status,
+  onRetry,
+  agents,
+  workingAgent,
+  alone,
+}: {
+  title: string;
+  entries: ConversationEntry[];
+  status: "pending" | "error" | "success";
+  onRetry(): void;
+  agents: AgentSummary[];
+  /** Name of the agent currently answering in the open conversation. */
+  workingAgent?: string;
+  /** Compact layout: the list is its own full-width view. */
+  alone?: boolean;
+}) {
+  const t = useT(roomMessages);
+  const tc = useT(convMessages);
+  const { demo } = useRuntime();
+  return (
+    <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title}>
+      <nav className="col" style={{ gap: 2 }} aria-label={title}>
+        <Heading
+          action={
+            <Link to="/rooms/new" aria-label={t("newRoom")} title={t("newRoom")} className="btn-g" style={{ padding: 2 }}>
+              <Icon name="plus" size={14} />
+            </Link>
+          }
+        >
+          {title}
+        </Heading>
+        {status === "pending" && <Skeleton lines={3} />}
+        {status === "error" && (
+          <div className="small" role="alert" style={{ padding: "0 10px" }}>
+            {t("listError")}{" "}
+            <button type="button" className="btn-g btn-sm" onClick={onRetry}>
+              {tc("tryAgain")}
+            </button>
+          </div>
+        )}
+        {status === "success" && entries.length === 0 && (
+          <div className="small muted" style={{ padding: "0 10px" }}>
+            {t("noSessionsBody")}
+          </div>
+        )}
+        {entries.map((e) => (
+          <NavLink key={e.id} to={e.href} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
+            <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {e.label}
+            </span>
+            {e.hasTask && <Chip>{t("taskRunning")}</Chip>}
+            {!!e.unread && (
+              <span className="chip chip-n">
+                <span aria-hidden="true">{e.unread}</span>
+                <span className="sr">{t("unread", { n: e.unread })}</span>
+              </span>
+            )}
+            {e.shared && <Tag bronze>{t("shared")}</Tag>}
+          </NavLink>
+        ))}
+      </nav>
+      {demo && (
+        <nav className="col" style={{ gap: 2 }} aria-label={t("direct")}>
+          <Heading>{t("direct")}</Heading>
+          {DEMO_PEERS.filter((p) => p.kind === "person").map((p) => (
+            <Link key={p.id} className="list-i" to={`/dm/${p.id}`}>
+              <AuthorAvatar author={{ kind: "person", name: p.name }} small />
+              <span className="grow">{p.name}</span>
+              {p.online && (
+                <>
+                  <span className="live" aria-hidden="true" />
+                  <span className="sr">{t("online")}</span>
+                </>
+              )}
+            </Link>
+          ))}
+        </nav>
+      )}
+      <nav className="col" style={{ gap: 2 }} aria-label={t("agents")}>
+        <Heading>{t("agents")}</Heading>
+        {agents.map((a) => (
+          <Link key={a.id} className="list-i" to={`/agents/${encodeURIComponent(a.id)}`}>
+            <Avatar name={a.name} kind="agent" small />
+            <span className="grow">{a.name}</span>
+            {workingAgent === a.name && (
+              <span className="small" style={{ color: "var(--accent-ink)" }}>
+                {t("working")}
+              </span>
+            )}
+          </Link>
+        ))}
+      </nav>
+      {demo && (
+        <Link to="/onboarding" className="card pad small sub" style={{ marginTop: "auto", textDecoration: "none", borderStyle: "dashed" }}>
+          {t("setup", { done: 4, total: 5 })} · <span style={{ color: "var(--accent-ink)" }}>{t("setupNext")}</span>
+        </Link>
+      )}
+    </aside>
+  );
+}
