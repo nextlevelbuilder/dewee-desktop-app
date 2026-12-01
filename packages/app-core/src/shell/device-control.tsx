@@ -1,5 +1,5 @@
 import { formatShortcut, Icon, matchesShortcut } from "@dewee/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useT } from "../runtime";
@@ -135,6 +135,21 @@ export function DeviceStopLane() {
     const id = setTimeout(() => setNote(null), STOP_NOTE_MS);
     return () => clearTimeout(id);
   }, [last, t]);
+
+  // When the bar goes away with focus on Stop, focus would drop to the page; inside an
+  // open dialog it returns to that dialog instead.
+  const hadBar = useRef(false);
+  useEffect(() => {
+    if (session) {
+      hadBar.current = true;
+      return;
+    }
+    if (!hadBar.current) return;
+    hadBar.current = false;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')?.focus();
+  }, [session]);
 
   const keys = formatShortcut(STOP_SHORTCUT);
   const bar = session && (

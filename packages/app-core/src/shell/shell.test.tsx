@@ -329,6 +329,9 @@ describe("device stop lane across the app", () => {
     await act(async () => fireEvent.click(stopButton));
     expect(stop).toHaveBeenCalledTimes(1);
     expect(dialog.isConnected).toBe(true);
+    // The bar is gone; focus goes back into the dialog rather than to the page.
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
     // The confirmation is announced from outside the hidden page.
     const done = screen.getByText("Stopped. Mây no longer controls MacBook.");
     expect(hiddenAncestor(done)).toBeNull();
