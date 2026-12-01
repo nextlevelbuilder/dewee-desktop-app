@@ -1,6 +1,6 @@
 import { formatNumber } from "@dewee/core";
 import { Chip, Icon, StateNotice } from "@dewee/ui";
-import { useEffect, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
 import { type DockApp, useDock } from "../../shell/mini-app-dock";
@@ -146,31 +146,73 @@ function StockApp({ samples }: { samples: ConversationSamples }) {
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
+/** Another modal (a shared dialog, the command palette) is open, other than `self`. */
+function otherModalOpen(self: Element | null): boolean {
+  for (const modal of document.querySelectorAll('[aria-modal="true"]')) if (modal !== self) return true;
+  return false;
+}
+
+/** A text field that already holds something; Escape there must not throw the panel away. */
+function holdsText(target: EventTarget | null): boolean {
+  return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value !== "";
+}
+
+/**
+ * Where focus goes when the panel closes while it held focus: the control that opened it
+ * if it is still on screen, else this app's dock entry, else the room's composer.
+ */
+function focusAfterClose(opener: HTMLElement | null, panel: Element | null, appId: string) {
+  const candidates = [
+    opener,
+    document.querySelector<HTMLElement>(`nav.dock a[href*="app=${CSS.escape(appId)}"]`),
+    document.querySelector<HTMLElement>(".cv-room .cv-main textarea"),
+  ];
+  for (const el of candidates) {
+    if (el?.isConnected && !panel?.contains(el)) {
+      el.focus();
+      if (document.activeElement === el) return;
+    }
+  }
+}
+
 /**
  * Mini-app host for a room: a 340px side panel on wide windows, a bottom sheet on narrow
- * ones. The host itself ships dark; only the labelled demo stock app renders content.
+ * ones. Only the labelled demo stock app and sandboxed catalog sample views render content.
+ *
+ * Escape closes the panel only from inside it (header, controls, sheet), never from the
+ * composer, the command palette or a dialog above it, and not while an IME is composing
+ * or a field inside holds text. Closing returns focus to a stable control.
  */
 export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: string; onClose(): void; variant?: "panel" | "sheet" }) {
   const t = useT(panelMessages);
   const { samples } = useConversationSamples();
   const app = useDock((s) => s.apps.find((a) => a.id === appId));
   const ref = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const latestId = useRef(appId);
+  latestId.current = appId;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) onClose();
+  // Captured before the sheet moves focus in. A layout effect, so on close the panel is
+  // still attached and we can tell whether it held focus.
+  useLayoutEffect(() => {
+    const opener =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    return () => {
+      const panel = ref.current;
+      const active = document.activeElement;
+      const lost = !active || active === document.body || !!panel?.contains(active) || !!active.closest(".cv-sheet-scrim");
+      if (lost) focusAfterClose(opener, panel, latestId.current);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  // The bottom sheet is modal: focus moves in, Tab stays inside, and focus returns on close.
+  }, []);
+
+  // The bottom sheet is modal: focus moves in and Tab stays inside, unless a dialog is
+  // open above it, which then owns the keyboard.
   useEffect(() => {
     if (variant !== "sheet") return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ref.current?.querySelector<HTMLElement>("button")?.focus();
     const onTab = (e: KeyboardEvent) => {
       const sheet = ref.current;
-      if (e.key !== "Tab" || !sheet) return;
+      if (e.key !== "Tab" || !sheet || otherModalOpen(sheet)) return;
       const items = [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE)];
       const first = items[0];
       const last = items[items.length - 1];
@@ -185,63 +227,107 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
       }
     };
     window.addEventListener("keydown", onTab);
-    return () => {
-      window.removeEventListener("keydown", onTab);
-      if (opener?.isConnected) opener.focus();
-    };
+    return () => window.removeEventListener("keydown", onTab);
   }, [variant]);
 
-  if (!app) return null;
-  const version = samples?.DEMO_VERSIONS[app.id];
-  const body =
-    samples && app.id === samples.STOCK_APP_ID ? (
-      <StockApp samples={samples} />
-    ) : (
-      <MiniAppPanelBody
-        appId={app.id}
-        fallback={
-          <div style={{ padding: 12 }}>
-            <StateNotice
-              title={t("unavailableTitle", { name: app.name })}
-              body={t("unavailableBody")}
-              action={
-                <Link className="btn btn-sm" to={app.href}>
-                  {t("openPage")}
-                </Link>
-              }
-            />
-          </div>
-        }
-      />
-    );
-  const head = (
-    <div className="apphead">
-      <AppIcon app={app} />
-      <div className="grow">
-        <b className="s13">{app.name}</b>
-        <div className="row" style={{ gap: 6 }}>
-          <span className={app.trust === "official" ? "trust off" : "trust com"}>
-            {app.trust === "official" ? t("official") : t("community")}
-          </span>
-          {version && <span className="small muted">{version}</span>}
-        </div>
-      </div>
-      {variant === "panel" && (
-        <OffButton className="btn-g" reason={t("openInWindowOff")}>
-          <Icon name="expand" size={16} label={t("openInWindow")} />
-        </OffButton>
-      )}
-      <button type="button" className="btn-g" aria-label={t("close")} aria-keyshortcuts="Escape" title={t("close")} onClick={onClose}>
-        <Icon name="close" size={16} />
-      </button>
-    </div>
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;
+    // React bubbles portalled dialogs through the panel; those own their Escape.
+    if (otherModalOpen(ref.current) || holdsText(e.target)) return;
+    e.preventDefault();
+    onClose();
+  };
+  const closeButton = (
+    <button
+      ref={closeRef}
+      type="button"
+      className="btn-g"
+      aria-label={t("close")}
+      aria-keyshortcuts="Escape"
+      title={t("close")}
+      onClick={onClose}
+    >
+      <Icon name="close" size={16} />
+    </button>
   );
+
+  let label: string;
+  let head: ReactNode;
+  let body: ReactNode;
+  if (!app) {
+    label = t("missingTitle");
+    head = (
+      <div className="apphead">
+        <b className="s13 grow">{label}</b>
+        {closeButton}
+      </div>
+    );
+    body = (
+      <div style={{ padding: 12 }}>
+        <StateNotice
+          title={label}
+          body={t("missingBody")}
+          action={
+            <Link className="btn btn-sm" to="/apps">
+              {t("browseApps")}
+            </Link>
+          }
+        />
+      </div>
+    );
+  } else {
+    label = app.name;
+    const version = samples?.DEMO_VERSIONS[app.id];
+    body =
+      samples && app.id === samples.STOCK_APP_ID ? (
+        <StockApp samples={samples} />
+      ) : (
+        <MiniAppPanelBody
+          appId={app.id}
+          name={app.name}
+          onReopen={() => closeRef.current?.focus()}
+          fallback={
+            <div style={{ padding: 12 }}>
+              <StateNotice
+                title={t("unavailableTitle", { name: app.name })}
+                body={t("unavailableBody")}
+                action={
+                  <Link className="btn btn-sm" to={app.href}>
+                    {t("openPage")}
+                  </Link>
+                }
+              />
+            </div>
+          }
+        />
+      );
+    head = (
+      <div className="apphead">
+        <AppIcon app={app} />
+        <div className="grow">
+          <b className="s13">{app.name}</b>
+          <div className="row" style={{ gap: 6 }}>
+            <span className={app.trust === "official" ? "trust off" : "trust com"}>
+              {app.trust === "official" ? t("official") : t("community")}
+            </span>
+            {version && <span className="small muted">{version}</span>}
+          </div>
+        </div>
+        {variant === "panel" && (
+          <OffButton className="btn-g" reason={t("openInWindowOff")}>
+            <Icon name="expand" size={16} label={t("openInWindow")} />
+          </OffButton>
+        )}
+        {closeButton}
+      </div>
+    );
+  }
 
   if (variant === "sheet") {
     return (
       <>
         <button type="button" className="cv-sheet-scrim" aria-label={t("close")} tabIndex={-1} onClick={onClose} />
-        <section ref={ref} className="cv-sheet" role="dialog" aria-modal="true" aria-label={app.name}>
+        <section ref={ref} className="cv-sheet" role="dialog" aria-modal="true" aria-label={label} onKeyDown={onKeyDown}>
           {head}
           {body}
         </section>
@@ -249,7 +335,7 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
     );
   }
   return (
-    <aside ref={ref} className="apppanel" aria-label={app.name}>
+    <aside ref={ref} className="apppanel" aria-label={label} onKeyDown={onKeyDown}>
       {head}
       {body}
     </aside>

@@ -7,16 +7,8 @@ import { detailHref } from "../dock";
 import { appsMessages } from "../messages";
 import { useAppsData } from "../use-apps-data";
 import { AppFrame } from "./app-frame";
+import { loadDemoView } from "./demo-view-loader";
 import { panelHostMessages } from "./messages";
-
-/**
- * Sample view loader. The build-time condition sits inline with the dynamic import so
- * stable builds fold it to the rejecting branch and never emit the sample document.
- */
-const loadDemoView: () => Promise<typeof import("./demo-view")> =
-  import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1"
-    ? () => import("./demo-view")
-    : () => Promise.reject(new Error("Demo data is not part of this build"));
 
 /**
  * What a room's mini-app panel shows for one pinned app.
@@ -28,7 +20,18 @@ const loadDemoView: () => Promise<typeof import("./demo-view")> =
  * - Demo builds on the web: an installed catalog app opens its sample view in the
  *   sandboxed frame, under the DEMO DATA marker, with sample data sent over the bridge.
  */
-export function MiniAppPanelBody({ appId, fallback }: { appId: string; fallback: ReactNode }) {
+export function MiniAppPanelBody({
+  appId,
+  name,
+  fallback,
+  onReopen,
+}: {
+  appId: string;
+  /** The app's display name, used in every message; the raw id is never shown. */
+  name: string;
+  fallback: ReactNode;
+  onReopen?(): void;
+}) {
   const t = useT(panelHostMessages);
   const ta = useT(appsMessages);
   const locale = useLocale();
@@ -45,7 +48,6 @@ export function MiniAppPanelBody({ appId, fallback }: { appId: string; fallback:
   if (!enabled) return <>{fallback}</>;
   const entry = query.data?.catalog.find((e) => e.id === appId && e.installed && e.trust !== "mcp");
   if (query.isSuccess && !entry) return <>{fallback}</>;
-  const name = entry?.name ?? appId;
   const aboutLink = (
     <Link className="btn btn-sm" to={detailHref(appId)}>
       {t("aboutApp")}
@@ -97,7 +99,8 @@ export function MiniAppPanelBody({ appId, fallback }: { appId: string; fallback:
       </div>
       <AppFrame
         key={appId}
-        name={name}
+        name={entry.name}
+        onReopen={onReopen}
         document={view.data.SAMPLE_VIEW_DOCUMENT}
         toolResult={view.data.sampleToolResult(entry, query.data?.profiles[entry.id], locale, ta("demo"))}
       />

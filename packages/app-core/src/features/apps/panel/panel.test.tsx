@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage } from "@dewee/core";
+import { Dialog } from "@dewee/ui";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../../runtime";
 import { type DockApp, useDock } from "../../../shell/mini-app-dock";
 import { MiniAppPanel } from "../../conversation/mini-app-panel";
-import { FRAME_SANDBOX } from "./app-frame";
+import { FRAME_SANDBOX, HOST_CSP, withHostPolicy } from "./app-frame";
 
 const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
 const WIKI: DockApp = { id: "agentwiki", name: "AgentWiki", mono: "AW", trust: "community", href: "/apps/agentwiki/install" };
@@ -92,7 +94,10 @@ describe("mini-app panel host", () => {
     expect(el.getAttribute("sandbox")?.trim().split(/\s+/)).toEqual(["allow-scripts"]);
     expect(el.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(el.getAttribute("src")).toBeNull();
-    expect(el.getAttribute("srcdoc")).toContain("default-src 'none'");
+    // The host's policy is the document's first element, ahead of anything the view wrote.
+    expect(el.getAttribute("srcdoc")?.startsWith(`<!doctype html><meta http-equiv="Content-Security-Policy" content="${HOST_CSP}">`)).toBe(
+      true,
+    );
     expect(screen.getByText("DEMO DATA")).toBeTruthy();
     const about = screen.getByRole("link", { name: "About this app" });
     expect(about.getAttribute("href")).toBe("/apps/lich");
@@ -256,6 +261,32 @@ describe("mini-app panel host", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("ignores Escape while an input method is composing", async () => {
+    const { onClose } = show();
+    await frame();
+    const close = screen.getByRole("button", { name: "Close app (Esc)" });
+    fireEvent.keyDown(close, { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("an app missing from the dock says it isn't available here, with Close", async () => {
+    useDock.getState().setApps([]);
+    const { runtime } = runtimeFor(true);
+    const onClose = vi.fn();
+    render(
+      <RuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <MiniAppPanel appId="lich" onClose={onClose} />
+        </MemoryRouter>
+      </RuntimeProvider>,
+    );
+    const aside = screen.getByRole("complementary", { name: "This app isn't available here" });
+    expect(within(aside).getByText("It isn't in your dock for this workspace. Pin it from Apps, then open it again.")).toBeTruthy();
+    expect(aside.textContent).not.toContain("lich");
+    fireEvent.click(within(aside).getByRole("button", { name: "Close app (Esc)" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps Tab inside the narrow-window sheet around the frame, and labels the frame", async () => {
     show({ variant: "sheet" });
     const sheet = screen.getByRole("dialog", { name: "Lịch" });
@@ -268,5 +299,148 @@ describe("mini-app panel host", () => {
     expect(document.activeElement).toBe(close);
     fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(about);
+  });
+
+  it("leaves Tab to a dialog opened above the sheet", async () => {
+    useDock.getState().setApps([LICH]);
+    const { runtime } = runtimeFor(true);
+    render(
+      <RuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <MiniAppPanel appId="lich" onClose={() => {}} variant="sheet" />
+          <Dialog open onClose={() => {}} title="Confirm">
+            <button type="button">First</button>
+            <button type="button">Second</button>
+          </Dialog>
+        </MemoryRouter>
+      </RuntimeProvider>,
+    );
+    await frame();
+    const dialog = screen.getByRole("dialog", { name: "Confirm" });
+    const first = within(dialog).getByRole("button", { name: "First" });
+    const second = within(dialog).getByRole("button", { name: "Second" });
+    act(() => second.focus());
+    fireEvent.keyDown(second, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(second);
+  });
+});
+
+/** Opens the panel from a button on the page, the way the room's apps button does. */
+function Opener({ variant, keepOpener = true }: { variant: "panel" | "sheet"; keepOpener?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="cv-room">
+      {(keepOpener || !open) && (
+        <button type="button" onClick={() => setOpen(true)}>
+          Apps
+        </button>
+      )}
+      <section className="cv-main">
+        <textarea aria-label="Message" />
+        <button type="button" onClick={() => setOpen(false)}>
+          Hide app
+        </button>
+      </section>
+      {open && <MiniAppPanel appId="lich" onClose={() => setOpen(false)} variant={variant} />}
+    </div>
+  );
+}
+
+function showOpener(variant: "panel" | "sheet", keepOpener?: boolean) {
+  useDock.getState().setApps([LICH]);
+  const { runtime } = runtimeFor(true);
+  render(
+    <RuntimeProvider runtime={runtime}>
+      <MemoryRouter>
+        <Opener variant={variant} keepOpener={keepOpener} />
+      </MemoryRouter>
+    </RuntimeProvider>,
+  );
+  const opener = screen.getByRole("button", { name: "Apps" });
+  act(() => opener.focus());
+  fireEvent.click(opener);
+  return opener;
+}
+
+const headerClose = () =>
+  screen.getAllByRole("button", { name: "Close app (Esc)" }).find((b) => b.hasAttribute("aria-keyshortcuts")) as HTMLElement;
+
+describe("focus around the mini-app panel", () => {
+  it.each(["panel", "sheet"] as const)("%s: closing returns focus to the control that opened it", async (variant) => {
+    const opener = showOpener(variant);
+    await frame();
+    const close = headerClose();
+    act(() => close.focus());
+    fireEvent.click(close);
+    expect(screen.queryByTitle("Lịch mini-app")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it.each(["panel", "sheet"] as const)("%s: when the opener is gone, focus goes to the composer", async (variant) => {
+    const opener = showOpener(variant, false);
+    await frame();
+    expect(opener.isConnected).toBe(false);
+    const close = headerClose();
+    act(() => close.focus());
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }));
+  });
+
+  it("does not move focus the user already put elsewhere when the panel closes", async () => {
+    showOpener("panel");
+    await frame();
+    const composer = screen.getByRole("textbox", { name: "Message" });
+    act(() => composer.focus());
+    // Closed from outside (a route change, the dock): focus stays where the user put it.
+    fireEvent.click(screen.getByRole("button", { name: "Hide app" }));
+    expect(screen.queryByTitle("Lịch mini-app")).toBeNull();
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("Reopen after a stop moves focus to the panel's Close button, not the page", async () => {
+    show();
+    const el = await frame();
+    fireEvent.load(el);
+    fireEvent.load(el);
+    const reopen = await screen.findByRole("button", { name: "Reopen" });
+    act(() => reopen.focus());
+    fireEvent.click(reopen);
+    await frame();
+    expect(document.activeElement).toBe(headerClose());
+  });
+});
+
+describe("refused view messages", () => {
+  it("are tallied by kind and method name only, and reported once when the session ends", async () => {
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const { unmount } = show();
+    const el = await frame();
+    vi.spyOn(el.contentWindow as Window, "postMessage").mockImplementation(() => {});
+    fromView(el, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { secret: "s3cr3t-token" } });
+    fromView(el, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { secret: "s3cr3t-token" } });
+    fromView(el, { jsonrpc: "2.0", method: "ui/notifications/initialized", params: { secret: "s3cr3t-token" } });
+    fromView(el, { jsonrpc: "2.0", method: "x", params: { blob: new Blob(["s3cr3t-token"]) } });
+    expect(debug).not.toHaveBeenCalled();
+    unmount();
+    expect(debug).toHaveBeenCalledTimes(1);
+    const [, counts] = debug.mock.calls[0] as [string, Record<string, number>];
+    expect(counts).toEqual({ "unknown-method:tools/call": 2, "early:ui/notifications/initialized": 1, malformed: 1 });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain("s3cr3t");
+    debug.mockRestore();
+  });
+});
+
+describe("host content policy", () => {
+  it("comes first, replaces the view's doctype, and leaves the view's own policy to narrow it", () => {
+    const view = '<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="script-src \'none\'"></head></html>';
+    const doc = new DOMParser().parseFromString(withHostPolicy(view), "text/html");
+    const policies = [...doc.querySelectorAll('meta[http-equiv="Content-Security-Policy"]')].map((m) => m.getAttribute("content"));
+    expect(policies).toEqual([HOST_CSP, "script-src 'none'"]);
+    expect(withHostPolicy(view).match(/<!doctype/gi)).toHaveLength(1);
+    for (const directive of ["default-src 'none'", "form-action 'none'", "base-uri 'none'"]) expect(HOST_CSP).toContain(directive);
+    expect(HOST_CSP).not.toMatch(/connect-src|frame-src|img-src|https?:|\*/);
   });
 });

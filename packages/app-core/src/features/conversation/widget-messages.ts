@@ -179,6 +179,9 @@ export const panelMessages = defineMessages({
     unavailableTitle: "{name} can't open here yet",
     unavailableBody: "Mini-app panels are switched off in this build. Open the app's page to learn more.",
     openPage: "Open app page",
+    missingTitle: "This app isn't available here",
+    missingBody: "It isn't in your dock for this workspace. Pin it from Apps, then open it again.",
+    browseApps: "Browse apps",
   },
   vi: {
     official: "CHÍNH THỨC · DEWEE",
@@ -206,5 +209,8 @@ export const panelMessages = defineMessages({
     unavailableTitle: "Chưa mở được {name} tại đây",
     unavailableBody: "Panel mini-app đang tắt trong bản này. Mở trang ứng dụng để xem thêm.",
     openPage: "Mở trang ứng dụng",
+    missingTitle: "Ứng dụng này không có ở đây",
+    missingBody: "Ứng dụng chưa có trong dock của workspace này. Hãy ghim từ mục Ứng dụng rồi mở lại.",
+    browseApps: "Xem ứng dụng",
   },
 });
