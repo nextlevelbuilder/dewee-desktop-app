@@ -45,6 +45,11 @@ export interface ChatMessage {
   toAgentId?: string;
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
   ownBefore?: number;
+  /**
+   * A send still in flight whose copy history already appears to hold: hidden so it never
+   * shows twice, and shown again if the server then refuses it.
+   */
+  landed?: boolean;
   /** Agent reply scoped to the person who asked ("for {name}"). */
   forName?: string;
   widget?: WidgetData;

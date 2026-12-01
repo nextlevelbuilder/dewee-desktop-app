@@ -54,6 +54,17 @@ describe("parse boundary", () => {
     expect(parseHistory([{ role: "assistant", content: "x" }])[0]?.author).toEqual({ kind: "agent", name: "" });
   });
 
+  it("keeps a named or identified author as themselves even in my own session", () => {
+    const own = { meId: "me-1", ownSession: true };
+    expect(parseHistory([{ role: "user", content: "x", author: { id: "other", name: "Lan" } }], own)[0]?.author).toEqual({
+      kind: "person",
+      name: "Lan",
+    });
+    expect(parseHistory([{ role: "user", content: "x", author: { id: "other" } }], own)[0]?.author.kind).toBe("person");
+    expect(parseHistory([{ role: "user", content: "x", author: { name: "Lan" } }], own)[0]?.author.kind).toBe("person");
+    expect(parseHistory([{ role: "user", content: "x", author: { id: "me-1", name: "Duy" } }], own)[0]?.author.kind).toBe("me");
+  });
+
   it("throws on an envelope it cannot read instead of reporting an empty list", () => {
     for (const bad of [{}, null, { data: [] }, "messages", { messages: "nope" }]) {
       expect(() => parseHistory(bad)).toThrow(WireShapeError);

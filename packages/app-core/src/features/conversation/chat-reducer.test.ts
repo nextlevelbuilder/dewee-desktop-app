@@ -141,11 +141,39 @@ describe("reconciling without clocks", () => {
   const mine = (text: string, id = text): ChatMessage => ({ id, author: me, text });
   const sendText = (id: string, text: string): ChatAction => ({ type: "send", id, text, at: 5, author: me, queued: false });
 
-  it("drops an in-flight copy once history holds one more matching message", () => {
+  it("hides an in-flight copy once history holds one more matching message", () => {
     const sent = run({ ...initialChatState, history: [mine("ok", "h1")] }, sendText("x", "ok"));
     expect(sent.local[0]?.ownBefore).toBe(1);
-    expect(run(sent, { type: "history", messages: [mine("ok", "h1")] }).local).toHaveLength(1);
-    expect(run(sent, { type: "history", messages: [mine("ok", "h1"), mine("ok", "h2")] }).local).toHaveLength(0);
+    expect(visibleMessages(run(sent, { type: "history", messages: [mine("ok", "h1")] }))).toHaveLength(2);
+    const landed = run(sent, { type: "history", messages: [mine("ok", "h1"), mine("ok", "h2")] });
+    expect(visibleMessages(landed).map((m) => m.id)).toEqual(["h1", "h2"]);
+    // Its own acknowledgement then retires it on the next history load.
+    const acked = run(landed, { type: "delivery", id: "x", delivery: "sent" });
+    expect(run(acked, { type: "history", messages: landed.history }).local).toHaveLength(0);
+  });
+
+  it("counts queued identical messages, so the second never looks delivered when the first lands", () => {
+    const queue = (id: string): ChatAction => ({ type: "send", id, text: "ok", at: 5, author: me, queued: true });
+    const two = run(run(initialChatState, queue("a")), queue("b"));
+    expect(two.local.map((m) => m.ownBefore)).toEqual([0, 1]);
+    // Back online: both go out, and history shows only the first.
+    const sending = run(run(two, { type: "delivery", id: "a", delivery: "sending" }), { type: "delivery", id: "b", delivery: "sending" });
+    const after = run(sending, { type: "history", messages: [mine("ok", "h1")] });
+    expect(visibleMessages(after).map((m) => [m.id, m.delivery])).toEqual([
+      ["h1", undefined],
+      ["b", "sending"],
+    ]);
+  });
+
+  it("brings back a hidden in-flight copy when the server refuses it", () => {
+    const sent = run(initialChatState, sendText("x", "ok"));
+    // A copy that looks like ours arrives while the send is still in flight.
+    const hidden = run(sent, { type: "history", messages: [mine("ok", "h1")] });
+    expect(visibleMessages(hidden).map((m) => m.id)).toEqual(["h1"]);
+    const refused = run(hidden, { type: "delivery", id: "x", delivery: "failed", failure: { retryable: false, reason: "No" } });
+    expect(visibleMessages(refused).at(-1)).toMatchObject({ id: "x", delivery: "failed", failure: { reason: "No" } });
+    // A later history load keeps the refused message visible.
+    expect(visibleMessages(run(refused, { type: "history", messages: hidden.history })).at(-1)?.id).toBe("x");
   });
 
   it("never counts a named colleague's identical message as ours, but counts an unattributed one", () => {

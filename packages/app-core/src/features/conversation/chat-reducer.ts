@@ -140,17 +140,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "resume":
       return state.run ? state : { ...state, run: emptyRun(action.runId) };
     case "history":
-      // Keep what history cannot contain yet: unconfirmed messages typed on this device,
-      // minus in-flight or uncertain ones that the refreshed history shows have landed.
+      // Keep what history cannot contain yet: unconfirmed messages typed on this device.
+      // An uncertain one that has landed is done. One still in flight is only hidden: its
+      // own outcome decides, so a refusal can never make the message silently disappear.
       return {
         ...state,
         history: action.messages,
-        local: state.local.filter(
-          (m) =>
-            m.delivery &&
-            m.delivery !== "sent" &&
-            !((m.delivery === "sending" || m.delivery === "unknown") && hasLanded(action.messages, m)),
-        ),
+        local: state.local.flatMap((m) => {
+          if (!m.delivery || m.delivery === "sent") return [];
+          if (m.delivery !== "unknown" && m.delivery !== "sending") return [m];
+          const landed = hasLanded(action.messages, m);
+          if (m.delivery === "unknown") return landed ? [] : [{ ...m, landed: undefined }];
+          return [{ ...m, landed: landed || undefined }];
+        }),
       };
     case "send":
       return {
@@ -164,11 +166,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             at: action.at,
             delivery: action.queued ? "queued" : "sending",
             toAgentId: action.toAgentId,
-            // Earlier identical messages still on their way will land first.
+            // Earlier identical messages still on their way (queued included) will land first;
+            // one already counted in history is not counted twice.
             ownBefore:
               ownCount(state.history, action.text) +
               state.local.filter(
-                (m) => m.text === action.text && (m.delivery === "sending" || m.delivery === "unknown" || m.delivery === "sent"),
+                (m) =>
+                  m.text === action.text &&
+                  !m.landed &&
+                  (m.delivery === "queued" || m.delivery === "sending" || m.delivery === "unknown" || m.delivery === "sent"),
               ).length,
           },
         ],
@@ -177,7 +183,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         local: state.local.map((m) =>
-          m.id === action.id ? { ...m, delivery: action.delivery, failure: action.failure, checkFailed: action.checkFailed } : m,
+          m.id === action.id
+            ? {
+                ...m,
+                delivery: action.delivery,
+                failure: action.failure,
+                checkFailed: action.checkFailed,
+                // A refused send was not the copy history showed: bring it back with its reason.
+                landed: action.delivery === "failed" ? undefined : m.landed,
+              }
+            : m,
         ),
       };
     case "serverIdle":
@@ -199,7 +214,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 
 /** Messages in display order: confirmed history, then this device's local tail. */
 export function visibleMessages(state: ChatState): ChatMessage[] {
-  return state.local.length ? [...state.history, ...state.local] : state.history;
+  const shown = state.local.filter((m) => !m.landed);
+  return shown.length ? [...state.history, ...shown] : state.history;
 }
 
 /**

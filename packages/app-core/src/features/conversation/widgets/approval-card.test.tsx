@@ -13,11 +13,22 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../../runtime";
 import { useSession } from "../../../shell/session";
-import { WireShapeError } from "../errors";
+import { useApprovals } from "../../work/hooks";
 import type { ApprovalWidgetData } from "../types";
-import { ApprovalCard, findPendingApproval } from "./approval-card";
+import { ApprovalCard } from "./approval-card";
 
-function renderCard(data: Omit<ApprovalWidgetData, "kind">, handlers: Record<string, FixtureHandler>, approvals: Availability = "live") {
+/** Stands in for the Inbox: it reads the approvals through the work lane's hook. */
+function InboxCount() {
+  const q = useApprovals(true);
+  return <output>{q.data ? `inbox:${q.data.length}` : "inbox:-"}</output>;
+}
+
+function renderCard(
+  data: Omit<ApprovalWidgetData, "kind">,
+  handlers: Record<string, FixtureHandler>,
+  approvals: Availability = "live",
+  withInbox = false,
+) {
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-1", name: "Shop" });
   return render(
     <RuntimeProvider
@@ -32,19 +43,14 @@ function renderCard(data: Omit<ApprovalWidgetData, "kind">, handlers: Record<str
     >
       <MemoryRouter initialEntries={["/chat/s-1?app=kho"]}>
         <ApprovalCard data={{ kind: "approval", ...data }} />
+        {withInbox && <InboxCount />}
       </MemoryRouter>
     </RuntimeProvider>,
   );
 }
 
-describe("findPendingApproval", () => {
-  it("reads the server's pending record by id and rejects an unreadable list", () => {
-    const list = { pending: [{ id: "ap-1", commandSummary: "Send supplier quote", expiresAt: 1_800_000_000_000 }] };
-    expect(findPendingApproval(list, "ap-1")).toEqual({ summary: "Send supplier quote", expiresAt: 1_800_000_000_000 });
-    expect(findPendingApproval(list, "ap-2")).toBeNull();
-    expect(() => findPendingApproval({ data: [] }, "ap-1")).toThrow(WireShapeError);
-  });
-});
+// The shared approvals query retries a failure once after about a second.
+const SLOW = { timeout: 4_000 };
 
 describe("live approval card", () => {
   afterEach(cleanup);
@@ -78,13 +84,33 @@ describe("live approval card", () => {
         },
       },
     );
-    expect(await screen.findByText("Couldn't check this request.")).toBeTruthy();
+    expect(await screen.findByText("Couldn't check this request.", undefined, SLOW)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
     cleanup();
 
     renderCard({ approvalId: "ap-1" }, { "exec.approval.list": () => ({ data: [] }) });
-    expect(await screen.findByText("Couldn't check this request.")).toBeTruthy();
+    expect(await screen.findByText("Couldn't check this request.", undefined, SLOW)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  }, 10_000);
+
+  it("offers a re-check after a transient failure", async () => {
+    renderCard(
+      { approvalId: "ap-1" },
+      {
+        "exec.approval.list": () => {
+          throw new Error("socket closed");
+        },
+      },
+    );
+    expect(await screen.findByRole("button", { name: "Check again" }, SLOW)).toBeTruthy();
+  }, 10_000);
+
+  it("reads the same approvals query as the Inbox instead of fetching separately", async () => {
+    const list = vi.fn(() => ({ pending: [{ id: "ap-1", commandSummary: "Send supplier quote" }] }));
+    renderCard({ approvalId: "ap-1" }, { "exec.approval.list": list }, "live", true);
+    expect(await screen.findByText("Send supplier quote")).toBeTruthy();
+    expect(screen.getByText("inbox:1")).toBeTruthy();
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it("never renders the demo decision buttons in a live build", async () => {

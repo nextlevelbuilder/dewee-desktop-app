@@ -80,6 +80,29 @@ describe("useChatSession outbox", () => {
     expect(result.current.messages[0]?.delivery).toBeUndefined();
   });
 
+  it("never treats a colleague's identical message as my landed copy, even in my own session", async () => {
+    let stored: unknown[] = [];
+    const send = vi.fn(() => {
+      if (send.mock.calls.length === 1) {
+        // My send was lost; meanwhile a colleague posted the same words.
+        stored = [{ role: "user", content: "báo giá", author: { id: "lan", name: "Lan" } }];
+        throw new Error("socket closed");
+      }
+      return { runId: "r2" };
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: stored }), "chat.send": send }, "connected", {
+      ...target,
+      ownSession: true,
+    });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    await act(() => result.current.retry(result.current.messages.at(-1)!.id));
+    // History holds no copy of mine, so the check leads to exactly one resend.
+    expect(send).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(result.current.messages.find((m) => m.author.kind === "person")?.author.name).toBe("Lan"));
+  });
+
   it("keeps an uncertain message unsent when the history check itself fails", async () => {
     let historyDown = false;
     const send = vi.fn(() => {

@@ -153,8 +153,9 @@ export interface HistoryContext {
   /** Verified principal id of the signed-in user. */
   meId?: string;
   /**
-   * The conversation is the caller's own agent session (from their `sessions.list`), so
-   * every user-role message in it is theirs even when the frame carries no author.
+   * The conversation is the caller's own agent session (from their `sessions.list`), so a
+   * user-role message with no author id and no name is theirs. Named or identified authors
+   * are never reattributed.
    */
   ownSession?: boolean;
 }
@@ -164,8 +165,9 @@ function parseAuthor(m: Rec, role: string, ctx: HistoryContext): Author {
   const name = str(a?.name) ?? str(m.name) ?? "";
   if (role === "assistant") return { kind: "agent", name };
   const id = str(a?.id);
-  // "Me" only from a verified id match, an explicit server mark, or the caller's own session.
-  if ((ctx.meId && id === ctx.meId) || a?.kind === "me" || ctx.ownSession) return { kind: "me", name };
+  // "Me" only from a verified id match or an explicit server mark. In the caller's own session
+  // a frame with no author id and no name is theirs; a frame naming anyone else never is.
+  if ((ctx.meId && id === ctx.meId) || a?.kind === "me" || (ctx.ownSession && !id && !name)) return { kind: "me", name };
   return { kind: "person", name };
 }
 

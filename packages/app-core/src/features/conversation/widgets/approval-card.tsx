@@ -1,12 +1,12 @@
 import { formatTime, formatVnd } from "@dewee/core";
 import { Chip, Icon } from "@dewee/ui";
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useAvailability, useLocale, useRuntime, useT } from "../../../runtime";
 import { useSession } from "../../../shell/session";
-import { failureKind, retryOnce, WireShapeError } from "../errors";
-import { useConversationScope } from "../scope";
+import { canQuery, useApprovals } from "../../work/hooks";
+import { WireError } from "../../work/wire";
+import { failureKind } from "../errors";
 import type { ApprovalWidgetData } from "../types";
 import { OffButton } from "../ui-helpers";
 import { widgetMessages } from "../widget-messages";
@@ -116,64 +116,34 @@ function DemoApprovalCard({ data, action }: { data: ApprovalWidgetData; action: 
   );
 }
 
-interface PendingApproval {
-  summary: string;
-  expiresAt?: number;
-}
-
-/** Finds one pending approval in `exec.approval.list` (`{pending: [...]}` or a bare array). */
-export function findPendingApproval(v: unknown, id: string): PendingApproval | null {
-  const list = Array.isArray(v)
-    ? v
-    : typeof v === "object" && v !== null && Array.isArray((v as { pending?: unknown }).pending)
-      ? (v as { pending: unknown[] }).pending
-      : null;
-  if (!list) throw new WireShapeError("exec.approval.list");
-  for (const row of list) {
-    if (typeof row !== "object" || row === null) continue;
-    const r = row as Record<string, unknown>;
-    if (r.id !== id) continue;
-    const summary = typeof r.commandSummary === "string" ? r.commandSummary : typeof r.command === "string" ? r.command : "";
-    return { summary, expiresAt: typeof r.expiresAt === "number" && r.expiresAt > 0 ? r.expiresAt : undefined };
-  }
-  return null;
-}
-
 /**
  * Live approval reference: rendered only from the server's pending approval record, never
- * from message fields. Deciding happens in the trusted Inbox flow, which this card links to
- * with the way back to this conversation.
+ * from message fields. It reads the same `exec.approval.list` query as the Inbox, where the
+ * decision happens; the link carries the way back to this conversation.
  */
 function LiveApprovalCard({ approvalId }: { approvalId: string }) {
   const t = useT(widgetMessages);
   const locale = useLocale();
-  const { transport } = useRuntime();
-  const scope = useConversationScope();
   const location = useLocation();
   // A gated or dark (flagged-off) approvals surface is never queried from here.
-  const approvals = useAvailability("approvals");
-  const available = approvals === "live" || approvals === "demo";
-  const q = useQuery({
-    queryKey: ["conversation", scope, "exec.approval.list"],
-    queryFn: async () => transport.request("exec.approval.list", {}),
-    enabled: available,
-    retry: retryOnce,
-    networkMode: "always",
-  });
-  const parsed = q.data === undefined ? undefined : safeFind(q.data, approvalId);
-  const found = parsed === "unreadable" ? undefined : parsed;
-  const expired = useExpired(found?.expiresAt);
+  const available = canQuery(useAvailability("approvals"));
+  const q = useApprovals(available);
+  const found = q.data?.find((a) => a.id === approvalId);
+  const expiresAt = found?.expiresAt?.getTime();
+  const expired = useExpired(expiresAt);
   const back = `${location.pathname}${location.search}`;
   const review = `/inbox?review=${encodeURIComponent(approvalId)}&from=${encodeURIComponent(back)}`;
+  // A response this version cannot read, or a refusal, is not helped by checking again.
+  const canRecheck = q.isError && !(q.error instanceof WireError) && failureKind(q.error) === "retryable";
 
   let body: ReactNode;
   if (!available) body = <div className="small muted">{t("approvalsOff")}</div>;
   else if (q.isPending) body = <div className="small muted">{t("loadingApproval")}</div>;
-  else if (q.isError || parsed === "unreadable") {
+  else if (q.isError) {
     body = (
       <div className="row wrap small" role="alert" style={{ gap: 8 }}>
         <span className="grow">{t("approvalCheckFailed")}</span>
-        {q.isError && failureKind(q.error) === "retryable" && (
+        {canRecheck && (
           <button type="button" className="btn btn-sm" onClick={() => void q.refetch()}>
             {t("checkAgain")}
           </button>
@@ -187,9 +157,9 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
     body = (
       <>
         {found.summary && <b style={{ fontSize: 15 }}>{found.summary}</b>}
-        {found.expiresAt !== undefined && (
+        {expiresAt !== undefined && (
           <div className="s13 muted">
-            {t("expires")} · {formatTime(new Date(found.expiresAt), locale)}
+            {t("expires")} · {formatTime(new Date(expiresAt), locale)}
           </div>
         )}
         <div className="small muted">{t("liveApprovalBody")}</div>
@@ -209,14 +179,6 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
       )}
     </Shell>
   );
-}
-
-function safeFind(v: unknown, id: string): PendingApproval | null | "unreadable" {
-  try {
-    return findPendingApproval(v, id);
-  } catch {
-    return "unreadable";
-  }
 }
 
 /**
