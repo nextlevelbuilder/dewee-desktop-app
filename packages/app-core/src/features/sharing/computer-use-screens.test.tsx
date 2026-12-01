@@ -50,6 +50,15 @@ describe("Devices", () => {
     expect(await within(status).findByText(/no control session to stop/)).toBeTruthy();
   });
 
+  it("links modes B and C to the control-modes board at its design route", () => {
+    setup(Devices);
+    const modes = screen.getByRole("navigation", { name: "Computer Use modes" });
+    const hrefs = within(modes)
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["/devices/modes", "/devices/modes"]);
+  });
+
   it("explains that consent is desktop-only on web", () => {
     setup(Devices, { platform: "web" });
     expect(screen.getByText("Permission prompts appear only in Dewee Desktop")).toBeTruthy();

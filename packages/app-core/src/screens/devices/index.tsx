@@ -21,12 +21,12 @@ function ModeCards() {
         <b>{t("modeATitle")}</b>
         <div className="s13 sub">{t("modeABody")}</div>
       </div>
-      <Link className="card pad sh-card-link" to="/devices/control">
+      <Link className="card pad sh-card-link" to="/devices/modes">
         <div className="mono small muted">{t("modeB")}</div>
         <b>{t("modeBTitle")}</b>
         <div className="s13 sub">{t("modeBBody")}</div>
       </Link>
-      <Link className="card pad sh-card-link" to="/devices/control" style={{ borderStyle: "dashed" }}>
+      <Link className="card pad sh-card-link" to="/devices/modes" style={{ borderStyle: "dashed" }}>
         <div className="mono small muted">{t("modeC")}</div>
         <b>{t("modeCTitle")}</b>
         <div className="s13 sub">{t("modeCBody")}</div>
