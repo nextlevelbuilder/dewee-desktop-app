@@ -82,9 +82,14 @@ export function SignOutSection() {
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
   const [phase, setPhase] = useState<"idle" | "busy" | "failed">("idle");
-  const ctrl = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
   const cancel = useCallback(() => setConfirming(false), []);
-  useEffect(() => () => ctrl.current?.abort(), []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   if (session.status === "loading") return <Skeleton lines={1} />;
   if (session.status === "signed-out" || !adapter) {
@@ -102,24 +107,22 @@ export function SignOutSection() {
   }
 
   const { user, workspace } = session.account;
+  // Sign-out is not cancelled by leaving Settings: once the adapter finishes, local
+  // identity and caches are always cleared; only the UI updates need this screen.
   const signOut = async () => {
     setConfirming(false);
     setPhase("busy");
-    ctrl.current?.abort();
-    const c = new AbortController();
-    ctrl.current = c;
     try {
-      await adapter.signOut(session.account.id, c.signal);
+      await adapter.signOut(session.account.id, new AbortController().signal);
     } catch {
-      if (!c.signal.aborted) setPhase("failed");
+      if (mounted.current) setPhase("failed");
       return;
     }
-    if (c.signal.aborted) return;
     // Clear identity first so no screen renders the previous account's data, then drop caches.
     setSession(null, null);
     setInboxCount(0);
     queryClient.clear();
-    navigate("/login", { replace: true });
+    if (mounted.current) navigate("/login", { replace: true });
   };
   const account = workspace ? `${user.name} · ${workspace.name}` : user.name;
   return (

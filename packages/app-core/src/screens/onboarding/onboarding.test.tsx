@@ -2,7 +2,15 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startDemo } from "../../features/start/demo-registry";
-import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER } from "../../features/start/test-runtime.test-utils";
+import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
+import {
+  createFakeAdapter,
+  createTestRuntime,
+  renderScreen,
+  stubMatchMedia,
+  TEST_ACCOUNT,
+  TEST_USER,
+} from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import OnboardingScreen from "./index";
 import { checkWorkspaceName, readiness } from "./onboarding-logic";
@@ -74,5 +82,32 @@ describe("onboarding screen", () => {
     renderScreen(runtime, <OnboardingScreen />, "/onboarding");
     expect(screen.getByText("Sign-in isn't available in this version of the app yet")).toBeTruthy();
     expect(screen.queryByText("Create workspace")).toBeNull();
+  });
+
+  it("does not blame sign-in when the host can sign in but setup has no client path", () => {
+    const { adapter } = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(
+      runtime,
+      <SignInAdapterProvider adapter={adapter}>
+        <OnboardingScreen />
+      </SignInAdapterProvider>,
+      "/onboarding",
+    );
+    expect(screen.getByText("Workspace setup isn't available in this version of the app yet")).toBeTruthy();
+    expect(screen.queryByText(/Sign-in isn't available/)).toBeNull();
+    expect(screen.queryByText("Create workspace")).toBeNull();
+  });
+
+  it("keeps the create action reachable but off, with its reason, before sign-in", async () => {
+    const { runtime } = createTestRuntime({ demo: true });
+    renderScreen(runtime, <OnboardingScreen />, "/onboarding");
+    await screen.findByLabelText("Workspace name");
+    const create = screen.getByText("Create workspace").closest("button") as HTMLButtonElement;
+    expect(create.disabled).toBe(false);
+    expect(create.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(create.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Sign in first");
+    fireEvent.click(create);
+    expect(screen.queryByText("Creating…")).toBeNull();
   });
 });

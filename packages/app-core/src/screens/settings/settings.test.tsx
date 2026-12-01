@@ -97,6 +97,27 @@ describe("settings", () => {
     expect(router.state.location.pathname).toBe("/settings");
   });
 
+  it("clears the local session even when Settings closes before sign-out finishes", async () => {
+    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    let finish: () => void = () => {};
+    const signOut = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(
+      runtime,
+      <SignInAdapterProvider adapter={fake.adapter}>
+        <SettingsScreen />
+      </SignInAdapterProvider>,
+      "/settings",
+    );
+    fireEvent.click(screen.getByText("Sign out of this account"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+    expect(screen.getByText("Signing out…")).toBeTruthy();
+    cleanup();
+    finish();
+    await waitFor(() => expect(useSession.getState().user).toBeNull());
+  });
+
   it("shows unavailable controls as reachable, described and unchangeable", async () => {
     useSession.getState().setSession(TEST_USER, TEST_WORKSPACE);
     const { runtime } = createTestRuntime({ demo: true });

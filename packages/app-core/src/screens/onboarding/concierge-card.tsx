@@ -1,7 +1,7 @@
 import { channelFacebookUrl, channelZaloUrl, Icon, mascotConciergeUrl } from "@dewee/ui";
 import { type FormEvent, useId, useState } from "react";
 import { Link } from "react-router";
-import { OffButton } from "../../features/start/off-control";
+import { OFF_STYLE, OffButton } from "../../features/start/off-control";
 import { useT } from "../../runtime";
 import { conciergeMessages } from "./concierge-messages";
 import { readiness, type SetupStep } from "./onboarding-logic";
@@ -29,6 +29,7 @@ function DoneCard({ title, hint }: { title: string; hint: string }) {
 export default function ConciergeCard({ userName, workspace }: { userName: string; workspace: string | null }) {
   const t = useT(conciergeMessages);
   const channelNote = useId();
+  const waitingNote = useId();
   const [draft, setDraft] = useState("");
   const [thread, setThread] = useState<{ id: number; from: "you" | "concierge"; text: string }[]>([]);
   const steps: SetupStep[] = [
@@ -42,7 +43,7 @@ export default function ConciergeCard({ userName, workspace }: { userName: strin
   const send = (e: FormEvent) => {
     e.preventDefault();
     const text = draft.trim().slice(0, REPLY_MAX);
-    if (!text) return;
+    if (!text || workspace === null) return;
     setThread((m) => [...m, { id: m.length, from: "you", text }, { id: m.length + 1, from: "concierge", text: t("demoReply") }]);
     setDraft("");
   };
@@ -58,7 +59,7 @@ export default function ConciergeCard({ userName, workspace }: { userName: strin
       </div>
       <div className="col" style={{ padding: 18, gap: 12 }} aria-live="polite">
         {workspace === null ? (
-          <p className="sub" style={{ margin: 0 }}>
+          <p id={waitingNote} className="sub" style={{ margin: 0 }}>
             {t("conciergeWaiting")}
           </p>
         ) : (
@@ -119,10 +120,19 @@ export default function ConciergeCard({ userName, workspace }: { userName: strin
           placeholder={t("replyPlaceholder")}
           value={draft}
           maxLength={REPLY_MAX}
-          disabled={workspace === null}
+          readOnly={workspace === null}
+          aria-disabled={workspace === null ? true : undefined}
+          aria-describedby={workspace === null ? waitingNote : undefined}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <button type="submit" className="btn-p" disabled={workspace === null || !draft.trim()}>
+        <button
+          type="submit"
+          className="btn-p"
+          disabled={workspace !== null && !draft.trim()}
+          aria-disabled={workspace === null ? true : undefined}
+          aria-describedby={workspace === null ? waitingNote : undefined}
+          style={workspace === null ? OFF_STYLE : undefined}
+        >
           {t("send")}
         </button>
       </form>

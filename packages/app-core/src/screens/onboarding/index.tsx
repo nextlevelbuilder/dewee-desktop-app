@@ -1,10 +1,12 @@
 import { Button, Icon, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { type CreatedWorkspace, type StartDemo, startDemo } from "../../features/start/demo-registry";
 import { startMessages } from "../../features/start/messages";
+import { OFF_STYLE } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
+import { useSignInAdapter } from "../../features/start/sign-in-adapter";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { onboardingMessages } from "./messages";
@@ -38,6 +40,8 @@ export default function OnboardingScreen() {
   const t = useT(onboardingMessages);
   const ts = useT(startMessages);
   const { demo } = useRuntime();
+  const signInAdapter = useSignInAdapter().adapter;
+  const signInNote = useId();
   const navigate = useNavigate();
   const user = useSession((s) => s.user);
   const setSession = useSession((s) => s.setSession);
@@ -64,7 +68,7 @@ export default function OnboardingScreen() {
   const chosenRegion = region || opts?.regions[0]?.id || "";
 
   const submit = async () => {
-    if (!opts || busy) return;
+    if (!opts || busy || !user) return;
     let request: (demo: StartDemo, signal: AbortSignal) => Promise<CreatedWorkspace>;
     if (mode === "create") {
       const check = checkWorkspaceName(name);
@@ -119,13 +123,26 @@ export default function OnboardingScreen() {
           </p>
         </div>
         {!demo ? (
-          <StateNotice title={ts("signInUnavailableTitle")} body={ts("signInUnavailableBody")} />
+          signInAdapter ? (
+            // Sign-in exists here; only workspace setup has no client path yet.
+            <StateNotice
+              title={t("setupUnavailableTitle")}
+              body={t("setupUnavailableBody")}
+              action={
+                <Link className="btn" to="/">
+                  {t("goHome")}
+                </Link>
+              }
+            />
+          ) : (
+            <StateNotice title={ts("signInUnavailableTitle")} body={ts("signInUnavailableBody")} />
+          )
         ) : (
           <>
             <ol style={{ listStyle: "none", margin: 0, padding: 0 }} className="col" aria-label={t("stepsLabel")}>
               <Step n={1} state={user ? "done" : "current"}>
                 <div className="col" style={{ gap: 4 }}>
-                  <b>{user ? t("signedIn") : t("signInFirst")}</b>
+                  <b id={signInNote}>{user ? t("signedIn") : t("signInFirst")}</b>
                   {user ? (
                     <div className="s13 muted">{user.name}</div>
                   ) : (
@@ -156,7 +173,7 @@ export default function OnboardingScreen() {
                     inviteId={invite?.id ?? null}
                     onInvite={setInviteId}
                     nameError={nameError}
-                    disabled={busy || !user}
+                    disabled={busy}
                   />
                 ) : options.isError ? (
                   <div className="grow row wrap s13" role="alert">
@@ -184,7 +201,14 @@ export default function OnboardingScreen() {
                   {t("openDewee")}
                 </Button>
               ) : (
-                <Button variant="primary" style={{ padding: "12px 22px" }} disabled={busy || !user || !opts} onClick={() => void submit()}>
+                <Button
+                  variant="primary"
+                  style={{ padding: "12px 22px", ...(user ? {} : OFF_STYLE) }}
+                  disabled={busy || !opts}
+                  aria-disabled={user ? undefined : true}
+                  aria-describedby={user ? undefined : signInNote}
+                  onClick={() => void submit()}
+                >
                   {mode === "create"
                     ? busy
                       ? t("creating")

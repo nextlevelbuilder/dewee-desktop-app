@@ -36,6 +36,9 @@ export const onboardingMessages = defineMessages({
     idempotent: "Safe to retry. Pressing twice will not create two.",
     createFailed: "Couldn't create the workspace. Nothing was duplicated; try again.",
     joinFailed: "Couldn't join the workspace. Try again, or ask for a new invite.",
+    setupUnavailableTitle: "Workspace setup isn't available in this version of the app yet",
+    setupUnavailableBody: "Creating or joining a workspace from here isn't supported yet. Nothing was sent and nothing was saved.",
+    goHome: "Go to Home",
     openDewee: "Open Dewee",
   },
   vi: {
@@ -73,6 +76,9 @@ export const onboardingMessages = defineMessages({
     idempotent: "Có thể thử lại an toàn. Bấm hai lần cũng không tạo hai workspace.",
     createFailed: "Chưa tạo được workspace. Không có bản trùng nào được tạo; hãy thử lại.",
     joinFailed: "Chưa tham gia được workspace. Hãy thử lại hoặc xin lời mời mới.",
+    setupUnavailableTitle: "Phiên bản ứng dụng này chưa hỗ trợ thiết lập workspace",
+    setupUnavailableBody: "Chưa thể tạo hoặc tham gia workspace từ đây. Chưa có gì được gửi đi và không có gì được lưu.",
+    goHome: "Về Trang chủ",
     openDewee: "Mở Dewee",
   },
 });
