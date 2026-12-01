@@ -385,6 +385,23 @@ describe("workspace switching", () => {
   });
 });
 
+describe("throttled session reads", () => {
+  it("reads a 429 from the BFF as a retryable rate limit with its wait, and keeps the session", async () => {
+    const { parts } = await boot({
+      "GET /bff/api/workspaces/ws_1/agents": () =>
+        Response.json(
+          { error: { code: "rate_limited", message: "Too many requests.", retry_after_seconds: 60 } },
+          { status: 429, headers: { "retry-after": "60" } },
+        ),
+    });
+    const err = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RpcError);
+    expect((err as RpcError).retryAfterMs).toBe(60_000);
+    expect(classifyError(err)).toMatchObject({ kind: "rate-limited", retryable: true });
+    expect(parts.adapter.getSession().status).toBe("signed-in");
+  });
+});
+
 describe("no open workspace", () => {
   const none = () => Response.json({ workspaces: [] });
   const listReads = (calls: Call[]) =>

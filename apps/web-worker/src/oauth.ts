@@ -30,8 +30,10 @@ export interface UserIdentity {
 }
 
 /**
- * - rejected: the upstream refused the grant itself (`invalid_grant`: bad, expired or unknown;
- *   `token_revoked`: a replayed refresh token, the sign-in already revoked); the sign-in is over.
+ * - rejected: the upstream refused the grant itself; the sign-in is over. Per the proposed
+ *   contract (nextlevelbuilder/dewee#3360): a bad or expired code is `invalid_grant` (400); a
+ *   refresh token that is unknown is `unauthenticated` (401), expired `token_expired` (401),
+ *   and revoked or replayed `token_revoked` (401).
  * - client_auth: the upstream refused this Worker as a client (`invalid_client`,
  *   `unauthorized_client`), a verdict on the client secret, not on the person's grant. Keep the
  *   session: once the secret is fixed, the same refresh token still works.
@@ -41,8 +43,8 @@ export interface UserIdentity {
 export type TokenResult = { ok: true; tokens: TokenSet } | { ok: false; kind: "rejected" | "client_auth" | "unavailable"; code: string };
 
 /** Error codes that refuse the grant (the sign-in is over), as the upstream sends them on 400 or 401. */
-const GRANT_REFUSED = new Set(["invalid_grant", "token_revoked"]);
-/** Error codes that refuse the client's own authentication. */
+const GRANT_REFUSED = new Set(["invalid_grant", "unauthenticated", "token_expired", "token_revoked"]);
+/** Error codes that refuse the client's own authentication (unknown client 400, wrong secret 401). */
 const CLIENT_REFUSED = new Set(["invalid_client", "unauthorized_client"]);
 
 export interface TokenClient {

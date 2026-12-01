@@ -84,8 +84,9 @@ browser's `Origin`, cookies or headers.
 - **Sign-in failure reasons** live in `src/sign-in-reasons.ts`, which the web app imports
   (`@dewee/web-worker/sign-in-reasons`), so the redirect and the app's copy share one list.
 - **Errors.** A refused access token triggers one compare-and-swap refresh and one retry.
-  - Only a refusal of the grant ends the session: `invalid_grant`, or `token_revoked` (a replayed
-    refresh token). The answer is `401 session_ended` and the cookies are cleared.
+  - Only a refusal of the grant ends the session: `invalid_grant`, or on refresh `unauthenticated`
+    (unknown token), `token_expired` or `token_revoked` (revoked or replayed), as the proposed
+    upstream contract sends them. The answer is `401 session_ended` and the cookies are cleared.
   - A refusal of the client itself (`invalid_client`, `unauthorized_client`: a wrong or
     half-rotated client secret) keeps every session and answers `503 upstream_unavailable`. It is
     logged as `bff.client_auth_failed`, which operators should alert on. Once the secret is fixed,

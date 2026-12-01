@@ -106,7 +106,8 @@ describe("session store refresh", () => {
       [401, "invalid_grant", "ended"],
       [401, "token_revoked", "ended"],
       [401, "", "unavailable"],
-      [401, "unauthenticated", "unavailable"],
+      [401, "unauthenticated", "ended"],
+      [401, "token_expired", "ended"],
       [400, "invalid_request", "unavailable"],
     ] as const) {
       const t = setup(30_000);
