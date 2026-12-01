@@ -57,6 +57,16 @@ describe("one-time sign-in reason", () => {
     expect(describeNotice("session_ended", "vi").title).toBe("Vui lòng đăng nhập lại");
   });
 
+  it("tells the older tab that sign-in continued in another tab, not that it failed", () => {
+    const en = describeNotice("superseded", "en");
+    expect(en.title).toBe("Sign-in continued in another tab");
+    expect(en.tone).toBe("warn");
+    expect(describeNotice("superseded", "vi").title).toBe("Đăng nhập đã tiếp tục ở thẻ khác");
+    const history = fakeHistory();
+    expect(takeSignInReason({ href: "https://chat.example/login?sign_in=superseded" }, history)).toBe("superseded");
+    expect(en.title).not.toBe(describeNotice("failed", "en").title);
+  });
+
   it("shows the notice over the app until dismissed", () => {
     const store = new NoticeStore();
     render(<SignInNoticeBanner store={store} locale="en" />);
@@ -81,6 +91,20 @@ describe("boot screen", () => {
     expect(retry).toHaveBeenCalledOnce();
     rerender(<BootScreen view={{ kind: "offline", retrying: true, retry }} locale="en" />);
     expect((screen.getByRole("button", { name: "Trying again…" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says a throttled service is busy, not unreachable, in English and Vietnamese", () => {
+    const retry = vi.fn();
+    const { rerender } = render(<BootScreen view={{ kind: "busy", retrying: false, retry }} locale="en" />);
+    expect(screen.getByText("Dewee Chat is busy")).toBeTruthy();
+    expect(screen.getByText(/try again shortly/)).toBeTruthy();
+    expect(screen.queryByText("Can't reach Dewee Chat")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledOnce();
+    rerender(<BootScreen view={{ kind: "busy", retrying: false, retry }} locale="vi" />);
+    expect(screen.getByText("Dewee Chat đang bận")).toBeTruthy();
+    expect(screen.getByText(/tự thử lại sau giây lát/)).toBeTruthy();
+    expect(screen.queryByText("Chưa kết nối được Dewee Chat")).toBeNull();
   });
 });
 

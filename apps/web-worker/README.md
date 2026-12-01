@@ -45,10 +45,12 @@ browser's `Origin`, cookies or headers.
   - The Durable Object deletes itself with an alarm when the refresh lifetime ends. A pending
     sign-in lives 10 minutes and can be completed once.
   - A callback is checked against the pending sign-in's `state` before anything is spent. A
-    return with another `state` (a forged cross-site callback, or a tab whose sign-in a newer
-    one replaced) answers `sign_in=failed`, keeps the pending sign-in and the login cookie, and
-    the real return still completes. One browser holds one pending sign-in: of two started in
-    parallel, the later one completes.
+    return with another `state` (a forged cross-site callback) answers `sign_in=failed`, keeps
+    the pending sign-in and the login cookie, and the real return still completes.
+  - One browser holds one pending sign-in: of two started in parallel, the later one completes.
+    The newer sign-in remembers the `state` of up to four it replaced, so the older tab's return
+    answers `sign_in=superseded` ("Sign-in continued in another tab") instead of `failed`, and
+    leaves the newer sign-in untouched.
 - **CSRF.** Every state-changing request needs:
   - an `Origin` exactly equal to `APP_ORIGIN`;
   - no cross-site `Sec-Fetch-Site`;
@@ -61,9 +63,11 @@ browser's `Origin`, cookies or headers.
     out.
   - Sign-in returns only to a same-origin app path (`src/return-path.ts`, shared with the web
     app). A `return_to` with `//` or a backslash anywhere, a control or whitespace character, a
-    dot segment (`.`, `..`, or percent-encoded), or an encoded slash, backslash or `%` in the path
-    is refused, not normalized, and sign-in returns to `/`. The final `Location` is checked again
-    to start with exactly one `/`.
+    dot segment (`.`, `..`, or percent-encoded), or in the path an encoded slash, backslash or
+    `%`, or an encoded unreserved character (a letter, digit, `.`, `_`, `~` or `-`, which an edge
+    may decode, so `/%62ff` could become `/bff`) is refused, not normalized, and sign-in returns
+    to `/`. The final `Location` is checked again to start with exactly one `/` and not to reach
+    `/bff`.
 - **Rate limits.** Workers rate limiting bindings run before a request creates or reads a
   Durable Object:
   - `AUTH_IP_LIMIT`: 20 sign-in starts and callbacks per client address per 60 seconds;
@@ -91,6 +95,10 @@ browser's `Origin`, cookies or headers.
     half-rotated client secret) keeps every session and answers `503 upstream_unavailable`. It is
     logged as `bff.client_auth_failed`, which operators should alert on. Once the secret is fixed,
     sessions continue. At sign-in it shows `sign_in=unavailable`.
+  - A refusal (400 or 401) whose code is neither of these keeps the session, answers `503
+    upstream_unavailable` and logs `bff.refresh_unknown_code` with the code only (never a token
+    or message; a code that is not a short plain word is logged as `unreadable`), so a new
+    upstream code shows up in the logs instead of passing as an outage.
   - A lost refresh answer ends the sign-in (upstream nextlevelbuilder/dewee#3377). If the
     upstream rotated the pair but the answer never arrived (network loss, the 15 s refresh
     timeout, the Durable Object restarting during a deploy), the next refresh sends the old token,
@@ -190,9 +198,12 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   2.5 second timeout and one quick retry. The app mounts only once the answer is known, so a
   signed-in deep link is never sent to sign-in by a guess. When the BFF does not answer, the page
   says Dewee Chat cannot be reached and retries every 15 seconds, when the browser comes back
-  online, and on Try again.
+  online, and on Try again. When the BFF answers `429`, the page says Dewee Chat is busy, skips
+  the quick retry and tries again after the answer's `Retry-After` (its JSON
+  `retry_after_seconds`, else the header; between 1 second and 5 minutes, 15 seconds when none
+  is given), or on Try again.
 - **Sign-in outcome.** A failed browser step returns to `/login?sign_in=<reason>` with one of
-  `denied`, `failed`, `expired`, `unavailable` or `rate_limited`. The app reads the value once,
+  `denied`, `failed`, `expired`, `unavailable`, `rate_limited` or `superseded`. The app reads the value once,
   removes it from the address, and shows human English or Vietnamese copy; anything else is
   ignored.
 - **Session ended.** When a request finds the session gone without the user signing out (for

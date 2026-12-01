@@ -79,8 +79,34 @@ describe("capability gating", () => {
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
       )) as typeof globalThis.fetch;
     const status = (code: number) => fakeBff({ "GET /bff/session": () => Response.json({ error: { code: "x" } }, { status: code }) }).fetch;
-    for (const fetch of [offline, hanging, status(503), status(500), status(403), status(429)]) {
+    for (const fetch of [offline, hanging, status(503), status(500), status(403)]) {
       expect(await probeBff({ fetch, nav: nav(), timeoutMs: 20 })).toEqual({ status: "unreachable" });
+    }
+  });
+
+  it("reads a throttled session check as busy, with the wait it asked for", async () => {
+    const answer = (res: () => Response) => fakeBff({ "GET /bff/session": res }).fetch;
+    const cases: Array<[typeof globalThis.fetch, number | undefined]> = [
+      // The BFF's own throttle: JSON body and header agree.
+      [
+        answer(() =>
+          Response.json(
+            { error: { code: "rate_limited", message: "Too many requests.", retry_after_seconds: 60 } },
+            { status: 429, headers: { "retry-after": "60" } },
+          ),
+        ),
+        60_000,
+      ],
+      // An edge throttle without the BFF's body: the header is used.
+      [answer(() => new Response("slow down", { status: 429, headers: { "retry-after": "30" } })), 30_000],
+      // No usable wait: busy, and the boot sequence picks its own interval.
+      [answer(() => new Response(null, { status: 429 })), undefined],
+      [answer(() => new Response(null, { status: 429, headers: { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" } })), undefined],
+    ];
+    for (const [fetch, retryAfterMs] of cases) {
+      expect(await probeBff({ fetch, nav: nav(), timeoutMs: 2_500 })).toEqual(
+        retryAfterMs === undefined ? { status: "busy" } : { status: "busy", retryAfterMs },
+      );
     }
   });
 

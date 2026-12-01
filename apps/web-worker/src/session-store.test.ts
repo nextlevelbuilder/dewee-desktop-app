@@ -120,6 +120,37 @@ describe("session store refresh", () => {
     }
   });
 
+  it("logs a refusal with an unknown code, by its code only, and keeps the session", async () => {
+    const warns = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const cases: Array<[() => Response, string]> = [
+        [() => Response.json({ error: { code: "grant_paused", message: "dfr_secret_in_message" } }, { status: 401 }), "grant_paused"],
+        [() => Response.json({ error: "weird code with spaces dfr_x" }, { status: 400 }), "unreadable"],
+        [() => new Response(null, { status: 401 }), "http_401"],
+      ];
+      for (const [answer, logged] of cases) {
+        const t = setup(30_000);
+        await t.create();
+        warns.mockClear();
+        t.upstream.routes.set("POST /api/client/v1/auth/refresh", answer);
+        expect(await t.store.accessToken()).toEqual({ ok: false, reason: "unavailable" });
+        expect(t.storage.data.size).toBe(1);
+        expect(warns.mock.calls.map(([line]) => String(line))).toEqual([
+          JSON.stringify({ event: "bff.refresh_unknown_code", code: logged }),
+        ]);
+      }
+      // An answer that is not a refusal (5xx, 429, unreachable) is not an unknown code.
+      const t = setup(30_000);
+      await t.create();
+      warns.mockClear();
+      t.upstream.routes.set("POST /api/client/v1/auth/refresh", () => Response.json({ error: { code: "busy" } }, { status: 503 }));
+      expect(await t.store.accessToken()).toEqual({ ok: false, reason: "unavailable" });
+      expect(warns).not.toHaveBeenCalled();
+    } finally {
+      warns.mockRestore();
+    }
+  });
+
   it("keeps the session when the upstream cannot be reached", async () => {
     const t = setup(30_000);
     await t.create();

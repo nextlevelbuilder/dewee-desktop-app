@@ -6,6 +6,7 @@
  */
 export const SIGN_IN_QUERY = "sign_in";
 
-export const SIGN_IN_FAILURES = ["denied", "failed", "expired", "unavailable", "rate_limited"] as const;
+/** `superseded`: a newer sign-in started in another tab of this browser replaced this one. */
+export const SIGN_IN_FAILURES = ["denied", "failed", "expired", "unavailable", "rate_limited", "superseded"] as const;
 
 export type SignInFailure = (typeof SIGN_IN_FAILURES)[number];

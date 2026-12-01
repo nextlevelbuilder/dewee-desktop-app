@@ -40,7 +40,15 @@ export interface UserIdentity {
  * - unavailable: no definitive answer (network, timeout, 5xx, 429, malformed, any other error);
  *   keep state and retry later.
  */
-export type TokenResult = { ok: true; tokens: TokenSet } | { ok: false; kind: "rejected" | "client_auth" | "unavailable"; code: string };
+export type TokenResult =
+  | { ok: true; tokens: TokenSet }
+  | {
+      ok: false;
+      kind: "rejected" | "client_auth" | "unavailable";
+      code: string;
+      /** Set when the upstream refused (400 or 401) with a code this client does not know. */
+      unrecognised?: true;
+    };
 
 /** Error codes that refuse the grant (the sign-in is over), as the upstream sends them on 400 or 401. */
 const GRANT_REFUSED = new Set(["invalid_grant", "unauthenticated", "token_expired", "token_revoked"]);
@@ -160,7 +168,7 @@ export function createTokenClient(config: ClientConfig): TokenClient {
     const refused = res.status === 400 || res.status === 401;
     if (refused && GRANT_REFUSED.has(code)) return { ok: false, kind: "rejected", code };
     if (refused && CLIENT_REFUSED.has(code)) return { ok: false, kind: "client_auth", code };
-    return { ok: false, kind: "unavailable", code };
+    return refused ? { ok: false, kind: "unavailable", code, unrecognised: true } : { ok: false, kind: "unavailable", code };
   };
 
   return {

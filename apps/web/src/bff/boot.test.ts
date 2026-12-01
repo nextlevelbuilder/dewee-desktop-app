@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BffParts, BffProbe } from "./bff-runtime";
-import { BACKGROUND_RETRY_MS, type BootDeps, type BootView, PROBE_TIMEOUT_MS, QUICK_RETRY_MS, startBoot } from "./boot";
+import {
+  BACKGROUND_RETRY_MS,
+  type BootDeps,
+  type BootView,
+  MAX_BUSY_WAIT_MS,
+  PROBE_TIMEOUT_MS,
+  QUICK_RETRY_MS,
+  retryDelay,
+  startBoot,
+} from "./boot";
 
 const READY_PARTS = { adapter: {}, parts: {} } as unknown as BffParts;
 
@@ -36,7 +45,8 @@ function harness(answers: BffProbe[]) {
 }
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
-const kinds = (views: BootView[]) => views.map((v) => (v.kind === "offline" ? `offline${v.retrying ? "-retrying" : ""}` : v.kind));
+const kinds = (views: BootView[]) =>
+  views.map((v) => (v.kind === "offline" || v.kind === "busy" ? `${v.kind}${v.retrying ? "-retrying" : ""}` : v.kind));
 
 describe("boot", () => {
   it("shows the skeleton at once and mounts once the BFF answers, with a short timeout", async () => {
@@ -91,7 +101,7 @@ describe("boot", () => {
     const h = harness([{ status: "unreachable" }, { status: "unreachable" }]);
     startBoot(h.deps);
     await settled();
-    const offline = h.views.at(-1) as Extract<BootView, { kind: "offline" }>;
+    const offline = h.views.at(-1) as Extract<BootView, { retry: () => void }>;
     let release: (p: BffProbe) => void = () => {};
     h.deps.probe = vi.fn(() => new Promise<BffProbe>((resolve) => (release = resolve)));
     offline.retry();
@@ -100,6 +110,45 @@ describe("boot", () => {
     release({ status: "unavailable" });
     await settled();
     expect(h.views.at(-1)).toEqual({ kind: "ready", bff: null });
+  });
+
+  it("says a throttled BFF is busy, skips the quick retry and tries again after the wait it asked for", async () => {
+    const h = harness([
+      { status: "busy", retryAfterMs: 60_000 },
+      { status: "ready", bff: READY_PARTS },
+    ]);
+    startBoot(h.deps);
+    await settled();
+    expect(kinds(h.views)).toEqual(["loading", "busy"]);
+    expect(h.waits).toEqual([]);
+    expect(h.probe).toHaveBeenCalledOnce();
+    expect(h.timers.map((t) => t.ms)).toEqual([60_000]);
+
+    h.fire();
+    await settled();
+    expect(kinds(h.views).slice(-2)).toEqual(["busy-retrying", "ready"]);
+    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: READY_PARTS });
+  });
+
+  it("switches between busy and unreachable as the answers change, with the matching wait", async () => {
+    const h = harness([{ status: "unreachable" }, { status: "busy" }, { status: "unreachable" }]);
+    startBoot(h.deps);
+    await settled();
+    // The quick retry found it busy without a stated wait: the background interval is used.
+    expect(kinds(h.views)).toEqual(["loading", "busy"]);
+    expect(h.timers.map((t) => t.ms)).toEqual([BACKGROUND_RETRY_MS]);
+    h.fire();
+    await settled();
+    expect(kinds(h.views).slice(-2)).toEqual(["busy-retrying", "offline"]);
+    expect(h.timers.at(-1)?.ms).toBe(BACKGROUND_RETRY_MS);
+  });
+
+  it("keeps the busy wait within bounds", () => {
+    expect(retryDelay({ status: "busy", retryAfterMs: 0 })).toBe(QUICK_RETRY_MS);
+    expect(retryDelay({ status: "busy", retryAfterMs: 3_000 })).toBe(3_000);
+    expect(retryDelay({ status: "busy", retryAfterMs: 86_400_000 })).toBe(MAX_BUSY_WAIT_MS);
+    expect(retryDelay({ status: "busy" })).toBe(BACKGROUND_RETRY_MS);
+    expect(retryDelay({ status: "unreachable" })).toBe(BACKGROUND_RETRY_MS);
   });
 
   it("treats a probe that throws as unreachable", async () => {

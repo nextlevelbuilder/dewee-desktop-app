@@ -29,6 +29,8 @@ export interface PendingLogin {
   returnTo: string;
   /** Epoch ms. */
   expiresAt: number;
+  /** `state` values of the earlier sign-ins this browser started and this one replaced. */
+  superseded?: string[];
 }
 
 interface StoredSession {
@@ -47,10 +49,14 @@ export interface SessionView {
 
 /**
  * The outcome of returning to a pending sign-in: `taken` (it is now spent), `expired` (none,
- * already spent, or past its lifetime), or `mismatch` (wrong `state`; the pending sign-in is
+ * already spent, or past its lifetime), `superseded` (the `state` of an earlier sign-in this
+ * one replaced: the return of an older tab), or `mismatch` (wrong `state`; the pending sign-in is
  * kept, so a forged or stale callback cannot burn the one in progress).
  */
-export type TakeLoginResult = { ok: true; pending: PendingLogin } | { ok: false; reason: "expired" | "mismatch" };
+export type TakeLoginResult = { ok: true; pending: PendingLogin } | { ok: false; reason: "expired" | "superseded" | "mismatch" };
+
+/** How many replaced sign-ins a pending sign-in remembers. */
+export const MAX_SUPERSEDED = 4;
 
 export type AccessResult = { ok: true; token: string } | { ok: false; reason: "ended" | "unavailable" };
 
@@ -58,6 +64,12 @@ export type AccessResult = { ok: true; token: string } | { ok: false; reason: "e
 export interface SessionApi {
   startLogin(pending: PendingLogin): Promise<void>;
   takeLogin(state: string): Promise<TakeLoginResult>;
+  /**
+   * Ends this pending sign-in because a newer one replaces it, and returns the `state` values
+   * it answers to (its own, then those it replaced), newest first. Empty when there is no live
+   * pending sign-in here; a session is never touched.
+   */
+  supersedeLogin(): Promise<string[]>;
   create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
   view(): Promise<SessionView | null>;
   accessToken(): Promise<AccessResult>;
@@ -74,6 +86,8 @@ export interface SessionApi {
   forgetWorkspaces(): Promise<void>;
 }
 
+/** An upstream error code fit for a log line: short, plain characters. */
+const LOGGABLE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
 const LOGIN_KEY = "login";
 const SESSION_KEY = "session";
 const EMPTY_WORKSPACES_KEY = "empty_workspaces";
@@ -105,9 +119,20 @@ export class SessionStore implements SessionApi {
       await this.storage.deleteAll();
       return { ok: false, reason: "expired" };
     }
-    if (!state || !safeEqual(state, pending.state)) return { ok: false, reason: "mismatch" };
+    if (!state || !safeEqual(state, pending.state)) {
+      const replaced = (pending.superseded ?? []).some((earlier) => safeEqual(state, earlier));
+      return { ok: false, reason: replaced ? "superseded" : "mismatch" };
+    }
     await this.storage.deleteAll();
     return { ok: true, pending };
+  }
+
+  async supersedeLogin(): Promise<string[]> {
+    if (await this.storage.get<StoredSession>(SESSION_KEY)) return [];
+    const pending = await this.storage.get<PendingLogin>(LOGIN_KEY);
+    await this.storage.deleteAll();
+    if (!pending || pending.expiresAt <= this.now()) return [];
+    return [pending.state, ...(pending.superseded ?? [])].slice(0, MAX_SUPERSEDED);
   }
 
   async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
@@ -211,6 +236,13 @@ export class SessionStore implements SessionApi {
     // The session is kept; operators alert on this event (wrong or half-rotated client secret).
     if (result.kind === "client_auth")
       console.error(JSON.stringify({ event: "bff.client_auth_failed", step: "refresh", code: result.code }));
+    // A refusal this client cannot classify keeps the session (it answers unavailable every time
+    // until the refresh lifetime ends), so it is logged to make an upstream code change visible.
+    // Only the code, and only when it looks like one: never the body, never a token.
+    if (result.unrecognised)
+      console.warn(
+        JSON.stringify({ event: "bff.refresh_unknown_code", code: LOGGABLE_CODE.test(result.code) ? result.code : "unreadable" }),
+      );
     return { ok: false, reason: "unavailable" };
   }
 

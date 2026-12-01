@@ -72,6 +72,7 @@ const CODE: Record<NoticeReason, string | undefined> = {
   expired: "UNAUTHENTICATED",
   unavailable: "UNAVAILABLE",
   rate_limited: "RATE_LIMITED",
+  superseded: "UNAUTHENTICATED",
   session_ended: "UNAUTHENTICATED",
 };
 
@@ -89,6 +90,9 @@ export const noticeMessages: Catalog<Key> = {
     unavailableBody: "Dewee Chat can't sign you in at the moment. Try again in a few minutes.",
     rate_limitedTitle: "Too many sign-in attempts",
     rate_limitedBody: "Wait a minute, then try again.",
+    supersededTitle: "Sign-in continued in another tab",
+    supersededBody:
+      "You started signing in again in another tab, and that sign-in is the one that counts. Switch to that tab, or reload this page once it's done.",
     session_endedTitle: "Please sign in again",
     session_endedBody: "Your sign-in ended, for example after a network problem. Sign in again and you'll return to where you were.",
     dismiss: "Dismiss",
@@ -104,6 +108,9 @@ export const noticeMessages: Catalog<Key> = {
     unavailableBody: "Dewee Chat tạm thời chưa đăng nhập được. Hãy thử lại sau vài phút.",
     rate_limitedTitle: "Thử đăng nhập quá nhiều lần",
     rate_limitedBody: "Hãy chờ một phút rồi thử lại.",
+    supersededTitle: "Đăng nhập đã tiếp tục ở thẻ khác",
+    supersededBody:
+      "Bạn đã bắt đầu đăng nhập lại ở một thẻ khác, và lần đăng nhập đó mới được dùng. Hãy chuyển sang thẻ đó, hoặc tải lại trang này khi đã xong.",
     session_endedTitle: "Vui lòng đăng nhập lại",
     session_endedBody: "Phiên đăng nhập đã kết thúc, ví dụ sau sự cố mạng. Đăng nhập lại và bạn sẽ quay về đúng chỗ đang dùng.",
     dismiss: "Đóng",

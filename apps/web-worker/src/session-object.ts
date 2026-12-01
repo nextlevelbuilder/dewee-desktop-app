@@ -58,6 +58,10 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
     return this.store.takeLogin(state);
   }
 
+  supersedeLogin(): Promise<string[]> {
+    return this.store.supersedeLogin();
+  }
+
   async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
     await this.store.create(input);
     await this.schedule();

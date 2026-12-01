@@ -197,20 +197,47 @@ describe("sign-in", () => {
     expect(h.upstream.callsTo("/api/client/v1/auth/exchange")).toHaveLength(1);
   });
 
-  it("lets the latest of two parallel sign-ins finish, whichever tab returns first", async () => {
+  it("lets the latest of two parallel sign-ins finish, and tells the older tab it continued in the other one", async () => {
     const h = createHarness();
-    const a = await handle(req("/bff/auth/login?return_to=/a"), h.deps);
-    const b = await handle(req("/bff/auth/login?return_to=/b"), h.deps);
     const stateOf = (res: Response) => new URL(res.headers.get("location")!).searchParams.get("state")!;
-    // One browser has one login cookie: the second start replaced the first.
+    const a = await handle(req("/bff/auth/login?return_to=/a"), h.deps);
+    const aId = cookieValue(a, LOGIN_COOKIE)!;
+    // The second start comes from the same browser, so it carries the first one's login cookie.
+    const b = await handle(req("/bff/auth/login?return_to=/b", { cookies: { [LOGIN_COOKIE]: aId } }), h.deps);
     const cookie = { [LOGIN_COOKIE]: cookieValue(b, LOGIN_COOKIE)! };
+    // The replaced pending sign-in is gone; only the newer one can complete.
+    expect(h.storages.get(aId)?.data.size).toBe(0);
     const firstBack = await handle(req(`/bff/auth/callback?code=dfc_code&state=${stateOf(a)}`, { cookies: cookie }), h.deps);
-    expect(firstBack.headers.get("location")).toBe("/login?sign_in=failed");
+    expect(firstBack.headers.get("location")).toBe("/login?sign_in=superseded");
+    expect(setCookies(firstBack).some((c) => c.startsWith(`${LOGIN_COOKIE}=`))).toBe(false);
+    // A state that was never this browser's is still a plain failure.
+    const forged = await handle(req("/bff/auth/callback?code=dfc_code&state=forged", { cookies: cookie }), h.deps);
+    expect(forged.headers.get("location")).toBe("/login?sign_in=failed");
     expect(h.upstream.callsTo("/api/client/v1/auth/exchange")).toHaveLength(0);
-    // Tab A's stray return did not spend tab B's sign-in.
+    // Tab A's return did not spend tab B's sign-in.
     const secondBack = await handle(req(`/bff/auth/callback?code=dfc_code&state=${stateOf(b)}`, { cookies: cookie }), h.deps);
     expect(secondBack.headers.get("location")).toBe("/b");
     expect(cookieValue(secondBack, SESSION_COOKIE)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  it("remembers a chain of replaced sign-ins, and never touches a session through the login cookie", async () => {
+    const h = createHarness();
+    const stateOf = (res: Response) => new URL(res.headers.get("location")!).searchParams.get("state")!;
+    const first = await handle(req("/bff/auth/login"), h.deps);
+    const second = await handle(req("/bff/auth/login", { cookies: { [LOGIN_COOKIE]: cookieValue(first, LOGIN_COOKIE)! } }), h.deps);
+    const third = await handle(req("/bff/auth/login", { cookies: { [LOGIN_COOKIE]: cookieValue(second, LOGIN_COOKIE)! } }), h.deps);
+    const cookie = { [LOGIN_COOKIE]: cookieValue(third, LOGIN_COOKIE)! };
+    for (const older of [first, second]) {
+      const back = await handle(req(`/bff/auth/callback?code=dfc_code&state=${stateOf(older)}`, { cookies: cookie }), h.deps);
+      expect(back.headers.get("location")).toBe("/login?sign_in=superseded");
+    }
+    // A login cookie that names a signed-in session (never the case for a real browser) ends nothing.
+    const c = await signIn(h);
+    await handle(req("/bff/auth/login", { cookies: { [LOGIN_COOKIE]: c.session } }), h.deps);
+    const still = (await (await handle(req("/bff/session", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps)).json()) as {
+      session: unknown;
+    };
+    expect(still.session).not.toBeNull();
   });
 
   it("refuses a callback without the browser's login cookie, and a replayed callback", async () => {
@@ -276,6 +303,16 @@ describe("sign-in", () => {
 
   it("refuses dot segments and encoded dots, slashes and percents instead of normalizing them", () => {
     for (const bad of DOT_SEGMENT_REDIRECTS) expect(safeReturnPath(bad), bad).toBe("/");
+  });
+
+  it("refuses an encoded unreserved character, so a decoding edge can never land under /bff", () => {
+    for (const bad of ["/%62ff/auth/logout", "/bf%66/session", "/%42FF/session", "/chat%2Dx", "/a%5Fb", "/%7Euser", "/%30"]) {
+      expect(safeReturnPath(bad), bad).toBe("/");
+    }
+    // Escapes of reserved or non-ASCII bytes still mean what they say, and queries are not touched.
+    expect(safeReturnPath("/chat/a%3Ab")).toBe("/chat/a%3Ab");
+    expect(safeReturnPath("/chat/%E1%BA%A1")).toBe("/chat/%E1%BA%A1");
+    expect(safeReturnPath("/chat?q=%62")).toBe("/chat?q=%62");
   });
 
   it("never answers a completed sign-in with a Location off this site", async () => {

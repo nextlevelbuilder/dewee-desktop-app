@@ -207,6 +207,10 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
     console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "rate_limited", step: "login" }));
     return rateLimited();
   }
+  // A sign-in already pending in this browser (another tab) is replaced. Its `state` is kept,
+  // so that tab's return can be told the sign-in continued elsewhere.
+  const earlierId = readCookies(request).get(LOGIN_COOKIE);
+  const superseded = earlierId && OPAQUE_ID.test(earlierId) ? await deps.session(earlierId).supersedeLogin() : [];
   const loginId = randomToken();
   const state = randomToken();
   const codeVerifier = randomToken(48);
@@ -215,6 +219,7 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
     codeVerifier,
     returnTo: safeReturnPath(url.searchParams.get("return_to")),
     expiresAt: deps.now() + LOGIN_TTL_MS,
+    ...(superseded.length > 0 ? { superseded } : {}),
   });
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier));
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
@@ -238,6 +243,10 @@ async function callback(request: Request, url: URL, config: BffConfig, deps: Dep
   // next, it cannot be completed again. A return with another `state` (a superseded tab, a
   // forged cross-site callback) spends nothing and leaves the login cookie for the real one.
   const taken = await deps.session(loginId).takeLogin(url.searchParams.get("state") ?? "");
+  if (!taken.ok && taken.reason === "superseded") {
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "superseded" }));
+    return loginFailure("superseded");
+  }
   if (!taken.ok && taken.reason === "mismatch") {
     console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "state_mismatch" }));
     return loginFailure("failed");

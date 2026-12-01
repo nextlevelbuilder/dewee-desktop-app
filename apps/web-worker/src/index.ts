@@ -22,6 +22,7 @@ function sessionFor(env: Env, id: string): SessionApi {
   return {
     startLogin: (pending) => stub.startLogin(pending),
     takeLogin: (state) => stub.takeLogin(state),
+    supersedeLogin: () => stub.supersedeLogin(),
     create: (input) => stub.create(input),
     view: () => stub.view(),
     accessToken: () => stub.accessToken(),

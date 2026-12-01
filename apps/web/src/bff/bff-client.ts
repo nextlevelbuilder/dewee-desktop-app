@@ -66,11 +66,20 @@ const CODE_MAP: Record<string, string> = {
 /** Feature switched off for this server or workspace: retrying will not help until an admin turns it on. */
 const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable"]);
 
-export function toRpcError(status: number, body: unknown): RpcError {
+/**
+ * `retryAfterHeader` is the answer's `Retry-After` value, read only when the body gives no
+ * wait (an edge throttle answers without the BFF's JSON body); only whole seconds are used.
+ */
+export function toRpcError(status: number, body: unknown, retryAfterHeader?: string | null): RpcError {
   const e = isRec(body) && isRec(body.error) ? body.error : {};
   const relayCode = str(e.code) ?? "";
   const message = str(e.message) ?? "";
-  const retryAfter = typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0 ? e.retry_after_seconds * 1000 : undefined;
+  const retryAfter =
+    typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
+      ? e.retry_after_seconds * 1000
+      : retryAfterHeader && /^\d{1,6}$/.test(retryAfterHeader)
+        ? Number(retryAfterHeader) * 1000
+        : undefined;
   let code = CODE_MAP[relayCode];
   if (!code) {
     if (status === 401) code = "UNAUTHENTICATED";
@@ -109,7 +118,7 @@ export class BffClient {
 
   async session(signal?: AbortSignal): Promise<BffSessionInfo> {
     const res = await this.fetchFn("/bff/session", { credentials: "same-origin", cache: "no-store", signal });
-    if (!res.ok) throw toRpcError(res.status, await res.json().catch(() => null));
+    if (!res.ok) throw toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
     const info = parseSessionInfo(await res.json().catch(() => null));
     this.csrf = info.csrfToken;
     return info;
@@ -146,7 +155,7 @@ export class BffClient {
       throw new RpcError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
     }
     if (res.ok) return res;
-    const err = toRpcError(res.status, await res.json().catch(() => null));
+    const err = toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
     if (res.status === 401) {
       this.csrf = null;
       this.onSessionEnded();
