@@ -117,7 +117,6 @@ function stream(agentId: string, sessionKey: string, message: string, emit: Emit
 }
 
 export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
-  "agents.list": () => ({ agents: DEMO_AGENTS }),
   "sessions.list": () => ({
     sessions: [
       ...useDemoRooms.getState().rooms.map((r) => ({ key: r.sessionKey, agentId: r.agentId, label: `# ${r.name}` })),

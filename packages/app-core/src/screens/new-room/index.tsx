@@ -28,6 +28,7 @@ export default function NewRoomScreen() {
   const [people, setPeople] = useState<string[]>([]);
   const [modes, setModes] = useState<Record<string, AgentMode>>({});
   const [error, setError] = useState<RoomNameError | null>(null);
+  const [noAgent, setNoAgent] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const ids = { name: useId(), err: useId(), hint: useId(), bridge: useId() };
   const close = () => goBack(navigate, "/chat");
@@ -79,9 +80,22 @@ export default function NewRoomScreen() {
     setError(err);
     if (err) return nameRef.current?.focus();
     const order = agents.map((a) => a.id);
-    const agentId = defaultAgent(order, modes) ?? order[0] ?? "super";
     const active = order.filter((id) => (modes[id] ?? "mention") !== "off");
-    rooms.add({ id: slug, name: slug, sessionKey: `room:${slug}`, agentId, people: people.length + 1, agents: active.length, visibility });
+    // A room needs one agent that answers; never pick one the user did not see or enable.
+    const agentId = defaultAgent(order, modes);
+    const agent = agents.find((a) => a.id === agentId);
+    setNoAgent(!agent);
+    if (!agent) return;
+    rooms.add({
+      id: slug,
+      name: slug,
+      sessionKey: `room:${slug}`,
+      agentId: agent.id,
+      agentName: agent.name,
+      people: people.length + 1,
+      agents: active.length,
+      visibility,
+    });
     navigate(`/chat/${encodeURIComponent(slug)}`, { replace: true });
   };
   const radio = (value: "private" | "workspace", label: string, hint: string) => (
@@ -152,7 +166,19 @@ export default function NewRoomScreen() {
           <div className="card pad col">
             <b className="s13">{t("agents")}</b>
             {agentsQ.status === "pending" && <div className="small muted">{t("agentsLoading")}</div>}
-            {agentsQ.status === "error" && <div className="small muted">{t("agentsError")}</div>}
+            {agentsQ.status === "error" && (
+              <div className="row small muted" style={{ gap: 8 }}>
+                <span className="grow">{t("agentsError")}</span>
+                <button type="button" className="btn btn-sm" onClick={() => void agentsQ.refetch()}>
+                  {t("retry")}
+                </button>
+              </div>
+            )}
+            {noAgent && (
+              <div className="small" role="alert" style={{ color: "var(--danger)" }}>
+                {t("noAgent")}
+              </div>
+            )}
             {agents.map((a) => (
               <div key={a.id} className="row s13">
                 <Avatar name={a.name} kind="agent" small />

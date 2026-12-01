@@ -56,7 +56,9 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const agentId = room?.agentId ?? session?.agentId;
   const sessionKey = room?.sessionKey ?? session?.key;
   const target: ChatTarget | null =
-    agentId && sessionKey ? { agentId, sessionKey, agentName: nameOf[agentId] ?? agentId, agentNames: nameOf } : null;
+    agentId && sessionKey
+      ? { agentId, sessionKey, agentName: nameOf[agentId] ?? room?.agentName ?? tc("agentFallback"), agentNames: nameOf }
+      : null;
   const chat = useChatSession(target);
 
   const appId = search.get("app");
@@ -98,6 +100,8 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
       status={listStatus}
       onRetry={() => void sessionsQ.refetch()}
       agents={agents}
+      agentsStatus={agentsQ.status}
+      onRetryAgents={() => void agentsQ.refetch()}
       workingAgent={isRunActive(chat.run) ? chat.run?.agentName : undefined}
       alone={alone}
     />

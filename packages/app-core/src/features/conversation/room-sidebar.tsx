@@ -34,6 +34,8 @@ export function RoomSidebar({
   status,
   onRetry,
   agents,
+  agentsStatus,
+  onRetryAgents,
   workingAgent,
   alone,
 }: {
@@ -42,6 +44,8 @@ export function RoomSidebar({
   status: "pending" | "error" | "success";
   onRetry(): void;
   agents: AgentSummary[];
+  agentsStatus: "pending" | "error" | "success";
+  onRetryAgents(): void;
   /** Name of the agent currently answering in the open conversation. */
   workingAgent?: string;
   /** Compact layout: the list is its own full-width view. */
@@ -111,6 +115,20 @@ export function RoomSidebar({
       )}
       <nav className="col" style={{ gap: 2 }} aria-label={t("agents")}>
         <Heading>{t("agents")}</Heading>
+        {agentsStatus === "pending" && <Skeleton lines={2} />}
+        {agentsStatus === "error" && (
+          <div className="small muted row" role="status" style={{ padding: "0 10px", gap: 8 }}>
+            <span className="grow">{t("agentsError")}</span>
+            <button type="button" className="btn btn-sm" onClick={onRetryAgents}>
+              {tc("retry")}
+            </button>
+          </div>
+        )}
+        {agentsStatus === "success" && agents.length === 0 && (
+          <div className="small muted" style={{ padding: "0 10px" }}>
+            {tc("noAgents")}
+          </div>
+        )}
         {agents.map((a) => (
           <Link key={a.id} className="list-i" to={`/agents/${encodeURIComponent(a.id)}`}>
             <Avatar name={a.name} kind="agent" small />

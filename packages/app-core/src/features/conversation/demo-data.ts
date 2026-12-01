@@ -11,6 +11,7 @@ import { type DemoPeer, type DemoPin, type DemoRoom, useDemoPins, useDemoRooms }
 
 export { DEMO_ME, DEMO_THREADS, humanDmSeed, seedHistories, todayAt } from "./demo-histories";
 
+/** Agent author names used by the sample conversations; the agent directory itself is `agents.list`. */
 export const DEMO_AGENTS = [
   { id: "super", name: "Super Agent" },
   { id: "quote", name: "Quote Agent" },
@@ -22,6 +23,7 @@ const SEED_ROOMS: DemoRoom[] = [
     name: "ops-đơn-hàng",
     sessionKey: "room:ops-don-hang",
     agentId: "quote",
+    agentName: "Quote Agent",
     people: 4,
     agents: 2,
     visibility: "private",
@@ -32,17 +34,28 @@ const SEED_ROOMS: DemoRoom[] = [
     name: "marketing-tết",
     sessionKey: "room:marketing-tet",
     agentId: "super",
+    agentName: "Super Agent",
     people: 6,
     agents: 1,
     visibility: "workspace",
     unread: 3,
   },
-  { id: "kho-hcm", name: "kho-hcm", sessionKey: "room:kho-hcm", agentId: "super", people: 3, agents: 1, visibility: "private" },
+  {
+    id: "kho-hcm",
+    name: "kho-hcm",
+    sessionKey: "room:kho-hcm",
+    agentId: "super",
+    agentName: "Super Agent",
+    people: 3,
+    agents: 1,
+    visibility: "private",
+  },
   {
     id: "web-nhasach",
     name: "web-nhasach",
     sessionKey: "room:web-nhasach",
     agentId: "super",
+    agentName: "Super Agent",
     people: 2,
     agents: 1,
     visibility: "private",
@@ -53,6 +66,7 @@ const SEED_ROOMS: DemoRoom[] = [
     name: "giao-vận-shared",
     sessionKey: "room:giao-van",
     agentId: "super",
+    agentName: "Super Agent",
     people: 5,
     agents: 2,
     visibility: "private",

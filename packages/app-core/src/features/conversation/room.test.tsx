@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage } from "@dewee/core";
+import {
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  DEMO_CAPABILITIES,
+  type FixtureHandler,
+  memoryStorage,
+} from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,11 +16,19 @@ import { demoHandlers } from "./demo";
 import { DEMO_ME } from "./demo-data";
 import { ChatRoom } from "./room";
 
-function setup(path = "/chat/ops-don-hang") {
+// `agents.list` belongs to the agents lane's demo fixtures; the room only consumes it.
+const agentsList: FixtureHandler = () => ({
+  agents: [
+    { id: "quote", displayName: "Quote Agent" },
+    { id: "super", displayName: "Super Agent" },
+  ],
+});
+
+function setup(path = "/chat/ops-don-hang", handlers: Record<string, FixtureHandler> = { ...demoHandlers, "agents.list": agentsList }) {
   const runtime: Runtime = {
     platform: "web",
     demo: true,
-    transport: createFixtureTransport(demoHandlers),
+    transport: createFixtureTransport(handlers),
     capabilities: createCapabilities(DEMO_CAPABILITIES),
     preferences: createPreferences(memoryStorage(), "en"),
     openExternal: () => {},
@@ -76,6 +91,15 @@ describe("demo room", () => {
     fireEvent.change(box, { target: { value: "dòng 1" } });
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     expect(screen.queryByText("Sending… · will retry if offline")).toBeNull();
+  });
+
+  it("opens the room and says so when the agent list does not load", async () => {
+    setup("/chat/ops-don-hang", { ...demoHandlers });
+    await flush(3_000);
+    expect(await screen.findByRole("heading", { name: "# ops-đơn-hàng" })).toBeTruthy();
+    expect(screen.getByText("Agents didn't load.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
   });
 
   it("waits for sample data before deciding a room is missing", async () => {

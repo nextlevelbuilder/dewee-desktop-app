@@ -13,6 +13,8 @@ export interface DemoRoom {
   sessionKey: string;
   /** Agent that answers when mentioned; others may join via the routing policy. */
   agentId: string;
+  /** Display name of that agent, kept with the room so it never shows a raw id. */
+  agentName: string;
   people: number;
   agents: number;
   visibility: "private" | "workspace";

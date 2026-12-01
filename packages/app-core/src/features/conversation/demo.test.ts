@@ -8,6 +8,10 @@ describe("demo conversation handlers", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("registers only conversation methods; the agent directory is owned by the agents fixtures", () => {
+    expect(Object.keys(demoHandlers).sort()).toEqual(["chat.abort", "chat.history", "chat.send", "chat.session.status", "sessions.list"]);
+  });
+
   it("streams a Vietnamese reply and stores both sides in history", async () => {
     const events: AgentEvent[] = [];
     const emit = (_: string, p: unknown) => events.push(p as AgentEvent);
