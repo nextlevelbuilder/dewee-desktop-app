@@ -2,17 +2,8 @@ import type { Availability } from "@dewee/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRuntime } from "../../runtime";
 import { classifyError, type SideEffectOutcome } from "./outcome";
-import {
-  isResolved,
-  parseApprovalList,
-  parseNativeTask,
-  parseNativeTaskList,
-  parseNativeTaskOne,
-  parseTeamList,
-  parseTeamTaskList,
-  parseTeamTaskOne,
-  parseTimeline,
-} from "./parse";
+import { isResolved, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
+import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
 
 export const workKeys = {
   approvals: ["work", "approvals"] as const,

@@ -2,19 +2,9 @@ import { describe, expect, it } from "vitest";
 import { boardSize, buildBoard, COLUMNS, STATUS_VIEW, splitInboxTasks } from "./board";
 import { formatWhen } from "./format";
 import { classifyError } from "./outcome";
-import {
-  isResolved,
-  NATIVE_STATES,
-  parseApprovalList,
-  parseNativeTask,
-  parseNativeTaskList,
-  parseTeamTask,
-  parseTeamTaskList,
-  parseTimeline,
-  TEAM_STATUSES,
-  toDate,
-  WireError,
-} from "./parse";
+import { isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
+import { parseTeamTask, parseTeamTaskList, parseTimeline, TEAM_STATUSES } from "./parse-team";
+import { toDate, WireError } from "./wire";
 import { buildRunView } from "./timeline";
 
 describe("approval parsing", () => {

@@ -1,4 +1,5 @@
-import type { Approval, NativeState, NativeTask, TeamStatus, TeamTask } from "./parse";
+import type { Approval, NativeState, NativeTask } from "./parse";
+import type { TeamStatus, TeamTask } from "./parse-team";
 
 /**
  * Task board model: every server status maps to exactly one column and one

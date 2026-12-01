@@ -1,4 +1,4 @@
-import type { TimelineItem } from "./parse";
+import type { TimelineItem } from "./parse-team";
 
 export type StepState = "done" | "current" | "failed" | "stopped";
 

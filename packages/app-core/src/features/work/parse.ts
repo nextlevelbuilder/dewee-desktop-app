@@ -1,42 +1,9 @@
+import { clampPct, list, opt, rec, str, toDate, WireError } from "./wire";
+
 /**
- * Boundary parsing for the work and approval RPC methods. Gateway payloads are
- * untrusted input: every field is read defensively and mapped to a small domain
- * shape. Approvals use camelCase with epoch-millisecond times; tasks and run
- * timeline items use snake_case with ISO-8601 times.
+ * Approvals and the caller's own (native) tasks. Approvals are camelCase with
+ * epoch-millisecond times; tasks are snake_case with ISO-8601 times.
  */
-
-type Rec = Record<string, unknown>;
-
-export class WireError extends Error {
-  constructor(what: string) {
-    super(`Unexpected response shape: ${what}`);
-    this.name = "WireError";
-  }
-}
-
-const rec = (v: unknown): Rec | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : null);
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
-const opt = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v : undefined);
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-
-/** Accepts epoch milliseconds or an ISO string; anything else is null. */
-export function toDate(v: unknown): Date | null {
-  if (typeof v === "number" && Number.isFinite(v) && v > 0) return new Date(v);
-  if (typeof v === "string" && v !== "") {
-    const d = new Date(v);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  return null;
-}
-
-function list(payload: unknown, key: string): unknown[] {
-  const r = rec(payload);
-  const items = r?.[key];
-  if (!Array.isArray(items)) throw new WireError(key);
-  return items;
-}
-
-const clampPct = (v: unknown) => Math.max(0, Math.min(100, Math.round(num(v))));
 
 // ---- exec.approval.list ----------------------------------------------------
 
@@ -103,7 +70,13 @@ export interface NativeTask {
   progress: number;
   step?: string;
   agentKey?: string;
+  /** Session the task was started from (the conversation, not the task's own run). */
   sessionKey?: string;
+  /**
+   * Proposed: the task's own run id. Current servers do not send it, so the run
+   * timeline is requested only when it is present.
+   */
+  runId?: string;
   traceId?: string;
   result?: string;
   stoppedReason?: string;
@@ -143,6 +116,7 @@ export function parseNativeTask(v: unknown): NativeTask | null {
     step: opt(r.progress_step),
     agentKey: opt(r.parent_agent_key),
     sessionKey: opt(r.session_key),
+    runId: opt(r.run_id),
     traceId: opt(rec(r.trace)?.trace_id),
     result: opt(r.result),
     stoppedReason: opt(r.stopped_reason) ?? opt(r.termination_reason),
@@ -162,119 +136,4 @@ export function parseNativeTaskOne(payload: unknown): NativeTask {
   const t = parseNativeTask(payload);
   if (!t) throw new WireError("native task");
   return t;
-}
-
-// ---- teams.list / teams.tasks.* ---------------------------------------------
-
-export interface Team {
-  id: string;
-  name: string;
-}
-
-export function parseTeamList(payload: unknown): Team[] {
-  return list(payload, "teams")
-    .map((v) => {
-      const r = rec(v);
-      const id = r ? str(r.id) : "";
-      return r && id ? { id, name: str(r.name) || id } : null;
-    })
-    .filter((t): t is Team => t !== null);
-}
-
-export const TEAM_STATUSES = [
-  "pending",
-  "in_progress",
-  "completed",
-  "blocked",
-  "failed",
-  "in_review",
-  "cancelled",
-  "stale",
-  "unknown",
-] as const;
-export type TeamStatus = (typeof TEAM_STATUSES)[number];
-
-export interface TeamTask {
-  id: string;
-  teamId: string;
-  /** Human reference such as "T-142", when the server assigns one. */
-  ref?: string;
-  subject: string;
-  description?: string;
-  status: TeamStatus;
-  progress: number;
-  step?: string;
-  ownerAgentKey?: string;
-  assigneeUserId?: string;
-  createdAt: Date | null;
-  updatedAt: Date | null;
-}
-
-export function parseTeamTask(v: unknown): TeamTask | null {
-  const r = rec(v);
-  const id = r ? str(r.id) : "";
-  if (!r || !id) return null;
-  const s = str(r.status);
-  return {
-    id,
-    teamId: str(r.team_id),
-    ref: opt(r.identifier),
-    subject: str(r.subject),
-    description: opt(r.description),
-    status: (TEAM_STATUSES as readonly string[]).includes(s) ? (s as TeamStatus) : "unknown",
-    progress: clampPct(r.progress_percent),
-    step: opt(r.progress_step),
-    ownerAgentKey: opt(r.owner_agent_key),
-    assigneeUserId: opt(r.assignee_user_id),
-    createdAt: toDate(r.created_at),
-    updatedAt: toDate(r.updated_at),
-  };
-}
-
-export function parseTeamTaskList(payload: unknown): TeamTask[] {
-  return list(payload, "tasks")
-    .map(parseTeamTask)
-    .filter((t): t is TeamTask => t !== null);
-}
-
-export function parseTeamTaskOne(payload: unknown): TeamTask {
-  const t = parseTeamTask(rec(payload)?.task);
-  if (!t) throw new WireError("team task");
-  return t;
-}
-
-// ---- run.timeline.get ----------------------------------------------------------
-
-export interface TimelineItem {
-  id: string;
-  seq: number;
-  type: string;
-  status?: string;
-  title?: string;
-  preview?: string;
-  toolName?: string;
-  toolCallId?: string;
-  createdAt: Date | null;
-}
-
-/** Item `content` is never read: only the bounded title and preview are shown. */
-export function parseTimeline(payload: unknown): TimelineItem[] {
-  return list(payload, "items")
-    .map((v): TimelineItem | null => {
-      const r = rec(v);
-      const id = r ? str(r.id) : "";
-      if (!r || !id) return null;
-      return {
-        id,
-        seq: num(r.seq),
-        type: str(r.item_type),
-        status: opt(r.status),
-        title: opt(r.title),
-        preview: opt(r.preview),
-        toolName: opt(r.tool_name),
-        toolCallId: opt(r.tool_call_id),
-        createdAt: toDate(r.created_at),
-      };
-    })
-    .filter((t): t is TimelineItem => t !== null);
 }
