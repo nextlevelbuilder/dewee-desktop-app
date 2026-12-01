@@ -67,6 +67,17 @@ describe("login in the demo runtime", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("https://");
   });
 
+  it("shows certificate trust as off, with only that reason", async () => {
+    const { runtime } = createTestRuntime({ demo: true });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    await screen.findByDisplayValue("dewee.nhasachmay.example");
+    fireEvent.click(screen.getByText("Check"));
+    const trust = (await screen.findByRole("checkbox", { name: /Trust this certificate/ }, { timeout: 2000 })) as HTMLInputElement;
+    expect(trust.disabled).toBe(false);
+    expect(trust.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(trust.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Off in this build.");
+  });
+
   it("waits for the browser with an expiry and can be cancelled without saving", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime, opened } = createTestRuntime({ demo: true });

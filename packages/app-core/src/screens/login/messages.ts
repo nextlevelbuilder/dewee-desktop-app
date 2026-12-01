@@ -23,7 +23,7 @@ export const loginMessages = defineMessages({
     certificate: "certificate",
     privateCa: "Issued by a private CA",
     trustCert: "Trust this certificate for this server only",
-    trustCertNote: "Off in this build. If your company uses its own certificates, ask your admin to install this one on your device.",
+    trustCertNote: "Off in this build.",
     continue: "Continue with company SSO",
     continueCloud: "Continue with Dewee",
     continueNoteDesktop: "Opens your browser at {host}. Dewee never sees your password.",
@@ -86,8 +86,7 @@ export const loginMessages = defineMessages({
     certificate: "chứng chỉ",
     privateCa: "Do CA nội bộ cấp",
     trustCert: "Chỉ tin chứng chỉ này cho máy chủ này",
-    trustCertNote:
-      "Đang tắt trong bản này. Nếu công ty bạn dùng chứng chỉ riêng, hãy nhờ quản trị viên cài chứng chỉ này lên thiết bị của bạn.",
+    trustCertNote: "Đang tắt trong bản này.",
     continue: "Tiếp tục với SSO công ty",
     continueCloud: "Tiếp tục với Dewee",
     continueNoteDesktop: "Mở trình duyệt tại {host}. Dewee không bao giờ thấy mật khẩu của bạn.",
