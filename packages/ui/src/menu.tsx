@@ -137,11 +137,14 @@ export function MenuItem({
   disabled,
   hint,
   keepFocus,
+  busy,
   children,
 }: {
   onSelect(): void;
   checked?: boolean;
   disabled?: boolean;
+  /** The item's action is in progress: announced as busy, and selecting it again does nothing. */
+  busy?: boolean;
   /** Secondary text such as a region or a keyboard shortcut. */
   hint?: ReactNode;
   /** Do not return focus to the menu button, because the action moves focus itself (dialogs, navigation). */
@@ -150,13 +153,14 @@ export function MenuItem({
 }) {
   const ctx = useContext(MenuContext);
   const select = () => {
-    if (disabled) return;
+    if (disabled || busy) return;
     ctx?.close(!keepFocus);
     onSelect();
   };
   const props = {
     className: "menu-item",
     "aria-disabled": disabled || undefined,
+    "aria-busy": busy || undefined,
     onClick: select,
     onKeyDown: (e: ReactKeyboardEvent) => {
       if (e.key === "Enter" || e.key === " ") {

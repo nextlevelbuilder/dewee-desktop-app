@@ -14,11 +14,12 @@ import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, buildRoutes, Gate } from "../app";
 import { Composer } from "../features/conversation/composer";
-import { announceSignOut } from "../features/conversation/verified-key";
+import { announceSignOut, onSignOut } from "../features/conversation/verified-key";
 import { SessionScoped } from "../features/start/session-observer";
 import { type SignInAdapter, SignInAdapterProvider } from "../features/start/sign-in-adapter";
 import { createFakeAdapter, createTestRuntime, renderScreen, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
 import { type Runtime, RuntimeProvider } from "../runtime";
+import { SIGN_OUT_TIMEOUT_MS, signOutHere } from "./account-menu";
 import { AppShell } from "./app-shell";
 import { LOAD_TIMEOUT_MS, useAppStatus } from "./app-status";
 import { controlStarted, useDeviceControl } from "./device-control";
@@ -74,7 +75,8 @@ beforeEach(() => {
     switchFailed: null,
     workspaceUnconfirmed: false,
     lateSwitch: null,
-    signOutFailed: false,
+    signingOut: false,
+    signOutFailed: null,
     switcher: null,
     inboxCount: 3,
   });
@@ -417,19 +419,90 @@ describe("session end in the real app", () => {
     expect(previousDetails()).toEqual([]);
   });
 
-  it("says so when signing out from the account menu left the account signed in", async () => {
-    const fake = createFakeAdapter({ signOut: vi.fn(async () => {}) }, { status: "signed-in", account: TEST_ACCOUNT });
+  /** Open the avatar menu and choose Sign out. */
+  const chooseSignOut = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: /^Sign(ing)? out/ })));
+  };
+
+  it("stops device control first and says so, with Retry, when the sign-out left the account signed in", async () => {
+    const signOut = vi.fn(async () => {});
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
     const stop = vi.fn(async () => {});
     const router = realApp(fake.adapter);
     await act(async () => controlStarted({ ...CONTROL, stop }));
-    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
-    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+    await chooseSignOut();
 
     expect(router.state.location.pathname).toBe("/");
-    expect(screen.getAllByText("Couldn't sign out. You're still signed in on this device; try again.").length).toBeGreaterThan(0);
-    // Still the same person's session: control keeps running and stays fully shown.
-    expect(stop).not.toHaveBeenCalled();
-    expect(screen.getByRole("region", { name: "Device control" }).textContent).toContain("Mây is using MacBook");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(screen.getAllByText("Couldn't sign out. You're still signed in on this device.").length).toBeGreaterThan(0);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(signOut).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends one sign-out when asked twice while the first is still running", async () => {
+    const signOut = vi.fn(() => new Promise<void>(() => {}));
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const navigate = vi.fn();
+    vi.useFakeTimers();
+    try {
+      const first = signOutHere(fake.adapter, () => {}, navigate, 1_000);
+      await signOutHere(fake.adapter, () => {}, navigate, 1_000);
+      expect(signOut).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await first;
+      expect(useSession.getState()).toMatchObject({ signingOut: false, signOutFailed: "timeout" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not wait on a hanging adapter: control stops at once, presses do not pile up, and it gives up in time", async () => {
+    let finish: () => void = () => {};
+    const signOut = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const stop = vi.fn(async () => {});
+    const router = realApp(fake.adapter);
+    await act(async () => controlStarted({ ...CONTROL, stop }));
+    const announced = vi.fn();
+    const stopListening = onSignOut(announced);
+    vi.useFakeTimers();
+    try {
+      await chooseSignOut();
+      // Device control is stopped before the adapter answers.
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(signOut).toHaveBeenCalledTimes(1);
+      expect(screen.getAllByText("Signing out…").length).toBeGreaterThan(0);
+      // Choosing it again while busy sends nothing more.
+      fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+      const busy = screen.getByRole("menuitem", { name: "Signing out…" });
+      expect(busy.getAttribute("aria-busy")).toBe("true");
+      await act(async () => fireEvent.click(busy));
+      expect(signOut).toHaveBeenCalledTimes(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(SIGN_OUT_TIMEOUT_MS));
+      expect(screen.getAllByText("Signing out didn't finish in time. You're still signed in on this device.").length).toBeGreaterThan(0);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(router.state.location.pathname).toBe("/");
+
+      // It finished after all: the session ends and the account's kept data is discarded.
+      await act(async () => {
+        fake.setSession({ status: "signed-out" });
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(router.state.location.pathname).toBe("/login");
+      expect(announced).toHaveBeenCalledWith(TEST_ACCOUNT);
+    } finally {
+      vi.useRealTimers();
+      stopListening();
+    }
   });
 });
 

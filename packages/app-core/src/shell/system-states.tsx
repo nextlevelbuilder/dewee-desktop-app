@@ -3,6 +3,7 @@ import { Button, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useLocale, useRuntime, useT } from "../runtime";
+import { useSignOutAction } from "./account-menu";
 import { LOAD_TIMEOUT_MS, rateLimitRemainingSeconds, type StatusArea, useAppStatus } from "./app-status";
 import { shellMessages } from "./messages";
 import { usePwaHost } from "./pwa";
@@ -296,15 +297,29 @@ function SwitchFailedBanner() {
   );
 }
 
-/** A sign-out from the account menu that left the account signed in. */
-function SignOutFailedBanner() {
+/**
+ * A sign-out from the account menu: in progress (the menu has closed by then), or one that
+ * left the account signed in, with Retry.
+ */
+function SignOutBanner() {
   const t = useT(shellMessages);
+  const signingOut = useSession((s) => s.signingOut);
   const failed = useSession((s) => s.signOutFailed);
+  const retry = useSignOutAction();
+  if (signingOut)
+    return (
+      <div className="sysbanner" aria-busy="true">
+        <span className="grow">{t("signingOut")}</span>
+      </div>
+    );
   if (!failed) return null;
   return (
     <div className="sysbanner bad">
-      <span className="grow">{t("signOutFailed")}</span>
-      <Button small onClick={() => useSession.setState({ signOutFailed: false })}>
+      <span className="grow">{failed === "timeout" ? t("signOutTimeout") : t("signOutFailed")}</span>
+      <Button small variant="primary" onClick={retry}>
+        {t("retry")}
+      </Button>
+      <Button small onClick={() => useSession.setState({ signOutFailed: null })}>
         {t("close")}
       </Button>
     </div>
@@ -335,7 +350,7 @@ function useAnnouncement(t: T): string {
       const names = (areas.split(",") as StatusArea[]).map((a) => t(AREA_KEY[a])).join(", ");
       parts.push(`${t("degradedTitle")}: ${names}`);
     }
-    if (signOutFailed) parts.push(t("signOutFailed"));
+    if (signOutFailed) parts.push(signOutFailed === "timeout" ? t("signOutTimeout") : t("signOutFailed"));
     if (late) parts.push(t("switchLate", { name: late.name }));
     else if (failed) parts.push(switchFailedText(t, failed, current));
     setText(parts.join(" "));
@@ -353,7 +368,7 @@ export function SystemBanners() {
       <div className="sr" aria-live="polite" aria-atomic="true" data-isolate-keep="">
         {announcement}
       </div>
-      <SignOutFailedBanner />
+      <SignOutBanner />
       <SwitchFailedBanner />
       <RateLimitBanner />
       <DegradedBanner />

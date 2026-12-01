@@ -78,8 +78,13 @@ export interface SessionState {
   workspaceUnconfirmed: boolean;
   /** A timed-out switch that finished after all; shown until dismissed. */
   lateSwitch: SessionWorkspace | null;
-  /** The last sign-out from the account menu left this account signed in; shown until dismissed. */
-  signOutFailed: boolean;
+  /** A sign-out from the account menu is waiting for the sign-in adapter. */
+  signingOut: boolean;
+  /**
+   * The last sign-out from the account menu left this account signed in: the adapter
+   * failed, or did not answer within its time limit. Shown with Retry until dismissed.
+   */
+  signOutFailed: "failed" | "timeout" | null;
   switcher: WorkspaceSwitcher | null;
   /**
    * Show who is signed in. A different principal (or none) after a signed-in one runs the
@@ -107,7 +112,8 @@ const signedOutState = {
   workspaces: [],
   workspacesListed: false,
   switcher: null,
-  signOutFailed: false,
+  signingOut: false,
+  signOutFailed: null,
   ...switchState,
 } satisfies Partial<SessionState>;
 
@@ -196,7 +202,8 @@ export function resetSessionScope(
     user: nextUser,
     workspace,
     inboxCount: 0,
-    signOutFailed: false,
+    signingOut: false,
+    signOutFailed: null,
     ...(principalChanged || !nextUser
       ? { workspaces: workspace ? [workspace] : [], workspacesListed: false, switcher: null }
       : { workspaces: s.workspacesListed ? s.workspaces : workspace ? [workspace] : [] }),
