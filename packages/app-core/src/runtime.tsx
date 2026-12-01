@@ -13,6 +13,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
+import type { PwaHost } from "./shell/pwa";
 
 export type Platform = "web" | "desktop";
 
@@ -25,6 +26,8 @@ export interface Runtime {
   preferences: UseBoundStore<StoreApi<PreferencesState>>;
   /** Opens a URL in the system browser (desktop) or a new tab (web). */
   openExternal(url: string): void;
+  /** Install and update adapter; the web/PWA host provides one, desktop has none. */
+  pwa?: PwaHost;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);

@@ -1,0 +1,298 @@
+// @vitest-environment jsdom
+import {
+  type CapabilityMap,
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  createSignedOutTransport,
+  memoryStorage,
+  type Transport,
+} from "@dewee/core";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
+import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Gate } from "../app";
+import { type Runtime, RuntimeProvider } from "../runtime";
+import { AppShell } from "./app-shell";
+import { useAppStatus } from "./app-status";
+import { useDock } from "./mini-app-dock";
+import { NO_PWA, type PwaHost, type PwaSnapshot, useUpdatePostponed } from "./pwa";
+import { useSession } from "./session";
+
+function runtime(caps: CapabilityMap, transport: Transport = createFixtureTransport({}), extra: Partial<Runtime> = {}): Runtime {
+  return {
+    platform: "web",
+    demo: true,
+    transport,
+    capabilities: createCapabilities(caps),
+    preferences: createPreferences(memoryStorage(), "en"),
+    openExternal: () => {},
+    ...extra,
+  };
+}
+
+function renderAt(rt: Runtime, element: ReactNode, extraRoutes: { path: string; element: ReactNode }[] = []) {
+  const router = createMemoryRouter(
+    [
+      { path: "/", element },
+      { path: "/login", element: <p>login page</p> },
+      { path: "/settings", element: <p>settings page</p> },
+      ...extraRoutes,
+    ],
+    { initialEntries: ["/"] },
+  );
+  render(
+    <RuntimeProvider runtime={rt}>
+      <RouterProvider router={router} />
+    </RuntimeProvider>,
+  );
+  return router;
+}
+
+const stub = (text: string) => lazy(async () => ({ default: (() => <p>{text}</p>) as ComponentType }));
+
+beforeEach(() => {
+  useSession.setState({
+    user: { id: "u1", name: "Duy" },
+    workspace: { id: "w1", name: "Nhà Sách Mây", region: "sg-1" },
+    workspaces: [{ id: "w1", name: "Nhà Sách Mây", region: "sg-1" }],
+    workspacesListed: false,
+    switchingTo: null,
+    switchFailed: null,
+    switcher: null,
+    inboxCount: 3,
+  });
+  useAppStatus.setState({ unsupported: null, rateLimit: null, degraded: {}, lastSuccess: {}, boot: "ready" });
+  useUpdatePostponed.setState({ postponed: false });
+});
+afterEach(cleanup);
+
+describe("Gate", () => {
+  const route = { feature: "workbench" as const, component: stub("screen body") };
+  const gate = (rt: Runtime) =>
+    renderAt(
+      rt,
+      <Suspense fallback={null}>
+        <Gate route={route} />
+      </Suspense>,
+    );
+
+  it("explains a gated feature as server-unavailable when connected", async () => {
+    gate(runtime({ workbench: "gated" }));
+    expect(await screen.findByText("Not available on this server")).toBeTruthy();
+    expect(screen.queryByText("screen body")).toBeNull();
+  });
+
+  it("explains a gated feature as sign-in unavailable in a signed-out build", async () => {
+    gate(runtime({}, createSignedOutTransport("web")));
+    expect(await screen.findByText("Sign-in isn't available yet")).toBeTruthy();
+  });
+
+  it("frames a dark feature with an off-in-this-build banner", async () => {
+    gate(runtime({ workbench: "dark" }));
+    expect(await screen.findByText("screen body")).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toContain("Off in this build");
+  });
+
+  it("renders demo and live features without a frame", async () => {
+    gate(runtime({ workbench: "demo" }));
+    expect(await screen.findByText("screen body")).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+    cleanup();
+    gate(runtime({ workbench: "live" }));
+    expect(await screen.findByText("screen body")).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+});
+
+function shell(rt: Runtime) {
+  return renderAt(
+    rt,
+    <AppShell>
+      <Outlet />
+      <p>workspace content</p>
+    </AppShell>,
+  );
+}
+
+describe("AppShell navigation", () => {
+  it("hides gated rail items, marks dark ones and announces the inbox count", () => {
+    shell(runtime({ chat: "demo", inbox: "demo", workbench: "dark" }));
+    const rail = screen.getByRole("navigation", { name: "Main navigation" });
+    const links = Array.from(rail.querySelectorAll("a")).map((a) => a.getAttribute("aria-label"));
+    expect(links).toEqual(["Home", "Chat", "Inbox, 3 unread", "Workbench, off in this build", "Settings"]);
+    expect(screen.getByRole("navigation", { name: "Quick navigation" })).toBeTruthy();
+  });
+
+  it("shows the demo transport as not connected", () => {
+    shell(runtime({}));
+    expect(screen.getByText("Demo, not connected")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
+  it("opens shortcut help with ? but not while typing", () => {
+    shell(runtime({}));
+    const input = document.createElement("input");
+    document.body.append(input);
+    fireEvent.keyDown(input, { key: "?", shiftKey: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    input.remove();
+  });
+
+  it("keeps Tab inside an open dialog", () => {
+    shell(runtime({}));
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    const dialog = screen.getByRole("dialog");
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+});
+
+describe("workspace menu", () => {
+  it("lists the current workspace, explains the others and returns focus on Escape", () => {
+    shell(runtime({}));
+    const trigger = screen.getByRole("button", { name: "Switch workspace: Nhà Sách Mây" });
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = screen.getByRole("menu", { name: "Workspaces" });
+    const current = screen.getByRole("menuitemradio", { name: /Nhà Sách Mây/ });
+    expect(current.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(current);
+    expect(menu.textContent).toContain("appear here once sign-in with Dewee is available");
+    fireEvent.keyDown(current, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("shows only a skeleton while switching and clears workspace data first", async () => {
+    let finish: (ws: { id: string; name: string }) => void = () => {};
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    useDock.getState().setApps([{ id: "kho", name: "Kho", mono: "KHO", trust: "official", href: "/chat" }]);
+    shell(runtime({}));
+    fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+    expect(screen.queryByText(/appear here once/)).toBeNull();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+    expect(screen.getByText("Switching to Xưởng In…")).toBeTruthy();
+    expect(screen.queryByText("workspace content")).toBeNull();
+    expect(useDock.getState().apps).toEqual([]);
+    await act(async () => finish({ id: "w2", name: "Xưởng In" }));
+    expect(screen.getByText("workspace content")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch workspace: Xưởng In" })).toBeTruthy();
+  });
+});
+
+describe("account menu", () => {
+  it("changes language and signs out to the sign-in page", () => {
+    const rt = runtime({});
+    const router = shell(rt);
+    fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Tiếng Việt" }));
+    expect(rt.preferences.getState().locale).toBe("vi");
+    fireEvent.click(screen.getByRole("button", { name: "Tài khoản: Duy, đã đăng nhập" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Đăng xuất" }));
+    expect(useSession.getState().user).toBeNull();
+    expect(useSession.getState().workspace).toBeNull();
+    expect(router.state.location.pathname).toBe("/login");
+  });
+});
+
+function fakePwa(initial: Partial<PwaSnapshot>): PwaHost & { set(p: Partial<PwaSnapshot>): void } {
+  let snap: PwaSnapshot = { install: "unsupported", installHintDismissed: false, updateReady: false, ...initial };
+  const listeners = new Set<() => void>();
+  return {
+    ...NO_PWA,
+    getSnapshot: () => snap,
+    subscribe: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    dismissInstallHint: vi.fn(() => {
+      snap = { ...snap, installHintDismissed: true };
+      for (const l of listeners) l();
+    }),
+    applyUpdate: vi.fn(async () => {}),
+    promptInstall: vi.fn(async () => {}),
+    set(p) {
+      snap = { ...snap, ...p };
+      for (const l of listeners) l();
+    },
+  };
+}
+
+describe("PWA prompts", () => {
+  it("offers install once and remembers dismissal", () => {
+    const pwa = fakePwa({ install: "available" });
+    shell(runtime({}, undefined, { pwa }));
+    expect(screen.getByText("Open it from your home screen or dock, like any other app.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(pwa.dismissInstallHint).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+  });
+
+  it("shows nothing without a PWA host (desktop)", () => {
+    shell(runtime({}));
+    expect(screen.queryByText("A new version of Dewee Chat is ready")).toBeNull();
+    expect(screen.queryByText("Install Dewee Chat")).toBeNull();
+  });
+
+  it("never reloads for an update while a draft is unsent", () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    shell(runtime({}, undefined, { pwa }));
+    const draft = document.createElement("textarea");
+    draft.value = "chưa gửi";
+    document.body.append(draft);
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    expect(screen.getByText(/Send or clear your unsent message first/)).toBeTruthy();
+    draft.value = "";
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+    draft.remove();
+  });
+
+  it("applies a postponed update on the next navigation", async () => {
+    const pwa = fakePwa({ updateReady: true, installHintDismissed: true });
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <AppShell>
+              <Outlet />
+            </AppShell>
+          ),
+          children: [
+            { path: "/", element: <p>first page</p> },
+            { path: "/next", element: <p>next page</p> },
+          ],
+        },
+      ],
+      { initialEntries: ["/"] },
+    );
+    render(
+      <RuntimeProvider runtime={runtime({}, undefined, { pwa })}>
+        <RouterProvider router={router} />
+      </RuntimeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    expect(screen.queryByRole("button", { name: "Reload now" })).toBeNull();
+    expect(pwa.applyUpdate).not.toHaveBeenCalled();
+    await act(async () => router.navigate("/next"));
+    expect(screen.getByText("next page")).toBeTruthy();
+    expect(pwa.applyUpdate).toHaveBeenCalledTimes(1);
+  });
+});

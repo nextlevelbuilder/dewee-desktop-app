@@ -1,0 +1,231 @@
+import { type ClientMethod, PROTOCOL_VERSION, RpcError, type Transport } from "@dewee/core";
+import { create } from "zustand";
+
+/**
+ * App-level system state shared by every screen: bootstrap, server protocol support,
+ * rate limiting and degraded areas. It is driven by transport signals (wrapped in
+ * `withAppStatus`), never by screens; screens read it through `useAppStatus`.
+ *
+ * Error codes `RATE_LIMITED` and `UNSUPPORTED_VERSION` are this client's proposal for
+ * the Gateway contract and are not verified against a live server yet.
+ */
+export const RATE_LIMITED = "RATE_LIMITED";
+export const UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION";
+
+export type StatusArea = "chat" | "agents" | "sessions" | "tasks" | "approvals" | "usage" | "devices" | "workspace" | "other";
+
+export interface AppStatus {
+  boot: "pending" | "ready" | "timeout";
+  unsupported: { client: string; server: string | null } | null;
+  rateLimit: { until: number; autoRetry: boolean } | null;
+  /** Areas whose last request failed transiently, with the last successful update (ms epoch) if any. */
+  degraded: Partial<Record<StatusArea, { lastUpdate: number | null }>>;
+  lastSuccess: Partial<Record<StatusArea, number>>;
+}
+
+export type AppStatusEvent =
+  | { type: "boot-pending" }
+  | { type: "boot-ready" }
+  | { type: "boot-timeout" }
+  | { type: "server-version"; server: string | null; supported: boolean }
+  | { type: "rate-limited"; now: number; retryAfterMs: number; autoRetry: boolean }
+  | { type: "tick"; now: number }
+  | { type: "request-ok"; area: StatusArea; now: number }
+  | { type: "request-failed"; area: StatusArea; transient: boolean };
+
+export const INITIAL_APP_STATUS: AppStatus = { boot: "ready", unsupported: null, rateLimit: null, degraded: {}, lastSuccess: {} };
+
+/** Bounds for a server-provided retry delay; a missing hint waits the default. */
+export const DEFAULT_RETRY_AFTER_MS = 10_000;
+const MIN_RETRY_AFTER_MS = 1_000;
+const MAX_RETRY_AFTER_MS = 10 * 60_000;
+
+export function clampRetryAfter(ms: number | undefined): number {
+  if (ms === undefined || !Number.isFinite(ms)) return DEFAULT_RETRY_AFTER_MS;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, Math.round(ms)));
+}
+
+export function reduceAppStatus(state: AppStatus, event: AppStatusEvent): AppStatus {
+  switch (event.type) {
+    case "boot-pending":
+      return { ...state, boot: "pending" };
+    case "boot-ready":
+      return { ...state, boot: "ready" };
+    case "boot-timeout":
+      return state.boot === "pending" ? { ...state, boot: "timeout" } : state;
+    case "server-version":
+      return {
+        ...state,
+        unsupported: event.supported ? null : { client: String(PROTOCOL_VERSION), server: event.server },
+      };
+    case "rate-limited": {
+      const until = event.now + clampRetryAfter(event.retryAfterMs);
+      // Keep the later deadline when several requests are limited at once.
+      if (state.rateLimit && state.rateLimit.until >= until) {
+        return state.rateLimit.autoRetry === event.autoRetry ? state : { ...state, rateLimit: { ...state.rateLimit, autoRetry: false } };
+      }
+      return { ...state, rateLimit: { until, autoRetry: event.autoRetry } };
+    }
+    case "tick":
+      return state.rateLimit && event.now >= state.rateLimit.until ? { ...state, rateLimit: null } : state;
+    case "request-ok": {
+      const { [event.area]: _recovered, ...degraded } = state.degraded;
+      return { ...state, degraded, lastSuccess: { ...state.lastSuccess, [event.area]: event.now } };
+    }
+    case "request-failed":
+      if (!event.transient) return state;
+      return { ...state, degraded: { ...state.degraded, [event.area]: { lastUpdate: state.lastSuccess[event.area] ?? null } } };
+  }
+}
+
+/** Whole seconds left before a rate limit lifts (0 when none). */
+export function rateLimitRemainingSeconds(state: Pick<AppStatus, "rateLimit">, now: number): number {
+  return state.rateLimit ? Math.max(0, Math.ceil((state.rateLimit.until - now) / 1000)) : 0;
+}
+
+export function isSupportedProtocol(server: number): boolean {
+  return server === PROTOCOL_VERSION;
+}
+
+/**
+ * Methods with no side effect. Only these, or requests the server explicitly marks
+ * `retryable`, are ever retried automatically; a side effect with an unknown outcome
+ * is never replayed (it must be reconciled first).
+ */
+const READ_METHODS = new Set<ClientMethod>([
+  "agents.list",
+  "agent.identity.get",
+  "sessions.list",
+  "sessions.preview",
+  "chat.history",
+  "chat.session.status",
+  "tenants.mine",
+  "exec.approval.list",
+  "teams.list",
+  "teams.get",
+  "teams.tasks.list",
+  "teams.tasks.get",
+  "native_task.list",
+  "native_task.get",
+  "skills.list",
+  "usage.summary",
+  "quota.usage",
+  "browser.device.list",
+  "run.timeline.get",
+]);
+
+export function isReadMethod(method: ClientMethod): boolean {
+  return READ_METHODS.has(method);
+}
+
+const AREA_BY_PREFIX: [string, StatusArea][] = [
+  ["chat.", "chat"],
+  ["agents.", "agents"],
+  ["agent.", "agents"],
+  ["skills.", "agents"],
+  ["sessions.", "sessions"],
+  ["teams.", "tasks"],
+  ["native_task.", "tasks"],
+  ["run.", "tasks"],
+  ["exec.approval.", "approvals"],
+  ["usage.", "usage"],
+  ["quota.", "usage"],
+  ["browser.device.", "devices"],
+  ["tenants.", "workspace"],
+];
+
+export function areaForMethod(method: ClientMethod): StatusArea {
+  return AREA_BY_PREFIX.find(([prefix]) => method.startsWith(prefix))?.[1] ?? "other";
+}
+
+interface ErrorInfo {
+  code: string;
+  retryable: boolean;
+  retryAfterMs?: number;
+}
+
+function errorInfo(err: unknown): ErrorInfo | null {
+  if (!err || typeof err !== "object" || !("code" in err) || typeof err.code !== "string") return null;
+  const e = err as { code: string; retryable?: unknown; retryAfterMs?: unknown };
+  return {
+    code: e.code,
+    retryable: e.retryable === true,
+    retryAfterMs: typeof e.retryAfterMs === "number" ? e.retryAfterMs : undefined,
+  };
+}
+
+interface AppStatusStore extends AppStatus {
+  dispatch(event: AppStatusEvent): void;
+}
+
+export const useAppStatus = create<AppStatusStore>((set) => ({
+  ...INITIAL_APP_STATUS,
+  dispatch: (event) => set((s) => reduceAppStatus(s, event)),
+}));
+
+/** Report the server's protocol version once the transport knows it (connect handshake). */
+export function reportServerProtocol(server: number | null): void {
+  useAppStatus.getState().dispatch({
+    type: "server-version",
+    server: server === null ? null : String(server),
+    supported: server !== null && isSupportedProtocol(server),
+  });
+}
+
+const MAX_AUTO_RETRIES = 2;
+
+export interface StatusOptions {
+  dispatch?: (event: AppStatusEvent) => void;
+  getStatus?: () => Pick<AppStatus, "unsupported">;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Wrap a transport so its outcomes drive the app-level states. Requests are refused
+ * locally once the server is known to be incompatible; rate-limited reads (and
+ * requests the server marks retryable) wait and retry; everything else surfaces the
+ * error to the caller unchanged.
+ */
+export function withAppStatus(inner: Transport, options: StatusOptions = {}): Transport {
+  const dispatch = options.dispatch ?? useAppStatus.getState().dispatch;
+  const getStatus = options.getStatus ?? useAppStatus.getState;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  return {
+    kind: inner.kind,
+    subscribe: (event, listener) => inner.subscribe(event, listener),
+    onState: (listener) => inner.onState(listener),
+    state: () => inner.state(),
+    dispose: () => inner.dispose(),
+    async request<T>(method: ClientMethod, params?: unknown): Promise<T> {
+      if (getStatus().unsupported) {
+        throw new RpcError({ code: UNSUPPORTED_VERSION, message: "This server needs a different client version" });
+      }
+      const area = areaForMethod(method);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const result = await inner.request<T>(method, params);
+          dispatch({ type: "request-ok", area, now: now() });
+          return result;
+        } catch (err) {
+          const info = errorInfo(err);
+          if (info?.code === RATE_LIMITED) {
+            const autoRetry = isReadMethod(method) || info.retryable;
+            const wait = clampRetryAfter(info.retryAfterMs);
+            dispatch({ type: "rate-limited", now: now(), retryAfterMs: wait, autoRetry });
+            if (autoRetry && attempt < MAX_AUTO_RETRIES) {
+              await sleep(wait);
+              continue;
+            }
+          } else if (info?.code === UNSUPPORTED_VERSION) {
+            dispatch({ type: "server-version", server: null, supported: false });
+          } else {
+            dispatch({ type: "request-failed", area, transient: info?.retryable ?? false });
+          }
+          throw err;
+        }
+      }
+    },
+  };
+}

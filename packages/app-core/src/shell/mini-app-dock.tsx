@@ -1,7 +1,7 @@
 import { Icon } from "@dewee/ui";
 import { Link } from "react-router";
 import { create } from "zustand";
-import { useT } from "../runtime";
+import { useAvailability, useT } from "../runtime";
 import { shellMessages } from "./messages";
 
 export interface DockApp {
@@ -33,13 +33,14 @@ export const useDock = create<DockState>((set) => ({
 export function MiniAppDock() {
   const t = useT(shellMessages);
   const { apps, activeId } = useDock();
+  const appsAvailable = useAvailability("apps") !== "gated";
   const official = apps.filter((a) => a.trust === "official");
   const community = apps.filter((a) => a.trust === "community");
   const item = (a: DockApp) => (
     <Link
       key={a.id}
       to={a.href}
-      aria-label={a.trust === "community" ? `${a.name} (community)` : a.name}
+      aria-label={a.trust === "community" ? t("communityApp", { name: a.name }) : a.name}
       title={a.name}
       className={["app-ic", a.iconUrl ? "img" : "", a.id === activeId ? "on" : ""].filter(Boolean).join(" ")}
       style={a.iconUrl ? undefined : { color: a.color }}
@@ -57,10 +58,12 @@ export function MiniAppDock() {
       {official.map(item)}
       {official.length > 0 && community.length > 0 && <span className="dock-sep" aria-hidden="true" />}
       {community.map(item)}
-      {apps.length > 0 && <span className="dock-sep" aria-hidden="true" />}
-      <Link to="/apps" aria-label={t("addMiniApp")} title={t("addMiniApp")} className="ri" style={{ width: 40, height: 40 }}>
-        <Icon name="plus" size={18} />
-      </Link>
+      {apps.length > 0 && appsAvailable && <span className="dock-sep" aria-hidden="true" />}
+      {appsAvailable && (
+        <Link to="/apps" aria-label={t("addMiniApp")} title={t("addMiniApp")} className="ri" style={{ width: 40, height: 40 }}>
+          <Icon name="plus" size={18} />
+        </Link>
+      )}
     </nav>
   );
 }
