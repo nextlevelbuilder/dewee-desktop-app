@@ -2,8 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, Fragment, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { createStore, type StoreApi, useStore } from "zustand";
-import { useDock } from "../../shell/mini-app-dock";
-import { useSession } from "../../shell/session";
+import { resetSessionState, useSession } from "../../shell/session";
 import { type SignInSession, useSignInAdapter } from "./sign-in-adapter";
 import type { SignedInAccount } from "./sign-in-flow";
 
@@ -35,9 +34,11 @@ type SessionScopeStore = StoreApi<SessionScope>;
 const SessionScopeContext = createContext<SessionScopeStore | null>(null);
 
 /**
- * Forget everything that belongs to the previous account, then show `next` (if any):
- * display identity, inbox count, the workspace's mini-app dock, mutations and every
- * cached query.
+ * Forget everything that belongs to the previous account, then show `next` (if any).
+ * The shell's session-end routine (`resetSessionState`) handles the shell side: display
+ * identity, inbox count, the mini-app dock and its catalog, switch banners, workspace
+ * status, and stopping device control when the principal leaves. This adds mutations and
+ * every cached query.
  *
  * - Mutations still running for the previous account lose their callbacks, so they
  *   cannot report or write into the cache once they settle, then they are forgotten.
@@ -47,10 +48,9 @@ const SessionScopeContext = createContext<SessionScopeStore | null>(null);
  *   one). With a next account they refetch as that account, whose identity is set first;
  *   with none they stay empty and do not fetch, because sign-in replaces the screen.
  */
-export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null): void {
-  useSession.getState().setSession(next?.user ?? null, next?.workspace ?? null);
-  useSession.getState().setInboxCount(0);
-  useDock.setState({ apps: [], activeId: null });
+export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null, previous?: SignedInAccount | null): void {
+  const principalChanged = previous === undefined ? undefined : previous?.id !== next?.id;
+  resetSessionState(next ? { user: next.user, workspace: next.workspace ?? null } : null, principalChanged);
   const mutations = queryClient.getMutationCache();
   for (const mutation of mutations.getAll()) {
     mutation.setOptions({ ...mutation.options, onMutate: undefined, onSuccess: undefined, onError: undefined, onSettled: undefined });
@@ -169,8 +169,9 @@ function FollowSession({ scope }: { scope: SessionScopeStore }): null {
     const sync = () => {
       const next = accountOf(adapter.getSession());
       if (keyOf(next) === keyOf(current)) return;
+      const previous = current;
       current = next;
-      resetAccountState(queryClient, next);
+      resetAccountState(queryClient, next, previous);
       if (next) runSeeds(next);
       const { pathname, search, hash, key } = locationRef.current;
       const leave = !next && pathname !== "/login";

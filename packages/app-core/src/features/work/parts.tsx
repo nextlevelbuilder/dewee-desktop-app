@@ -1,6 +1,6 @@
 import { RpcError } from "@dewee/core";
 import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
-import { type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type ComponentProps, type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
 import { type CardStatus, STATUS_VIEW } from "./board";
@@ -45,12 +45,11 @@ export function TechDetails({ rows }: { rows: { label: string; value: string | u
   );
 }
 
-const BLOCKED_STYLE: CSSProperties = { opacity: 0.55, cursor: "not-allowed" };
-
 /**
  * Button that stays focusable when it cannot act, so keyboard and screen-reader
  * users reach it and hear why: `aria-disabled`, a click that does nothing, and
- * `describedBy` pointing at a visible reason the caller renders.
+ * `describedBy` pointing at a visible reason the caller renders. The blocked look comes
+ * from the shared `[aria-disabled="true"]` style in @dewee/ui.
  */
 export function GuardedButton({
   blocked,
@@ -64,7 +63,7 @@ export function GuardedButton({
       {...rest}
       aria-disabled={blocked || undefined}
       aria-describedby={blocked ? describedBy : rest["aria-describedby"]}
-      style={blocked ? { ...style, ...BLOCKED_STYLE } : style}
+      style={style}
       onClick={blocked ? undefined : onClick}
     />
   );

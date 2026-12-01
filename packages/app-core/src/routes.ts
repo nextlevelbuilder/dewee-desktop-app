@@ -74,13 +74,19 @@ export const ROUTES: ScreenRoute[] = [
   s("app-install", "/apps/:appId/install", () => import("./screens/app-install"), { feature: "app-install" }),
   s("audit", "/audit", () => import("./screens/audit"), { feature: "audit" }),
   s("compact", "/compact", () => import("./screens/compact"), { feature: "chat" }),
-  s("control-modes", "/devices/control", () => import("./screens/control-modes"), { feature: "computer-use" }),
+  s("control-modes", "/devices/modes", () => import("./screens/control-modes"), { feature: "computer-use" }),
   s("devices", "/devices", () => import("./screens/devices"), { feature: "devices" }),
   s("diff-review", "/review/:runId?", () => import("./screens/diff-review"), { feature: "workbench" }),
   s("settings", "/settings", () => import("./screens/settings")),
-  s("states", "/design/states", () => import("./screens/states")),
-  s("tokens", "/design/tokens", () => import("./screens/tokens")),
-  s("widgets", "/design/widgets", () => import("./screens/widgets")),
+  // Design reference pages exist only in development and beta builds. The condition is
+  // inline so stable builds drop these imports: no chunk is emitted or precached.
+  ...(import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1"
+    ? [
+        s("states", "/design/states", () => import("./screens/states")),
+        s("tokens", "/design/tokens", () => import("./screens/tokens")),
+        s("widgets", "/design/widgets", () => import("./screens/widgets")),
+      ]
+    : []),
   s("usage", "/usage", () => import("./screens/usage"), { feature: "usage" }),
   s("workbench", "/workbench", () => import("./screens/workbench"), { feature: "workbench" }),
   s("workbench-chat", "/workbench/chat", () => import("./screens/workbench-chat"), { feature: "workbench" }),

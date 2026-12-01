@@ -15,7 +15,8 @@
     "@dewee/core": "workspace:*",
     "@dewee/ui": "workspace:*",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "workbox-window": "7.4.1"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",

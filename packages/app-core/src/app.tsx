@@ -1,16 +1,35 @@
-import { StateNotice } from "@dewee/ui";
-import { type ReactElement, Suspense } from "react";
-import { createBrowserRouter, createHashRouter, Link, Outlet, type RouteObject, RouterProvider } from "react-router";
+import { DemoBadge, StateNotice } from "@dewee/ui";
+import { type ReactElement, type ReactNode, Suspense, useMemo } from "react";
+import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type RouteObject, RouterProvider } from "react-router";
 import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
-import { type Runtime, RuntimeProvider, useAvailability, useT } from "./runtime";
-import { AppShell, PageFallback, Unavailable } from "./shell/app-shell";
+import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useRuntime, useT } from "./runtime";
+import { AppShell, PageFallback, type ScreenHandle, Unavailable } from "./shell/app-shell";
+import { useAppStatus, withAppStatus } from "./shell/app-status";
+import { DeviceStopLane } from "./shell/device-control";
 import { shellMessages } from "./shell/messages";
+import { ScopedDataRegistrar } from "./shell/session";
+import { BootGate, DarkFrame, RouteError, UnsupportedVersion } from "./shell/system-states";
 
-function Gate({ route }: { route: ScreenRoute }) {
+/** Design reference pages (states, tokens, widgets) exist only in development and beta builds. */
+const SHOW_DESIGN_ROUTES = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
+
+/**
+ * Route gate driven by capability negotiation. `gated` shows why the feature is absent
+ * (no sign-in yet, or the server does not offer it); `dark` renders the screen inside a
+ * shell frame that marks it off in this build; `live` and `demo` render the screen.
+ */
+export function Gate({ route }: { route: Pick<ScreenRoute, "feature" | "component"> }) {
   const availability = useAvailability(route.feature ?? "chat");
+  const connection = useConnectionState();
   const Screen = route.component;
-  if (route.feature && availability === "gated") return <Unavailable />;
+  if (route.feature && availability === "gated") return <Unavailable reason={connection === "signed-out" ? "signed-out" : "server"} />;
+  if (route.feature && availability === "dark")
+    return (
+      <DarkFrame>
+        <Screen />
+      </DarkFrame>
+    );
   return <Screen />;
 }
 
@@ -30,6 +49,22 @@ function NotFound() {
   );
 }
 
+/** Full-bleed screens (sign-in, onboarding) still mark fixture content. */
+function BareFrame({ children }: { children: ReactNode }) {
+  const t = useT(shellMessages);
+  const { demo } = useRuntime();
+  return (
+    <>
+      {demo && (
+        <div style={{ position: "fixed", top: 12, right: 12, zIndex: 40 }}>
+          <DemoBadge label={t("demo")} title={t("demoTitle")} />
+        </div>
+      )}
+      <Suspense fallback={<PageFallback />}>{children}</Suspense>
+    </>
+  );
+}
+
 /** Every route renders under this root's session observer, which owns its session scope. */
 function SessionRoot() {
   return (
@@ -39,48 +74,62 @@ function SessionRoot() {
   );
 }
 
-/** The app's route tree: every route under the session observer. Exported for tests of the real tree. */
-export function buildRoutes(): RouteObject[] {
-  return [{ element: <SessionRoot />, children: screenRoutes() }];
-}
+/** Screens drawn without any shell chrome: the bare routes plus the token sheet. */
+const CHROMELESS = new Set<ScreenRoute["id"]>(["tokens"]);
+const isBare = (r: ScreenRoute) => r.bare === true || CHROMELESS.has(r.id);
 
 /**
  * Nothing a route holds for one session may outlive it, so each route's whole element
- * (shell included) is session scoped. Sign-in is the exception: it stays mounted
- * through its own sign-in and switch so it can return the user to where they were.
+ * (the shared shell layout included) is session scoped. Sign-in is the exception: it
+ * stays mounted through its own sign-in and switch so it can return the user to where
+ * they were.
  */
 const scoped = (r: ScreenRoute, element: ReactElement): ReactElement =>
   r.id === "login" ? element : <SessionScoped>{element}</SessionScoped>;
 
-function screenRoutes(): RouteObject[] {
+/** The app's route tree: every route under the session observer. Exported for tests of the real tree. */
+export function buildRoutes(routes: readonly ScreenRoute[] = ROUTES, showDesign = SHOW_DESIGN_ROUTES): RouteObject[] {
+  const visible = routes.filter((r) => showDesign || !r.path.startsWith("/design/"));
   return [
-    ...ROUTES.filter((r) => r.bare).map((r) => ({
-      path: r.path,
-      element: scoped(
-        r,
-        <Suspense fallback={<PageFallback />}>
-          <Gate route={r} />
-        </Suspense>,
-      ),
-    })),
-    ...ROUTES.filter((r) => !r.bare).map((r) => ({
-      path: r.path,
-      element: scoped(
-        r,
-        <AppShell>
-          <Gate route={r} />
-        </AppShell>,
-      ),
-    })),
     {
-      path: "*",
-      element: (
-        <SessionScoped>
-          <AppShell>
-            <NotFound />
-          </AppShell>
-        </SessionScoped>
-      ),
+      element: <SessionRoot />,
+      children: [
+        ...visible.filter(isBare).map((r) => ({
+          path: r.path,
+          handle: { screen: r.id } satisfies ScreenHandle,
+          errorElement: <RouteError />,
+          element: scoped(
+            r,
+            <BareFrame>
+              <Gate route={r} />
+            </BareFrame>,
+          ),
+        })),
+        {
+          // One shell layout for every shell screen, so navigating keeps the shell mounted.
+          element: (
+            <SessionScoped>
+              <AppShell>
+                <Outlet />
+              </AppShell>
+            </SessionScoped>
+          ),
+          errorElement: <RouteError />,
+          children: [
+            ...visible
+              .filter((r) => !isBare(r))
+              .map((r) => ({
+                path: r.path,
+                handle: { screen: r.id } satisfies ScreenHandle,
+                element: <Gate route={r} />,
+                errorElement: <RouteError />,
+              })),
+            // Earlier name of the control modes page; keeps saved links and bookmarks working.
+            { path: "/devices/control", element: <Navigate to="/devices/modes" replace /> },
+            { path: "*", element: <NotFound /> },
+          ],
+        },
+      ],
     },
   ];
 }
@@ -90,10 +139,24 @@ export function createRouter(kind: "browser" | "hash") {
   return kind === "browser" ? createBrowserRouter(buildRoutes()) : createHashRouter(buildRoutes());
 }
 
+/** An incompatible server replaces the whole app with one explained next action. */
+function StatusGate({ children }: { children: ReactNode }) {
+  const unsupported = useAppStatus((s) => s.unsupported);
+  return unsupported ? <UnsupportedVersion /> : <BootGate>{children}</BootGate>;
+}
+
 export function App({ runtime, router }: { runtime: Runtime; router: ReturnType<typeof createRouter> }) {
+  // Transport outcomes drive the app-level states (rate limit, degraded, unsupported).
+  const observed = useMemo<Runtime>(() => ({ ...runtime, transport: withAppStatus(runtime.transport) }), [runtime]);
   return (
-    <RuntimeProvider runtime={runtime}>
-      <RouterProvider router={router} />
+    <RuntimeProvider runtime={observed}>
+      {/* Lets the session-end routine clear the query cache from outside React. */}
+      <ScopedDataRegistrar />
+      {/* Outside the router and the status gate: the stop control works on every screen. */}
+      <DeviceStopLane />
+      <StatusGate>
+        <RouterProvider router={router} />
+      </StatusGate>
     </RuntimeProvider>
   );
 }

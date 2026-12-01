@@ -1,3 +1,5 @@
+import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
+
 /**
  * Outcome of a security-sensitive side effect (approve, deny, stop). Decisions are
  * never optimistic: the UI shows "pending" until the server answers, and anything
@@ -15,6 +17,11 @@ export type SideEffectOutcome =
   | { kind: "refused"; code: string }
   /** An earlier run of the same command started but never reported a result. */
   | { kind: "prior-unknown" }
+  /**
+   * Never sent: the app holds changes while Dewee confirms which workspace is active.
+   * Nothing happened on the server, so the person can decide again once it is confirmed.
+   */
+  | { kind: "paused" }
   /**
    * No reliable answer (network, timeout, server failure): state must be re-checked.
    * `notApplied` marks a retryable "unavailable" reply, which says the change was not
@@ -39,6 +46,7 @@ function isRetryable(err: unknown): boolean {
 /** Classify a thrown error. Unrecognised failures are "unknown", never "confirmed". */
 export function classifyError(err: unknown): SideEffectOutcome {
   const code = errorCode(err);
+  if (code === WORKSPACE_UNCONFIRMED) return { kind: "paused" };
   if (code === "NOT_FOUND") return { kind: "stale" };
   // Proposed mapping: the published contract for these methods does not list this
   // code, so the copy for it stays hedged ("may not have finished").

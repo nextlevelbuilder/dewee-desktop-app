@@ -7,8 +7,11 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
+      // The app registers the worker itself (src/pwa.ts) and asks before activating an update.
       registerType: "prompt",
-      includeAssets: ["favicon.svg"],
+      injectRegister: false,
+      // The glob below already precaches every icon; listing them again duplicates entries.
+      includeManifestIcons: false,
       manifest: {
         name: "Dewee Chat",
         short_name: "Dewee",
@@ -17,13 +20,19 @@ export default defineConfig({
         background_color: "#f7f6fc",
         display: "standalone",
         start_url: "/",
-        icons: [{ src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }],
+        icons: [
+          { src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+          { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+        ],
       },
-      // Cache only the public app shell; never API responses or user content. Sign-in
-      // navigations (/bff/auth/*) must reach the Worker BFF, never the cached shell.
+      // Cache only the public app shell (including the self-hosted fonts); never API
+      // responses or user content. Server-owned paths always reach the network.
       workbox: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
         navigateFallback: "/index.html",
+        // `/api`, `/api/…` and `/api?…` (likewise auth and bff) never get the app shell.
         navigateFallbackDenylist: [/^\/(api|auth|bff)(\/|\?|$)/],
         runtimeCaching: [],
       },
