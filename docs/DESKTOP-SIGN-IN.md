@@ -14,16 +14,25 @@ calls the client API. The WebView sees display identity and server answers only.
 2. Discovery calls `GET <issuer>/api/client/v1/me` without a token: `401 unauthenticated` means
    the server offers this app's sign-in, `404` means it does not (`not-offered`), no answer means
    `unreachable`. The client API reports no server version, so none is shown.
-3. The host checks the OS secure store first and refuses (`secure-store`) before any browser
-   opens when it is unavailable. There is no plaintext fallback.
-4. It binds a one-shot listener on `127.0.0.1` with an ephemeral port (RFC 8252), then opens the
-   system browser at `<issuer>/oauth/client/authorize` with PKCE S256, a random `state`, and
+3. Before any browser opens, the host checks the OS secure store and the account count. It
+   refuses with `secure-store` when the store is unavailable (there is no plaintext fallback),
+   and with `account-limit` when the device already keeps 20 accounts.
+4. It binds a listener on `127.0.0.1` with an ephemeral port (RFC 8252), then opens the system
+   browser at `<issuer>/oauth/client/authorize` with PKCE S256, a random `state`, and
    `redirect_uri=http://127.0.0.1:<port>/callback`.
-5. The listener answers only `GET /callback`, requires the exact `state`, refuses repeated
-   parameters, and closes on success, timeout (5 minutes) or cancel.
+5. Each connection to the listener is served on its own task with a 2-second read deadline, at
+   most 16 at a time, so an idle or speculative connection never holds up the callback, a cancel
+   or the timeout. Only `GET /callback` with the exact `state` (compared in constant time, no
+   repeated parameters) ends the wait. Any other request, including a wrong or missing `state`,
+   gets a 400 page and the listener keeps waiting. The listener closes on the valid callback,
+   the timeout (5 minutes) or a cancel. The result page follows the app language (English or
+   Vietnamese).
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
    `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
-   secure store and makes the account active.
+   secure store and makes the account active. A cancel that reaches the host before this point
+   wins: the new sign-in is revoked and nothing is stored. Signing in again to an account the
+   device already keeps revokes the sign-in it replaces (bounded, best effort), so the device
+   holds one sign-in per account.
 
 HTTP calls never follow redirects. Request URLs are built from the issuer origin and fixed paths;
 WebView input becomes a path segment only after validation.
@@ -36,29 +45,62 @@ WebView input becomes a path segment only after validation.
   2,560 bytes: `accounts` lists short account ids (24 hex characters of SHA-256 over issuer and
   user id) and the active one, `account:<id>` holds display identity (text clipped to 128
   characters), `refresh:<id>` the refresh token. A device keeps at most 20 accounts.
+- Secure-store calls run on blocking threads, never on the async runtime or the main thread.
+  Listing accounts reads a cached list, refreshed after every store write; the start reads only
+  the list, the active account's entry and its token.
 - Refresh is single-flight: every use of an account's tokens goes through one lock, because the
   server ends the whole sign-in when a refresh token is presented twice. A second app instance
   hands over to the first for the same reason.
 - A rotated refresh token is stored before it is used. If storing fails, the host revokes it and
   ends the session.
 - Only the server's own refusal of the refresh token ends the session: `invalid_grant`,
-  `invalid_client`, `unauthenticated`, `token_expired` or `token_revoked`. Network errors, 5xx,
-  429 and a 400 or 401 without the server's error envelope keep it.
+  `invalid_client`, `unauthenticated`, `token_expired` or `token_revoked`. 5xx, 429 and a 400 or
+  401 without the server's error envelope keep it.
+- A network error does not always keep the session. With strict rotation, a refresh whose
+  answer was lost after the server rotated the token leaves the app holding a token the server
+  already used. The host sends that refresh once more with the same token: if the first request
+  never arrived, this one works; if it did, the server reads the second as reuse and ends the
+  sign-in. The session then ends at once with the `ended-for-safety` notice, instead of at the
+  next call. If the retry gets no answer either, the session is kept and the next refresh
+  settles it the same way. The client cannot avoid this on its own; a refresh grace window or an
+  idempotent refresh on the server would (requested upstream in
+  [nextlevelbuilder/dewee#3377](https://github.com/nextlevelbuilder/dewee/issues/3377), shared
+  with the web client).
 - At start the host loads the stored session, then confirms it with one refresh in the
-  background, so a sign-in that ended while the app was closed ends at the next start.
-- After a 401 on a relay call, the host refreshes once and retries once. A chat turn is retried
-  only when the 401 came before the turn was accepted.
+  background, so a sign-in that ended while the app was closed ends at the next start. That
+  start refresh also widens the window for the lost-answer case above.
+- After a 401 on a relay call, the host refreshes once and retries once, as the same account
+  only. The request records the session generation it was sent under; when the active account
+  changed in between, the retry is not sent and the call fails with `ACCOUNT_CHANGED`. The same
+  check runs before an answer is handed back, so an answer for the previous account is never
+  delivered after a switch. A chat turn is retried only when the 401 came before the turn was
+  accepted, under the same rule; once a turn is running, its events stop being forwarded when the
+  session changes.
 
 ## Session changes
 
 The host numbers every session change and sends the event `dewee://session` with
-`{generation, session}`; `auth_session` returns the same shape. The WebView applies a snapshot
-only when its number is newer, sets the transport state first, then notifies the app's session
-observer, which resets account state and opens the sign-in screen when the session ends.
+`{generation, session, secureStore}`; `auth_session` returns the same shape. `secureStore` is
+`keychain`, `credential-manager` or `secret-service`, so messages name the store the person
+knows. A signed-out session may carry a `notice`: `local-copy-pending` or `ended-for-safety`;
+the sign-in screen explains it. The WebView applies a snapshot only when its number is newer,
+sets the transport state first, then notifies the app's session observer. The observer is the
+one session-end path: it runs the shell's session-end routine (device control stops first when
+the account leaves), resets account state and opens the sign-in screen.
 
-Sign-out revokes the sign-in on the server (bounded wait), then deletes the refresh token and the
-account entry. The local deletion happens even when the server cannot be reached; that sign-in
-then expires on the server without any holder.
+Sign-out of the active account always ends the session, whatever the secure store does. The host
+clears the session and tells the WebView, deletes the refresh token and the account entry, then
+revokes the sign-in on the server with the token it held in memory (bounded wait).
+- When the store refuses the deletion (a locked keychain, a stopped Secret Service), the account
+  is hidden from the list and deleted at the next store access that succeeds while the app runs.
+  The signed-out session carries `local-copy-pending` until then.
+- Known limit: this mark lives in memory. If the app quits before the store answers, the next
+  start restores the stored copy. When the revoke reached the server, the start's refresh is
+  refused and the copy is deleted. When the revoke could not reach the server either, the
+  account comes back signed in.
+- When the server cannot be reached, the local deletion still happens; that sign-in then expires
+  on the server without any holder.
+- Signing out a stored account that is not in use needs the store, to read its token.
 
 Several accounts can be stored; one is active. Switching refreshes the chosen account first; a
 stored account whose sign-in ended is removed.
@@ -72,7 +114,7 @@ Each command is declared in `build.rs` and granted to the main window in
 |---|---|
 | `auth_session` | Current session snapshot |
 | `auth_discover` | Check a server (`origin`, `kind`) |
-| `auth_begin` | Sign in through the browser; `onWaiting` channel receives the expiry time |
+| `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
 | `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts |
 | `client_workspaces`, `client_agents`, `client_sessions` | Client API reads |
@@ -80,15 +122,16 @@ Each command is declared in `build.rs` and granted to the main window in
 | `client_stream` | Send a chat turn; events arrive on the `onEvent` channel |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
-`cancelled`, `secure-store` or `failed`. Relay failures use the client error shape
+`cancelled`, `secure-store`, `account-limit` or `failed`. Relay failures use the client error shape
 (`{code, message, retryable?, retryAfterMs?, details}`) so `classifyError` handles them:
 
 | Client API answer | Code |
 |---|---|
-| 401, or refresh refused | `UNAUTHENTICATED` |
+| 401, or refresh refused | `UNAUTHENTICATED` (`details.relay_code` `signed_out_for_safety` after a lost refresh answer) |
+| The active account changed while the request ran | `ACCOUNT_CHANGED` (classified `unknown`; the WebView shows its message in the app language) |
 | `membership_suspended` | `TENANT_ACCESS_REVOKED` |
 | `forbidden`, `scope_required`, `origin_not_allowed`, `admin_required` | `PERMISSION_DENIED` |
-| `client_unavailable` (Gateway flag off) | `NOT_IMPLEMENTED` |
+| `client_unavailable` (the server's switch for this client is off) | `NOT_IMPLEMENTED` |
 | other 404 | `NOT_FOUND` |
 | 409 `run_in_progress` | `SESSION_CONFLICT` |
 | 429 | `RATE_LIMITED`, retryable, `retryAfterMs` |
@@ -96,6 +139,14 @@ Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `d
 | 5xx or no answer | `UNAVAILABLE` for reads, `INTERNAL` for a chat turn or stop |
 
 `details.relay_code` keeps the server's code.
+
+## Demo and beta builds
+
+Development (`tauri dev`) and beta builds (`VITE_DEWEE_DEMO=1` in the build environment) show
+labelled sample data, and they share the app identifier and secure-store service with stable
+builds. Their host keeps no session: it never restores, refreshes or uses a stored sign-in.
+`auth_session` answers signed out, sign-in commands fail with `not-offered`, and relay commands
+fail with `NOT_IMPLEMENTED`.
 
 ## Not yet
 
