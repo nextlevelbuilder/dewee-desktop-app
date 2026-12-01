@@ -32,11 +32,18 @@ calls the client API. The WebView sees display identity and server answers only.
      complete request line yet. A busy connection is never closed for a newcomer; when all 16
      are busy, the newcomer is closed instead.
 
-   Only a request that already carries the exact `state` can hold a slot, so another local
-   program, idle or speculative connections, or a flood of any of them never keeps the browser's
-   callback out, and nothing delays a cancel or the timeout. The listener closes on the valid
-   callback, the timeout (5 minutes) or a cancel. The result page follows the app language
-   (English or Vietnamese).
+   Only a request that already carries the exact `state` can hold a slot, so idle or
+   speculative connections, or a flood of requests without that `state`, never keep the
+   browser's callback out, and nothing delays a cancel or the timeout. The listener closes on
+   the valid callback, the timeout (5 minutes) or a cancel. The result page follows the app
+   language (English or Vietnamese).
+
+   Known limit: the listener trusts any request that carries the exact `state`, and `state` is
+   part of the sign-in address the app hands to the system browser. On Linux, and possibly on
+   macOS, that address is passed on the process command line, which other local accounts on the
+   same computer may be able to read unless the system hides other users' processes. On a
+   computer shared with other local accounts, such an account could interfere with a sign-in in
+   progress. Removing the sign-in address from the process command line is planned.
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
    `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
    secure store and makes the account active. A cancel that reaches the host before this point

@@ -533,6 +533,49 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_newcomer_is_closed_while_every_slot_holds_a_callback() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        // Every slot holds a callback with the exact state whose head is still arriving.
+        let mut held = Vec::new();
+        for i in 0..MAX_CONNECTIONS {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let line = format!("GET /callback?code=dfc_{i}&state=expected-state HTTP/1.1\r\n");
+            stream.write_all(line.as_bytes()).await.unwrap();
+            held.push(stream);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // The newcomer is closed straight away, without an answer.
+        let mut newcomer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let started = Instant::now();
+        let mut answer = Vec::new();
+        let _ = newcomer.read_to_end(&mut answer).await;
+        assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+        assert!(started.elapsed() < READ_TIMEOUT, "{:?}", started.elapsed());
+
+        // None of the held connections was closed to make room for it.
+        for (i, stream) in held.iter_mut().enumerate() {
+            let mut byte = [0u8; 1];
+            let read = tokio::time::timeout(Duration::from_millis(50), stream.read(&mut byte));
+            assert!(read.await.is_err(), "held connection {i} was closed");
+        }
+        // And the oldest one still completes the sign-in.
+        held[0].write_all(b"Host: 127.0.0.1\r\n\r\n").await.unwrap();
+        let mut page = String::new();
+        let _ = held[0].read_to_string(&mut page).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_0");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_idle_connection_does_not_delay_a_cancel() {
         let loopback = Loopback::bind().await.unwrap();
         let port = loopback.port;
