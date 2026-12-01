@@ -142,6 +142,34 @@ describe("sign-in adapter seam", () => {
     expect(useSession.getState().user).toBeNull();
   });
 
+  it("explains a server that does not offer sign-in for this app", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { adapter } = createFakeAdapter({
+      discover: async () => {
+        throw new SignInFailure("not-offered");
+      },
+    });
+    renderWithAdapter(adapter);
+    fireEvent.click(screen.getByText("Continue with Dewee"));
+    await settle();
+    expect(screen.getByRole("alert").textContent).toContain("dewee.sh doesn't offer sign-in for this app yet.");
+    expect(useSession.getState().user).toBeNull();
+  });
+
+  it("names no version when the server does not report one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const begin = vi.fn(() => new Promise<never>(() => {}));
+    const { adapter } = createFakeAdapter({
+      discover: async (origin, kind) => testServer(origin, kind, { version: "", requiredVersion: "" }),
+      begin,
+    });
+    renderWithAdapter(adapter);
+    fireEvent.click(screen.getByText("Continue with Dewee"));
+    await settle();
+    expect(screen.getByText("Dewee · offers sign-in for this app")).toBeTruthy();
+    expect(screen.queryByText(/Dewee {2}·/)).toBeNull();
+  });
+
   it("does not call an incompatible server compatible and names the version it needs", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const begin = vi.fn();
@@ -161,6 +189,10 @@ describe("sign-in adapter seam", () => {
 
   it.each([
     [new SignInFailure("denied"), "Sign-in was declined in the browser. Nothing was saved."],
+    [
+      new SignInFailure("secure-store"),
+      "This device's secure storage isn't available, so Dewee can't keep you signed in. Unlock your keychain, then try again. Nothing was saved.",
+    ],
     [new Error("socket closed"), "Sign-in didn't finish. Nothing was saved."],
   ])("explains a failed browser step (%s) and offers to start again", async (failure, message) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

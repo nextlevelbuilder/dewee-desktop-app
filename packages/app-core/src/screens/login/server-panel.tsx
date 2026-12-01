@@ -119,9 +119,11 @@ export function ServerPanel({
             <div className="row">
               <Chip tone={server.compatible ? "ok" : "bad"}>{t("found")}</Chip>
               <span className="grow">
-                {server.compatible
-                  ? t("foundBody", { version: server.version })
-                  : t("foundIncompatible", { version: server.version, required: server.requiredVersion })}
+                {!server.compatible
+                  ? t("foundIncompatible", { version: server.version, required: server.requiredVersion })
+                  : server.version
+                    ? t("foundBody", { version: server.version })
+                    : t("foundSupported")}
               </span>
             </div>
             <div className="row">
