@@ -5,6 +5,7 @@ import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
+import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
@@ -24,6 +25,7 @@ export type InboxSamples = typeof import("./demo");
 
 export default function InboxScreen() {
   const t = useT(inboxMessages);
+  const tw = useT(workMessages);
   const { demo } = useRuntime();
   const samples = useSamples("inbox", loadSamples);
   const approvalsOn = canQuery(useAvailability("approvals"));
@@ -70,7 +72,11 @@ export default function InboxScreen() {
   const reads = qc.getQueryState(workKeys.approvals(scope))?.dataUpdateCount ?? 0;
   const [asked, setAsked] = useState<{ id: string; reads: number } | null>(null);
   useEffect(() => {
-    if (!reviewId || !canRead) return;
+    // Each opening asks again: a read for an earlier opening of the same request does not count.
+    if (!reviewId || !canRead) {
+      setAsked(null);
+      return;
+    }
     const key = workKeys.approvals(scope);
     setAsked({ id: reviewId, reads: qc.getQueryState(key)?.dataUpdateCount ?? 0 });
     // A read already under way is joined rather than restarted.
@@ -78,6 +84,8 @@ export default function InboxScreen() {
   }, [reviewId, canRead, qc, scope]);
   const freshReview =
     reviewId !== null && asked?.id === reviewId && approvals.isSuccess && !approvals.isFetching && reads > asked.reads ? reviewId : null;
+  // While that read runs, or waits for the connection, say so rather than showing nothing.
+  const reviewRead = reviewId !== null && freshReview === null && approvalsOn ? approvals.fetchStatus : "idle";
 
   // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is read.
   // The selected approval is a snapshot, so the dialog keeps its outcome after a refetch drops it.
@@ -193,6 +201,11 @@ export default function InboxScreen() {
         <p className="sub" style={{ margin: "-4px 0 0" }}>
           {t("note")}
         </p>
+        {reviewRead !== "idle" && (
+          <p role="status" className="small muted" style={{ margin: 0 }}>
+            {tw(reviewRead === "paused" ? "recheckOffline" : "checking")}
+          </p>
+        )}
         <div role="tabpanel" aria-label={tabLabel[tab]} className="col" style={{ gap: 12 }}>
           {tab === "needs-me" && (
             <>

@@ -250,6 +250,33 @@ describe("approval decision flow", () => {
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the request again when its review is reopened, and explains one decided meanwhile", async () => {
+    let pending = [APPROVAL];
+    renderInbox({ "exec.approval.list": () => ({ pending }) });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    // Decided elsewhere while the review was closed: the list on screen still shows it.
+    pending = [];
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "This request is no longer waiting" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+  });
+
+  it("says it is offline instead of opening a review from the cached list", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    renderInbox({ "exec.approval.list": list });
+    const review = await screen.findByRole("button", { name: "Review" });
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(review);
+    expect(await screen.findByText(/You're offline/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Recovery: back online, the request is read and the review opens.
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(screen.queryByText(/You're offline/)).toBeNull();
+  });
+
   it("explains a request that was already decided or expired", async () => {
     renderInbox({
       "exec.approval.list": () => ({ pending: [APPROVAL] }),
@@ -309,7 +336,8 @@ describe("approval decision flow", () => {
     // The card's Review stays reachable but inert while the decision is in flight.
     expectBlocked(await screen.findByRole("button", { name: "Review" }), "Waiting for Dewee to confirm…", request);
     await act(async () => router.navigate("/inbox?review=apv-1"));
-    expect(await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    // The review opens once the request is read again.
+    expect(await within(await screen.findByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
     pending = [];
     await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
     expect(await screen.findByText("Approved · runs once")).toBeTruthy();
