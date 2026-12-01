@@ -102,8 +102,11 @@ describe("app root under the session observer", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.queryByText(APPROVAL_A.command)).toBeNull();
       expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
-      // B's inbox answers for B: the deep link explains instead of reopening A's request.
-      expect(await screen.findByText("This request is no longer waiting", undefined, SETTLE)).toBeTruthy();
+      // A review link belongs to the session that opened it: B gets the plain Inbox and
+      // learns nothing about A's request, not even that it is no longer waiting.
+      await waitFor(() => expect(router.state.location.search).toBe(""), SETTLE);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText("This request is no longer waiting")).toBeNull();
       expect(screen.queryByText(APPROVAL_A.command)).toBeNull();
       expect(calls("exec.approval.approve")).toHaveLength(0);
       expect(router.state.location.pathname).toBe("/inbox");

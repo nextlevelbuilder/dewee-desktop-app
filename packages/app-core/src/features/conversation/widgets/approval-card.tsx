@@ -5,8 +5,10 @@ import { Link, useLocation } from "react-router";
 import { useAvailability, useLocale, useRuntime, useT } from "../../../runtime";
 import { useSession } from "../../../shell/session";
 import { canQuery, useApprovals } from "../../work/hooks";
+import { reviewLinkState } from "../../work/return-path";
 import { WireError } from "../../work/wire";
 import { failureKind } from "../errors";
+import { useConversationScope } from "../scope";
 import type { ApprovalWidgetData } from "../types";
 import { OffButton } from "../ui-helpers";
 import { widgetMessages } from "../widget-messages";
@@ -133,6 +135,10 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
   const expired = useExpired(expiresAt);
   const back = `${location.pathname}${location.search}`;
   const review = `/inbox?review=${encodeURIComponent(approvalId)}&from=${encodeURIComponent(back)}`;
+  // The link belongs to the signed-in session that opens it; the Inbox honours it for that session only.
+  const scope = useConversationScope();
+  const signedIn = useSession((s) => s.user !== null);
+  const linkState = signedIn ? reviewLinkState(scope) : undefined;
   // A response this version cannot read, or a refusal, is not helped by checking again.
   const canRecheck = q.isError && !(q.error instanceof WireError) && failureKind(q.error) === "retryable";
 
@@ -172,7 +178,7 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
       {body}
       {available && (
         <div className="row wrap">
-          <Link className="btn-p" to={review}>
+          <Link className="btn-p" to={review} state={linkState}>
             {t("reviewInInbox")}
           </Link>
         </div>
