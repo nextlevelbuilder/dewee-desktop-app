@@ -17,19 +17,31 @@ const TASK = {
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
-function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
-  return renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", handlers, capabilities: { tasks: "live" } });
+function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>, strict = false) {
+  return renderScreen(McpTaskScreen, {
+    path: "/tasks/task-1",
+    pattern: "/tasks/:taskId",
+    handlers,
+    capabilities: { tasks: "live" },
+    strict,
+  });
+}
+
+async function openStop() {
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+  return screen.findByRole("dialog", { name: "Cancel this task?" });
 }
 
 async function confirmStop() {
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
-  const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+  const dialog = await openStop();
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
   return dialog;
 }
@@ -131,19 +143,64 @@ describe("task stop flow", () => {
     expect(await within(dialog).findByText(/Dewee refused to stop this task/)).toBeTruthy();
   });
 
-  it("shows a refusal with its reason and no retry, also after reopening", async () => {
+  it.each([false, true])("shows a refusal with no retry, then a reopened dialog starts fresh (StrictMode: %s)", async (strict) => {
     const stop = vi.fn(() => {
       throw new RpcError({ code: "POLICY_DENIED", message: "no" });
     });
-    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop }, strict);
     const dialog = await confirmStop();
     expect(await within(dialog).findByText(/a workspace policy doesn't allow stopping it/)).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Cancel again…" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
-    const reopened = await screen.findByRole("dialog", { name: "Cancel this task?" });
-    expect(within(reopened).getByText(/Dewee refused to stop this task/)).toBeTruthy();
-    expect(within(reopened).queryByRole("button", { name: "Cancel again…" })).toBeNull();
+
+    // Reopened: the old answer is gone, and keeping the task running sends nothing.
+    let reopened = await openStop();
+    expect(within(reopened).queryByText(/Dewee refused to stop this task/)).toBeNull();
+    fireEvent.click(within(reopened).getByRole("button", { name: "Keep running" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    // A new, deliberate request is the person's choice, and Dewee decides it again.
+    reopened = await openStop();
+    expect(within(reopened).queryByText(/Dewee refused to stop this task/)).toBeNull();
+    fireEvent.click(within(reopened).getByRole("button", { name: "Cancel task" }));
+    expect(await within(reopened).findByText(/Dewee refused to stop this task/)).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("shows an answer that arrived after closing once, then starts fresh (StrictMode: %s)", async (strict) => {
+    const answer = deferred<unknown>();
+    const stop = vi.fn(() => answer.promise);
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop }, strict);
+    const dialog = await confirmStop();
+    await within(dialog).findByText("Waiting for Dewee to confirm…");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await act(async () => answer.reject(new RpcError({ code: "POLICY_DENIED", message: "no" })));
+
+    // Nobody saw the answer yet: the next opening shows it.
+    let reopened = await openStop();
+    expect(await within(reopened).findByText(/a workspace policy doesn't allow stopping it/)).toBeTruthy();
+    fireEvent.click(within(reopened).getByRole("button", { name: "Close" }));
+
+    // It was shown: the opening after that starts fresh.
+    reopened = await openStop();
+    expect(within(reopened).queryByText(/Dewee refused to stop this task/)).toBeNull();
+    expect(within(reopened).getByRole("button", { name: "Cancel task" })).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an unknown outcome through reopening, re-checked and never resent", async () => {
+    const get = vi.fn(() => TASK);
+    const stop = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    renderTask({ "native_task.get": get, "native_task.stop": stop }, true);
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    const reopened = await openStop();
+    expect(await within(reopened).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(within(reopened).getByRole("button", { name: "Cancel again…" })).toBeTruthy();
     expect(stop).toHaveBeenCalledTimes(1);
   });
 

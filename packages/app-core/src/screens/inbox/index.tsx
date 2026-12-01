@@ -8,6 +8,7 @@ import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
+import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
@@ -110,6 +111,9 @@ export default function InboxScreen() {
 
   // A request this session opened that is no longer in the list gets an explanation, not silence.
   const missing = owned && !!reviewId && !selected && approvals.isSuccess && !reviewKnown;
+  // Nothing is read without a signed-in identity: say so instead of loading forever.
+  const signedOut = useWorkSignedOut();
+  if (signedOut) return <WorkSignedOut />;
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
