@@ -16,7 +16,10 @@ const PAST_END = "999999999";
 export interface WorkspaceSource {
   workspaceId(): string | null;
   getSession(): { status: "signed-in" | "signed-out" };
-  /** Reads the workspace again when start-up could not; resolves null when none is open. */
+  /**
+   * Reads the workspace again when start-up could not; resolves null when none is open and
+   * rejects when the list could not be read.
+   */
   ensureWorkspace?(): Promise<string | null>;
 }
 
@@ -188,7 +191,10 @@ export class BffTransport implements Transport {
   private async workspacePath(): Promise<string> {
     if (this.current !== "connected") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
     const ws = this.source.workspaceId() ?? (await this.source.ensureWorkspace?.()) ?? null;
-    if (!ws) throw new RpcError({ code: "NOT_FOUND", message: "No workspace is open.", details: { relayCode: "no_workspace" } });
+    // Retryable: a workspace can open for this member at any time (one still being set up),
+    // and a Retry press reads the list again past the BFF's short "none open" cache.
+    if (!ws)
+      throw new RpcError({ code: "NOT_FOUND", message: "No workspace is open.", retryable: true, details: { relayCode: "no_workspace" } });
     return `/bff/api/workspaces/${encodeURIComponent(ws)}`;
   }
 

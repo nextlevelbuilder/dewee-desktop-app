@@ -2,7 +2,7 @@
 import { App, createRouter, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { browserNavigator, probeBff } from "./bff-runtime";
 import { BootScreen, SignInNoticeBanner } from "./boot-screen";
 import { describeNotice, NOTICE_REASONS, type NoticeReason, NoticeStore, takeSignInReason } from "./sign-in-notice";
@@ -84,10 +84,21 @@ describe("boot screen", () => {
   });
 });
 
-/** The real app on the BFF parts, signed in, at `path`; `answer` serves the relay. */
-async function mountSignedIn(path: string, answer: (path: string) => Response, notify?: (r: NoticeReason) => void) {
+const ACME = () => Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
+
+/**
+ * The real app on the BFF parts, signed in, at `path`; `answer` serves the relay and
+ * `workspaces` the workspace list (plain and `fresh=1` reads). Every path asked is recorded.
+ */
+async function mountSignedIn(
+  path: string,
+  answer: (path: string) => Response,
+  { notify, workspaces = ACME }: { notify?: (r: NoticeReason) => void; workspaces?: (path: string) => Response } = {},
+) {
+  const asked: string[] = [];
   const fetch: typeof globalThis.fetch = async (input) => {
     const p = String(input);
+    asked.push(p);
     if (p === "/bff/session")
       return Response.json({
         signIn: "available",
@@ -95,8 +106,7 @@ async function mountSignedIn(path: string, answer: (path: string) => Response, n
         session: { user: { id: "u_1", email: "an@example.com", displayName: "An" }, expiresAt: "" },
         csrfToken: "c".repeat(43),
       });
-    if (p === "/bff/api/workspaces" || p === "/bff/api/workspaces?fresh=1")
-      return Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
+    if (p === "/bff/api/workspaces" || p === "/bff/api/workspaces?fresh=1") return workspaces(p);
     return answer(p);
   };
   const probe = await probeBff({ fetch, nav: browserNavigator(), timeoutMs: 1_000, notify });
@@ -114,7 +124,7 @@ async function mountSignedIn(path: string, answer: (path: string) => Response, n
       <App runtime={runtime} router={createRouter("browser")} />
     </SignInAdapterProvider>,
   );
-  return probe.bff;
+  return { ...probe.bff, asked };
 }
 
 describe("new conversation on the web", () => {
@@ -125,13 +135,54 @@ describe("new conversation on the web", () => {
   });
 });
 
+describe("no open workspace in the real app", () => {
+  let activeUntil = 0;
+  const activate = () => {
+    activeUntil = Date.now() + 5_000;
+  };
+  beforeAll(() => {
+    // jsdom has no user activation: a press makes the page active for a few seconds, as browsers do.
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      get: () => ({ isActive: Date.now() < activeUntil, hasBeenActive: activeUntil > 0 }),
+    });
+    window.addEventListener("click", activate, true);
+  });
+  afterAll(() => {
+    window.removeEventListener("click", activate, true);
+    Reflect.deleteProperty(navigator, "userActivation");
+  });
+
+  it("offers Retry, and a press asks the server past the BFF's cached answer", async () => {
+    let ready = false;
+    const none = () => Response.json({ workspaces: [] });
+    const { asked, adapter } = await mountSignedIn("/agents", () => Response.json({ agents: [] }), {
+      // Until a fresh read, the BFF answers "none open" from its short cache.
+      workspaces: (p) => (ready && p.endsWith("?fresh=1") ? ACME() : none()),
+    });
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 8_000 });
+    // The workspace is set up meanwhile; the first load and the automatic retry used the cache.
+    ready = true;
+    expect(asked.filter((p) => p.startsWith("/bff/api/workspaces"))).toEqual([
+      "/bff/api/workspaces?fresh=1",
+      "/bff/api/workspaces",
+      "/bff/api/workspaces",
+    ]);
+    fireEvent.click(retry);
+    await waitFor(() => expect(asked).toContain("/bff/api/workspaces/ws_1/agents"));
+    expect(asked.filter((p) => p === "/bff/api/workspaces?fresh=1")).toHaveLength(2);
+    expect(adapter.workspaceId()).toBe("ws_1");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
+  }, 15_000);
+});
+
 describe("session ended in the real app", () => {
   it("asks to sign in again and signs in back to the page the user was on", async () => {
     const notify = vi.fn<(r: NoticeReason) => void>();
     const bff = await mountSignedIn(
       "/agents?tab=all",
       () => Response.json({ error: { code: "session_ended", message: "" } }, { status: 401 }),
-      notify,
+      { notify },
     );
     await waitFor(() => expect(window.location.pathname).toBe("/login"));
     expect(notify).toHaveBeenCalledWith("session_ended");

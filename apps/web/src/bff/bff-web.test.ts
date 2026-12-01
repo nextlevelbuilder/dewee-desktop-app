@@ -384,6 +384,76 @@ describe("workspace switching", () => {
   });
 });
 
+describe("no open workspace", () => {
+  const none = () => Response.json({ workspaces: [] });
+  const listReads = (calls: Call[]) =>
+    calls.filter((c) => c.path === "/bff/api/workspaces" || c.path === "/bff/api/workspaces?fresh=1").map((c) => c.path);
+
+  /**
+   * A member whose workspace is still being set up: start-up finds none, and the BFF keeps
+   * answering "none" from its short cache until a fresh read asks the server again.
+   */
+  async function waitingMember() {
+    let ready = false;
+    let pressed = false;
+    const booted = await boot(
+      {
+        "GET /bff/api/workspaces": (call) => (ready && call.path.endsWith("?fresh=1") ? threeWorkspaces() : none()),
+        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+      },
+      { explicitAction: () => pressed },
+    );
+    return { ...booted, open: () => (ready = true), press: (on: boolean) => (pressed = on) };
+  }
+
+  it("is a retryable failure, so the screen offers Retry rather than a dead end", async () => {
+    const { parts } = await waitingMember();
+    const err = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
+    expect((err as RpcError).details).toEqual({ relayCode: "no_workspace" });
+    expect(classifyError(err)).toMatchObject({ kind: "not-found", retryable: true });
+  });
+
+  it("reads from the BFF cache on automatic retries, and past it when the user presses Retry", async () => {
+    const { parts, bff, open, press } = await waitingMember();
+    open();
+    // Automatic reads (first load, background retry) take the cached "none".
+    await expect(parts.parts.transport.request("agents.list")).rejects.toMatchObject({ details: { relayCode: "no_workspace" } });
+    await expect(parts.parts.transport.request("agents.list")).rejects.toMatchObject({ details: { relayCode: "no_workspace" } });
+    expect(listReads(bff.calls)).toEqual(["/bff/api/workspaces?fresh=1", "/bff/api/workspaces", "/bff/api/workspaces"]);
+    // A Retry press asks the server again and opens the workspace that is now ready.
+    press(true);
+    expect(await parts.parts.transport.request("agents.list")).toEqual({ agents: [] });
+    expect(listReads(bff.calls).at(-1)).toBe("/bff/api/workspaces?fresh=1");
+    expect(parts.adapter.workspaceId()).toBe("ws_1");
+  });
+
+  it("does not let a pressed Retry join an automatic read already waiting on the cache", async () => {
+    const { parts, bff, open, press } = await waitingMember();
+    open();
+    const automatic = parts.adapter.ensureWorkspace();
+    press(true);
+    const pressedRead = parts.adapter.ensureWorkspace();
+    // A second press joins the fresh read in flight instead of starting another.
+    const again = parts.adapter.ensureWorkspace();
+    expect(await pressedRead).toBe("ws_1");
+    expect(await again).toBe("ws_1");
+    await automatic;
+    expect(listReads(bff.calls)).toEqual(["/bff/api/workspaces?fresh=1", "/bff/api/workspaces", "/bff/api/workspaces?fresh=1"]);
+    expect(parts.adapter.workspaceId()).toBe("ws_1");
+  });
+
+  it("reports a list that cannot be read as that failure, not as no workspace", async () => {
+    let fail = false;
+    const { parts } = await boot({
+      "GET /bff/api/workspaces": () => (fail ? Response.json({ error: { code: "internal" } }, { status: 503 }) : none()),
+    });
+    fail = true;
+    const err = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
+    expect((err as RpcError).details).not.toEqual({ relayCode: "no_workspace" });
+    expect(classifyError(err)).toMatchObject({ kind: "unavailable", retryable: true });
+  });
+});
+
 describe("new conversations", () => {
   it("explains that starting a conversation is not available yet, without a request", async () => {
     const { parts, bff } = await boot({});

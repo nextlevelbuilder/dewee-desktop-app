@@ -31,8 +31,23 @@ export interface ChoiceStorage {
   set(key: string, value: string): void;
 }
 
+/**
+ * True while the page has transient user activation: the request comes straight from a
+ * press or key (such as a Retry button), not from a timer or an automatic retry.
+ */
+export function userActivated(): boolean {
+  const activation = (globalThis.navigator as { userActivation?: { isActive?: boolean } } | undefined)?.userActivation;
+  return activation?.isActive === true;
+}
+
 export interface BffAdapterOptions {
   storage?: ChoiceStorage;
+  /**
+   * Whether the current request is an explicit user action (defaults to `userActivated`).
+   * An explicit read of the workspace list asks the upstream again (`fresh=1`); automatic
+   * reads may get the BFF's short-lived "no open workspace" answer.
+   */
+  explicitAction?: () => boolean;
   /** Receives `session_ended` when a session ends without the user signing out. */
   notify?: (reason: NoticeReason) => void;
 }
@@ -62,7 +77,7 @@ export class BffSignInAdapter implements SignInAdapter {
   private readonly hooks = new Set<(session: SignInSession) => void>();
   private readonly issuer: URL;
   private signingOut = false;
-  private loadingWorkspace: Promise<string | null> | null = null;
+  private loadingWorkspace: { fresh: boolean; done: Promise<string | null> } | null = null;
   /** Bumped by every switch and confirmation: only the latest may change the workspace. */
   private switchSeq = 0;
 
@@ -220,30 +235,39 @@ export class BffSignInAdapter implements SignInAdapter {
   }
 
   /**
-   * The open workspace, reading the list again when start-up could not (slow or failed).
-   * One read at a time; null when the member has no open workspace or the read failed.
+   * The open workspace, reading the list again when start-up could not (slow or failed) or
+   * the member had none. One read at a time. Resolves null when no workspace is open and
+   * rejects with the read's own error when the list could not be read. A read started by
+   * the user (a Retry press) bypasses the BFF's cached "no open workspace" answer;
+   * automatic reads may use it.
    */
   ensureWorkspace(): Promise<string | null> {
     const current = this.workspaceId();
     if (current || this.session.status !== "signed-in") return Promise.resolve(current);
-    this.loadingWorkspace ??= (async () => {
+    const fresh = (this.opts.explicitAction ?? userActivated)();
+    // Join a read in flight unless this one must be fresh and that one is not.
+    if (this.loadingWorkspace && (this.loadingWorkspace.fresh || !fresh)) return this.loadingWorkspace.done;
+    const flight = { fresh, done: Promise.resolve<string | null>(null) };
+    flight.done = (async () => {
       const before = this.session;
       try {
-        const listed = openWorkspaces(
-          await this.client.json("GET", "/bff/api/workspaces", undefined, AbortSignal.timeout(WORKSPACE_READ_MS)),
-        );
+        const path = fresh ? FRESH_WORKSPACES : "/bff/api/workspaces";
+        const listed = openWorkspaces(await this.client.json("GET", path, undefined, AbortSignal.timeout(WORKSPACE_READ_MS)));
         if (this.session !== before || before.status !== "signed-in") return this.workspaceId();
         this.setList(listed);
         const workspace = this.preferred(before.account.user.id);
         if (workspace) this.set({ status: "signed-in", account: { ...before.account, workspace } });
         return workspace?.id ?? null;
-      } catch {
-        return null;
+      } catch (err) {
+        // A read the session outlived says nothing about it; otherwise the failure explains itself.
+        if (this.session !== before) return this.workspaceId();
+        throw err;
       } finally {
-        this.loadingWorkspace = null;
+        if (this.loadingWorkspace === flight) this.loadingWorkspace = null;
       }
     })();
-    return this.loadingWorkspace;
+    this.loadingWorkspace = flight;
+    return flight.done;
   }
 
   /** This web app signs in only to the server its BFF is configured for. */
