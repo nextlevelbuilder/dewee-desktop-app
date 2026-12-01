@@ -56,7 +56,10 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
       const canRetry = m.delivery === "unknown" || m.failure?.retryable !== false;
       return (
         <div className="row wrap small" style={{ gap: 8, marginTop: 4 }} role="alert">
-          <Chip tone={m.delivery === "failed" ? "bad" : "warn"}>{m.delivery === "failed" ? t("failed") : t("unknown")}</Chip>
+          <Chip tone={m.delivery === "failed" ? "bad" : "warn"}>
+            {m.delivery === "failed" ? t("failed") : m.unconfirmed ? t("unconfirmed") : t("unknown")}
+          </Chip>
+          {m.delivery === "unknown" && m.unconfirmed && <span className="sub">{t("unconfirmedNote")}</span>}
           {m.failure?.reason && <span className="sub">{t("refusedReason", { reason: m.failure.reason })}</span>}
           {m.checkFailed && <span className="sub">{t("checkFailed")}</span>}
           {handlers.onRetry && canRetry && (

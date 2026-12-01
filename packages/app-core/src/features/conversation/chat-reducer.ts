@@ -149,6 +149,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         local: state.local.flatMap((m) => {
           if (!m.delivery || m.delivery === "sent") return [];
           if (m.delivery !== "unknown" && m.delivery !== "sending") return [m];
+          // A count match already proved ambiguous for this message: only the user's check settles it.
+          if (m.unconfirmed && m.delivery === "unknown") return [m];
           const landed = hasLanded(action.messages, m);
           if (m.delivery === "unknown") return landed ? [] : [{ ...m, landed: undefined }];
           return [{ ...m, landed: landed || undefined }];
@@ -174,6 +176,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
                 (m) =>
                   m.text === action.text &&
                   !m.landed &&
+                  !m.unconfirmed &&
                   (m.delivery === "queued" || m.delivery === "sending" || m.delivery === "unknown" || m.delivery === "sent"),
               ).length,
           },
@@ -190,7 +193,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
                 failure: action.failure,
                 checkFailed: action.checkFailed,
                 // A refused send was not the copy history showed: bring it back with its reason.
-                landed: action.delivery === "failed" ? undefined : m.landed,
+                // An unknown outcome cannot be settled by that match either: bring it back and
+                // let the user check, without resending.
+                landed: action.delivery === "failed" || action.delivery === "unknown" ? undefined : m.landed,
+                unconfirmed: action.delivery === "unknown" ? m.unconfirmed || m.landed || undefined : m.unconfirmed,
               }
             : m,
         ),

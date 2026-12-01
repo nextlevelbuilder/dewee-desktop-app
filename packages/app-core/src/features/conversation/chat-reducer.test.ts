@@ -165,6 +165,25 @@ describe("reconciling without clocks", () => {
     ]);
   });
 
+  it("brings back a hidden in-flight copy as unconfirmed when its send ends unknown, and keeps it until checked", () => {
+    const sent = run(initialChatState, sendText("x", "ok"));
+    const hidden = run(sent, { type: "history", messages: [mine("ok", "h1")] });
+    expect(visibleMessages(hidden).map((m) => m.id)).toEqual(["h1"]);
+    const unknown = run(hidden, { type: "delivery", id: "x", delivery: "unknown" });
+    expect(visibleMessages(unknown).at(-1)).toMatchObject({ id: "x", delivery: "unknown", unconfirmed: true });
+    expect(unknown.local[0]?.landed).toBeUndefined();
+    // A later history load, even one that still seems to hold it, never settles it silently.
+    const reloaded = run(unknown, { type: "history", messages: [mine("ok", "h1")] });
+    expect(visibleMessages(reloaded).at(-1)).toMatchObject({ id: "x", delivery: "unknown", unconfirmed: true });
+    // A failed check keeps the mark; the user's own check is what retires it.
+    const checkFailed = run(reloaded, { type: "delivery", id: "x", delivery: "unknown", checkFailed: true });
+    expect(checkFailed.local[0]).toMatchObject({ unconfirmed: true, checkFailed: true });
+    // It is already counted in history, so a new identical message is not offset by it twice.
+    expect(run(reloaded, sendText("y", "ok")).local.at(-1)?.ownBefore).toBe(1);
+    // An ordinary unknown send that history never matched is not marked.
+    expect(run(sent, { type: "delivery", id: "x", delivery: "unknown" }).local[0]?.unconfirmed).toBeUndefined();
+  });
+
   it("brings back a hidden in-flight copy when the server refuses it", () => {
     const sent = run(initialChatState, sendText("x", "ok"));
     // A copy that looks like ours arrives while the send is still in flight.
