@@ -2,8 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { create } from "zustand";
-import { useDock } from "../../shell/mini-app-dock";
-import { useSession } from "../../shell/session";
+import { resetSessionScope, useSession } from "../../shell/session";
 import { type SignInSession, useSignInAdapter } from "./sign-in-adapter";
 import type { SignedInAccount } from "./sign-in-flow";
 
@@ -22,9 +21,11 @@ interface SessionScope {
 const useSessionScope = create<SessionScope>(() => ({ epoch: 0, endedEntry: null }));
 
 /**
- * Forget everything that belongs to the previous account, then show `next` (if any):
- * display identity, inbox count, the workspace's mini-app dock, mutations and every
- * cached query.
+ * Forget everything that belongs to the previous account, then show `next` (if any).
+ * The shell's session-end routine (`resetSessionScope`) handles the shell side: display
+ * identity, inbox count, the mini-app dock and its catalog, switch banners, workspace
+ * status, and stopping device control when the principal leaves. This adds mutations and
+ * every cached query.
  *
  * - Mutations still running for the previous account lose their callbacks, so they
  *   cannot report or write into the cache once they settle, then they are forgotten.
@@ -35,9 +36,7 @@ const useSessionScope = create<SessionScope>(() => ({ epoch: 0, endedEntry: null
  *   with none they stay empty and do not fetch, because sign-in replaces the screen.
  */
 export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null): void {
-  useSession.getState().setSession(next?.user ?? null, next?.workspace ?? null);
-  useSession.getState().setInboxCount(0);
-  useDock.setState({ apps: [], activeId: null });
+  resetSessionScope(next ? { user: next.user, workspace: next.workspace ?? null } : null);
   const mutations = queryClient.getMutationCache();
   for (const mutation of mutations.getAll()) {
     mutation.setOptions({ ...mutation.options, onMutate: undefined, onSuccess: undefined, onError: undefined, onSettled: undefined });

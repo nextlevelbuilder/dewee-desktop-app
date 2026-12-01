@@ -15,12 +15,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, buildRoutes, Gate } from "../app";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import { AppShell } from "./app-shell";
-import { useAppStatus } from "./app-status";
+import { LOAD_TIMEOUT_MS, useAppStatus } from "./app-status";
 import { controlStarted, useDeviceControl } from "./device-control";
 import { loadDockPins, pinKey, saveDockPins } from "./dock-persistence";
 import { useDock } from "./mini-app-dock";
 import { NO_PWA, type PwaHost, type PwaSnapshot, useUpdatePostponed } from "./pwa";
-import { useSession } from "./session";
+import { useSession, WorkspaceSwitchRefused } from "./session";
 import { RouteError, UnsupportedVersion } from "./system-states";
 
 function runtime(caps: CapabilityMap, transport: Transport = createFixtureTransport({}), extra: Partial<Runtime> = {}): Runtime {
@@ -67,12 +67,14 @@ beforeEach(() => {
     workspacesListed: false,
     switchingTo: null,
     switchFailed: null,
+    workspaceUnconfirmed: false,
+    lateSwitch: null,
     switcher: null,
     inboxCount: 3,
   });
   useAppStatus.setState({ unsupported: null, rateLimit: null, degraded: {}, lastSuccess: {}, boot: "ready" });
   useUpdatePostponed.setState({ postponed: false });
-  useDeviceControl.setState({ session: null, stopping: false, outcome: null });
+  useDeviceControl.setState({ session: null, stopping: false, redacted: false, outcome: null });
   useDock.setState({ apps: [], activeId: null, installed: null });
   window.localStorage.clear();
 });
@@ -257,17 +259,35 @@ describe("device stop lane across the app", () => {
     expect(bar.closest(".shell-main")).not.toBeNull();
   });
 
-  it("keeps the bar and shortcut on the sign-in page after signing out", async () => {
-    const stop = vi.fn(async () => {});
+  /** Sign out from the account menu with an agent controlling the device. */
+  async function signOutWhileControlled(stop: () => Promise<void>) {
     const router = app(runtime({}));
-    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop }));
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", detail: "Safari · 4 min left", stop }));
     fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
     await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
     expect(router.state.location.pathname).toBe("/login");
     expect(screen.getByText("login page")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Device control" })).toBeTruthy();
-    await act(async () => pressStop());
+  }
+  const previousDetails = () => ["Mây", "MacBook", "Safari · 4 min left"].filter((text) => document.body.textContent?.includes(text));
+
+  it("stops device control on sign-out and names nothing of it on the sign-in page", async () => {
+    const stop = vi.fn(async () => {});
+    await signOutWhileControlled(stop);
     expect(stop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    expect(screen.getByText("Stopped. The agent from the previous session no longer controls this device.")).toBeTruthy();
+    expect(previousDetails()).toEqual([]);
+  });
+
+  it("keeps a generic bar with a working Stop on the sign-in page when the stop cannot be confirmed", async () => {
+    const stop = vi.fn(async () => Promise.reject(new Error("broker unreachable")));
+    await signOutWhileControlled(stop);
+    const bar = screen.getByRole("region", { name: "Device control" });
+    expect(bar.textContent).toContain("An agent from the previous session is still controlling this device");
+    expect(bar.textContent).toContain("The stop could not be confirmed");
+    expect(previousDetails()).toEqual([]);
+    await act(async () => pressStop());
+    expect(stop).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the bar and shortcut while a workspace switch is in progress", async () => {
@@ -390,14 +410,22 @@ describe("workspace menu", () => {
     expect(screen.getByRole("button", { name: "Switch workspace: Xưởng In" })).toBeTruthy();
   });
 
+  const CHECKING = "Checking which workspace is active… Changes are paused until it's confirmed.";
   it.each([
-    ["refuses", () => Promise.reject(new Error("forbidden")), "Couldn't switch to Xưởng In. You're still in Nhà Sách Mây."],
+    ["refuses", () => Promise.reject(new WorkspaceSwitchRefused()), "Couldn't switch to Xưởng In. You're still in Nhà Sách Mây.", true],
+    [
+      "fails without a definite answer",
+      () => Promise.reject(new Error("network")),
+      `Couldn't confirm the switch to Xưởng In. ${CHECKING}`,
+      false,
+    ],
     [
       "answers with another workspace",
       async () => ({ id: "w9", name: "Elsewhere" }),
-      "The server's answer didn't match Xưởng In, so Dewee did not switch. Showing Nhà Sách Mây.",
+      `The server's answer didn't match Xưởng In. ${CHECKING}`,
+      false,
     ],
-  ])("stays in the current workspace with its dock and count when the server %s", async (_, switcher, banner) => {
+  ])("returns to the current workspace's view with its dock and count when the server %s", async (_, switcher, banner, known) => {
     const kho = { id: "kho", name: "Kho", mono: "KHO", trust: "official" as const, href: "/chat" };
     useSession.getState().setWorkspaces(
       [
@@ -422,6 +450,43 @@ describe("workspace menu", () => {
     expect(screen.queryByText("Chat couldn't be reached yet.")).toBeNull();
     expect(useDock.getState().apps).toEqual([kho]);
     expect(useSession.getState().inboxCount).toBe(3);
+    // Only a definite refusal says where the user is, and only that banner can be dismissed.
+    expect(useSession.getState().workspaceUnconfirmed).toBe(!known);
+    expect(document.body.textContent).not.toContain("Showing");
+    const close = screen.queryByRole("button", { name: "Close" });
+    expect(close !== null).toBe(known);
+  });
+
+  it("says so when a timed-out switch finishes after all", async () => {
+    let finish: (ws: { id: string; name: string }) => void = () => {};
+    useSession.getState().setWorkspaces(
+      [
+        { id: "w1", name: "Nhà Sách Mây" },
+        { id: "w2", name: "Xưởng In" },
+      ],
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    shell(runtime({}));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Xưởng In/ }));
+      await act(() => vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS));
+      expect(screen.getAllByText(`Switching to Xưởng In is taking longer than expected. ${CHECKING}`).length).toBeGreaterThan(0);
+      expect(screen.getByRole("button", { name: "Switch workspace: Nhà Sách Mây" })).toBeTruthy();
+      await act(async () => {
+        finish({ id: "w2", name: "Xưởng In" });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getAllByText("The switch to Xưởng In finished after all.").length).toBeGreaterThan(0);
+      expect(screen.getByRole("button", { name: "Switch workspace: Xưởng In" })).toBeTruthy();
+      expect(useSession.getState().workspaceUnconfirmed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

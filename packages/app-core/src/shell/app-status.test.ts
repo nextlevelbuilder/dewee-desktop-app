@@ -12,7 +12,9 @@ import {
   rateLimitRemainingSeconds,
   reduceAppStatus,
   resetScopedStatus,
+  setSideEffectHold,
   UNSUPPORTED_VERSION,
+  WORKSPACE_UNCONFIRMED,
   withAppStatus,
 } from "./app-status";
 
@@ -206,5 +208,23 @@ describe("withAppStatus", () => {
     await h.transport.request("chat.history");
     expect(h.events).toEqual([{ type: "request-ok", area: "chat", now: 1_000 }]);
     expect(h.transport.kind).toBe("fixture");
+  });
+});
+
+describe("side-effect hold while the active workspace is unknown", () => {
+  it("refuses side effects locally, lets reads through, and releases when lifted", async () => {
+    const h = harness(() => ["ok"]);
+    setSideEffectHold(true);
+    try {
+      await expect(h.transport.request("chat.send")).rejects.toMatchObject({ code: WORKSPACE_UNCONFIRMED });
+      await expect(h.transport.request("chat.history")).resolves.toEqual(["ok"]);
+      // Never sent, never reported as a failure of the area.
+      expect(h.calls).toEqual(["chat.history"]);
+      expect(h.events.filter((e) => e.type === "request-failed")).toEqual([]);
+    } finally {
+      setSideEffectHold(false);
+    }
+    await expect(h.transport.request("chat.send")).resolves.toEqual(["ok"]);
+    expect(h.calls).toEqual(["chat.history", "chat.send"]);
   });
 });

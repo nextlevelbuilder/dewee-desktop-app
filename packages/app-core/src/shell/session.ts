@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { create } from "zustand";
-import { LOAD_TIMEOUT_MS, resetScopedStatus } from "./app-status";
+import { LOAD_TIMEOUT_MS, resetScopedStatus, setSideEffectHold } from "./app-status";
+import { stopForSessionEnd } from "./device-control";
 import { useDock } from "./mini-app-dock";
 
 export interface SessionUser {
@@ -17,10 +18,28 @@ export interface SessionWorkspace {
 }
 
 /**
- * Why a switch did not happen: the server refused or could not be reached, it answered
- * with a different workspace than requested, or it did not answer in time.
+ * Why a switch did not happen.
+ * - `refused`: the server definitely refused it (the switcher threw `WorkspaceSwitchRefused`);
+ *   the active workspace is unchanged.
+ * - `failed`: any other error. The request may have reached the server, so the active
+ *   workspace is unknown.
+ * - `mismatch`: the server answered with a different workspace than requested.
+ * - `timeout`: no answer in time. A later answer naming the target is still applied.
  */
-export type SwitchFailure = "failed" | "mismatch" | "timeout";
+export type SwitchFailure = "refused" | "failed" | "mismatch" | "timeout";
+
+/**
+ * PROPOSAL: what a session layer's switcher throws when the server definitely refused the
+ * switch (for example, no access to that workspace), so the active workspace is known to
+ * be unchanged. Every other error leaves the active workspace unconfirmed. Not a verified
+ * Gateway contract.
+ */
+export class WorkspaceSwitchRefused extends Error {
+  constructor(message = "The server refused the workspace switch") {
+    super(message);
+    this.name = "WorkspaceSwitchRefused";
+  }
+}
 
 /** Server call that makes `id` the active workspace and returns it as the server sees it. */
 export type WorkspaceSwitcher = (id: string) => Promise<SessionWorkspace>;
@@ -43,9 +62,28 @@ export interface SessionState {
   workspacesListed: boolean;
   /** Target of an in-flight switch; the shell shows no workspace content meanwhile. */
   switchingTo: SessionWorkspace | null;
-  /** Last switch that did not happen, and why; shown until dismissed. */
+  /** Last switch that did not happen, and why. A refusal can be dismissed; the others last until confirmed. */
   switchFailed: { target: SessionWorkspace; reason: SwitchFailure } | null;
+  /**
+   * The active workspace is unknown: a switch failed, timed out or got a different answer
+   * after it may have reached the server. Requests with side effects are held while this
+   * is set (see `setSideEffectHold`).
+   *
+   * Requirement on the session layer, before anything calls `setWorkspaces` in a shipped
+   * build: read the server's active workspace and report it with `confirmActiveWorkspace`.
+   * Until then the marker stays set, the banner says the workspace is being checked, and
+   * side effects stay held. It also clears on a successful switch, a late answer naming the
+   * target, and any session end or principal change.
+   */
+  workspaceUnconfirmed: boolean;
+  /** A timed-out switch that finished after all; shown until dismissed. */
+  lateSwitch: SessionWorkspace | null;
   switcher: WorkspaceSwitcher | null;
+  /**
+   * Show who is signed in. A different principal (or none) after a signed-in one runs the
+   * whole session-end routine, `resetSessionScope`; any identity change invalidates a switch
+   * in flight.
+   */
   setSession(user: SessionUser | null, workspace: SessionWorkspace | null): void;
   /** Called by the session layer once the server lists workspaces and offers switching. */
   setWorkspaces(workspaces: SessionWorkspace[], switcher: WorkspaceSwitcher): void;
@@ -53,66 +91,160 @@ export interface SessionState {
   setServer(server: string | null): void;
 }
 
+const switchState = {
+  switchingTo: null,
+  switchFailed: null,
+  workspaceUnconfirmed: false,
+  lateSwitch: null,
+} satisfies Partial<SessionState>;
+
 const signedOutState = {
   user: null,
   workspace: null,
   inboxCount: 0,
   workspaces: [],
   workspacesListed: false,
-  switchingTo: null,
-  switchFailed: null,
   switcher: null,
+  ...switchState,
 } satisfies Partial<SessionState>;
+
+/**
+ * Bumped by every switch, every identity change, confirmation and session end. A switch
+ * only applies its result while it is still the latest generation, so an answer that
+ * arrives after sign-out, an account change or a confirmation changes nothing.
+ */
+let generation = 0;
 
 /**
  * Current signed-in identity as reported by the server. Display only: it grants
  * nothing, and is cleared on sign-out or workspace switch before new data loads.
  */
-export const useSession = create<SessionState>((set) => ({
+export const useSession = create<SessionState>((set, get) => ({
   ...signedOutState,
   // The server connection outlives a sign-out, so it is not part of the signed-out state.
   server: null,
   setServer: (server) => set({ server }),
-  setSession: (user, workspace) =>
-    set((s) => ({
+  setSession: (user, workspace) => {
+    const s = get();
+    if (s.user && s.user.id !== user?.id) {
+      resetSessionScope(user ? { user, workspace } : null);
+      return;
+    }
+    const changed = s.user?.id !== user?.id || s.workspace?.id !== workspace?.id;
+    if (changed) generation++;
+    set({
       user,
       workspace,
       workspaces: s.workspacesListed ? s.workspaces : workspace ? [workspace] : [],
-    })),
+      ...(changed ? switchState : {}),
+    });
+  },
   setWorkspaces: (workspaces, switcher) => set({ workspaces, workspacesListed: true, switcher }),
   setInboxCount: (inboxCount) => set({ inboxCount }),
 }));
 
-export type SwitchResult = "switched" | "unchanged" | "failed" | "discarded";
+// Requests with side effects wait while the active workspace is unknown.
+useSession.subscribe((s, prev) => {
+  if (s.workspaceUnconfirmed !== prev.workspaceUnconfirmed) setSideEffectHold(s.workspaceUnconfirmed);
+});
+
+/** Pinned, active and installed mini-apps all belong to one workspace of one principal. */
+function clearDock(): void {
+  useDock.setState({ apps: [], activeId: null, installed: null });
+}
+
+let registeredClearer: () => void = () => {};
+
+/** The query-cache part of clearing a workspace, registered by `ScopedDataRegistrar`. */
+function clearRegistered(): void {
+  registeredClearer();
+}
 
 /**
- * Bumped by every switch and by sign-out. A switch only applies its result while it is
- * still the latest generation, so an answer that arrives after sign-out changes nothing.
+ * The one session-end routine. Every path that ends a session or changes who is signed in
+ * or which workspace is open calls it: the shell's sign-out, the sign-in observer (sign-in,
+ * account or workspace switch, sign-out, expiry, revocation, another window) and
+ * `setSession` with a different principal. It
+ * - stops device control when the principal ends or changes, and hides that session's
+ *   details (see `stopForSessionEnd`);
+ * - invalidates any switch in flight and clears the switch banners and the
+ *   unconfirmed-workspace marker;
+ * - shows `next` (or nobody), clears the inbox count, then the dock with its installed
+ *   catalog (session first, so saved pins are never overwritten);
+ * - resets workspace-scoped status (rate limit, degraded areas).
+ * The query cache is the caller's: the observer resets it its own way, sign-out clears it.
  */
-let generation = 0;
+export function resetSessionScope(next: { user: SessionUser | null; workspace: SessionWorkspace | null } | null): void {
+  const s = useSession.getState();
+  const nextUser = next?.user ?? null;
+  const principalChanged = s.user?.id !== nextUser?.id;
+  // First, so nothing below can keep an agent running for a principal who left.
+  if (s.user && principalChanged) stopForSessionEnd();
+  generation++;
+  const workspace = nextUser ? (next?.workspace ?? null) : null;
+  useSession.setState({
+    ...switchState,
+    user: nextUser,
+    workspace,
+    inboxCount: 0,
+    ...(principalChanged || !nextUser
+      ? { workspaces: workspace ? [workspace] : [], workspacesListed: false, switcher: null }
+      : { workspaces: s.workspacesListed ? s.workspaces : workspace ? [workspace] : [] }),
+  });
+  clearDock();
+  resetScopedStatus();
+}
+
+/**
+ * The session layer's answer to "which workspace is active?" after a switch left it
+ * unconfirmed (or at any time). Clears the marker and releases held side effects. If the
+ * server says another workspace is active, the previous workspace's data is cleared first.
+ */
+export function confirmActiveWorkspace(active: SessionWorkspace, clearScopedData: () => void = clearRegistered): void {
+  const s = useSession.getState();
+  generation++;
+  if (s.workspace?.id === active.id) {
+    useSession.setState({ ...switchState, workspace: active });
+    return;
+  }
+  useSession.setState({ ...switchState, workspace: active, inboxCount: 0 });
+  clearScopedData();
+  clearDock();
+  resetScopedStatus();
+}
+
+export type SwitchResult = "switched" | "unchanged" | "failed" | "discarded";
+
+type Answer = SessionWorkspace | "timeout" | { error: unknown };
 
 /** Resolves with the switcher's answer, or with why there is none; never rejects. */
-function settle(call: () => Promise<SessionWorkspace>, timeoutMs: number): Promise<SessionWorkspace | "failed" | "timeout"> {
+function settle(call: Promise<SessionWorkspace>, timeoutMs: number): Promise<Answer> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve("timeout"), timeoutMs);
-    // The executor calls the switcher right away; a synchronous throw becomes a failure.
-    new Promise<SessionWorkspace>((answer) => answer(call()))
+    call
       .then(
         (ws) => resolve(ws),
-        () => resolve("failed"),
+        (error: unknown) => resolve({ error }),
       )
       .finally(() => clearTimeout(timer));
   });
 }
+
+const isWorkspace = (a: Answer): a is SessionWorkspace => typeof a === "object" && "id" in a;
 
 /**
  * Switch workspace. Workspace-scoped data (query cache, dock, counts, status banners) is
  * cleared before the server call, and the shell renders a skeleton until the new
  * workspace is known, so the previous workspace's content is never shown while switching.
  *
- * Only the requested workspace is accepted: a different answer, an error or no answer
- * within `timeoutMs` returns the user to the current workspace with its count and dock
- * restored and a banner saying why. A result that arrives after sign-out is discarded.
+ * Only the requested workspace is accepted. Otherwise the shell returns to the current
+ * workspace's view with its count and dock restored, and:
+ * - a definite refusal says the user is still in the current workspace;
+ * - any other outcome (error, different answer, no answer within `timeoutMs`) marks the
+ *   active workspace unconfirmed until the session layer confirms it. A late answer naming
+ *   the target is applied with a notice.
+ * A result that arrives after sign-out, an account change or a confirmation is discarded.
+ * While unconfirmed, choosing the current workspace again re-runs the switch to settle it.
  */
 export async function switchWorkspace(
   target: SessionWorkspace,
@@ -120,40 +252,59 @@ export async function switchWorkspace(
   timeoutMs: number = LOAD_TIMEOUT_MS,
 ): Promise<SwitchResult> {
   const before = useSession.getState();
-  if (before.switchingTo || before.workspace?.id === target.id) return "unchanged";
+  if (before.switchingTo || (before.workspace?.id === target.id && !before.workspaceUnconfirmed)) return "unchanged";
   const switcher = before.switcher;
   if (!switcher) return "failed";
   const mine = ++generation;
   const { apps, activeId, installed } = useDock.getState();
-  useSession.setState({ switchingTo: target, switchFailed: null, inboxCount: 0 });
+  useSession.setState({ switchingTo: target, switchFailed: null, lateSwitch: null, inboxCount: 0 });
   clearScopedData();
   resetScopedStatus();
-  const answer = await settle(() => switcher(target.id), timeoutMs);
+  // The executor calls the switcher right away; a synchronous throw becomes an error answer.
+  const call = new Promise<SessionWorkspace>((answer) => answer(switcher(target.id)));
+  const answer = await settle(call, timeoutMs);
   if (mine !== generation) return "discarded";
-  if (typeof answer !== "string" && answer.id === target.id) {
-    useSession.setState({ workspace: answer, switchingTo: null });
+  if (isWorkspace(answer) && answer.id === target.id) {
+    useSession.setState({ ...switchState, workspace: answer });
     return "switched";
   }
+  const reason: SwitchFailure =
+    answer === "timeout"
+      ? "timeout"
+      : isWorkspace(answer)
+        ? "mismatch"
+        : answer.error instanceof WorkspaceSwitchRefused
+          ? "refused"
+          : "failed";
   // Restore the dock while the skeleton is still up, so saved pins are never overwritten.
   useDock.setState({ apps, activeId, installed });
   useSession.setState({
     switchingTo: null,
     inboxCount: before.inboxCount,
-    switchFailed: { target, reason: typeof answer === "string" ? answer : "mismatch" },
+    switchFailed: { target, reason },
+    workspaceUnconfirmed: reason !== "refused",
   });
+  if (reason === "timeout") {
+    call.then(
+      (late) => {
+        if (mine !== generation || late.id !== target.id) return;
+        confirmActiveWorkspace(late, clearScopedData);
+        useSession.setState({ lateSwitch: late });
+      },
+      () => {},
+    );
+  }
   return "failed";
 }
 
 /**
- * Sign out of this client. Placeholder until the session API exists: it clears the
- * local session and every workspace-scoped cache, and invalidates any switch in flight.
+ * Sign out of this client. Placeholder until the session API exists: it runs the
+ * session-end routine (which stops device control) and clears the query cache.
  * Credentials never live in UI code, so there is nothing else to revoke from here.
  */
-export function signOut(clearScopedData: () => void): void {
-  generation++;
-  useSession.setState(signedOutState);
+export function signOut(clearScopedData: () => void = clearRegistered): void {
+  resetSessionScope(null);
   clearScopedData();
-  resetScopedStatus();
 }
 
 /** Clears everything scoped to the current workspace: server data cache, pinned and installed mini-apps. */
@@ -162,8 +313,18 @@ export function useClearWorkspaceData(): () => void {
   return useCallback(() => {
     void queryClient.cancelQueries();
     queryClient.clear();
-    useDock.getState().setApps([]);
-    useDock.getState().setActive(null);
-    useDock.getState().setInstalled(null);
+    clearDock();
   }, [queryClient]);
+}
+
+/** Lets the routines above clear the query cache from outside React. Mounted once by `App`. */
+export function ScopedDataRegistrar(): null {
+  const clear = useClearWorkspaceData();
+  useEffect(() => {
+    registeredClearer = clear;
+    return () => {
+      if (registeredClearer === clear) registeredClearer = () => {};
+    };
+  }, [clear]);
+  return null;
 }

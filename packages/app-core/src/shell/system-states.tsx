@@ -254,6 +254,7 @@ function DegradedBanner() {
 }
 
 const SWITCH_FAILURE_KEY: Record<SwitchFailure, ShellKey> = {
+  refused: "switchRefused",
   failed: "switchFailed",
   mismatch: "switchMismatch",
   timeout: "switchTimeout",
@@ -263,17 +264,34 @@ function switchFailedText(t: T, failed: { target: SessionWorkspace; reason: Swit
   return t(SWITCH_FAILURE_KEY[failed.reason], { name: failed.target.name, current: current?.name ?? "" });
 }
 
+/**
+ * Why a switch did not happen. Only a definite refusal names the current workspace and can
+ * be dismissed; otherwise the active workspace is unknown, and the banner stays until the
+ * session layer confirms it.
+ */
 function SwitchFailedBanner() {
   const t = useT(shellMessages);
   const failed = useSession((s) => s.switchFailed);
   const current = useSession((s) => s.workspace);
+  const late = useSession((s) => s.lateSwitch);
+  if (late)
+    return (
+      <div className="sysbanner warn">
+        <span className="grow">{t("switchLate", { name: late.name })}</span>
+        <Button small onClick={() => useSession.setState({ lateSwitch: null })}>
+          {t("close")}
+        </Button>
+      </div>
+    );
   if (!failed) return null;
   return (
     <div className="sysbanner bad">
       <span className="grow">{switchFailedText(t, failed, current)}</span>
-      <Button small onClick={() => useSession.setState({ switchFailed: null })}>
-        {t("close")}
-      </Button>
+      {failed.reason === "refused" && (
+        <Button small onClick={() => useSession.setState({ switchFailed: null })}>
+          {t("close")}
+        </Button>
+      )}
     </div>
   );
 }
@@ -285,6 +303,7 @@ function useAnnouncement(t: T): string {
   const degraded = useAppStatus((s) => s.degraded);
   const failed = useSession((s) => s.switchFailed);
   const current = useSession((s) => s.workspace);
+  const late = useSession((s) => s.lateSwitch);
   const [text, setText] = useState("");
   const until = rateLimit?.until;
   const auto = rateLimit?.autoRetry;
@@ -300,9 +319,10 @@ function useAnnouncement(t: T): string {
       const names = (areas.split(",") as StatusArea[]).map((a) => t(AREA_KEY[a])).join(", ");
       parts.push(`${t("degradedTitle")}: ${names}`);
     }
-    if (failed) parts.push(switchFailedText(t, failed, current));
+    if (late) parts.push(t("switchLate", { name: late.name }));
+    else if (failed) parts.push(switchFailedText(t, failed, current));
     setText(parts.join(" "));
-  }, [until, auto, areas, failed, locale]);
+  }, [until, auto, areas, failed, late, locale]);
   return text;
 }
 

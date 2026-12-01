@@ -203,6 +203,33 @@ export function resetScopedStatus(): void {
   useAppStatus.getState().dispatch({ type: "scope-reset" });
 }
 
+/**
+ * Client-local code for a request with side effects refused while the active workspace is
+ * unknown. Never sent by a server.
+ */
+export const WORKSPACE_UNCONFIRMED = "WORKSPACE_UNCONFIRMED";
+
+/**
+ * Stopping work is always allowed, so a stop never waits on a workspace check. Each names
+ * the run or task it stops rather than acting on "the current workspace".
+ */
+const HOLD_EXEMPT = new Set<ClientMethod>(["chat.abort", "native_task.stop"]);
+
+let sideEffectHold = false;
+
+/**
+ * Hold requests with side effects while the active workspace is unknown (set by the session
+ * store from its unconfirmed-workspace marker). Reads still go out: they change nothing,
+ * and the session layer needs them to find out which workspace is active.
+ */
+export function setSideEffectHold(on: boolean): void {
+  sideEffectHold = on;
+}
+
+export function isSideEffectHeld(method: ClientMethod): boolean {
+  return sideEffectHold && !isReadMethod(method) && !HOLD_EXEMPT.has(method);
+}
+
 export interface StatusOptions {
   dispatch?: (event: AppStatusEvent) => void;
   getStatus?: () => Pick<AppStatus, "unsupported">;
@@ -212,7 +239,8 @@ export interface StatusOptions {
 
 /**
  * Wrap a transport so its outcomes drive the app-level states. Requests are refused
- * locally once the server is known to be incompatible; rate-limited reads (and
+ * locally once the server is known to be incompatible, and requests with side effects
+ * while the active workspace is unknown (`setSideEffectHold`); rate-limited reads (and
  * requests the server marks retryable) wait and retry; everything else surfaces the
  * error to the caller unchanged.
  */
@@ -230,6 +258,10 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
     async request<T>(method: ClientMethod, params?: unknown): Promise<T> {
       if (getStatus().unsupported) {
         throw new RpcError({ code: UNSUPPORTED_VERSION, message: "This server needs a different client version" });
+      }
+      // Refused before it leaves the client, so it cannot act on an unknown workspace.
+      if (isSideEffectHeld(method)) {
+        throw new RpcError({ code: WORKSPACE_UNCONFIRMED, message: "Waiting to confirm which workspace is active" });
       }
       const area = areaForMethod(method);
       const scope = statusScope;

@@ -8,6 +8,7 @@ import { AppShell, PageFallback, type ScreenHandle, Unavailable } from "./shell/
 import { useAppStatus, withAppStatus } from "./shell/app-status";
 import { DeviceStopLane } from "./shell/device-control";
 import { shellMessages } from "./shell/messages";
+import { ScopedDataRegistrar } from "./shell/session";
 import { BootGate, DarkFrame, RouteError, UnsupportedVersion } from "./shell/system-states";
 
 /** Design reference pages (states, tokens, widgets) exist only in development and beta builds. */
@@ -150,6 +151,8 @@ export function App({ runtime, router }: { runtime: Runtime; router: ReturnType<
   const observed = useMemo<Runtime>(() => ({ ...runtime, transport: withAppStatus(runtime.transport) }), [runtime]);
   return (
     <RuntimeProvider runtime={observed}>
+      {/* Lets the session-end routine clear the query cache from outside React. */}
+      <ScopedDataRegistrar />
       {/* Outside the router and the status gate: the stop control works on every screen. */}
       <DeviceStopLane />
       <StatusGate>

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
+import { controlStarted, useDeviceControl } from "../../shell/device-control";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { onAccountSignedIn, resetAccountState } from "./session-observer";
@@ -208,5 +209,43 @@ describe("session observer", () => {
       remove();
       error.mockRestore();
     }
+  });
+});
+
+describe("session end through the adapter", () => {
+  it.each([
+    ["the account changes", { status: "signed-in", account: ACCOUNT_B }],
+    ["the session ends", { status: "signed-out" }],
+  ] as const)("stops device control and clears the installed catalog and switch state when %s", (_, next) => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    const stop = vi.fn(async () => {});
+    act(() => {
+      controlStarted({ id: "c1", agent: "Mây", device: "MacBook", stop });
+      useDock.setState({ apps: [DOCK_APP], activeId: "kho", installed: [DOCK_APP] });
+      useSession.setState({ switchFailed: { target: { id: "ws-x", name: "X" }, reason: "timeout" }, workspaceUnconfirmed: true });
+    });
+
+    act(() => fake.setSession(next));
+
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(useDeviceControl.getState().redacted).toBe(true);
+    expect(useDock.getState()).toMatchObject({ apps: [], activeId: null, installed: null });
+    expect(useSession.getState()).toMatchObject({ switchFailed: null, workspaceUnconfirmed: false });
+  });
+
+  it("leaves device control running when only the workspace changes", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    const stop = vi.fn(async () => {});
+    act(() => controlStarted({ id: "c1", agent: "Mây", device: "MacBook", stop }));
+
+    act(() => fake.setSession({ status: "signed-in", account: { ...TEST_ACCOUNT, workspace: { id: "ws-2", name: "Second" } } }));
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(useDeviceControl.getState().session?.id).toBe("c1");
+    useDeviceControl.setState({ session: null, stopping: false, redacted: false, outcome: null });
   });
 });

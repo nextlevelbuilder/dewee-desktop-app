@@ -1,11 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAppStatus } from "./app-status";
+import { isSideEffectHeld, useAppStatus } from "./app-status";
+import { controlStarted, useDeviceControl } from "./device-control";
 import { type DockApp, useDock } from "./mini-app-dock";
-import { type SessionWorkspace, signOut, switchWorkspace, useSession, type WorkspaceSwitcher } from "./session";
+import {
+  confirmActiveWorkspace,
+  resetSessionScope,
+  type SessionWorkspace,
+  signOut,
+  switchWorkspace,
+  useSession,
+  type WorkspaceSwitcher,
+  WorkspaceSwitchRefused,
+} from "./session";
 
 const w1: SessionWorkspace = { id: "w1", name: "Nhà Sách Mây" };
 const w2: SessionWorkspace = { id: "w2", name: "Xưởng In" };
 const kho: DockApp = { id: "kho", name: "Kho hàng", mono: "KHO", trust: "official", href: "/chat" };
+const duy = { id: "u1", name: "Duy" };
 
 function deferred() {
   let resolve: (ws: SessionWorkspace) => void = () => {};
@@ -19,15 +30,28 @@ function deferred() {
 
 function start(switcher: WorkspaceSwitcher) {
   useSession.setState({
-    user: { id: "u1", name: "Duy" },
+    user: duy,
     workspace: w1,
     workspaces: [w1, w2],
     workspacesListed: true,
     switchingTo: null,
     switchFailed: null,
+    workspaceUnconfirmed: false,
+    lateSwitch: null,
     switcher,
     inboxCount: 4,
   });
+}
+
+/** A switch that times out, leaving the active workspace unconfirmed. */
+async function timedOutSwitch(answer = deferred()) {
+  vi.useFakeTimers();
+  start(() => answer.promise);
+  const clear = vi.fn();
+  const result = switchWorkspace(w2, clear, 1_000);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(result).resolves.toBe("failed");
+  return { answer, clear };
 }
 
 beforeEach(() => {
@@ -37,9 +61,12 @@ beforeEach(() => {
     degraded: { chat: { lastUpdate: 1 } },
     lastSuccess: { chat: 1 },
   });
+  useDeviceControl.setState({ session: null, stopping: false, redacted: false, outcome: null });
 });
 afterEach(() => {
   vi.useRealTimers();
+  // Leave nothing held or unconfirmed for the next test.
+  signOut(() => {});
 });
 
 describe("switchWorkspace", () => {
@@ -48,56 +75,105 @@ describe("switchWorkspace", () => {
     start(async (id) => ({ id, name: "Xưởng In" }));
     await expect(switchWorkspace(w2, clear)).resolves.toBe("switched");
     expect(clear).toHaveBeenCalledTimes(1);
-    expect(useSession.getState().workspace).toEqual(w2);
-    expect(useSession.getState().switchingTo).toBeNull();
+    expect(useSession.getState()).toMatchObject({ workspace: w2, switchingTo: null, workspaceUnconfirmed: false });
     const status = useAppStatus.getState();
     expect(status.rateLimit).toBeNull();
     expect(status.degraded).toEqual({});
     expect(status.lastSuccess).toEqual({});
   });
 
-  it("refuses a different workspace than the one requested", async () => {
-    start(async () => ({ id: "w9", name: "Somewhere else" }));
-    await expect(switchWorkspace(w2, () => useDock.setState({ apps: [], activeId: null }))).resolves.toBe("failed");
-    const s = useSession.getState();
-    expect(s.workspace).toEqual(w1);
-    expect(s.switchFailed).toEqual({ target: w2, reason: "mismatch" });
-    expect(s.inboxCount).toBe(4);
-    expect(useDock.getState().apps).toEqual([kho]);
-  });
-
-  it("returns to the current workspace with its count and pins when the server refuses", async () => {
-    start(async () => Promise.reject(new Error("forbidden")));
+  it("stays in the current workspace, known, when the server definitely refuses", async () => {
+    start(async () => Promise.reject(new WorkspaceSwitchRefused()));
     await expect(switchWorkspace(w2, () => useDock.setState({ apps: [], activeId: null, installed: null }))).resolves.toBe("failed");
     expect(useSession.getState()).toMatchObject({
       workspace: w1,
       switchingTo: null,
       inboxCount: 4,
-      switchFailed: { target: w2, reason: "failed" },
+      switchFailed: { target: w2, reason: "refused" },
+      workspaceUnconfirmed: false,
     });
     expect(useDock.getState()).toMatchObject({ apps: [kho], activeId: "kho", installed: [kho] });
+    expect(isSideEffectHeld("chat.send")).toBe(false);
   });
 
-  it("gives up on a switch that never settles", async () => {
+  it.each([
+    ["any other error", async () => Promise.reject(new Error("network")), "failed"],
+    ["a different workspace", async () => ({ id: "w9", name: "Somewhere else" }), "mismatch"],
+  ] as const)("marks the active workspace unconfirmed after %s, and holds side effects", async (_, switcher, reason) => {
+    start(switcher);
+    await expect(switchWorkspace(w2, () => useDock.setState({ apps: [], activeId: null }))).resolves.toBe("failed");
+    expect(useSession.getState()).toMatchObject({
+      workspace: w1,
+      inboxCount: 4,
+      switchFailed: { target: w2, reason },
+      workspaceUnconfirmed: true,
+    });
+    expect(useDock.getState().apps).toEqual([kho]);
+    expect(isSideEffectHeld("chat.send")).toBe(true);
+    // Reads still go out, and stopping work is never held.
+    expect(isSideEffectHeld("chat.history")).toBe(false);
+    expect(isSideEffectHeld("chat.abort")).toBe(false);
+    expect(isSideEffectHeld("native_task.stop")).toBe(false);
+  });
+
+  it("gives up on a switch that never settles and marks the workspace unconfirmed", async () => {
     vi.useFakeTimers();
     start(() => new Promise(() => {}));
     const result = switchWorkspace(w2, () => {}, 15_000);
     expect(useSession.getState().switchingTo).toEqual(w2);
     await vi.advanceTimersByTimeAsync(15_000);
     await expect(result).resolves.toBe("failed");
-    expect(useSession.getState()).toMatchObject({ workspace: w1, switchingTo: null, switchFailed: { target: w2, reason: "timeout" } });
+    expect(useSession.getState()).toMatchObject({
+      workspace: w1,
+      switchingTo: null,
+      switchFailed: { target: w2, reason: "timeout" },
+      workspaceUnconfirmed: true,
+    });
   });
 
-  it("ignores a late answer after the switch timed out", async () => {
-    vi.useFakeTimers();
-    const late = deferred();
-    start(() => late.promise);
-    const result = switchWorkspace(w2, () => {}, 1_000);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await expect(result).resolves.toBe("failed");
-    late.resolve(w2);
+  it("applies a late answer naming the target, clears the previous data again and says so", async () => {
+    const { answer, clear } = await timedOutSwitch();
+    useDock.setState({ apps: [kho], activeId: "kho", installed: [kho] });
+    answer.resolve(w2);
     await vi.advanceTimersByTimeAsync(0);
-    expect(useSession.getState().workspace).toEqual(w1);
+    expect(useSession.getState()).toMatchObject({
+      workspace: w2,
+      switchFailed: null,
+      workspaceUnconfirmed: false,
+      lateSwitch: w2,
+      inboxCount: 0,
+    });
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(useDock.getState()).toMatchObject({ apps: [], activeId: null, installed: null });
+    expect(isSideEffectHeld("chat.send")).toBe(false);
+  });
+
+  it("keeps the marker when the late answer names another workspace or fails", async () => {
+    const { answer } = await timedOutSwitch();
+    answer.resolve({ id: "w9", name: "Somewhere else" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useSession.getState()).toMatchObject({ workspace: w1, workspaceUnconfirmed: true, lateSwitch: null });
+
+    const failing = await timedOutSwitch();
+    failing.answer.reject(new Error("late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useSession.getState()).toMatchObject({ workspace: w1, workspaceUnconfirmed: true });
+  });
+
+  it("ignores a late answer that arrives after sign-out", async () => {
+    const { answer } = await timedOutSwitch();
+    signOut(() => {});
+    answer.resolve(w2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useSession.getState()).toMatchObject({ user: null, workspace: null, lateSwitch: null, workspaceUnconfirmed: false });
+  });
+
+  it("lets the current workspace be chosen again while it is unconfirmed, to settle it", async () => {
+    start(async () => Promise.reject(new Error("network")));
+    await switchWorkspace(w2, () => {});
+    useSession.setState({ switcher: async (id) => ({ id, name: "Nhà Sách Mây" }) });
+    await expect(switchWorkspace(w1, () => {})).resolves.toBe("switched");
+    expect(useSession.getState()).toMatchObject({ workspace: w1, workspaceUnconfirmed: false, switchFailed: null });
   });
 
   it("discards a switch that finishes after sign-out", async () => {
@@ -109,9 +185,66 @@ describe("switchWorkspace", () => {
     await expect(result).resolves.toBe("discarded");
     expect(useSession.getState()).toMatchObject({ user: null, workspace: null, switchingTo: null, switchFailed: null });
   });
+
+  it.each([
+    ["the session ends", null],
+    ["another account signs in", { id: "u2", name: "An" }],
+  ])("discards a switch that finishes after %s through setSession", async (_, user) => {
+    const pending = deferred();
+    start(() => pending.promise);
+    const result = switchWorkspace(w2, () => {});
+    useSession.getState().setSession(user, user ? w1 : null);
+    pending.resolve(w2);
+    await expect(result).resolves.toBe("discarded");
+    expect(useSession.getState()).toMatchObject({ user, workspace: user ? w1 : null, switchingTo: null });
+  });
+
+  it("discards a switch overtaken by a workspace change from the session layer", async () => {
+    const pending = deferred();
+    start(() => pending.promise);
+    const result = switchWorkspace(w2, () => {});
+    useSession.getState().setSession(duy, { id: "w3", name: "Kho Mới" });
+    pending.resolve(w2);
+    await expect(result).resolves.toBe("discarded");
+    expect(useSession.getState()).toMatchObject({ user: duy, workspace: { id: "w3" }, switchingTo: null });
+  });
 });
 
-describe("signOut", () => {
+describe("confirmActiveWorkspace", () => {
+  it("clears the marker and releases held side effects when the workspace did not change", async () => {
+    start(async () => Promise.reject(new Error("network")));
+    await switchWorkspace(w2, () => {});
+    const clear = vi.fn();
+    confirmActiveWorkspace(w1, clear);
+    expect(useSession.getState()).toMatchObject({ workspace: w1, workspaceUnconfirmed: false, switchFailed: null });
+    expect(clear).not.toHaveBeenCalled();
+    expect(useDock.getState().apps).toEqual([kho]);
+    expect(isSideEffectHeld("chat.send")).toBe(false);
+  });
+
+  it("clears the previous workspace's data when another workspace is active", async () => {
+    start(async () => ({ id: "w9", name: "Somewhere else" }));
+    await switchWorkspace(w2, () => {});
+    const clear = vi.fn();
+    confirmActiveWorkspace(w2, clear);
+    expect(useSession.getState()).toMatchObject({ workspace: w2, workspaceUnconfirmed: false, inboxCount: 0 });
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(useDock.getState()).toMatchObject({ apps: [], activeId: null, installed: null });
+    expect(useAppStatus.getState().degraded).toEqual({});
+  });
+
+  it("makes a switch still in flight irrelevant", async () => {
+    const pending = deferred();
+    start(() => pending.promise);
+    const result = switchWorkspace(w2, () => {});
+    confirmActiveWorkspace(w1, () => {});
+    pending.resolve(w2);
+    await expect(result).resolves.toBe("discarded");
+    expect(useSession.getState().workspace).toEqual(w1);
+  });
+});
+
+describe("session end", () => {
   it("clears the session before workspace data and resets scoped status", () => {
     start(async () => w2);
     const seen: (string | null)[] = [];
@@ -119,5 +252,44 @@ describe("signOut", () => {
     expect(seen).toEqual([null]);
     expect(useAppStatus.getState().degraded).toEqual({});
     expect(useAppStatus.getState().rateLimit).toBeNull();
+  });
+
+  it("clears the dock with its installed catalog, the switch banners and the marker", async () => {
+    start(async () => Promise.reject(new Error("network")));
+    await switchWorkspace(w2, () => {});
+    signOut(() => {});
+    expect(useDock.getState()).toMatchObject({ apps: [], activeId: null, installed: null });
+    expect(useSession.getState()).toMatchObject({
+      switchFailed: null,
+      workspaceUnconfirmed: false,
+      inboxCount: 0,
+      workspacesListed: false,
+    });
+    expect(isSideEffectHeld("chat.send")).toBe(false);
+  });
+
+  it("stops device control when the principal signs out or changes, not on a workspace change", () => {
+    const stop = vi.fn(async () => {});
+    const control = { id: "c1", agent: "Mây", device: "MacBook", stop };
+    start(async () => w2);
+    controlStarted(control);
+    resetSessionScope({ user: duy, workspace: w2 });
+    expect(stop).not.toHaveBeenCalled();
+    resetSessionScope({ user: { id: "u2", name: "An" }, workspace: w1 });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(useDeviceControl.getState().redacted).toBe(true);
+
+    controlStarted({ ...control, id: "c2" });
+    signOut(() => {});
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("does nothing to device control when someone signs in", () => {
+    const stop = vi.fn(async () => {});
+    signOut(() => {});
+    controlStarted({ id: "c1", agent: "Mây", device: "MacBook", stop });
+    useSession.getState().setSession(duy, w1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(useDeviceControl.getState().outcome).toBeNull();
   });
 });
