@@ -1,6 +1,7 @@
-import { DemoBadge, Icon } from "@dewee/ui";
+import { DemoBadge, Icon, OverflowText } from "@dewee/ui";
 import { Link } from "react-router";
 import { useRuntime, useT } from "../../runtime";
+import { useDocumentTitle } from "../../shared/use-document-title";
 import { shellMessages } from "../../shell/messages";
 import type { DemoRoom } from "./demo-store";
 import { roomMessages } from "./messages";
@@ -23,14 +24,15 @@ export function RoomHeader({
   const t = useT(roomMessages);
   const ts = useT(shellMessages);
   const { demo } = useRuntime();
+  useDocumentTitle(title);
   if (compact) {
     return (
       <div className="row cv-head">
         <Link to="/chat" className="btn-g" aria-label={t("backToList")} title={t("backToList")}>
           <Icon name="back" size={18} />
         </Link>
-        <h1 className="grow s13" style={{ margin: 0, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {title}
+        <h1 className="grow s13 cv-title" style={{ margin: 0, fontSize: 15 }}>
+          <OverflowText text={title} />
         </h1>
         {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
         {onOpenApps && (
@@ -44,9 +46,9 @@ export function RoomHeader({
   return (
     <div className="row wrap cv-head">
       <div className="grow cv-head-main">
-        <div className="row" style={{ gap: 8 }}>
-          <h1 className="h2 cv-title" style={{ fontSize: 22, margin: 0 }} title={title}>
-            {title}
+        <div className="row cv-title-row" style={{ gap: 8 }}>
+          <h1 className="h2 cv-title" style={{ fontSize: 22, margin: 0 }}>
+            <OverflowText text={title} />
           </h1>
           {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
         </div>
@@ -60,8 +62,8 @@ export function RoomHeader({
           </div>
         )}
       </div>
-      {/* One group, so the actions wrap together below the name rather than one by one. */}
-      <div className="row">
+      {/* One group, so the actions move below the name together; inside it they wrap only when even a line of their own is too narrow. */}
+      <div className="row wrap cv-head-actions">
         <Link className="btn btn-sm" to="/tasks">
           {t("tasks", { n: taskCount })}
         </Link>
