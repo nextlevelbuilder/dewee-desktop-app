@@ -1,0 +1,180 @@
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
+import { create } from "zustand";
+import { useDock } from "../../shell/mini-app-dock";
+import { useSession } from "../../shell/session";
+import { type SignInSession, useSignInAdapter } from "./sign-in-adapter";
+import type { SignedInAccount } from "./sign-in-flow";
+
+const accountOf = (session: SignInSession): SignedInAccount | null => (session.status === "signed-in" ? session.account : null);
+
+/** Identity of a session for change detection: the account and the workspace it is in. */
+const keyOf = (account: SignedInAccount | null): string | null => (account ? `${account.id}\u0000${account.workspace?.id ?? ""}` : null);
+
+/**
+ * Where a session ended: nothing scoped renders on that entry while sign-in replaces it.
+ * It belongs to one observer (one app instance) and one scope, because entry keys are
+ * only unique within a router: every router's first entry has the same key.
+ */
+interface EndedMarker {
+  owner: symbol;
+  epoch: number;
+  entry: string;
+}
+
+interface SessionScope {
+  /** Increases on every account or workspace change and on every session end. */
+  epoch: number;
+  ended: EndedMarker | null;
+}
+
+const useSessionScope = create<SessionScope>(() => ({ epoch: 0, ended: null }));
+
+/** Remove the ended marker when `matches` says it is stale. */
+function clearEnded(matches: (ended: EndedMarker) => boolean): void {
+  useSessionScope.setState((scope) => (scope.ended && matches(scope.ended) ? { ended: null } : scope));
+}
+
+/**
+ * Forget everything that belongs to the previous account, then show `next` (if any):
+ * display identity, inbox count, the workspace's mini-app dock, mutations and every
+ * cached query.
+ *
+ * - Mutations still running for the previous account lose their callbacks, so they
+ *   cannot report or write into the cache once they settle, then they are forgotten.
+ * - Queries no screen uses are removed.
+ * - Queries a mounted screen uses are reset rather than removed (a removed query keeps
+ *   feeding its last data to the screen watching it, and a re-render would fetch a new
+ *   one). With a next account they refetch as that account, whose identity is set first;
+ *   with none they stay empty and do not fetch, because sign-in replaces the screen.
+ */
+export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null): void {
+  useSession.getState().setSession(next?.user ?? null, next?.workspace ?? null);
+  useSession.getState().setInboxCount(0);
+  useDock.setState({ apps: [], activeId: null });
+  const mutations = queryClient.getMutationCache();
+  for (const mutation of mutations.getAll()) {
+    mutation.setOptions({ ...mutation.options, onMutate: undefined, onSuccess: undefined, onError: undefined, onSettled: undefined });
+  }
+  mutations.clear();
+  void queryClient.cancelQueries();
+  queryClient.removeQueries({ type: "inactive" });
+  if (next) void queryClient.resetQueries({ type: "active" });
+  else for (const query of queryClient.getQueryCache().findAll({ type: "active" })) query.reset();
+}
+
+type AccountSeed = (account: SignedInAccount) => void;
+const accountSeeds = new Set<AccountSeed>();
+
+/**
+ * Lets a runtime fill account-scoped shell state (the demo runtime's dock and inbox
+ * badge) for each account that becomes current. Seeds run after the previous
+ * account's state is reset, so they only ever add the new account's state. A seed
+ * that throws is reported and skipped; it never stops the adapter's other listeners.
+ * Returns a function that removes the seed.
+ */
+export function onAccountSignedIn(seed: AccountSeed): () => void {
+  accountSeeds.add(seed);
+  return () => {
+    accountSeeds.delete(seed);
+  };
+}
+
+function runSeeds(account: SignedInAccount): void {
+  for (const seed of accountSeeds) {
+    try {
+      seed(account);
+    } catch (error) {
+      console.error("Account seed failed", error);
+    }
+  }
+}
+
+function showIdentity(account: SignedInAccount): void {
+  useSession.getState().setSession(account.user, account.workspace);
+}
+
+/**
+ * Wraps a route's whole element so nothing a screen holds for one session outlives it.
+ *
+ * - On every account or workspace change the element remounts, dropping screen-local
+ *   state such as a selected item, an open dialog, a draft or a running mutation's
+ *   observer.
+ * - On the history entry where the session ended it renders nothing until sign-in
+ *   replaces that entry, so the old screen neither shows its data nor fetches again.
+ *
+ * Every route uses it except sign-in, which must stay mounted through its own sign-in
+ * and switch to return the user to where they came from.
+ */
+export function SessionScoped({ children }: { children: ReactNode }) {
+  const { key } = useLocation();
+  const { epoch, ended } = useSessionScope();
+  if (ended && ended.epoch === epoch && ended.entry === key) return null;
+  return <Fragment key={epoch}>{children}</Fragment>;
+}
+
+/**
+ * The one place that follows the sign-in adapter's session. Mounted once inside the
+ * router, for the whole app.
+ *
+ * - First observation: the session the adapter restored only fills in a missing identity.
+ * - Account or workspace changed (sign-in, switch): reset, show the new identity, run
+ *   the registered account seeds, and start a new scope so routes remount.
+ * - Session ended (sign-out, expiry, revocation, another window): reset, start a new
+ *   scope, then go to `/login` with the current page as the one to return to. Already
+ *   on `/login`, it stays there and keeps the page it should return to.
+ *
+ * It reacts inside the adapter's change notification, so the shell stores change before
+ * React renders the new session. It lives above every screen, so a sign-out that
+ * finishes after its screen closed still ends on `/login`.
+ */
+export function SessionObserver(): null {
+  const { adapter } = useSignInAdapter();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const locationRef = useRef(location);
+  locationRef.current = location;
+  const [owner] = useState(() => Symbol("session observer"));
+
+  // A marker left by another app instance is stale here, and this instance's own marker
+  // goes with it. Cleared before paint, so a stale marker never shows a blank page.
+  useLayoutEffect(() => {
+    clearEnded((ended) => ended.owner !== owner);
+    return () => clearEnded((ended) => ended.owner === owner);
+  }, [owner]);
+
+  // Sign-in took over: the entry where the session ended is gone.
+  useEffect(() => {
+    clearEnded((ended) => ended.owner === owner && ended.entry !== location.key);
+  }, [owner, location.key]);
+
+  useEffect(() => {
+    if (!adapter) return;
+    let current = accountOf(adapter.getSession());
+    if (current && !useSession.getState().user) showIdentity(current);
+    const sync = () => {
+      const next = accountOf(adapter.getSession());
+      if (keyOf(next) === keyOf(current)) return;
+      current = next;
+      resetAccountState(queryClient, next);
+      if (next) runSeeds(next);
+      const { pathname, search, hash, key } = locationRef.current;
+      const leave = !next && pathname !== "/login";
+      useSessionScope.setState((scope) => {
+        const epoch = scope.epoch + 1;
+        return { epoch, ended: leave ? { owner, epoch, entry: key } : null };
+      });
+      if (leave) navigateRef.current("/login", { replace: true, state: { from: `${pathname}${search}${hash}` } });
+    };
+    const unsubscribe = adapter.subscribe(sync);
+    // A change between the first read and subscribing is not missed.
+    sync();
+    return unsubscribe;
+  }, [adapter, queryClient, owner]);
+
+  return null;
+}

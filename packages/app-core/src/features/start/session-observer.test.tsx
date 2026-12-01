@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+import { MutationObserver, QueryClient, useQuery } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import HomeScreen from "../../screens/home";
+import LoginScreen from "../../screens/login";
+import SettingsScreen from "../../screens/settings";
+import { useDock } from "../../shell/mini-app-dock";
+import { useSession } from "../../shell/session";
+import { onAccountSignedIn, resetAccountState, SessionScoped } from "./session-observer";
+import type { SignedInAccount } from "./sign-in-flow";
+import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "./test-runtime.test-utils";
+
+const ACCOUNT_B: SignedInAccount = {
+  id: "acc-b",
+  user: { id: "u-b", name: "Minh" },
+  workspace: { id: "ws-b", name: "Workspace B" },
+  server: "self-hosted",
+  where: "dewee.b.example",
+};
+
+const DOCK_APP = { id: "kho", name: "Kho", mono: "KHO", trust: "official" as const, href: "/apps/kho" };
+
+beforeAll(stubMatchMedia);
+afterEach(() => {
+  cleanup();
+  useSession.getState().setSession(null, null);
+  useSession.getState().setInboxCount(0);
+  useDock.setState({ apps: [], activeId: null });
+});
+
+/**
+ * A screen that knows nothing about sessions: it only renders a live query, as most
+ * workspace screens do. Its data names whoever was signed in when it was fetched.
+ */
+function RoomsScreen() {
+  const rooms = useQuery({
+    queryKey: ["rooms"],
+    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: async () => [`room of ${useSession.getState().user?.name ?? "nobody"}`],
+  });
+  return <output>{rooms.data ? rooms.data.join(", ") : "Loading rooms"}</output>;
+}
+
+/** Account A's state as the app would hold it: identity, inbox count, dock and a cached query. */
+function seedAccountA(queryClient: ReturnType<ReturnType<typeof renderScreen>["queryClient"]>) {
+  act(() => {
+    useSession.getState().setInboxCount(4);
+    useDock.setState({ apps: [DOCK_APP], activeId: "kho" });
+    queryClient.setQueryData(["rooms"], ["room of Lan"]);
+  });
+}
+
+describe("session observer", () => {
+  it("shows the restored session's identity without dropping anything", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    expect(useSession.getState().user?.name).toBe("Lan");
+    expect(useSession.getState().workspace?.name).toBe("Test Workspace");
+  });
+
+  it("leaves nothing of account A after the adapter switches to account B", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { queryClient, router } = renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    seedAccountA(queryClient());
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Lan");
+
+    act(() => fake.setSession({ status: "signed-in", account: ACCOUNT_B }));
+
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Minh");
+    expect(screen.queryByText(/Lan/)).toBeNull();
+    expect(useSession.getState().user?.name).toBe("Minh");
+    expect(useSession.getState().workspace?.name).toBe("Workspace B");
+    expect(useSession.getState().inboxCount).toBe(0);
+    expect(useDock.getState().apps).toEqual([]);
+    expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("stops a mounted screen showing account A's query data once the adapter switches to B", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <RoomsScreen />, "/rooms", { adapter: fake.adapter });
+    expect(await screen.findByText("room of Lan")).toBeTruthy();
+
+    // Query observers are notified on the next tick; let it pass, nothing more.
+    await act(async () => {
+      fake.setSession({ status: "signed-in", account: ACCOUNT_B });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.queryByText("room of Lan")).toBeNull();
+    expect(await screen.findByText("room of Minh")).toBeTruthy();
+  });
+
+  it("treats a new workspace on the same account as a new scope", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { queryClient } = renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    seedAccountA(queryClient());
+    act(() => fake.setSession({ status: "signed-in", account: { ...TEST_ACCOUNT, workspace: { id: "ws-2", name: "Second" } } }));
+    expect(useSession.getState().workspace?.name).toBe("Second");
+    expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
+  });
+
+  it("clears everything and opens sign-in when the session ends on any screen", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { queryClient, router } = renderScreen(runtime, <output data-testid="chat" />, "/chat", { adapter: fake.adapter });
+    seedAccountA(queryClient());
+
+    act(() => fake.setSession({ status: "signed-out" }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(router.state.historyAction).toBe("REPLACE");
+    expect(useSession.getState().user).toBeNull();
+    expect(useSession.getState().inboxCount).toBe(0);
+    expect(useDock.getState().apps).toEqual([]);
+    expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
+  });
+
+  it("stays on sign-in, keeping where to return, when the session ends there", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { router } = renderScreen(runtime, <LoginScreen />, "/login", { adapter: fake.adapter, state: { from: "/devices" } });
+
+    act(() => fake.setSession({ status: "signed-out" }));
+
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.state).toEqual({ from: "/devices" });
+    expect(useSession.getState().user).toBeNull();
+  });
+
+  it("drops account A's cache when Login switches to account B", async () => {
+    const fake = createFakeAdapter(
+      {
+        listAccounts: async () => [TEST_ACCOUNT, ACCOUNT_B],
+        switchTo: async (id) => {
+          const account = id === ACCOUNT_B.id ? ACCOUNT_B : TEST_ACCOUNT;
+          fake.setSession({ status: "signed-in", account });
+          return account;
+        },
+      },
+      { status: "signed-in", account: TEST_ACCOUNT },
+    );
+    const { runtime } = createTestRuntime({ demo: false });
+    const { queryClient, router } = renderScreen(runtime, <LoginScreen />, "/login", {
+      adapter: fake.adapter,
+      routes: [{ path: "/", element: <HomeScreen /> }],
+    });
+    seedAccountA(queryClient());
+    fireEvent.click(await screen.findByLabelText("Switch to Minh · Workspace B"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(useSession.getState().user?.name).toBe("Minh");
+    expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
+    expect(useDock.getState().apps).toEqual([]);
+    expect(screen.queryByText(/Lan/)).toBeNull();
+  });
+
+  it("does nothing when the adapter reports the same account again", () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { queryClient } = renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+    seedAccountA(queryClient());
+    act(() => fake.setSession({ status: "signed-in", account: { ...TEST_ACCOUNT } }));
+    expect(queryClient().getQueryData(["rooms"])).toEqual(["room of Lan"]);
+    expect(useSession.getState().inboxCount).toBe(4);
+  });
+
+  it("keeps a mutation started for account A from writing into B's cache when it settles", async () => {
+    const queryClient = new QueryClient();
+    let answer: (value: string) => void = () => {};
+    const mutation = new MutationObserver(queryClient, {
+      mutationFn: () =>
+        new Promise<string>((resolve) => {
+          answer = resolve;
+        }),
+      onSuccess: (data) => queryClient.setQueryData(["quote"], data),
+    });
+    const running = mutation.mutate().catch(() => undefined);
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(1));
+
+    resetAccountState(queryClient, ACCOUNT_B);
+    answer("quote of Lan");
+    await running;
+
+    expect(queryClient.getQueryData(["quote"])).toBeUndefined();
+    expect(queryClient.getMutationCache().getAll()).toEqual([]);
+  });
+
+  it("reports a failing account seed without stopping the adapter's other listeners", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const remove = onAccountSignedIn(() => {
+      throw new Error("seed broke");
+    });
+    try {
+      const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const { runtime } = createTestRuntime({ demo: false });
+      renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+
+      act(() => fake.setSession({ status: "signed-in", account: ACCOUNT_B }));
+
+      // Home's own adapter subscription comes after the observer's; a seed that threw would starve it.
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Minh");
+      expect(error).toHaveBeenCalledWith("Account seed failed", expect.any(Error));
+    } finally {
+      remove();
+      error.mockRestore();
+    }
+  });
+
+  describe("the page where a session ended", () => {
+    const scopedRoutes = (element: ReactElement) => <SessionScoped>{element}</SessionScoped>;
+
+    it("stays blank only until sign-in takes over", async () => {
+      const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const { runtime } = createTestRuntime({ demo: false });
+      const { router } = renderScreen(runtime, scopedRoutes(<output>chat of Lan</output>), "/chat", { adapter: fake.adapter });
+      expect(screen.getByText("chat of Lan")).toBeTruthy();
+
+      act(() => fake.setSession({ status: "signed-out" }));
+
+      expect(screen.queryByText("chat of Lan")).toBeNull();
+      await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+      // The same path in a new entry renders again: the marker belonged to the ended entry only.
+      await act(() => router.navigate("/chat"));
+      expect(screen.getByText("chat of Lan")).toBeTruthy();
+    });
+
+    // Every router's first entry has the same key, so a marker that outlived its app
+    // instance used to match the next one and render /settings blank.
+    it.each([
+      ["after sign-in took over", false],
+      ["when the instance closed before sign-in could take over", true],
+    ])("never blanks a later signed-out app instance on the same first entry (%s)", (_case, closeAtOnce) => {
+      const ending = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const first = createTestRuntime({ demo: false });
+      const view = renderScreen(first.runtime, scopedRoutes(<SettingsScreen />), "/settings", { adapter: ending.adapter });
+      act(() => {
+        ending.setSession({ status: "signed-out" });
+        if (closeAtOnce) view.unmount();
+      });
+      cleanup();
+
+      const signedOut = createFakeAdapter();
+      const second = createTestRuntime({ demo: false });
+      renderScreen(second.runtime, scopedRoutes(<SettingsScreen />), "/settings", { adapter: signedOut.adapter });
+
+      expect(screen.getByText("You're not signed in")).toBeTruthy();
+    });
+  });
+});

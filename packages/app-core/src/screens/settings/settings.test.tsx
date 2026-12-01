@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import { SignInFailure } from "../../features/start/sign-in-flow";
 import {
   createFakeAdapter,
@@ -81,13 +80,7 @@ describe("settings", () => {
     });
     const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
     const { runtime } = createTestRuntime({ demo: false });
-    const { router } = renderScreen(
-      runtime,
-      <SignInAdapterProvider adapter={fake.adapter}>
-        <SettingsScreen />
-      </SignInAdapterProvider>,
-      "/settings",
-    );
+    const { router } = renderScreen(runtime, <SettingsScreen />, "/settings", { adapter: fake.adapter });
     expect(screen.queryByText("Demo: this ends the sample session only.")).toBeNull();
     fireEvent.click(screen.getByText("Sign out of this account"));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
@@ -97,25 +90,36 @@ describe("settings", () => {
     expect(router.state.location.pathname).toBe("/settings");
   });
 
-  it("clears the local session even when Settings closes before sign-out finishes", async () => {
-    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+  it("ends on sign-in with nothing left when sign-out finishes after Settings closed", async () => {
     let finish: () => void = () => {};
-    const signOut = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
-    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
-    const { runtime } = createTestRuntime({ demo: false });
-    renderScreen(
-      runtime,
-      <SignInAdapterProvider adapter={fake.adapter}>
-        <SettingsScreen />
-      </SignInAdapterProvider>,
-      "/settings",
+    const fake = createFakeAdapter(
+      {
+        signOut: () =>
+          new Promise<void>((resolve) => {
+            finish = () => {
+              fake.setSession({ status: "signed-out" });
+              resolve();
+            };
+          }),
+      },
+      { status: "signed-in", account: TEST_ACCOUNT },
     );
+    const { runtime } = createTestRuntime({ demo: false });
+    const { router, queryClient } = renderScreen(runtime, <SettingsScreen />, "/settings", {
+      adapter: fake.adapter,
+      routes: [{ path: "/chat", element: <output data-testid="chat" /> }],
+    });
+    queryClient().setQueryData(["rooms"], ["room of Lan"]);
     fireEvent.click(screen.getByText("Sign out of this account"));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
     expect(screen.getByText("Signing out…")).toBeTruthy();
-    cleanup();
-    finish();
-    await waitFor(() => expect(useSession.getState().user).toBeNull());
+    await act(() => router.navigate("/chat"));
+    expect(screen.getByTestId("chat")).toBeTruthy();
+    act(() => finish());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(router.state.historyAction).toBe("REPLACE");
+    expect(useSession.getState().user).toBeNull();
+    expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
   });
 
   it("shows unavailable controls as reachable, described and unchangeable", async () => {
