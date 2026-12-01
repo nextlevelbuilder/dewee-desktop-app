@@ -1,10 +1,95 @@
-import { StateNotice } from "@dewee/ui";
+import { Icon, StateNotice } from "@dewee/ui";
+import { useState } from "react";
+import { Link, useSearchParams } from "react-router";
+import { demoKnowledgeSources } from "../../features/agents/demo-samples";
+import { laneMessages } from "../../features/agents/messages";
+import { ActionsOff, LaneDemoBadge } from "../../features/agents/ui";
+import { useRuntime, useT } from "../../runtime";
+import { AddDocumentDialog, ConnectDriveDialog } from "./dialogs";
+import { knowledgeMessages } from "./messages";
+import { SourceTable } from "./source-table";
+import { filterSources, parseSourceFilter, SOURCE_FILTERS } from "./sources";
 
-/** Placeholder until the "knowledge" screen from the design lands. */
-export default function Screen() {
+/**
+ * Board 13. No knowledge method is allowlisted yet, so a real runtime explains
+ * that the server does not offer Knowledge; the source table is demo-only.
+ */
+export default function KnowledgeScreen() {
+  const t = useT(knowledgeMessages);
+  const tl = useT(laneMessages);
+  const { demo } = useRuntime();
+  const [params] = useSearchParams();
+  const filter = parseSourceFilter(params.get("source"));
+  const [dialog, setDialog] = useState<"doc" | "drive" | null>(null);
+  const sources = demo ? filterSources(demoKnowledgeSources, filter) : [];
+  const actions = (describedBy?: string) => (
+    <>
+      <button type="button" className="btn" disabled={!demo} aria-describedby={describedBy} onClick={() => setDialog("drive")}>
+        {t("connectDrive")}
+      </button>
+      <button type="button" className="btn-p" disabled={!demo} aria-describedby={describedBy} onClick={() => setDialog("doc")}>
+        {t("addDocument")}
+      </button>
+    </>
+  );
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="knowledge" body="This screen is being implemented." />
-    </main>
+    <div className="ak-screen">
+      <nav className="side ak-side" aria-label={t("filters")}>
+        <div className="eyebrow" style={{ padding: "0 10px 10px" }}>
+          {t("filters")}
+        </div>
+        {SOURCE_FILTERS.map((f) => (
+          <Link
+            key={f}
+            className={f === filter ? "list-i on" : "list-i"}
+            to={f === "all" ? "/knowledge" : `/knowledge?source=${f}`}
+            aria-current={f === filter ? "page" : undefined}
+          >
+            <Icon name={f === "private" ? "lock" : "knowledge"} size={16} />
+            {t(f)}
+          </Link>
+        ))}
+      </nav>
+      <main className="main ak-page" style={{ padding: "28px 32px" }}>
+        <div className="row wrap" style={{ alignItems: "flex-end", gap: 16 }}>
+          <div className="grow">
+            <div className="row" style={{ gap: 8 }}>
+              <div className="eyebrow">{t("eyebrow")}</div>
+              {demo && <LaneDemoBadge />}
+            </div>
+            <h1 className="h1" style={{ marginTop: 6 }}>
+              {t("titleA")}
+              <span className="em">{t("titleEm")}</span>
+              {t("titleB")}
+            </h1>
+          </div>
+          {demo ? <div className="row wrap">{actions()}</div> : <ActionsOff reason={t("actionsOff")}>{actions}</ActionsOff>}
+        </div>
+        <div className="tile-band thin" aria-hidden="true" />
+        {!demo ? (
+          <StateNotice title={tl("unavailableTitle")} body={t("unavailableBody")} />
+        ) : sources.length === 0 ? (
+          <StateNotice
+            title={t("emptyTitle")}
+            body={t("emptyBody")}
+            action={
+              <button type="button" className="btn-p" onClick={() => setDialog("doc")}>
+                {t("addDocument")}
+              </button>
+            }
+          />
+        ) : (
+          <SourceTable sources={sources} />
+        )}
+        <div className="card pad row wrap drum-corner" style={{ background: "var(--paper-2)" }}>
+          <span className="grow s13 sub">{t("principle")}</span>
+          <span className="sign" style={{ fontSize: 24 }} aria-hidden="true">
+            {t("sign")}
+          </span>
+        </div>
+      </main>
+      <AddDocumentDialog open={dialog === "doc"} onClose={() => setDialog(null)} />
+      <ConnectDriveDialog open={dialog === "drive"} onClose={() => setDialog(null)} />
+    </div>
   );
 }

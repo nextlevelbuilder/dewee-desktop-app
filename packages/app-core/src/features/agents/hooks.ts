@@ -1,0 +1,65 @@
+import { useQuery } from "@tanstack/react-query";
+import { useRuntime } from "../../runtime";
+import { useSession } from "../../shell/session";
+import { parseAgentList, parseAgentProfile, parseQuota, parseSkills, parseUsageSummary } from "./model";
+
+/**
+ * Typed reads for the agent and usage screens. Every key starts with the
+ * workspace id so a workspace switch never shows the previous workspace's data,
+ * and every payload is mapped from `unknown` at this boundary.
+ */
+function useScope(): string {
+  return useSession((s) => s.workspace?.id ?? "none");
+}
+
+export function useAgents() {
+  const { transport } = useRuntime();
+  const ws = useScope();
+  return useQuery({
+    queryKey: [ws, "agents.list"],
+    queryFn: async () => parseAgentList(await transport.request("agents.list")),
+  });
+}
+
+export function useAgentProfile(agentId: string | undefined) {
+  const { transport } = useRuntime();
+  const ws = useScope();
+  return useQuery({
+    queryKey: [ws, "agent.identity.get", agentId],
+    enabled: Boolean(agentId),
+    retry: false,
+    queryFn: async () => parseAgentProfile(await transport.request("agent.identity.get", { agentId }), agentId ?? ""),
+  });
+}
+
+export function useAgentSkills(agentId: string | undefined) {
+  const { transport } = useRuntime();
+  const ws = useScope();
+  return useQuery({
+    queryKey: [ws, "skills.list", agentId],
+    enabled: Boolean(agentId),
+    retry: false,
+    queryFn: async () => parseSkills(await transport.request("skills.list", { agentId })),
+  });
+}
+
+export type UsagePeriod = "this-month" | "last-month";
+
+export function useUsageSummary(period: UsagePeriod) {
+  const { transport } = useRuntime();
+  const ws = useScope();
+  return useQuery({
+    queryKey: [ws, "usage.summary", period],
+    queryFn: async () => parseUsageSummary(await transport.request("usage.summary", { period })),
+  });
+}
+
+export function useQuotaUsage() {
+  const { transport } = useRuntime();
+  const ws = useScope();
+  return useQuery({
+    queryKey: [ws, "quota.usage"],
+    retry: false,
+    queryFn: async () => parseQuota(await transport.request("quota.usage")),
+  });
+}

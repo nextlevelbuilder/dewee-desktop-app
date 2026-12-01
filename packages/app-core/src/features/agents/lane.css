@@ -1,0 +1,107 @@
+/* Layout helpers for the agents, knowledge, workbench and usage screens.
+   Tokens only; class names are prefixed "ak-" to stay out of shared styles. */
+.ak-screen {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.ak-side {
+  flex: none;
+  overflow: auto;
+  width: 250px;
+  padding: 18px 12px;
+}
+.ak-side.ak-w230 {
+  width: 230px;
+}
+.ak-side.ak-w280 {
+  width: 280px;
+}
+.ak-page {
+  flex: 999 1 560px;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 28px 34px;
+}
+.ak-grid-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 14px;
+}
+.ak-grid-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 16px;
+}
+.ak-side .list-i {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+.ak-term {
+  background: var(--term);
+  color: var(--ink-2);
+  line-height: 1.7;
+}
+.ak-term .ak-del {
+  color: var(--danger);
+}
+.ak-term .ak-add,
+.ak-term .ak-pass {
+  color: var(--success);
+}
+.ak-term .ak-ask {
+  color: var(--warning);
+}
+.ak-term .ak-step::before {
+  content: "● ";
+  color: var(--accent-ink);
+}
+.ak-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  background: var(--ink);
+  vertical-align: -2px;
+}
+/* The Workbench is always drawn in Lamplight; the attribute re-themes only this subtree. */
+.ak-dark {
+  background: var(--paper);
+  color: var(--ink);
+}
+.ak-spend-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 160px) 1fr minmax(100px, auto);
+  align-items: center;
+  gap: 10px;
+}
+@media (max-width: 767px) {
+  .ak-screen {
+    flex-direction: column;
+    overflow: auto;
+  }
+  .ak-side,
+  .ak-side.ak-w230,
+  .ak-side.ak-w280 {
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+    max-height: 40vh;
+  }
+  .ak-page {
+    padding: 18px 16px;
+    overflow: visible;
+  }
+  .ak-spend-row {
+    grid-template-columns: 1fr auto;
+  }
+  .ak-spend-row .bar {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+}

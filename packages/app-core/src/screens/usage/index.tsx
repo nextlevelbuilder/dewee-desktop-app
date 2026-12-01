@@ -1,10 +1,106 @@
-import { StateNotice } from "@dewee/ui";
+import { formatNumber } from "@dewee/core";
+import { Chip, Skeleton } from "@dewee/ui";
+import { useId, useState } from "react";
+import { type UsagePeriod, useUsageSummary } from "../../features/agents/hooks";
+import { capStatus, formatMoney, monthName, type UsageSummary } from "../../features/agents/model";
+import { LaneDemoBadge, LoadError, StatCard } from "../../features/agents/ui";
+import { useLocale, useRuntime, useT } from "../../runtime";
+import { LimitsCard } from "./limits-card";
+import { usageMessages } from "./messages";
+import { SettingsNav } from "./settings-nav";
+import { SpendChart } from "./spend-chart";
 
-/** Placeholder until the "usage" screen from the design lands. */
-export default function Screen() {
+const capTone = { under: "ok", near: "warn", reached: "bad" } as const;
+
+function Stats({ s }: { s: UsageSummary }) {
+  const t = useT(usageMessages);
+  const locale = useLocale();
+  const n = (v: number | undefined) => (v === undefined ? t("notReported") : formatNumber(v, locale));
+  const money = (v: number | undefined) => (v === undefined ? t("notReported") : formatMoney(v, s.currency, locale));
+  const status = capStatus(s.spent, s.cap);
+  const capLabel = { under: t("capUnder"), near: t("capNear"), reached: t("capReached") };
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="usage" body="This screen is being implemented." />
-    </main>
+    <div className="ak-grid-stats">
+      <StatCard label={t("acceptedTasks")} value={n(s.acceptedTasks)} />
+      <StatCard label={t("costPerAccepted")} value={money(s.costPerAccepted)} />
+      <StatCard
+        label={t("spentCap")}
+        value={money(s.spent)}
+        note={
+          s.cap !== undefined && (
+            <span className="row wrap" style={{ gap: 6 }}>
+              {t("ofCap", { cap: money(s.cap) })}
+              {status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>}
+            </span>
+          )
+        }
+      />
+      <StatCard label={t("failed")} value={n(s.failedOrRetried)} />
+    </div>
+  );
+}
+
+/** Board 28: spend against budget. Budget edits are a policy write and stay off in this build. */
+export default function UsageScreen() {
+  const t = useT(usageMessages);
+  const locale = useLocale();
+  const { demo } = useRuntime();
+  const [period, setPeriod] = useState<UsagePeriod>("this-month");
+  const summary = useUsageSummary(period);
+  const periodId = useId();
+  const periodReason = useId();
+  const month = summary.data?.period ? monthName(summary.data.period, locale) : undefined;
+  return (
+    <div className="ak-screen">
+      <SettingsNav />
+      <main className="main ak-page" style={{ padding: "26px 32px" }}>
+        <div className="row wrap" style={{ alignItems: "flex-end", gap: 16 }}>
+          <div className="grow">
+            <div className="row" style={{ gap: 8 }}>
+              <div className="eyebrow">{month ? t("eyebrowMonth", { month }) : t("eyebrow")}</div>
+              {demo && <LaneDemoBadge />}
+            </div>
+            <h1 className="h1" style={{ marginTop: 6 }}>
+              {t("title")}
+            </h1>
+          </div>
+          <div className="col" style={{ gap: 4 }}>
+            <label htmlFor={periodId} className="sr">
+              {t("period")}
+            </label>
+            <select
+              id={periodId}
+              className="input"
+              style={{ width: "auto" }}
+              value={period}
+              disabled={!demo}
+              aria-describedby={demo ? undefined : periodReason}
+              onChange={(e) => setPeriod(e.target.value === "last-month" ? "last-month" : "this-month")}
+            >
+              <option value="this-month">{t("thisMonth")}</option>
+              <option value="last-month">{t("lastMonth")}</option>
+            </select>
+            {!demo && (
+              <span id={periodReason} className="small muted">
+                {t("periodOff")}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="tile-band thin" aria-hidden="true" />
+        {summary.isPending ? (
+          <Skeleton lines={4} />
+        ) : summary.isError ? (
+          <LoadError error={summary.error} onRetry={() => void summary.refetch()} />
+        ) : (
+          <>
+            <Stats s={summary.data} />
+            <SpendChart lines={summary.data.breakdown} currency={summary.data.currency} />
+          </>
+        )}
+        <LimitsCard />
+        {demo && <div className="small muted">{t("illustrative")}</div>}
+      </main>
+    </div>
   );
 }
