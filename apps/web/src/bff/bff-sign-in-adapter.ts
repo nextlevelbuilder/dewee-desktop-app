@@ -6,10 +6,14 @@
  */
 import type { ServerInfo, SignedInAccount, SignInAdapter, SignInSession } from "@dewee/app-core";
 import { SignInFailure } from "@dewee/app-core";
+import { RpcError } from "@dewee/core";
 import type { BffClient, BffSessionInfo } from "./bff-client";
+import type { NoticeReason } from "./sign-in-notice";
 
 /** How long the Dewee sign-in page may take before the BFF forgets the pending sign-in. */
 export const BROWSER_STEP_MS = 10 * 60_000;
+/** A workspace list that takes longer than this does not hold up the first screen. */
+export const WORKSPACE_READ_MS = 2_500;
 const CONTRACT = "client/v1";
 
 export interface Navigator {
@@ -19,50 +23,87 @@ export interface Navigator {
   returnPath(): string;
 }
 
-interface Workspace {
+/** A workspace this member can open, in the shape the shell's workspace switch uses. */
+export interface SessionWorkspace {
   id: string;
   name: string;
+  region?: string;
+}
+
+/**
+ * The server definitely refused a workspace switch (not a member, or the workspace is not
+ * open), so the active workspace is unchanged. PROPOSAL: mirrors the shell's switch
+ * contract in review (#50); `BffAdapterOptions.refused` lets the wiring throw the shell's
+ * own class once it lands.
+ */
+export class WorkspaceSwitchRefused extends Error {
+  constructor(message = "The server refused the workspace switch") {
+    super(message);
+    this.name = "WorkspaceSwitchRefused";
+  }
+}
+
+/** Where the chosen workspace is remembered between visits; failures only lose the preference. */
+export interface ChoiceStorage {
+  get(key: string): string | null;
+  set(key: string, value: string): void;
+}
+
+export interface BffAdapterOptions {
+  storage?: ChoiceStorage;
+  /** Receives `session_ended` when a session ends without the user signing out. */
+  notify?: (reason: NoticeReason) => void;
+  /** The refusal a workspace switch throws; defaults to `WorkspaceSwitchRefused`. */
+  refused?: () => Error;
 }
 
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
 
-/** The first workspace this member can open, as the BFF lists them. */
-export function pickWorkspace(raw: unknown): Workspace | null {
+/** Every workspace this member can open now (active or ready), in the BFF's order. */
+export function openWorkspaces(raw: unknown): SessionWorkspace[] {
   const list = typeof raw === "object" && raw !== null ? (raw as { workspaces?: unknown }).workspaces : undefined;
-  if (!Array.isArray(list)) return null;
-  const rows = list.flatMap((w) => {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((w) => {
     if (typeof w !== "object" || w === null) return [];
     const r = w as Record<string, unknown>;
-    return typeof r.id === "string" && r.id ? [{ id: r.id, name: typeof r.name === "string" ? r.name : "", status: r.status }] : [];
+    if (typeof r.id !== "string" || !r.id || (r.status !== "active" && r.status !== "ready")) return [];
+    return [{ id: r.id, name: typeof r.name === "string" ? r.name : "" }];
   });
-  const open = rows.find((w) => w.status === "active" || w.status === "ready");
-  return open ? { id: open.id, name: open.name } : null;
 }
 
 export class BffSignInAdapter implements SignInAdapter {
   private session: SignInSession = SIGNED_OUT;
+  private workspaces: SessionWorkspace[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly hooks = new Set<(session: SignInSession) => void>();
   private readonly issuer: URL;
+  private signingOut = false;
+  private loadingWorkspace: Promise<string | null> | null = null;
 
   constructor(
     private readonly client: BffClient,
     issuer: string,
     private readonly nav: Navigator,
+    private readonly opts: BffAdapterOptions = {},
   ) {
     this.issuer = new URL(issuer);
-    client.onSessionEnded = () => this.set(SIGNED_OUT);
+    client.onSessionEnded = () => {
+      // Signing out ends the session on purpose; only an unexpected end asks to sign in again.
+      if (this.session.status === "signed-in" && !this.signingOut) this.opts.notify?.("session_ended");
+      this.set(SIGNED_OUT);
+    };
   }
 
   /** Restores the session the BFF reports on start-up, with the workspace to open. */
   async restore(info: BffSessionInfo, signal?: AbortSignal): Promise<void> {
     if (!info.session) return this.set(SIGNED_OUT);
     const user = info.session.user;
-    let workspace: Workspace | null = null;
+    let workspace: SessionWorkspace | null = null;
     try {
-      workspace = pickWorkspace(await this.client.json("GET", "/bff/api/workspaces", undefined, signal));
+      this.workspaces = openWorkspaces(await this.client.json("GET", "/bff/api/workspaces", undefined, signal));
+      workspace = this.preferred(user.id);
     } catch {
-      // A session without a readable workspace list still signs in; screens explain the missing workspace.
+      // A slow or failed list does not hold up sign-in; the first workspace request reads it again.
     }
     // The workspace read may have found the session already gone.
     if (!this.client.hasSession) return this.set(SIGNED_OUT);
@@ -93,13 +134,89 @@ export class BffSignInAdapter implements SignInAdapter {
           next.account.workspace?.id === this.session.account.workspace?.id));
     if (same) return;
     this.session = next;
-    if (next.status === "signed-out") this.client.forget();
+    if (next.status === "signed-out") {
+      this.client.forget();
+      this.workspaces = [];
+    }
     for (const hook of this.hooks) hook(next);
     for (const listener of this.listeners) listener();
   }
 
   workspaceId(): string | null {
     return this.session.status === "signed-in" ? (this.session.account.workspace?.id ?? null) : null;
+  }
+
+  private choiceKey(userId: string): string {
+    return `dewee.web.workspace:${this.issuer.host}:${userId}`;
+  }
+
+  /** The workspace chosen last time when it is still open, else the first open one. */
+  private preferred(userId: string): SessionWorkspace | null {
+    let saved: string | null = null;
+    try {
+      saved = this.opts.storage?.get(this.choiceKey(userId)) ?? null;
+    } catch {
+      // Storage blocked: open the first workspace.
+    }
+    return this.workspaces.find((w) => w.id === saved) ?? this.workspaces[0] ?? null;
+  }
+
+  private remember(userId: string, workspaceId: string): void {
+    try {
+      this.opts.storage?.set(this.choiceKey(userId), workspaceId);
+    } catch {
+      // Storage blocked or full: the choice lasts for this visit only.
+    }
+  }
+
+  /** Workspaces this member can open, as last listed by the BFF. */
+  listWorkspaces(): readonly SessionWorkspace[] {
+    return this.workspaces;
+  }
+
+  /**
+   * Opens another workspace. Membership is read from the server again first: a workspace
+   * that is no longer open is refused and the current one stays. Any other failure (list
+   * unreadable, session changed meanwhile) throws without changing the workspace.
+   */
+  readonly switchWorkspace = async (id: string): Promise<SessionWorkspace> => {
+    const before = this.session;
+    if (before.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
+    const listed = openWorkspaces(await this.client.json("GET", "/bff/api/workspaces"));
+    if (this.session !== before) throw new Error("The session changed during the workspace switch");
+    this.workspaces = listed;
+    const target = listed.find((w) => w.id === id);
+    if (!target) throw this.opts.refused?.() ?? new WorkspaceSwitchRefused();
+    this.remember(before.account.user.id, target.id);
+    this.set({ status: "signed-in", account: { ...before.account, workspace: target } });
+    return target;
+  };
+
+  /**
+   * The open workspace, reading the list again when start-up could not (slow or failed).
+   * One read at a time; null when the member has no open workspace or the read failed.
+   */
+  ensureWorkspace(): Promise<string | null> {
+    const current = this.workspaceId();
+    if (current || this.session.status !== "signed-in") return Promise.resolve(current);
+    this.loadingWorkspace ??= (async () => {
+      const before = this.session;
+      try {
+        const listed = openWorkspaces(
+          await this.client.json("GET", "/bff/api/workspaces", undefined, AbortSignal.timeout(WORKSPACE_READ_MS)),
+        );
+        if (this.session !== before || before.status !== "signed-in") return this.workspaceId();
+        this.workspaces = listed;
+        const workspace = this.preferred(before.account.user.id);
+        if (workspace) this.set({ status: "signed-in", account: { ...before.account, workspace } });
+        return workspace?.id ?? null;
+      } catch {
+        return null;
+      } finally {
+        this.loadingWorkspace = null;
+      }
+    })();
+    return this.loadingWorkspace;
   }
 
   /** This web app signs in only to the server its BFF is configured for. */
@@ -157,7 +274,12 @@ export class BffSignInAdapter implements SignInAdapter {
 
   /** Ends the sign-in on the server (the BFF revokes it and deletes its tokens), then locally. */
   async signOut(_accountId: string, signal: AbortSignal): Promise<void> {
-    await this.client.json("POST", "/bff/auth/logout", {}, signal);
-    this.set(SIGNED_OUT);
+    this.signingOut = true;
+    try {
+      await this.client.json("POST", "/bff/auth/logout", {}, signal);
+      this.set(SIGNED_OUT);
+    } finally {
+      this.signingOut = false;
+    }
   }
 }

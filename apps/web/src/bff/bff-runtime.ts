@@ -1,43 +1,52 @@
 /**
  * Start-up probe for the Worker BFF. Sign-in is offered only when the BFF reports it
- * available; otherwise (no BFF, sign-in switched off, network failure) the caller keeps
- * its signed-out or demo parts, and the sign-in screen explains what is unavailable.
+ * available. A BFF that is missing or has sign-in switched off is `unavailable`: the app
+ * keeps its signed-out or demo parts and the sign-in screen explains it. A BFF that does
+ * not answer (offline, timeout, server error) is `unreachable`, which the boot sequence
+ * retries instead of guessing a signed-out state.
  */
 import type { SignInAdapter } from "@dewee/app-core";
-import { type Capabilities, createCapabilities, type Transport } from "@dewee/core";
+import { type Capabilities, createCapabilities, RpcError, type Transport } from "@dewee/core";
 import { BffClient } from "./bff-client";
-import { BffSignInAdapter, type Navigator } from "./bff-sign-in-adapter";
+import { type BffAdapterOptions, BffSignInAdapter, type Navigator, WORKSPACE_READ_MS } from "./bff-sign-in-adapter";
 import { BffTransport } from "./bff-transport";
-
-const PROBE_TIMEOUT_MS = 5_000;
 
 /** Features the first-party client relay serves; everything else stays gated. */
 export const BFF_CAPABILITIES = createCapabilities({ chat: "live", agents: "live", sessions: "live" }, "gated");
 
 export interface BffParts {
-  adapter: SignInAdapter;
+  adapter: BffSignInAdapter & SignInAdapter;
   parts: { transport: Transport; capabilities: Capabilities };
 }
 
-export interface BffBootOptions {
+export type BffProbe = { status: "ready"; bff: BffParts } | { status: "unavailable" } | { status: "unreachable" };
+
+export interface BffBootOptions extends BffAdapterOptions {
   fetch?: typeof fetch;
   nav: Navigator;
+  /** How long `/bff/session` may take. */
+  timeoutMs: number;
 }
 
-export async function loadBffParts(opts: BffBootOptions): Promise<BffParts | null> {
+/** True when the failure says nothing about whether the BFF exists: no answer, or a server error. */
+function unreachable(error: unknown): boolean {
+  return !(error instanceof RpcError) || error.code === "UNAVAILABLE";
+}
+
+export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
   const client = new BffClient({ fetch: opts.fetch });
   let info: Awaited<ReturnType<BffClient["session"]>>;
   try {
-    info = await client.session(AbortSignal.timeout(PROBE_TIMEOUT_MS));
-  } catch {
-    return null;
+    info = await client.session(AbortSignal.timeout(opts.timeoutMs));
+  } catch (error) {
+    return { status: unreachable(error) ? "unreachable" : "unavailable" };
   }
-  if (info.signIn !== "available" || !info.issuer) return null;
-  const adapter = new BffSignInAdapter(client, info.issuer, opts.nav);
+  if (info.signIn !== "available" || !info.issuer) return { status: "unavailable" };
+  const adapter = new BffSignInAdapter(client, info.issuer, opts.nav, opts);
   const transport = new BffTransport(client, adapter);
   adapter.onChange((session) => transport.sessionChanged(session.status === "signed-in"));
-  await adapter.restore(info, AbortSignal.timeout(PROBE_TIMEOUT_MS)).catch(() => undefined);
-  return { adapter, parts: { transport, capabilities: BFF_CAPABILITIES } };
+  await adapter.restore(info, AbortSignal.timeout(WORKSPACE_READ_MS)).catch(() => undefined);
+  return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES } } };
 }
 
 /** The in-app page sign-in returns to: where the session observer sent the user from, else home. */

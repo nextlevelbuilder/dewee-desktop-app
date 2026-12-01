@@ -55,6 +55,15 @@ browser's `Origin`, cookies or headers.
   - A new session id is minted at sign-in, and a previous session in the same browser is signed
     out.
   - Sign-in returns only to a same-origin app path.
+- **Sign-in rate limits.** Two Workers rate limiting bindings run before a sign-in creates or
+  reads a Durable Object:
+  - `AUTH_IP_LIMIT`: 20 sign-in starts and callbacks per client address per 60 seconds;
+  - `AUTH_PENDING_LIMIT`: 5 callbacks per pending sign-in cookie per 60 seconds.
+
+  Over the limit, or when the limiter cannot answer, the request is refused (fail closed) with a
+  redirect to `/login?sign_in=rate_limited` and `Retry-After: 60`. The limits are per Cloudflare
+  location and approximate, a guard against floods rather than an exact quota. Each environment
+  has its own `namespace_id`; they must not be reused by another Worker in the account.
 - **Errors.** A refused access token triggers one compare-and-swap refresh and one retry. If the
   refresh is refused, the session ends with `401 session_ended` and the cookies are cleared.
   Upstream error envelopes, including `membership_suspended` and `client_unavailable`, pass
@@ -128,13 +137,33 @@ pnpm exec wrangler dev   # http://localhost:5173, the upstream's local redirect
 pnpm test                # plain fetch-handler and session-store tests (no Workers runtime needed)
 ```
 
+## What the web app does with the BFF
+
+- **First render.** The page shows a loading skeleton at once and asks `/bff/session` with a
+  2.5 second timeout and one quick retry. The app mounts only once the answer is known, so a
+  signed-in deep link is never sent to sign-in by a guess. When the BFF does not answer, the page
+  says Dewee Chat cannot be reached and retries every 15 seconds, when the browser comes back
+  online, and on Try again.
+- **Sign-in outcome.** A failed browser step returns to `/login?sign_in=<reason>` with one of
+  `denied`, `failed`, `expired`, `unavailable` or `rate_limited`. The app reads the value once,
+  removes it from the address, and shows human English or Vietnamese copy; anything else is
+  ignored.
+- **Session ended.** When a request finds the session gone without the user signing out (for
+  example after a lost refresh answer, which the upstream treats as a replay), the app asks to sign
+  in again and returns to the same page afterwards.
+- **Workspaces.** The adapter lists every workspace the member can open, opens the one chosen last
+  time on this browser (per server and person) when it is still open, and can switch after reading
+  membership again. A slow workspace list does not hold up the first screen; the first workspace
+  request reads it again.
+
 ## Known limits
 
-- The web app opens the first active workspace; switching workspaces needs the shell's workspace
-  menu.
+- Switching workspaces is implemented in the sign-in adapter but has no control on screen until
+  the shell's workspace menu lands; the app opens the remembered or first open workspace.
 - Several things wait on upstream follow-ups:
+  - starting a brand-new conversation: the relay has no route to create an empty conversation
+    (nextlevelbuilder/dewee#3376). The web app shows it as not available yet;
+  - a lost refresh answer ends the sign-in (nextlevelbuilder/dewee#3377 proposes a grace window or
+    idempotent refresh);
   - run status;
-  - setup-card actions (`ui_action` frames are not shown);
-  - starting a brand-new conversation (session keys are generated server-side).
-- A failed browser step returns to `/login?sign_in=<reason>`. The sign-in screen does not show that
-  reason yet.
+  - setup-card actions (`ui_action` frames are not shown).

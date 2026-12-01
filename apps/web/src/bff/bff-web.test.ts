@@ -2,8 +2,8 @@ import { SignInFailure } from "@dewee/app-core";
 import { classifyError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
-import { loadBffParts } from "./bff-runtime";
-import { BffSignInAdapter, pickWorkspace } from "./bff-sign-in-adapter";
+import { type BffParts, probeBff } from "./bff-runtime";
+import { type BffAdapterOptions, BffSignInAdapter, openWorkspaces, WorkspaceSwitchRefused } from "./bff-sign-in-adapter";
 import { BffTransport, mapHistory } from "./bff-transport";
 
 const ISSUER = "https://issuer.example";
@@ -48,24 +48,37 @@ const workspaces = () =>
     ],
   });
 
-async function boot(routes: Record<string, Handler>) {
+async function boot(routes: Record<string, Handler>, opts: BffAdapterOptions = {}) {
   const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces, ...routes });
   const n = nav();
-  const parts = await loadBffParts({ fetch: bff.fetch, nav: n });
-  return { bff, nav: n, parts: parts! };
+  const probe = await probeBff({ fetch: bff.fetch, nav: n, timeoutMs: 2_500, ...opts });
+  if (probe.status !== "ready") throw new Error(`BFF probe: ${probe.status}`);
+  const parts: BffParts = probe.bff;
+  return { bff, nav: n, parts };
 }
 
 describe("capability gating", () => {
-  it("offers no sign-in when the BFF reports it unavailable, is missing or unreachable", async () => {
+  it("offers no sign-in when the BFF reports it unavailable or is missing", async () => {
     for (const fetch of [
       fakeBff({ "GET /bff/session": () => Response.json({ signIn: "unavailable", reason: "disabled" }) }).fetch,
       fakeBff({}).fetch,
-      (async () => {
-        throw new TypeError("offline");
-      }) as typeof globalThis.fetch,
       fakeBff({ "GET /bff/session": () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }) }).fetch,
     ]) {
-      expect(await loadBffParts({ fetch, nav: nav() })).toBeNull();
+      expect(await probeBff({ fetch, nav: nav(), timeoutMs: 2_500 })).toEqual({ status: "unavailable" });
+    }
+  });
+
+  it("tells an unreachable BFF (offline, timeout, server error) apart from a missing one", async () => {
+    const offline = (async () => {
+      throw new TypeError("offline");
+    }) as typeof globalThis.fetch;
+    const hanging = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+      )) as typeof globalThis.fetch;
+    const failing = fakeBff({ "GET /bff/session": () => Response.json({ error: { code: "internal" } }, { status: 503 }) }).fetch;
+    for (const fetch of [offline, hanging, failing]) {
+      expect(await probeBff({ fetch, nav: nav(), timeoutMs: 20 })).toEqual({ status: "unreachable" });
     }
   });
 
@@ -86,7 +99,7 @@ describe("capability gating", () => {
     expect(parts.parts.transport.state()).toBe("connected");
     expect(parts.parts.capabilities.get("chat")).toBe("live");
     expect(parts.parts.capabilities.get("approvals")).toBe("gated");
-    expect(pickWorkspace({ workspaces: [{ id: "x", status: "suspended" }] })).toBeNull();
+    expect(openWorkspaces({ workspaces: [{ id: "x", status: "suspended" }] })).toEqual([]);
   });
 });
 
@@ -267,5 +280,135 @@ describe("transport", () => {
     expect(parts.adapter).toBeInstanceOf(BffSignInAdapter);
     expect(await parts.adapter.listAccounts()).toHaveLength(1);
     await expect(parts.adapter.switchTo("someone-else", new AbortController().signal)).rejects.toBeInstanceOf(SignInFailure);
+  });
+});
+
+const memoryStorage = () => {
+  const data = new Map<string, string>();
+  return { data, get: (k: string) => data.get(k) ?? null, set: (k: string, v: string) => void data.set(k, v) };
+};
+
+const threeWorkspaces = () =>
+  Response.json({
+    workspaces: [
+      { id: "ws_1", name: "Acme", status: "active" },
+      { id: "ws_2", name: "Beta", status: "ready" },
+      { id: "ws_3", name: "Gone", status: "suspended" },
+    ],
+  });
+
+describe("workspace switching", () => {
+  it("lists every workspace the member can open and switches between them", async () => {
+    const storage = memoryStorage();
+    const { parts, bff } = await boot({ "GET /bff/api/workspaces": threeWorkspaces }, { storage });
+    const adapter = parts.adapter;
+    expect(adapter.listWorkspaces()).toEqual([
+      { id: "ws_1", name: "Acme" },
+      { id: "ws_2", name: "Beta" },
+    ]);
+    const order: string[] = [];
+    parts.parts.transport.onState((s) => order.push(`transport:${s}`));
+    adapter.subscribe(() => order.push(`workspace:${adapter.workspaceId()}`));
+    expect(await adapter.switchWorkspace("ws_2")).toEqual({ id: "ws_2", name: "Beta" });
+    expect(adapter.workspaceId()).toBe("ws_2");
+    expect(order).toEqual(["workspace:ws_2"]);
+    // Requests now go to the chosen workspace.
+    await parts.parts.transport.request("agents.list").catch(() => undefined);
+    expect(bff.calls.at(-1)?.path).toBe("/bff/api/workspaces/ws_2/agents");
+    // The choice is remembered for this person on this server.
+    expect([...storage.data.entries()]).toEqual([["dewee.web.workspace:issuer.example:u_1", "ws_2"]]);
+  });
+
+  it("opens the remembered workspace next time, unless it is no longer open", async () => {
+    const storage = memoryStorage();
+    storage.set("dewee.web.workspace:issuer.example:u_1", "ws_2");
+    const again = await boot({ "GET /bff/api/workspaces": threeWorkspaces }, { storage });
+    expect(again.parts.adapter.workspaceId()).toBe("ws_2");
+    storage.set("dewee.web.workspace:issuer.example:u_1", "ws_3");
+    const stale = await boot({ "GET /bff/api/workspaces": threeWorkspaces }, { storage });
+    expect(stale.parts.adapter.workspaceId()).toBe("ws_1");
+  });
+
+  it("refuses a workspace the server no longer lists, and keeps the current one", async () => {
+    let list = threeWorkspaces;
+    const { parts } = await boot({ "GET /bff/api/workspaces": () => list() });
+    list = () => Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
+    await expect(parts.adapter.switchWorkspace("ws_2")).rejects.toBeInstanceOf(WorkspaceSwitchRefused);
+    await expect(parts.adapter.switchWorkspace("ws_3")).rejects.toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(parts.adapter.workspaceId()).toBe("ws_1");
+    expect(parts.adapter.listWorkspaces()).toEqual([{ id: "ws_1", name: "Acme" }]);
+  });
+
+  it("throws a non-refusal error when the list cannot be read, without switching", async () => {
+    let fail = false;
+    const { parts } = await boot({
+      "GET /bff/api/workspaces": () => (fail ? Response.json({ error: { code: "internal" } }, { status: 503 }) : threeWorkspaces()),
+    });
+    fail = true;
+    const err = await parts.adapter.switchWorkspace("ws_2").catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(classifyError(err).kind).toBe("unavailable");
+    expect(parts.adapter.workspaceId()).toBe("ws_1");
+  });
+
+  it("throws the refusal the wiring asks for", async () => {
+    class ShellRefused extends Error {}
+    const { parts } = await boot({ "GET /bff/api/workspaces": threeWorkspaces }, { refused: () => new ShellRefused() });
+    await expect(parts.adapter.switchWorkspace("ws_9")).rejects.toBeInstanceOf(ShellRefused);
+  });
+
+  it("reads the workspace again on first use when start-up could not", async () => {
+    let calls = 0;
+    const { parts } = await boot({
+      "GET /bff/api/workspaces": () => {
+        calls += 1;
+        return calls === 1 ? Response.json({ error: { code: "internal" } }, { status: 503 }) : threeWorkspaces();
+      },
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+    });
+    expect(parts.adapter.getSession().status).toBe("signed-in");
+    expect(parts.adapter.workspaceId()).toBeNull();
+    expect(await parts.parts.transport.request("agents.list")).toEqual({ agents: [] });
+    expect(parts.adapter.workspaceId()).toBe("ws_1");
+  });
+});
+
+describe("new conversations", () => {
+  it("explains that starting a conversation is not available yet, without a request", async () => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    const err = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi" }).catch((e: unknown) => e);
+    expect(classifyError(err).kind).toBe("unsupported");
+    expect((err as RpcError).details).toEqual({ relayCode: "new_conversation_unavailable" });
+    expect(bff.calls.length).toBe(before);
+    expect(parts.parts.capabilities.get("rooms")).toBe("gated");
+  });
+});
+
+describe("session ended notice", () => {
+  it("asks to sign in again when a session ends on its own, and returns to the same page", async () => {
+    const notify = vi.fn();
+    const { parts, nav: n } = await boot(
+      { "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ error: { code: "session_ended", message: "" } }, { status: 401 }) },
+      { notify },
+    );
+    await parts.parts.transport.request("agents.list").catch(() => undefined);
+    expect(notify).toHaveBeenCalledExactlyOnceWith("session_ended");
+    expect(parts.adapter.getSession().status).toBe("signed-out");
+    // Signing in again leaves for the BFF with the page the user was on.
+    const server = await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    void parts.adapter.begin(server, { signal: new AbortController().signal, onWaiting: () => {} });
+    expect(n.assign).toHaveBeenCalledWith("/bff/auth/login?return_to=%2Fchat%3Fx%3D1");
+  });
+
+  it("says nothing when the user signs out, even if the session was already gone", async () => {
+    const notify = vi.fn();
+    const { parts } = await boot(
+      { "POST /bff/auth/logout": () => Response.json({ error: { code: "session_ended", message: "" } }, { status: 401 }) },
+      { notify },
+    );
+    await parts.adapter.signOut("u_1", new AbortController().signal).catch(() => undefined);
+    expect(parts.adapter.getSession().status).toBe("signed-out");
+    expect(notify).not.toHaveBeenCalled();
   });
 });

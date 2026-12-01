@@ -2,37 +2,84 @@ import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterPro
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { browserNavigator, loadBffParts } from "./bff/bff-runtime";
+import { type BffParts, browserNavigator, probeBff } from "./bff/bff-runtime";
+import type { ChoiceStorage } from "./bff/bff-sign-in-adapter";
+import { type BootView, startBoot } from "./bff/boot";
+import { BootScreen, SignInNoticeBanner } from "./bff/boot-screen";
+import { NoticeStore, takeSignInReason } from "./bff/sign-in-notice";
 
-const storage: PreferenceStorage = {
+const storage: PreferenceStorage & ChoiceStorage = {
   get: (k) => window.localStorage.getItem(k),
   set: (k, v) => window.localStorage.setItem(k, v),
 };
+const preferences = createPreferences(storage, detectLocale(navigator.languages));
+
+// The BFF's one-time sign-in reason is read and removed before the router sees the address.
+const notices = new NoticeStore();
+const reason = takeSignInReason(window.location, window.history);
+if (reason) notices.show(reason);
+
+function Notice() {
+  return <SignInNoticeBanner store={notices} locale={preferences((s) => s.locale)} />;
+}
+
+function Boot({ view }: { view: Exclude<BootView, { kind: "ready" }> }) {
+  return <BootScreen view={view} locale={preferences((s) => s.locale)} />;
+}
+
+const root = createRoot(document.getElementById("root")!);
+const showBoot = (view: Exclude<BootView, { kind: "ready" }>) =>
+  root.render(
+    <StrictMode>
+      <Boot view={view} />
+      <Notice />
+    </StrictMode>,
+  );
 
 // A deployed Worker BFF that offers sign-in replaces demo and signed-out parts. Without
 // it, development and beta builds show labelled demo data; stable builds start signed out
 // and explain what is unavailable. The demo condition is a build-time constant, so stable
 // bundles contain no demo module.
 const demoBuild = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
-const bff = import.meta.env.DEV ? null : await loadBffParts({ nav: browserNavigator() });
-const parts = bff ? bff.parts : demoBuild ? (await import("@dewee/app-core/demo")).createDemoParts() : createSignedOutParts("web");
-const demo = !bff && demoBuild;
-const runtime: Runtime = {
-  platform: "web",
-  demo,
-  ...parts,
-  preferences: createPreferences(storage, detectLocale(navigator.languages)),
-  openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
-};
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    {bff ? (
-      <SignInAdapterProvider adapter={bff.adapter}>
-        <App runtime={runtime} router={createRouter("browser")} />
-      </SignInAdapterProvider>
-    ) : (
-      <App runtime={runtime} router={createRouter("browser")} />
-    )}
-  </StrictMode>,
-);
+/** Mounts the app once, with the parts the BFF probe settled on. */
+async function mount(bff: BffParts | null): Promise<void> {
+  const parts = bff
+    ? bff.parts
+    : demoBuild
+      ? await import("@dewee/app-core/demo").then((m) => m.createDemoParts()).catch(() => createSignedOutParts("web"))
+      : createSignedOutParts("web");
+  const runtime: Runtime = {
+    platform: "web",
+    demo: !bff && demoBuild,
+    ...parts,
+    preferences,
+    openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+  };
+  const app = <App runtime={runtime} router={createRouter("browser")} />;
+  root.render(
+    <StrictMode>
+      {bff ? <SignInAdapterProvider adapter={bff.adapter}>{app}</SignInAdapterProvider> : app}
+      <Notice />
+    </StrictMode>,
+  );
+}
+
+showBoot({ kind: "loading" });
+if (import.meta.env.DEV) {
+  void mount(null);
+} else {
+  startBoot({
+    probe: (timeoutMs) => probeBff({ nav: browserNavigator(), timeoutMs, storage, notify: (r) => notices.show(r) }),
+    show: (view) => (view.kind === "ready" ? void mount(view.bff) : showBoot(view)),
+    onOnline(listener) {
+      window.addEventListener("online", listener);
+      return () => window.removeEventListener("online", listener);
+    },
+    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    setTimer(fn, ms) {
+      const id = setTimeout(fn, ms);
+      return () => clearTimeout(id);
+    },
+  });
+}

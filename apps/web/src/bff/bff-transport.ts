@@ -16,6 +16,8 @@ const PAST_END = "999999999";
 export interface WorkspaceSource {
   workspaceId(): string | null;
   getSession(): { status: "signed-in" | "signed-out" };
+  /** Reads the workspace again when start-up could not; resolves null when none is open. */
+  ensureWorkspace?(): Promise<string | null>;
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -23,6 +25,17 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 const list = (v: unknown, key: string): unknown[] => (isRec(v) && Array.isArray(v[key]) ? (v[key] as unknown[]) : []);
 
 const invalid = (message: string) => new RpcError({ code: "INVALID_REQUEST", message });
+
+/**
+ * The client relay cannot start an empty conversation yet (nextlevelbuilder/dewee#3376):
+ * a send needs an existing conversation of this member.
+ */
+const newConversationUnavailable = () =>
+  new RpcError({
+    code: "METHOD_NOT_FOUND",
+    message: "Starting a new conversation isn't available in Dewee Chat on the web yet.",
+    details: { relayCode: "new_conversation_unavailable" },
+  });
 
 function params(v: unknown): { agentId?: string; sessionKey?: string; message?: string } {
   if (!isRec(v)) return {};
@@ -172,9 +185,9 @@ export class BffTransport implements Transport {
     this.agentEvents.clear();
   }
 
-  private workspacePath(): string {
-    const ws = this.source.workspaceId();
+  private async workspacePath(): Promise<string> {
     if (this.current !== "connected") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
+    const ws = this.source.workspaceId() ?? (await this.source.ensureWorkspace?.()) ?? null;
     if (!ws) throw new RpcError({ code: "NOT_FOUND", message: "No workspace is open.", details: { relayCode: "no_workspace" } });
     return `/bff/api/workspaces/${encodeURIComponent(ws)}`;
   }
@@ -183,9 +196,9 @@ export class BffTransport implements Transport {
     const p = params(raw);
     switch (method) {
       case "agents.list":
-        return mapAgents(await this.client.json("GET", `${this.workspacePath()}/agents`)) as T;
+        return mapAgents(await this.client.json("GET", `${await this.workspacePath()}/agents`)) as T;
       case "sessions.list":
-        return mapSessions(await this.client.json("GET", `${this.workspacePath()}/sessions?limit=50`)) as T;
+        return mapSessions(await this.client.json("GET", `${await this.workspacePath()}/sessions?limit=50`)) as T;
       case "chat.history":
         return (await this.history(p.sessionKey)) as T;
       case "chat.send":
@@ -194,7 +207,7 @@ export class BffTransport implements Transport {
         if (!p.sessionKey) throw invalid("A conversation is required.");
         const body: Record<string, string> = { session_key: p.sessionKey };
         if (p.agentId && AGENT_KEY.test(p.agentId)) body.agent_key = p.agentId;
-        return (await this.client.json("POST", `${this.workspacePath()}/chat/abort`, body)) as T;
+        return (await this.client.json("POST", `${await this.workspacePath()}/chat/abort`, body)) as T;
       }
       default:
         throw new RpcError({ code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
@@ -203,7 +216,7 @@ export class BffTransport implements Transport {
 
   private async history(sessionKey: string | undefined): Promise<{ messages: Record<string, unknown>[] }> {
     if (!sessionKey) throw invalid("A conversation is required.");
-    const path = `${this.workspacePath()}/chat/history`;
+    const path = `${await this.workspacePath()}/chat/history`;
     // Ask past the end to learn the log length, then read the newest page.
     const probe = await this.client.json("POST", path, { session_key: sessionKey, cursor: PAST_END, limit: 1 });
     const length = isRec(probe) ? Number(probe.next_cursor) : Number.NaN;
@@ -216,9 +229,9 @@ export class BffTransport implements Transport {
    * started (the message was accepted); fails when the server refused it before that.
    */
   private async send(p: ReturnType<typeof params>): Promise<{ runId?: string }> {
-    if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.sessionKey || !p.message)
-      throw invalid("A message, agent and conversation are required.");
-    const path = `${this.workspacePath()}/chat/stream`;
+    if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+    if (!p.sessionKey) throw newConversationUnavailable();
+    const path = `${await this.workspacePath()}/chat/stream`;
     const controller = new AbortController();
     this.streams.add(controller);
     let res: Response;
