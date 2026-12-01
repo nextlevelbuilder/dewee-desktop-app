@@ -1,10 +1,10 @@
-import { Button, DemoBadge, Icon } from "@dewee/ui";
+import { Button, Icon } from "@dewee/ui";
 import { useId, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { DEMO_PARTNERS, demoSharedRoom } from "../../features/sharing/demo";
 import { sharingMessages } from "../../features/sharing/messages";
 import type { PartnerWorkspace, ShareScope } from "../../features/sharing/partners";
-import { OffNotice, SettingsLayout } from "../../features/sharing/parts";
+import { LocalDemoBadge, OffNotice, SettingsLayout } from "../../features/sharing/parts";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { partnerInviteMessages } from "./messages";
@@ -54,7 +54,7 @@ export default function PartnerInviteScreen() {
             <div className="grow">
               <div className="row wrap">
                 <div className="eyebrow">{t("eyebrow")}</div>
-                {demo && <DemoBadge />}
+                {demo && <LocalDemoBadge />}
               </div>
               <h1 className="h2" style={{ margin: 0 }}>
                 {partner ? t("titleNamed", { name: partner.name }) : t("title")}

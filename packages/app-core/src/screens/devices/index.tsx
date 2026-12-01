@@ -1,7 +1,7 @@
-import { Button, Chip, DemoBadge, logoUrl } from "@dewee/ui";
+import { Button, Chip, logoUrl } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
-import { OffNotice, stopKeys, TrustedPreview } from "../../features/sharing/parts";
+import { LocalDemoBadge, OffNotice, stopKeys, TrustedPreview } from "../../features/sharing/parts";
 import { StopBar } from "../../features/sharing/stop-bar";
 import { useRuntime, useT } from "../../runtime";
 import { DeviceList } from "./device-list";
@@ -94,7 +94,7 @@ export default function DevicesScreen() {
             <div className="grow">
               <div className="row wrap">
                 <div className="eyebrow">{t("eyebrow")}</div>
-                {demo && <DemoBadge />}
+                {demo && <LocalDemoBadge />}
               </div>
               <h1 className="h1" style={{ marginTop: 6 }}>
                 {t("title")} <span className="em">{t("titleEm")}</span>

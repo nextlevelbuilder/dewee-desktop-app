@@ -41,7 +41,16 @@ function MoreMenu({ label, itemLabel, onSelect }: { label: string; itemLabel: st
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
           <path d="M5 12h.01M12 12h.01M19 12h.01" />
         </svg>
       </button>
@@ -100,7 +109,7 @@ export function MemberRow({ member: m, members, actorRole, onRole, onRemove, onR
       <td>
         <div className="row">
           <Avatar name={label} small />
-          <div style={{ minWidth: 0 }}>
+          <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
             <b>{m.status === "removed" ? t("former", { name: label }) : label}</b>
             {sub && <div className="small muted">{sub}</div>}
           </div>
@@ -133,10 +142,10 @@ export function MemberRow({ member: m, members, actorRole, onRole, onRemove, onR
           </span>
         )}
       </td>
-      <td>
+      <td style={{ whiteSpace: "nowrap" }}>
         <Chip tone={STATUS_TONE[m.status]}>{t(`status_${m.status}`)}</Chip>
       </td>
-      <td>
+      <td style={{ width: "1%", whiteSpace: "nowrap" }}>
         {m.status === "active" && check.ok && (
           <MoreMenu label={t("moreFor", { name: label })} itemLabel={t("removeItem")} onSelect={() => onRemove(m)} />
         )}

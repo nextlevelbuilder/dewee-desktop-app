@@ -111,12 +111,15 @@
 [data-theme="dark"] .cu-liveview {
   color: var(--ink-3);
 }
-@media (max-width: 860px) {
+/* Below this width the aside wraps under the main column, so it spans the full row. */
+@media (max-width: 1180px) {
   .sh-aside {
     max-width: none;
     border-left: 0;
     border-top: 1px solid var(--rule);
   }
+}
+@media (max-width: 860px) {
   .sh-primary {
     padding: 20px 16px;
   }

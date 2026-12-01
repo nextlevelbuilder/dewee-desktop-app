@@ -1,10 +1,10 @@
-import { Button, DemoBadge, StateNotice } from "@dewee/ui";
+import { Button, StateNotice } from "@dewee/ui";
 import { useCallback, useMemo, useReducer, useState } from "react";
 import { Link } from "react-router";
 import { DEMO_AGENT_COUNT, demoMembers } from "../../features/sharing/demo";
 import { type AssignableRole, canManageMembers, type Member, memberLabel, membersReducer } from "../../features/sharing/members";
 import { sharingMessages } from "../../features/sharing/messages";
-import { SettingsLayout } from "../../features/sharing/parts";
+import { LocalDemoBadge, SettingsLayout } from "../../features/sharing/parts";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { InviteDialog, RemoveDialog, RoleDialog } from "./member-dialogs";
@@ -33,7 +33,7 @@ function MembersTable() {
         <div className="grow">
           <div className="row wrap">
             <div className="eyebrow">{t("eyebrow")}</div>
-            <DemoBadge />
+            <LocalDemoBadge />
           </div>
           <h1 className="h1" style={{ marginTop: 6 }}>
             {t(people === 1 ? "peopleOne" : "peopleMany", { count: people })}{" "}
@@ -51,7 +51,7 @@ function MembersTable() {
         {notice}
       </div>
       <div className="card" style={{ overflowX: "auto" }}>
-        <table className="tbl" style={{ minWidth: 640 }} aria-label={t("tableLabel")}>
+        <table className="tbl" style={{ minWidth: 520 }} aria-label={t("tableLabel")}>
           <thead>
             <tr>
               <th scope="col">{t("colName")}</th>

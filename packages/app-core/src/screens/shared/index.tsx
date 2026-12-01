@@ -1,9 +1,9 @@
 import { formatTime } from "@dewee/core";
-import { Avatar, DemoBadge, StateNotice, Tag, TrustBadge, Widget } from "@dewee/ui";
+import { Avatar, StateNotice, Tag, TrustBadge, Widget } from "@dewee/ui";
 import { useCallback, useState } from "react";
 import { Link } from "react-router";
 import { demoSharedRoom, type SharedMessage, type SharedRoomSample } from "../../features/sharing/demo";
-import "../../features/sharing/sharing.css";
+import { LocalDemoBadge } from "../../features/sharing/parts";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { sharedMessages } from "./messages";
 import { RoomPanel } from "./room-panel";
@@ -63,7 +63,7 @@ function SharedRoom() {
                 <h1 className="h2" style={{ fontSize: 22, margin: 0 }}>
                   # {room.name}
                 </h1>
-                <DemoBadge />
+                <LocalDemoBadge />
               </div>
               <div className="small muted">{t("ownedBy", { owner: room.ownerOrg, partner: room.partner.name })}</div>
             </div>

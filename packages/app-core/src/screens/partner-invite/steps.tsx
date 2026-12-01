@@ -90,6 +90,7 @@ export function PartnerStep({
         style={error ? { color: "var(--danger)" } : undefined}
       >
         {error ? t(`err_${error}`) : t("partnerHint")}
+        {partners && !error && ` ${t("demoHint")}`}
       </div>
       {found && (
         <div className="card pad col" style={{ gap: 6 }}>

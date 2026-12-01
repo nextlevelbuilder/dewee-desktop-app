@@ -1,7 +1,8 @@
-import { Chip, StateNotice } from "@dewee/ui";
+import { Chip, DemoBadge, StateNotice } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { NavLink } from "react-router";
 import { useRuntime, useT } from "../../runtime";
+import { shellMessages } from "../../shell/messages";
 import { sharingMessages } from "./messages";
 import "./sharing.css";
 
@@ -73,4 +74,10 @@ export function TrustedPreview({ label, children }: { label: string; children: R
 /** Platform-aware glyph for the stop shortcut (Cmd+Shift+. or Ctrl+Shift+.). */
 export function stopKeys(): string {
   return typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac") ? "⌘⇧." : "Ctrl+Shift+.";
+}
+
+/** DEMO DATA marker in the current language. */
+export function LocalDemoBadge() {
+  const t = useT(shellMessages);
+  return <DemoBadge label={t("demo")} title={t("demoTitle")} />;
 }
