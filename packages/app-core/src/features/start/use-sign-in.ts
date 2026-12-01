@@ -16,6 +16,9 @@ import {
 export interface SignInApi extends SignInState {
   /** Stored accounts; null while loading. */
   accounts: readonly SignedInAccount[] | null;
+  /** Listing the stored accounts failed; `reloadAccounts` tries again. */
+  accountsFailed: boolean;
+  reloadAccounts(): void;
   canReopen: boolean;
   /** The simulated demo adapter is in use, so outcomes and accounts are sample data. */
   simulated: boolean;
@@ -46,6 +49,8 @@ export function useSignIn(): SignInApi {
   const available = provided !== null || demo;
   const [state, dispatch] = useReducer(signInReducer, available, initialSignInState);
   const [accounts, setAccounts] = useState<readonly SignedInAccount[] | null>(available ? null : []);
+  const [accountsFailed, setAccountsFailed] = useState(false);
+  const [accountsLoad, setAccountsLoad] = useState(0);
   const stateRef = useRef(state);
   stateRef.current = state;
   const ctrl = useRef<AbortController | null>(null);
@@ -132,16 +137,25 @@ export function useSignIn(): SignInApi {
     return () => window.clearTimeout(id);
   }, [state.status, state.expiresAt]);
 
+  // A failed load is shown as a failure with retry, never as "no accounts".
   useEffect(() => {
+    if (!available) return;
+    void accountsLoad; // a retry bumps this to load again
     let cancelled = false;
+    setAccounts(null);
+    setAccountsFailed(false);
     adapter()
       .then((a) => a?.listAccounts() ?? [])
       .then((list) => !cancelled && setAccounts(list))
-      .catch(() => !cancelled && setAccounts([]));
+      .catch(() => {
+        if (cancelled) return;
+        setAccounts([]);
+        setAccountsFailed(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [adapter]);
+  }, [adapter, available, accountsLoad]);
 
   // Leaving the screen abandons any pending attempt.
   useEffect(() => () => ctrl.current?.abort(), []);
@@ -154,6 +168,8 @@ export function useSignIn(): SignInApi {
   return {
     ...state,
     accounts,
+    accountsFailed,
+    reloadAccounts: () => setAccountsLoad((n) => n + 1),
     canReopen: provided?.reopen !== undefined,
     simulated: provided === null && demo,
     check: (choice) => void run(choice, false),

@@ -15,6 +15,7 @@ export function ServerPanel({
   onKind,
   onAddress,
   onUnavailable,
+  noticeBodyId,
 }: {
   kind: ServerChoice["kind"];
   address: string;
@@ -24,6 +25,8 @@ export function ServerPanel({
   onAddress: (address: string) => void;
   /** Called instead of checking or starting when this server has no client sign-in. */
   onUnavailable: () => void;
+  /** Id of the unavailable explanation; the sign-in controls point at it while unavailable. */
+  noticeBodyId: string;
 }) {
   const t = useT(loginMessages);
   const { platform } = useRuntime();
@@ -34,6 +37,7 @@ export function ServerPanel({
   const addressId = useId();
   const choice: ServerChoice = kind === "cloud" ? { kind } : { kind, address };
   const unavailable = signIn.status === "unavailable";
+  const unavailableNote = unavailable ? noticeBodyId : undefined;
   const busy = signIn.status === "checking" || signIn.status === "starting" || signIn.status === "waiting-browser";
   const addressError = signIn.error === "invalid-address" || signIn.error === "not-https" ? errorText(signIn.error, host) : null;
   const server = signIn.server;
@@ -86,7 +90,7 @@ export function ServerPanel({
                 onChange={(e) => onAddress(e.target.value)}
                 disabled={busy}
               />
-              <button type="submit" className="btn" disabled={busy}>
+              <button type="submit" className="btn" disabled={busy} aria-describedby={unavailableNote}>
                 {signIn.status === "checking" ? t("checking") : t("check")}
               </button>
             </div>
@@ -100,7 +104,7 @@ export function ServerPanel({
         {kind === "cloud" && !server && (
           <div className="row wrap s13">
             <span className="grow sub">{t("cloudHint")}</span>
-            <button type="submit" className="btn" disabled={busy}>
+            <button type="submit" className="btn" disabled={busy} aria-describedby={unavailableNote}>
               {signIn.status === "checking" ? t("checking") : t("check")}
             </button>
           </div>
@@ -148,6 +152,7 @@ export function ServerPanel({
           variant="primary"
           style={{ justifyContent: "center", padding: "13px 18px", fontSize: 15 }}
           disabled={busy || signIn.status === "done"}
+          aria-describedby={unavailableNote}
           onClick={() => (unavailable ? onUnavailable() : signIn.start(choice))}
         >
           {kind === "cloud" ? t("continueCloud") : t("continue")}

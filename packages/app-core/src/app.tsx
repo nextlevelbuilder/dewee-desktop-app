@@ -1,6 +1,7 @@
 import { DemoBadge, StateNotice } from "@dewee/ui";
-import { type ReactNode, Suspense, useMemo } from "react";
+import { type ReactElement, type ReactNode, Suspense, useMemo } from "react";
 import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type RouteObject, RouterProvider } from "react-router";
+import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useRuntime, useT } from "./runtime";
 import { AppShell, PageFallback, type ScreenHandle, Unavailable } from "./shell/app-shell";
@@ -63,42 +64,71 @@ function BareFrame({ children }: { children: ReactNode }) {
   );
 }
 
+/** Every route renders under the session observer, so session changes are handled app-wide. */
+function SessionRoot() {
+  return (
+    <>
+      <SessionObserver />
+      <Outlet />
+    </>
+  );
+}
+
 /** Screens drawn without any shell chrome: the bare routes plus the token sheet. */
 const CHROMELESS = new Set<ScreenRoute["id"]>(["tokens"]);
 const isBare = (r: ScreenRoute) => r.bare === true || CHROMELESS.has(r.id);
 
+/**
+ * Nothing a route holds for one session may outlive it, so each route's whole element
+ * (the shared shell layout included) is session scoped. Sign-in is the exception: it
+ * stays mounted through its own sign-in and switch so it can return the user to where
+ * they were.
+ */
+const scoped = (r: ScreenRoute, element: ReactElement): ReactElement =>
+  r.id === "login" ? element : <SessionScoped>{element}</SessionScoped>;
+
+/** The app's route tree: every route under the session observer. Exported for tests of the real tree. */
 export function buildRoutes(routes: readonly ScreenRoute[] = ROUTES, showDesign = SHOW_DESIGN_ROUTES): RouteObject[] {
   const visible = routes.filter((r) => showDesign || !r.path.startsWith("/design/"));
   return [
-    ...visible.filter(isBare).map((r) => ({
-      path: r.path,
-      handle: { screen: r.id } satisfies ScreenHandle,
-      errorElement: <RouteError />,
-      element: (
-        <BareFrame>
-          <Gate route={r} />
-        </BareFrame>
-      ),
-    })),
     {
-      element: (
-        <AppShell>
-          <Outlet />
-        </AppShell>
-      ),
-      errorElement: <RouteError />,
+      element: <SessionRoot />,
       children: [
-        ...visible
-          .filter((r) => !isBare(r))
-          .map((r) => ({
-            path: r.path,
-            handle: { screen: r.id } satisfies ScreenHandle,
-            element: <Gate route={r} />,
-            errorElement: <RouteError />,
-          })),
-        // Earlier name of the control modes page; keeps saved links and bookmarks working.
-        { path: "/devices/control", element: <Navigate to="/devices/modes" replace /> },
-        { path: "*", element: <NotFound /> },
+        ...visible.filter(isBare).map((r) => ({
+          path: r.path,
+          handle: { screen: r.id } satisfies ScreenHandle,
+          errorElement: <RouteError />,
+          element: scoped(
+            r,
+            <BareFrame>
+              <Gate route={r} />
+            </BareFrame>,
+          ),
+        })),
+        {
+          // One shell layout for every shell screen, so navigating keeps the shell mounted.
+          element: (
+            <SessionScoped>
+              <AppShell>
+                <Outlet />
+              </AppShell>
+            </SessionScoped>
+          ),
+          errorElement: <RouteError />,
+          children: [
+            ...visible
+              .filter((r) => !isBare(r))
+              .map((r) => ({
+                path: r.path,
+                handle: { screen: r.id } satisfies ScreenHandle,
+                element: <Gate route={r} />,
+                errorElement: <RouteError />,
+              })),
+            // Earlier name of the control modes page; keeps saved links and bookmarks working.
+            { path: "/devices/control", element: <Navigate to="/devices/modes" replace /> },
+            { path: "*", element: <NotFound /> },
+          ],
+        },
       ],
     },
   ];
