@@ -1,0 +1,200 @@
+/* Layout helpers for the start and system screens (sign in, onboarding, home,
+   settings, states, tokens). Colours come from design tokens only. */
+
+/* Full-bleed two-column pages without the app shell (sign in, onboarding). */
+.st-bare {
+  display: flex;
+  flex-wrap: wrap;
+  position: relative;
+  overflow-x: hidden;
+  min-height: 100vh;
+  height: 100%;
+  overflow-y: auto;
+}
+.st-bare-left {
+  flex: 1 1 560px;
+  max-width: 720px;
+  padding: 44px 60px 36px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 20px;
+  position: relative;
+  min-width: 0;
+}
+.st-bare-right {
+  flex: 1 1 420px;
+  padding: 44px 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  min-width: 0;
+}
+.st-bare-right.st-tinted {
+  background: var(--paper-2);
+  border-left: 1px solid var(--rule);
+}
+.st-hero {
+  font-size: 46px;
+}
+
+/* Page content inside the shell. */
+.st-page {
+  padding: 28px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  position: relative;
+  overflow-x: hidden;
+}
+.st-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 16px;
+  position: relative;
+}
+.st-grid.st-wide {
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+}
+.st-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.st-plain-link {
+  text-decoration: none;
+  color: inherit;
+}
+.st-plain-link:hover b,
+.st-plain-link:hover .grow {
+  text-decoration: underline;
+}
+
+/* Segmented control. */
+.st-seg {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 4px;
+  margin: 0;
+  min-width: 0;
+}
+.st-seg label {
+  cursor: pointer;
+  position: relative;
+}
+.st-seg .st-seg-on {
+  border: 0;
+  box-shadow: var(--shadow-2);
+}
+.st-seg label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Selectable card (radio or choice). */
+.st-choice {
+  text-align: left;
+  cursor: pointer;
+}
+.st-choice.on {
+  border: 1.5px solid var(--accent);
+}
+
+/* Settings: side nav on wide screens, horizontal tabs on narrow ones. */
+.st-settings-side {
+  width: 230px;
+  flex: none;
+  padding: 18px 12px;
+  overflow: auto;
+}
+.st-settings-tabs {
+  display: none;
+}
+.st-settings-main {
+  padding: 26px 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 920px;
+}
+
+/* Step markers on onboarding. */
+.st-step {
+  align-items: flex-start;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.st-step:last-child {
+  border-bottom: 0;
+}
+.st-step-mark {
+  background: transparent;
+  border: 1.5px solid var(--rule-strong);
+  color: var(--ink-3);
+}
+.st-step-mark.done {
+  background: var(--success);
+  border-color: var(--success);
+  color: var(--accent-contrast);
+}
+.st-step-mark.current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* Token swatches. */
+.st-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.st-swatch {
+  height: 52px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+}
+
+/* Toast stack in the states catalog. */
+.st-toast {
+  max-width: 420px;
+}
+
+@media (max-width: 767px) {
+  .st-bare-left,
+  .st-bare-right {
+    padding: 28px 20px;
+    flex-basis: 100%;
+  }
+  .st-hero {
+    font-size: 34px;
+  }
+  .st-page {
+    padding: 20px 16px;
+  }
+  .st-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .st-settings-side {
+    display: none;
+  }
+  .st-settings-tabs {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .st-settings-tabs .list-i {
+    white-space: nowrap;
+  }
+  .st-settings-main {
+    padding: 20px 16px;
+  }
+  .st-swatches {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -1,0 +1,17 @@
+const rawVersion: unknown = import.meta.env.VITE_DEWEE_VERSION;
+
+/** Version injected at build time, or null for local development builds. */
+export const BUILD_VERSION: string | null = typeof rawVersion === "string" && rawVersion.trim() !== "" ? rawVersion.trim() : null;
+
+/** Public release notes for this open-source client. */
+export const RELEASE_NOTES_URL = "https://github.com/nextlevelbuilder/dewee-desktop-app/releases";
+
+/** Bytes as a short human size (KB below 1 MB, MB with one decimal otherwise). */
+export function formatBytes(bytes: number, locale: "en" | "vi"): string {
+  const nf = (n: number, digits: number) =>
+    new Intl.NumberFormat(locale === "vi" ? "vi-VN" : "en-US", { maximumFractionDigits: digits }).format(n);
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024 * 1024) return `${nf(bytes === 0 ? 0 : Math.max(1, Math.round(bytes / 1024)), 0)} KB`;
+  if (bytes < 1024 ** 3) return `${nf(bytes / 1024 ** 2, 1)} MB`;
+  return `${nf(bytes / 1024 ** 3, 1)} GB`;
+}
