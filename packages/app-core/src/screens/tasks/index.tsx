@@ -51,9 +51,10 @@ export default function TasksScreen() {
       }),
     [approvals.data, native.data, teamTasks.data, scope, userId],
   );
-  // Nothing is read without a signed-in identity: say so instead of loading forever.
+  // Nothing is read without a signed-in identity: where the screen would wait for data,
+  // say so instead of loading forever.
   const signedOut = useWorkSignedOut();
-  if (signedOut) return <WorkSignedOut />;
+  if (signedOut && (tasksOn || approvalsOn)) return <WorkSignedOut />;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   const loading =
     (tasksOn && (native.isPending || teams.isPending || (!!teamId && teamTasks.isPending))) || (approvalsOn && approvals.isPending);

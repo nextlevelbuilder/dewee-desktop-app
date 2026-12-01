@@ -22,10 +22,16 @@ const HANDLERS = {
   "teams.list": () => ({ teams: [], count: 0 }),
 };
 
-const SCREENS: { name: string; Screen: ComponentType; path: string; pattern?: string }[] = [
-  { name: "Inbox", Screen: InboxScreen, path: "/inbox?tab=waiting" },
-  { name: "Tasks board", Screen: TasksScreen, path: "/tasks" },
-  { name: "Task detail", Screen: McpTaskScreen, path: "/tasks/task-1", pattern: "/tasks/:taskId" },
+const SCREENS: { name: string; Screen: ComponentType; path: string; pattern?: string; off: string }[] = [
+  { name: "Inbox", Screen: InboxScreen, path: "/inbox?tab=waiting", off: "Task status isn't offered by your Dewee server yet." },
+  { name: "Tasks board", Screen: TasksScreen, path: "/tasks", off: "Task status isn't available yet" },
+  {
+    name: "Task detail",
+    Screen: McpTaskScreen,
+    path: "/tasks/task-1",
+    pattern: "/tasks/:taskId",
+    off: "Task details aren't available yet",
+  },
 ];
 
 afterEach(() => {
@@ -56,6 +62,13 @@ describe("work screens without a signed-in user", () => {
   it.each(SCREENS)("$name does not ask to sign in while a restored session's identity is on the way", ({ Screen, path, pattern }) => {
     const { adapter } = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
     const { request } = renderScreen(Screen, { path, pattern, handlers: HANDLERS, signedOut: true, adapter });
+    expect(screen.queryByText("Sign in to see this")).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(SCREENS)("$name keeps saying its features are off, which signing in would not change", ({ Screen, path, pattern, off }) => {
+    const { request } = renderScreen(Screen, { path, pattern, handlers: HANDLERS, signedOut: true, capabilities: {} });
+    expect(screen.getByText(off)).toBeTruthy();
     expect(screen.queryByText("Sign in to see this")).toBeNull();
     expect(request).not.toHaveBeenCalled();
   });

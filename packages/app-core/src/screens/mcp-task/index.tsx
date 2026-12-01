@@ -41,10 +41,11 @@ export default function McpTaskScreen() {
   const card: BoardCard | null = native.data ? nativeCard(native.data) : team.data ? teamCard(team.data) : null;
   const ctx = card ? workSamples?.DEMO_TASK_CONTEXT[card.id] : undefined;
   const sample = mcp && taskId === mcp.DEMO_MCP_TASK_ID ? mcp : null;
-  // Nothing is read without a signed-in identity: say so instead of loading forever.
+  // Nothing is read without a signed-in identity: where the screen would wait for data,
+  // say so instead of loading forever.
   const signedOut = useWorkSignedOut();
 
-  if (signedOut) return <WorkSignedOut />;
+  if (signedOut && on) return <WorkSignedOut />;
   if (query.isPending && on) {
     return (
       <main className="main" style={{ padding: 28 }}>
