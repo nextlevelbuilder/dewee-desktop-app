@@ -10,7 +10,7 @@ import { ConversationView, PinStrip } from "./conversation-view";
 import { useDemoPins, useDemoRooms } from "./demo-store";
 import { LeaveGuard } from "./leave-guard";
 import { convMessages, roomMessages } from "./messages";
-import { MiniAppPanel } from "./mini-app-panel";
+import { MiniAppPanel, markPanelOpener } from "./mini-app-panel";
 import { RoomHeader } from "./room-header";
 import { type ConversationEntry, RoomSidebar } from "./room-sidebar";
 import { useConversationSamples } from "./samples";
@@ -76,11 +76,14 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
 
   const appId = safeAppId(search.get("app"));
   const openApp = useCallback(
-    (id: string) =>
+    (id: string) => {
+      // Called from the click that opens the panel: focus returns to that control on close.
+      markPanelOpener(id);
       setSearch((p) => {
         p.set("app", id);
         return p;
-      }),
+      });
+    },
     [setSearch],
   );
   const closeApp = useCallback(

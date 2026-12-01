@@ -157,28 +157,52 @@ function holdsText(target: EventTarget | null): boolean {
   return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value !== "";
 }
 
-/** How recent a press must be to count as the one that opened the panel. */
-const PRESS_OPENS_MS = 1_000;
-let pressed: { control: WeakRef<HTMLElement>; at: number } | null = null;
-
 // A tap does not focus a button in every browser (Safari on iOS), so the focused element
-// cannot always say which control opened the panel. The control last pressed can.
+// cannot always say which control opened the panel. The control being pressed can, but
+// only while its own click is handled, and only if that click opens the panel
+// (`markPanelOpener`): a press that opens nothing is never remembered.
+let pressed: HTMLElement | null = null;
+let claimed: { appId: string; control: WeakRef<HTMLElement> } | null = null;
+
 if (typeof document !== "undefined") {
   document.addEventListener(
     "click",
     (e) => {
       const control = e.target instanceof Element ? e.target.closest<HTMLElement>("button, a[href], [role='menuitem']") : null;
-      pressed = control ? { control: new WeakRef(control), at: performance.now() } : null;
+      pressed = control;
+      // Any later click supersedes an opening the panel never took.
+      claimed = null;
+      // After every handler of this click has run.
+      setTimeout(() => {
+        if (pressed === control) pressed = null;
+      }, 0);
     },
     true,
   );
 }
 
-/** The control that opened the panel: the one just pressed, else the focused element. */
-function currentOpener(): HTMLElement | null {
-  const recent = pressed && performance.now() - pressed.at < PRESS_OPENS_MS ? pressed.control.deref() : undefined;
-  pressed = null;
-  if (recent?.isConnected) return recent;
+/**
+ * Call from the click handler that opens `appId`'s panel: the control being pressed is
+ * where focus returns when the panel closes. Opening from a shortcut or from code calls
+ * nothing, and the panel then uses the focused element.
+ */
+export function markPanelOpener(appId: string): void {
+  claimed = pressed ? { appId, control: new WeakRef(pressed) } : null;
+}
+
+/** The control that opened `appId`'s panel, if a click claimed it; used once. */
+function takeClaimedOpener(appId: string): HTMLElement | null {
+  const claim = claimed;
+  if (!claim || claim.appId !== appId) return null;
+  claimed = null;
+  const control = claim.control.deref();
+  return control?.isConnected ? control : null;
+}
+
+/** The control that opened the panel: the claimed press, else the focused element. */
+function currentOpener(appId: string): HTMLElement | null {
+  const control = takeClaimedOpener(appId);
+  if (control) return control;
   const active = document.activeElement;
   return active instanceof HTMLElement && active !== document.body ? active : null;
 }
@@ -227,15 +251,21 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
 
   // Captured before the sheet moves focus in. A layout effect, so on close the panel is
   // still attached and we can tell whether it held focus.
+  const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const opener = currentOpener();
+    opener.current = currentOpener(latestId.current);
     return () => {
       const panel = ref.current;
       const active = document.activeElement;
       const lost = !active || active === document.body || !!panel?.contains(active) || !!active.closest(".cv-sheet-scrim");
-      if (lost) focusAfterClose(opener, panel, latestId.current, latestVariant.current);
+      if (lost) focusAfterClose(opener.current, panel, latestId.current, latestVariant.current);
     };
   }, []);
+  // Another app opened into the same panel: the control that opened it takes over.
+  useLayoutEffect(() => {
+    const control = takeClaimedOpener(appId);
+    if (control) opener.current = control;
+  }, [appId]);
 
   // The bottom sheet is modal: focus moves in and Tab stays inside, unless a dialog is
   // open above it, which then owns the keyboard.

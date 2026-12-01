@@ -200,6 +200,20 @@ describe("Escape and a room's mini-app panel", () => {
       expect(document.activeElement).not.toBe(composer());
     });
 
+    it("never returns focus to a control that was pressed but did not open the panel", async () => {
+      viewport(390);
+      const router = show("/chat/ops-don-hang");
+      // A tap on something else, then the panel opens from code (a shortcut, a link handler) right after.
+      const unrelated = await screen.findByRole("button", { name: /Attach/ });
+      fireEvent.click(unrelated);
+      await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+      const sheet = await screen.findByRole("dialog", { name: "Lịch" });
+      fireEvent.keyDown(within(sheet).getAllByRole("button")[0] as HTMLElement, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).not.toBe(unrelated);
+      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+    });
+
     it("a wide window still falls back to the dock entry and then the composer, as before", async () => {
       const router = show("/chat/ops-don-hang");
       fireEvent.click(await screen.findByRole("button", { name: "Mini-app" }));
