@@ -243,7 +243,11 @@ describe("sign-in adapter seam", () => {
     ],
     [
       "record-unreadable",
-      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe.",
+      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe. Sign in again to continue.",
+    ],
+    [
+      "record-unavailable",
+      "Dewee couldn't open its record of signed-out accounts just now, so it didn't sign you back in. Nothing was signed out.",
     ],
     ["ended-for-safety", "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed."],
   ] as const)("tells the person how the last session ended (%s)", (notice, message) => {
@@ -251,6 +255,14 @@ describe("sign-in adapter seam", () => {
     renderWithAdapter(adapter);
     expect(screen.getByText("Signed out")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain(message);
+  });
+
+  it("does not promise that signing in again repairs a damaged record", () => {
+    const { adapter } = createFakeAdapter({ secureStore: "keychain" }, { status: "signed-out", notice: "record-unreadable" });
+    renderWithAdapter(adapter);
+    const text = screen.getByRole("status").textContent ?? "";
+    expect(text.endsWith("Sign in again to continue.")).toBe(true);
+    expect(text).not.toMatch(/fix|repair/i);
   });
 
   it("shows no notice after an ordinary sign-out", () => {

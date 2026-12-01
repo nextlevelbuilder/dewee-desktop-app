@@ -94,10 +94,11 @@ pub struct AccountRecord {
     pub user_id: String,
     pub name: String,
     pub workspace: Option<WorkspaceRef>,
-    /// When this sign-in was stored, in ms since the epoch (0 for records written before
-    /// the field existed). A sign-out tombstone older than this does not apply to it.
+    /// A random id for this sign-in, new each time the account signs in. A sign-out
+    /// tombstone applies only to the sign-in it names. Empty in records written before
+    /// the field existed.
     #[serde(default)]
-    pub signed_in_at: u64,
+    pub sign_in: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,7 +119,7 @@ impl AccountRecord {
                 id: clip(&w.id),
                 name: clip(&w.name),
             }),
-            signed_in_at: 0,
+            sign_in: String::new(),
         }
     }
 }

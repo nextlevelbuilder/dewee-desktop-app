@@ -5,6 +5,7 @@
 //! 400 and the listener keeps waiting until that callback, the timeout or a cancel.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,9 +21,24 @@ const CALLBACK_PATH: &str = "/callback";
 const MAX_HEAD: usize = 8 * 1024;
 /// A connection that has not sent its request head by then is closed.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
-/// Connections served at once. A new connection beyond this closes the oldest one, so
-/// a flood of idle connections cannot keep the browser's callback out.
+/// Connections served at once. A new connection beyond this closes the oldest idle one
+/// (no complete request line yet), so a flood of idle connections cannot keep the
+/// browser's callback out. A connection that sent its request line is never closed for
+/// a newcomer; when all of them have, the newcomer is closed instead, for at most the
+/// read deadline.
 const MAX_CONNECTIONS: usize = 16;
+
+/// A connection's progress, shared by its task and the eviction in `wait`.
+const IDLE: u8 = 0;
+/// It sent a complete request line: its answer is moments away.
+const BUSY: u8 = 1;
+/// Closed to make room; its task is being stopped.
+const EVICTED: u8 = 2;
+
+struct Connection {
+    task: AbortHandle,
+    progress: Arc<AtomicU8>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CallbackError {
@@ -130,18 +146,30 @@ impl Loopback {
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 accepted = self.listener.accept() => {
                     let (stream, _) = accepted.map_err(|_| CallbackError::Io)?;
-                    open.retain(|c: &AbortHandle| !c.is_finished());
+                    open.retain(|c: &Connection| !c.task.is_finished());
                     if open.len() >= MAX_CONNECTIONS {
-                        if let Some(oldest) = open.pop_front() {
-                            oldest.abort();
+                        // Claim the oldest idle connection; one that reads its request
+                        // line at the same moment wins that race and is kept.
+                        let idle = open.iter().position(|c| {
+                            c.progress
+                                .compare_exchange(IDLE, EVICTED, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                        });
+                        match idle.and_then(|i| open.remove(i)) {
+                            Some(evicted) => evicted.task.abort(),
+                            // Every connection is mid-request: close the newcomer.
+                            None => continue,
                         }
                     }
                     let (state, outcome_tx) = (state.clone(), outcome_tx.clone());
-                    open.push_back(connections.spawn(async move {
-                        if let Some(outcome) = handle(stream, &state, locale).await {
+                    let progress = Arc::new(AtomicU8::new(IDLE));
+                    let shared = progress.clone();
+                    let task = connections.spawn(async move {
+                        if let Some(outcome) = handle(stream, &state, locale, &shared).await {
                             let _ = outcome_tx.send(outcome).await;
                         }
-                    }));
+                    });
+                    open.push_back(Connection { task, progress });
                 }
             }
         }
@@ -153,8 +181,9 @@ async fn handle(
     mut stream: TcpStream,
     state: &str,
     locale: PageLocale,
+    progress: &AtomicU8,
 ) -> Option<Result<Secret, CallbackError>> {
-    let head = match tokio::time::timeout(READ_TIMEOUT, read_head(&mut stream)).await {
+    let head = match tokio::time::timeout(READ_TIMEOUT, read_head(&mut stream, progress)).await {
         Ok(Some(head)) => head,
         _ => return None,
     };
@@ -172,7 +201,9 @@ async fn handle(
     Some(outcome)
 }
 
-async fn read_head(stream: &mut TcpStream) -> Option<String> {
+/// Read the request head. Once the request line is complete the connection is marked
+/// busy, which keeps it from being evicted; `None` if it was evicted first.
+async fn read_head(stream: &mut TcpStream, progress: &AtomicU8) -> Option<String> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
@@ -181,6 +212,14 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
             return None;
         }
         buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(2).any(|w| w == b"\r\n")
+            && progress.load(Ordering::SeqCst) != BUSY
+            && progress
+                .compare_exchange(IDLE, BUSY, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return None;
+        }
         if buf.windows(4).any(|w| w == b"\r\n\r\n") {
             return String::from_utf8(buf).ok();
         }
@@ -366,6 +405,71 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_mid_callback_is_never_evicted() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        // The browser has sent its request line and part of its headers...
+        let mut browser = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        browser
+            .write_all(
+                b"GET /callback?code=dfc_ok&state=expected-state HTTP/1.1\r\nHost: 127.0.0.1",
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // ...when a full set of idle connections arrives.
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        browser.write_all(b"\r\n\r\n").await.unwrap();
+        let mut page = String::new();
+        let _ = browser.read_to_string(&mut page).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_newcomer_is_closed_while_every_connection_is_mid_request() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        let mut stalled = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(b"GET /x HTTP/1.1\r\n").await.unwrap();
+            stalled.push(stream);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut newcomer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = "GET /callback?code=dfc_ok&state=expected-state HTTP/1.1\r\n\r\n";
+        let _ = newcomer.write_all(request.as_bytes()).await;
+        let mut page = String::new();
+        let _ = newcomer.read_to_string(&mut page).await;
+        assert!(page.is_empty(), "{page}");
+        assert!(!waiter.is_finished());
+        // The stalled ones hit the read deadline, and the callback gets through again.
+        tokio::time::sleep(READ_TIMEOUT + Duration::from_millis(300)).await;
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
     }
 
     #[tokio::test(flavor = "multi_thread")]

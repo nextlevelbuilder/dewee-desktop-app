@@ -14,7 +14,7 @@
 //!   between, the retry is not sent and the answer is not handed back.
 //! - Secure-store calls run on blocking threads; listing reads a cached copy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,7 +28,7 @@ use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
-use super::tombstones::Tombstones;
+use super::tombstones::{LoadError, Mark, Tombstones};
 
 /// Refresh this long before the access token's stated expiry.
 const EXPIRY_SKEW: Duration = Duration::from_secs(60);
@@ -65,9 +65,12 @@ pub enum SignedOutNotice {
     /// Signed out, but neither the deletion nor the marker could be written: this
     /// device may still hold the sign-in and restore it at the next start.
     LocalCopyKept,
-    /// The record of signed-out accounts could not be read, so every account stored on
-    /// this device was treated as signed out to be safe.
+    /// The record of signed-out accounts is damaged, so every sign-in stored on this
+    /// device was treated as signed out to be safe.
     RecordUnreadable,
+    /// The record of signed-out accounts could not be opened just now (another program
+    /// holds it), so no account was signed back in. Nothing was signed out.
+    RecordUnavailable,
     /// A refresh answer was lost and the server then read the retry as token reuse,
     /// which ends the sign-in to protect the account.
     EndedForSafety,
@@ -322,6 +325,18 @@ enum Removal {
     Kept,
 }
 
+/// Whether the tombstone file has been read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordState {
+    /// Read: `doomed` holds every mark.
+    Known,
+    /// Could not be opened; it is read again at the next store access.
+    Unavailable,
+    /// Read but not valid: what it held is lost, so every stored sign-in is marked once
+    /// the store can list them.
+    Damaged,
+}
+
 struct Active {
     record: AccountRecord,
     issuer: Issuer,
@@ -364,13 +379,15 @@ pub struct SessionManager {
     pending: SyncMutex<Option<Pending>>,
     attempts: AtomicU64,
     listed: SyncMutex<Listed>,
-    /// Accounts signed out while the secure store refused to delete them, with when.
-    /// They are hidden, never restored, and revoked and deleted at the next store access
-    /// that succeeds. Mirrored in `Host::tombstones`.
-    doomed: SyncMutex<HashMap<String, u64>>,
-    /// When the tombstone file was found unreadable, until every account stored then
-    /// has been marked. Which accounts were signed out is unknown meanwhile.
-    unknown_since: SyncMutex<Option<u64>>,
+    /// Sign-ins ended while the secure store refused to delete them, by account. Such a
+    /// sign-in is hidden, never restored, and revoked and deleted at the next store
+    /// access that succeeds. Mirrored in `Host::tombstones`.
+    doomed: SyncMutex<HashMap<String, Mark>>,
+    /// Whether the tombstone file has been read. Until it has, a sign-in stored before
+    /// this run may have been signed out, so it is neither restored nor offered.
+    record: SyncMutex<RecordState>,
+    /// Sign-in ids stored in this run. No tombstone from an earlier run can name them.
+    stored_this_run: SyncMutex<HashSet<String>>,
     /// The tombstone file does not hold `doomed` (a rewrite failed); the next store
     /// access retries it.
     tombstones_stale: AtomicBool,
@@ -393,7 +410,8 @@ impl SessionManager {
             attempts: AtomicU64::new(0),
             listed: SyncMutex::new(Listed::default()),
             doomed: SyncMutex::new(HashMap::new()),
-            unknown_since: SyncMutex::new(None),
+            record: SyncMutex::new(RecordState::Known),
+            stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
         }
     }
@@ -418,15 +436,36 @@ impl SessionManager {
         listed.index = None;
     }
 
-    fn is_doomed(&self, id: &str) -> bool {
-        lock(&self.doomed).contains_key(id)
+    fn record_known(&self) -> bool {
+        *lock(&self.record) == RecordState::Known
     }
 
-    /// Write the marked accounts to the tombstone file. An unreadable file is replaced
-    /// only once every account stored when it was found has been marked, so a rewrite
-    /// never drops what the damaged file may have held.
+    /// Whether this exact sign-in was signed out.
+    fn is_marked(&self, record: &AccountRecord) -> bool {
+        lock(&self.doomed)
+            .get(&record.id)
+            .is_some_and(|mark| mark.sign_in == record.sign_in)
+    }
+
+    /// Whether a stored sign-in must not be used: it was signed out, or it was stored
+    /// before a tombstone file this run could not read.
+    fn is_withheld(&self, record: &AccountRecord) -> bool {
+        self.is_marked(record)
+            || (!self.record_known() && !lock(&self.stored_this_run).contains(&record.sign_in))
+    }
+
+    /// Whether a store access has sign-out work to finish first.
+    fn needs_flush(&self) -> bool {
+        !lock(&self.doomed).is_empty()
+            || !self.record_known()
+            || self.tombstones_stale.load(Ordering::SeqCst)
+    }
+
+    /// Write the marked sign-ins to the tombstone file. Nothing is written until the file
+    /// has been read (or found damaged and every stored sign-in marked), so a rewrite
+    /// never drops marks it has not seen.
     fn save_tombstones(&self) -> bool {
-        if lock(&self.unknown_since).is_some() {
+        if !self.record_known() {
             return false;
         }
         let marked = lock(&self.doomed).clone();
@@ -435,45 +474,85 @@ impl SessionManager {
         saved
     }
 
-    /// After an unreadable tombstone file: once the store can list the accounts, mark
-    /// every stored account signed out as of when the file was found unreadable, then
-    /// rewrite the file. No account that may have been signed out comes back, and a
-    /// sign-in made after that moment outranks its mark, even while the file cannot be
-    /// rewritten. Runs once; returns how many accounts it marked, or `None` while the
-    /// store cannot list them. The caller holds the session lock.
-    async fn recover_tombstones(&self) -> Option<usize> {
-        let Some(since) = *lock(&self.unknown_since) else {
-            return Some(0);
-        };
+    /// After a damaged tombstone file: once the store can list the accounts, mark the
+    /// exact sign-in of every account stored before this run, then rewrite the file. No
+    /// sign-in that may have been signed out comes back, and a sign-in stored in this
+    /// run is never marked. Runs once; returns how many sign-ins it marked, or `None`
+    /// while the store cannot list them. The caller holds the session lock.
+    async fn recover_damaged(&self) -> Option<usize> {
         let index = self.store(|a| a.index()).await.ok()?;
+        let fresh = lock(&self.stored_this_run).clone();
+        let now = now_ms();
+        let mut marked = 0;
         {
             let mut doomed = lock(&self.doomed);
-            for account in &index.accounts {
-                doomed.entry(account.id.clone()).or_insert(since);
+            for account in index
+                .accounts
+                .iter()
+                .filter(|a| !fresh.contains(&a.sign_in))
+            {
+                doomed.entry(account.id.clone()).or_insert_with(|| Mark {
+                    sign_in: account.sign_in.clone(),
+                    since: now,
+                });
+                marked += 1;
             }
         }
-        *lock(&self.unknown_since) = None;
+        *lock(&self.record) = RecordState::Known;
         self.save_tombstones();
-        Some(index.accounts.len())
+        Some(marked)
+    }
+
+    /// Bring the marks up to date with the tombstone file: read a file that could not
+    /// be opened before (keeping the marks made since), or recover from a damaged one.
+    /// The caller holds the session lock.
+    async fn sync_record(&self, active: &Option<Active>) {
+        if *lock(&self.record) == RecordState::Unavailable {
+            match self.host.tombstones.load() {
+                Ok(file) => {
+                    {
+                        let mut doomed = lock(&self.doomed);
+                        for (id, mark) in file {
+                            doomed.entry(id).or_insert(mark);
+                        }
+                    }
+                    *lock(&self.record) = RecordState::Known;
+                    self.save_tombstones();
+                    let waiting = self.snapshot().session
+                        == (SessionView::SignedOut {
+                            notice: Some(SignedOutNotice::RecordUnavailable),
+                        });
+                    if active.is_none() && waiting {
+                        self.publish(active, None);
+                    }
+                    return;
+                }
+                Err(LoadError::Damaged) => *lock(&self.record) = RecordState::Damaged,
+                Err(LoadError::Unavailable) => return,
+            }
+        }
+        if *lock(&self.record) == RecordState::Damaged {
+            self.recover_damaged().await;
+        }
     }
 
     /// Finish the sign-out of accounts whose stored copy the store refused to delete:
     /// revoke with the stored token when the store can read it (best effort, bounded),
-    /// then delete the entries. A mark older than the stored sign-in is stale (the
-    /// account signed in again since) and is dropped without touching that sign-in. A
-    /// mark is cleared only once its deletion succeeded. The caller holds the session
-    /// lock, so this never races another store write.
+    /// then delete the entries. A mark that names another sign-in than the stored one is
+    /// stale (the account signed in again since) and is dropped without touching that
+    /// sign-in. A mark is cleared only once its deletion succeeded. The caller holds the
+    /// session lock, so this never races another store write.
     async fn flush_removals(&self, active: &Option<Active>) {
-        self.recover_tombstones().await;
-        let marked: Vec<(String, u64)> = lock(&self.doomed)
+        self.sync_record(active).await;
+        let marked: Vec<(String, Mark)> = lock(&self.doomed)
             .iter()
-            .map(|(id, since)| (id.clone(), *since))
+            .map(|(id, mark)| (id.clone(), mark.clone()))
             .collect();
         let mut changed = false;
-        for (id, since) in marked {
+        for (id, mark) in marked {
             let target = id.clone();
             match self.store(move |a| a.account(&target)).await {
-                Ok(Some((record, _))) if record.signed_in_at > since => {
+                Ok(Some((record, _))) if record.sign_in != mark.sign_in => {
                     lock(&self.doomed).remove(&id);
                     changed = true;
                     continue;
@@ -495,7 +574,7 @@ impl SessionManager {
         }
         // When this rewrite fails, the file keeps marks that no longer apply. They stay
         // harmless: an account deleted already has nothing left to delete, and one that
-        // signed in again carries a newer sign-in time than its mark.
+        // signed in again carries a sign-in id no old mark names.
         if changed || self.tombstones_stale.load(Ordering::SeqCst) {
             self.save_tombstones();
         }
@@ -515,19 +594,34 @@ impl SessionManager {
     }
 
     /// Load the active account stored on this device, without contacting the server.
-    /// Reads the tombstones, then only the list, the active record and its token. An
-    /// account signed out since its last sign-in is never restored. When the tombstones
-    /// cannot be read, nothing is restored, every stored account is treated as signed
-    /// out, and the person is told why.
+    /// Reads the tombstones, then only the list, the active record and its token. A
+    /// sign-in that was signed out is never restored. When the tombstones cannot be
+    /// read, nothing is restored and the person is told why: a damaged file marks every
+    /// stored sign-in signed out; a file that cannot be opened just now marks nothing
+    /// and is read again at the next store access.
     pub async fn restore(&self) {
         let mut active = self.active.lock().await;
         match self.host.tombstones.load() {
             Ok(marked) => *lock(&self.doomed) = marked,
-            Err(_) => {
-                *lock(&self.unknown_since) = Some(now_ms());
-                // Worth explaining only when an account may have been kept from the person.
-                if self.recover_tombstones().await != Some(0) {
-                    self.publish(&active, Some(SignedOutNotice::RecordUnreadable));
+            Err(error) => {
+                // Worth explaining only when a sign-in may have been kept from the person.
+                let notice = match error {
+                    LoadError::Damaged => {
+                        *lock(&self.record) = RecordState::Damaged;
+                        (self.recover_damaged().await != Some(0))
+                            .then_some(SignedOutNotice::RecordUnreadable)
+                    }
+                    LoadError::Unavailable => {
+                        *lock(&self.record) = RecordState::Unavailable;
+                        let none_stored = self
+                            .store(|a| a.index())
+                            .await
+                            .is_ok_and(|index| index.accounts.is_empty());
+                        (!none_stored).then_some(SignedOutNotice::RecordUnavailable)
+                    }
+                };
+                if notice.is_some() {
+                    self.publish(&active, notice);
                 }
                 return;
             }
@@ -535,11 +629,13 @@ impl SessionManager {
         let Ok(Some((record, refresh))) = self.store(|a| a.active()).await else {
             return;
         };
-        let mark = lock(&self.doomed).get(&record.id).copied();
+        let mark = lock(&self.doomed)
+            .get(&record.id)
+            .map(|mark| mark.sign_in == record.sign_in);
         match mark {
-            Some(since) if since >= record.signed_in_at => return,
-            Some(_) => {
-                // Signed in again after that sign-out: the mark is stale.
+            Some(true) => return,
+            Some(false) => {
+                // Signed in again after that sign-out: the mark names an older sign-in.
                 lock(&self.doomed).remove(&record.id);
                 self.save_tombstones();
             }
@@ -628,7 +724,7 @@ impl SessionManager {
                 StoreError::Unavailable => AuthFailure::SecureStore,
             })?;
         // The store answers: finish any deletion it refused earlier.
-        if !lock(&self.doomed).is_empty() {
+        if self.needs_flush() {
             let active = self.active.lock().await;
             self.flush_removals(&active).await;
         }
@@ -695,6 +791,7 @@ impl SessionManager {
         redirect_uri: &str,
         attempt: u64,
     ) -> Result<AccountView, AuthFailure> {
+        let sign_in = new_sign_in_id().ok_or(AuthFailure::Failed)?;
         let tokens = self
             .host
             .api
@@ -720,14 +817,10 @@ impl SessionManager {
             return Err(AuthFailure::Cancelled);
         }
         self.flush_removals(&active).await;
-        // Signed in again: clear this account's mark before storing the new sign-in. If
-        // the file cannot be rewritten, the new sign-in time still outranks the mark, so
-        // no later start revokes this sign-in.
-        if lock(&self.doomed).remove(&record.id).is_some() {
-            self.save_tombstones();
-        }
+        // A new sign-in id: no mark from an earlier sign-out can name this sign-in.
         let mut record = record;
-        record.signed_in_at = now_ms();
+        record.sign_in = sign_in;
+        lock(&self.stored_this_run).insert(record.sign_in.clone());
         let (id, saved, token) = (record.id.clone(), record.clone(), tokens.refresh.clone());
         let saved = self
             .store(move |a| {
@@ -748,6 +841,11 @@ impl SessionManager {
                 });
             }
         };
+        // An earlier mark for this account names the sign-in just replaced; drop it so
+        // the file stays short. If the rewrite fails, the old mark still never matches.
+        if lock(&self.doomed).remove(&record.id).is_some() {
+            self.save_tombstones();
+        }
         *active = Some(Active {
             record: record.clone(),
             issuer: issuer.clone(),
@@ -824,8 +922,7 @@ impl SessionManager {
 
     /// The accounts stored on this device, from the cached list when it is current.
     pub async fn accounts(&self) -> Result<Vec<AccountView>, AuthFailure> {
-        let deletions_pending = !lock(&self.doomed).is_empty();
-        if deletions_pending {
+        if self.needs_flush() {
             let active = self.active.lock().await;
             self.flush_removals(&active).await;
         }
@@ -847,11 +944,10 @@ impl SessionManager {
                 index
             }
         };
-        let doomed = lock(&self.doomed);
         Ok(index
             .accounts
             .iter()
-            .filter(|a| !doomed.contains_key(&a.id))
+            .filter(|a| !self.is_withheld(a))
             .map(account_view)
             .collect())
     }
@@ -860,15 +956,15 @@ impl SessionManager {
     pub async fn switch_to(&self, id: &str) -> Result<AccountView, AuthFailure> {
         let mut active = self.active.lock().await;
         self.flush_removals(&active).await;
-        if self.is_doomed(id) {
-            return Err(AuthFailure::Failed);
-        }
         let target = id.to_string();
         let (record, refresh) = self
             .store(move |a| a.account(&target))
             .await
             .map_err(|_| AuthFailure::SecureStore)?
             .ok_or(AuthFailure::Failed)?;
+        if self.is_withheld(&record) {
+            return Err(AuthFailure::Failed);
+        }
         let issuer = (self.host.resolve_issuer)("self-hosted", &record.issuer)
             .map_err(|_| AuthFailure::Failed)?;
         let mut candidate = Active {
@@ -890,11 +986,11 @@ impl SessionManager {
                 Ok(account_view(&record))
             }
             Err(RefreshError::Definitive | RefreshError::LostThenRefused) => {
-                self.remove_stored(id).await;
+                self.remove_stored(&record).await;
                 Err(AuthFailure::Expired)
             }
             Err(RefreshError::StoreFailed) => {
-                self.remove_stored(id).await;
+                self.remove_stored(&record).await;
                 Err(AuthFailure::SecureStore)
             }
             Err(RefreshError::Other(ApiError::Network)) => Err(AuthFailure::Unreachable),
@@ -902,17 +998,21 @@ impl SessionManager {
         }
     }
 
-    /// Delete an account's stored entries. When the store refuses, hide the account,
-    /// write a tombstone so no restart restores it, and finish the deletion at the next
-    /// store access that succeeds. Callers hold the session lock.
-    async fn remove_stored(&self, id: &str) -> Removal {
-        let target = id.to_string();
+    /// Delete an account's stored entries. When the store refuses, hide this sign-in,
+    /// write a tombstone naming it so no restart restores it, and finish the deletion at
+    /// the next store access that succeeds. Callers hold the session lock.
+    async fn remove_stored(&self, record: &AccountRecord) -> Removal {
+        let target = record.id.clone();
         let removed = self.store(move |a| a.remove(&target)).await.is_ok();
         self.forget_list();
         if removed {
             return Removal::Deleted;
         }
-        lock(&self.doomed).insert(id.to_string(), now_ms());
+        let mark = Mark {
+            sign_in: record.sign_in.clone(),
+            since: now_ms(),
+        };
+        lock(&self.doomed).insert(record.id.clone(), mark);
         if self.save_tombstones() {
             Removal::Marked
         } else {
@@ -927,26 +1027,25 @@ impl SessionManager {
     /// a bounded wait. A stored account not in use needs the store to read its token.
     pub async fn sign_out(&self, id: &str) -> Result<(), AuthFailure> {
         let mut active = self.active.lock().await;
-        let held = if active.as_ref().is_some_and(|a| a.record.id == id) {
-            let ended = active.take().map(|a| (a.issuer, a.refresh));
+        let held = if let Some(ended) = active.take_if(|a| a.record.id == id) {
             // Tell the WebView at once; the store call below can block.
             self.publish(&active, None);
-            if let Some(notice) = notice_for(self.remove_stored(id).await) {
+            if let Some(notice) = notice_for(self.remove_stored(&ended.record).await) {
                 self.publish(&active, Some(notice));
             }
-            ended
+            Some((ended.issuer, ended.refresh))
         } else {
-            if self.is_doomed(id) {
-                // Already signed out; only the local deletion is waiting for the store.
-                return Ok(());
-            }
             let target = id.to_string();
             let (record, refresh) = self
                 .store(move |a| a.account(&target))
                 .await
                 .map_err(|_| AuthFailure::SecureStore)?
                 .ok_or(AuthFailure::Failed)?;
-            if self.remove_stored(id).await != Removal::Deleted {
+            if self.is_marked(&record) {
+                // Already signed out; only the local deletion is waiting for the store.
+                return Ok(());
+            }
+            if self.remove_stored(&record).await != Removal::Deleted {
                 drop(active);
                 if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
                     self.revoke(&issuer, &refresh).await;
@@ -1047,7 +1146,7 @@ impl SessionManager {
             Err(ended) => {
                 let mut notice = None;
                 if let Some(account) = guard.take() {
-                    notice = notice_for(self.remove_stored(&account.record.id).await);
+                    notice = notice_for(self.remove_stored(&account.record).await);
                 }
                 if matches!(ended, RefreshError::LostThenRefused) {
                     notice = Some(SignedOutNotice::EndedForSafety);
@@ -1316,6 +1415,13 @@ fn account_view(record: &AccountRecord) -> AccountView {
 
 fn expiry(expires_in: u64) -> Instant {
     Instant::now() + Duration::from_secs(expires_in.min(24 * 60 * 60))
+}
+
+/// A random id for one sign-in: 24 hex characters, like an account id.
+fn new_sign_in_id() -> Option<String> {
+    let mut bytes = [0u8; 12];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn now_ms() -> u64 {

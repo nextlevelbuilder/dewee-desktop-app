@@ -784,7 +784,7 @@ async fn a_sign_out_never_comes_back_after_a_restart() {
         }
     );
     assert_eq!(h.server.with(|s| s.live_families()), 1);
-    // The tombstone holds the account id and a time, nothing else.
+    // The tombstone holds the account id, the random sign-in id and a time, nothing else.
     let tombstone = std::fs::read_to_string(&h.tombstones).unwrap();
     assert!(tombstone.contains(&account.id));
     for private in ["dfr_", "dfa_", "lan", "acme"] {
@@ -903,13 +903,83 @@ async fn a_damaged_tombstone_file_is_explained_repaired_and_recovered_from() {
     );
 }
 
+/// Set every tombstone's sign-out time, as a clock that moved would have written it.
+fn set_signed_out_at(path: &std::path::Path, since: u64) {
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for entry in file["accounts"].as_array_mut().unwrap() {
+        entry["since"] = json!(since);
+    }
+    std::fs::write(path, file.to_string()).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unreadable_record_that_cannot_be_rewritten_never_ends_a_fresh_sign_in() {
+async fn a_sign_out_holds_when_the_clock_read_earlier_than_at_sign_in() {
+    for revoke_fails in [true, false] {
+        for restart_first in [true, false] {
+            let h = Harness::new(Browser::Approve).await;
+            let account = h.sign_in().await;
+            h.server.with(|s| s.drop_revoke = revoke_fails);
+            h.store.broken.store(true, Ordering::SeqCst);
+            h.manager.sign_out(&account.id).await.unwrap();
+            // The clock was set back between the sign-in and the sign-out.
+            set_signed_out_at(&h.tombstones, 0);
+            h.store.broken.store(false, Ordering::SeqCst);
+
+            let case = format!("revoke fails: {revoke_fails}, restart: {restart_first}");
+            let manager = if restart_first {
+                let next = h.restart();
+                next.manager.restore().await;
+                assert_eq!(next.manager.session(), SessionView::SIGNED_OUT, "{case}");
+                next.manager
+            } else {
+                h.manager.clone()
+            };
+            assert!(manager.accounts().await.unwrap().is_empty(), "{case}");
+            assert_eq!(h.stored_tokens(), 0, "{case}");
+            assert!(!h.tombstones.exists(), "{case}");
+            let next = h.restart();
+            next.manager.restore().await;
+            assert_eq!(next.manager.session(), SessionView::SIGNED_OUT, "{case}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_sign_in_survives_a_clock_set_back_after_the_sign_out() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    // The sign-out reads later than any sign-in that follows.
+    set_signed_out_at(&h.tombstones, u64::MAX);
+    let stale = std::fs::read_to_string(&h.tombstones).unwrap();
+    h.store.broken.store(false, Ordering::SeqCst);
+
+    let again = h.sign_in().await;
+    // Suppose the file could not be rewritten at that sign-in (held open): it still
+    // names the account, with a sign-out time after the new sign-in.
+    std::fs::write(&h.tombstones, &stale).unwrap();
+    let next = h.restart();
+    next.manager.restore().await;
+    next.manager.confirm().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    assert!(!h.tombstones.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_record_that_cannot_be_rewritten_never_ends_a_fresh_sign_in() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
-    // A directory where the file should be: it reads as damaged and every rewrite fails,
-    // like a file another program holds open.
-    std::fs::create_dir_all(&h.tombstones).unwrap();
+    std::fs::create_dir_all(h.tombstones.parent().unwrap()).unwrap();
+    std::fs::write(&h.tombstones, "damaged").unwrap();
+    // No rewrite can land: the temporary file's place is taken.
+    let blocker = h.tombstones.with_extension("json.tmp");
+    std::fs::create_dir_all(&blocker).unwrap();
 
     let next = h.restart_with(Browser::Approve);
     next.manager.restore().await;
@@ -921,29 +991,135 @@ async fn an_unreadable_record_that_cannot_be_rewritten_never_ends_a_fresh_sign_i
     );
     next.manager.confirm().await;
     assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
 
     // Signing in again holds, however often the store is used afterwards.
     let again = next.sign_in().await;
     next.manager.accounts().await.unwrap();
     next.manager.confirm().await;
-    next.manager.accounts().await.unwrap();
+    assert_eq!(
+        next.manager.accounts().await.unwrap(),
+        std::slice::from_ref(&again)
+    );
     assert_eq!(
         next.manager.session(),
-        SessionView::SignedIn { account: again }
+        SessionView::SignedIn {
+            account: again.clone()
+        }
     );
     assert_eq!(h.stored_tokens(), 1);
     assert_eq!(h.server.with(|s| s.live_families()), 1);
-
-    // Known limit: while the record stays unreadable, each start signs out again.
+    std::fs::remove_dir(&blocker).unwrap();
     let third = h.restart();
     third.manager.restore().await;
     assert_eq!(
         third.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+}
+
+/// Restart with the tombstone file impossible to open, check that nothing is signed out
+/// or offered, then make it readable with `release` and check everything is back.
+async fn check_a_record_that_cannot_be_opened(
+    h: &Harness,
+    lan: &AccountView,
+    minh: &AccountView,
+    release: impl FnOnce(),
+) {
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(
+        next.manager.session(),
         SessionView::SignedOut {
-            notice: Some(SignedOutNotice::RecordUnreadable)
+            notice: Some(SignedOutNotice::RecordUnavailable)
         }
     );
-    std::fs::remove_dir_all(&h.tombstones).unwrap();
+    next.manager.confirm().await;
+    // Nothing revoked, nothing deleted, nothing offered or reachable meanwhile.
+    assert_eq!(h.stored_tokens(), 2);
+    assert_eq!(h.server.with(|s| s.live_families()), 2);
+    assert!(next.manager.accounts().await.unwrap().is_empty());
+    assert!(next.manager.switch_to(&lan.id).await.is_err());
+    assert_eq!(h.stored_tokens(), 2);
+
+    // Read again at the next store access: the accounts are back, the notice goes.
+    release();
+    let listed = next.manager.accounts().await.unwrap();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(next.manager.switch_to(&lan.id).await.unwrap(), *lan);
+    let after = h.restart();
+    after.manager.restore().await;
+    assert_eq!(
+        after.manager.session(),
+        SessionView::SignedIn {
+            account: lan.clone()
+        }
+    );
+    assert_ne!(lan.id, minh.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_that_cannot_be_opened_signs_nothing_out() {
+    let (h, lan, minh) = lan_then_minh().await;
+    // A directory in its place: it cannot be opened as a file, on every platform.
+    std::fs::create_dir_all(&h.tombstones).unwrap();
+    let path = h.tombstones.clone();
+    check_a_record_that_cannot_be_opened(&h, &lan, &minh, || std::fs::remove_dir(&path).unwrap())
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_while_the_record_cannot_be_opened_is_used_normally() {
+    let (h, lan, minh) = lan_then_minh().await;
+    std::fs::create_dir_all(&h.tombstones).unwrap();
+    let next = h.restart_with(Browser::Approve);
+    next.manager.restore().await;
+
+    // Only the sign-in made in this run is offered; the earlier ones stay withheld.
+    let fresh = next.sign_in().await;
+    assert_eq!(fresh.id, minh.id);
+    assert_eq!(
+        next.manager.accounts().await.unwrap(),
+        std::slice::from_ref(&fresh)
+    );
+    assert!(next.manager.switch_to(&lan.id).await.is_err());
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn {
+            account: fresh.clone()
+        }
+    );
+    assert!(next.manager.workspaces().await.is_ok());
+
+    std::fs::remove_dir(&h.tombstones).unwrap();
+    assert_eq!(next.manager.accounts().await.unwrap().len(), 2);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_held_open_at_start_signs_nothing_out() {
+    use super::tombstones::Mark;
+    use std::collections::HashMap;
+    use std::os::windows::fs::OpenOptionsExt;
+    let (h, lan, minh) = lan_then_minh().await;
+    // A valid record naming an account this device no longer holds, held open by
+    // another program (a backup tool, an indexer) while the app starts.
+    let unrelated = Mark {
+        sign_in: "0".repeat(24),
+        since: 1,
+    };
+    Tombstones::new(Some(h.tombstones.clone()))
+        .save(&HashMap::from([("f".repeat(24), unrelated)]))
+        .unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&h.tombstones)
+        .unwrap();
+    check_a_record_that_cannot_be_opened(&h, &lan, &minh, move || drop(held)).await;
+    // The entry for the account no longer stored was dropped once read.
+    assert!(!h.tombstones.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -956,7 +1132,6 @@ async fn a_stale_mark_never_ends_a_newer_sign_in() {
     h.store.broken.store(false, Ordering::SeqCst);
 
     // Signed in again; the mark is cleared from the file...
-    tokio::time::sleep(Duration::from_millis(5)).await;
     let again = h.sign_in().await;
     assert!(!h.tombstones.exists());
     // ...but suppose that rewrite had failed (the file held open): the old mark stays.
@@ -1160,6 +1335,10 @@ fn the_webview_sees_the_documented_shapes() {
     assert_eq!(
         serde_json::to_value(SignedOutNotice::RecordUnreadable).unwrap(),
         json!("record-unreadable")
+    );
+    assert_eq!(
+        serde_json::to_value(SignedOutNotice::RecordUnavailable).unwrap(),
+        json!("record-unavailable")
     );
     assert_eq!(
         serde_json::to_value(AuthError::from(AuthFailure::AccountLimit)).unwrap(),

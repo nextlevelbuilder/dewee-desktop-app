@@ -28,6 +28,8 @@ export function useNoticeText() {
         return t("noticeLocalCopyKept", { store });
       case "record-unreadable":
         return t("noticeRecordUnreadable");
+      case "record-unavailable":
+        return t("noticeRecordUnavailable");
       case "ended-for-safety":
         return t("noticeEndedForSafety");
     }

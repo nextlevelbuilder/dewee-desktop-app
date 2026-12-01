@@ -65,7 +65,9 @@ export const loginMessages = defineMessages({
     noticeLocalCopyKept:
       "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from {store} or record that it should. If Dewee opens signed in to this account later, sign out again once {store} is unlocked. You can also delete the entries named sh.dewee.desktop in {store}.",
     noticeRecordUnreadable:
-      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe. Sign in again to continue; your next sign-in fixes the record.",
+      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe. Sign in again to continue.",
+    noticeRecordUnavailable:
+      "Dewee couldn't open its record of signed-out accounts just now, so it didn't sign you back in. Nothing was signed out. Sign in to continue, or restart Dewee later.",
     noticeEndedForSafety:
       "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed. Sign in again to continue.",
     errFailed: "Sign-in didn't finish. Nothing was saved.",
@@ -147,7 +149,9 @@ export const loginMessages = defineMessages({
     noticeLocalCopyKept:
       "Bạn đã đăng xuất ở đây, nhưng thiết bị này có thể vẫn còn giữ thông tin đăng nhập: Dewee không xóa được khỏi {store} và cũng không ghi nhận được việc cần xóa. Nếu sau này Dewee mở ra vẫn đăng nhập tài khoản này, hãy đăng xuất lại khi {store} đã mở khóa. Bạn cũng có thể xóa các mục tên sh.dewee.desktop trong {store}.",
     noticeRecordUnreadable:
-      "Dewee không đọc được danh sách các tài khoản đã đăng xuất, nên đã đăng xuất các tài khoản trên máy tính này để đảm bảo an toàn. Hãy đăng nhập lại để tiếp tục; lần đăng nhập tới sẽ sửa lại danh sách.",
+      "Dewee không đọc được danh sách các tài khoản đã đăng xuất, nên đã đăng xuất các tài khoản trên máy tính này để đảm bảo an toàn. Hãy đăng nhập lại để tiếp tục.",
+    noticeRecordUnavailable:
+      "Dewee tạm thời không mở được danh sách các tài khoản đã đăng xuất, nên chưa đăng nhập lại cho bạn. Không tài khoản nào bị đăng xuất. Hãy đăng nhập để tiếp tục, hoặc khởi động lại Dewee sau.",
     noticeEndedForSafety:
       "Dewee đã đăng xuất bạn để bảo vệ tài khoản: kết nối bị ngắt trong lúc gia hạn đăng nhập. Hãy đăng nhập lại để tiếp tục.",
     errFailed: "Đăng nhập chưa hoàn tất. Không có gì được lưu.",

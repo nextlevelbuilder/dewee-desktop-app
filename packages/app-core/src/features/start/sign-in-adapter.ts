@@ -10,12 +10,14 @@ import type { ServerChoice, ServerInfo, SignedInAccount } from "./sign-in-flow";
  *   use the store, at the latest at the next start.
  * - `local-copy-kept`: signed out, but the app could neither delete the saved sign-in
  *   nor record that it must; the device may still hold it after a restart.
- * - `record-unreadable`: the app could not read its record of signed-out accounts, so
- *   it treated every account on the device as signed out to be safe.
+ * - `record-unreadable`: the app's record of signed-out accounts is damaged, so it
+ *   treated every account on the device as signed out to be safe.
+ * - `record-unavailable`: the app could not open that record just now, so it signed no
+ *   account back in; nothing was signed out.
  * - `ended-for-safety`: the server ended the sign-in to protect the account (a refresh
  *   answer was lost and the retry looked like a reused token).
  */
-export type SignedOutNotice = "local-copy-pending" | "local-copy-kept" | "record-unreadable" | "ended-for-safety";
+export type SignedOutNotice = "local-copy-pending" | "local-copy-kept" | "record-unreadable" | "record-unavailable" | "ended-for-safety";
 
 /** Which OS secure store keeps a native app's sign-in, so messages can name it. */
 export type SecureStoreKind = "keychain" | "credential-manager" | "secret-service";

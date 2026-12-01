@@ -21,9 +21,11 @@ calls the client API. The WebView sees display identity and server answers only.
    browser at `<issuer>/oauth/client/authorize` with PKCE S256, a random `state`, and
    `redirect_uri=http://127.0.0.1:<port>/callback`.
 5. Each connection to the listener is served on its own task with a 2-second read deadline, at
-   most 16 at a time; a new connection beyond that closes the oldest one. So an idle or
-   speculative connection, or a flood of them, never holds up the callback, a cancel or the
-   timeout. Only `GET /callback` with the exact `state` (compared in constant time, no
+   most 16 at a time. A new connection beyond that closes the oldest idle one, meaning one that
+   has not sent a complete request line; a connection that has is never closed for a newcomer.
+   When all 16 have sent a request line and stall, a newcomer is closed instead, until their
+   2-second deadline ends. So an idle or speculative connection, or a flood of them, never holds
+   up the callback, a cancel or the timeout for longer than that deadline. Only `GET /callback` with the exact `state` (compared in constant time, no
    repeated parameters) ends the wait. Any other request, including a wrong or missing `state`,
    gets a 400 page and the listener keeps waiting. The listener closes on the valid callback,
    the timeout (5 minutes) or a cancel. The result page follows the app language (English or
@@ -87,7 +89,7 @@ The host numbers every session change and sends the event `dewee://session` with
 `{generation, session, secureStore}`; `auth_session` returns the same shape. `secureStore` is
 `keychain`, `credential-manager` or `secret-service`, so messages name the store the person
 knows. A signed-out session may carry a `notice`: `local-copy-pending`, `local-copy-kept`,
-`record-unreadable` or `ended-for-safety`;
+`record-unreadable`, `record-unavailable` or `ended-for-safety`;
 the sign-in screen explains it. The WebView applies a snapshot only when its number is newer,
 sets the transport state first, then notifies the app's session observer. The observer is the
 one session-end path: it runs the shell's session-end routine (device control stops first when
@@ -97,34 +99,43 @@ Sign-out of the active account always ends the session, whatever the secure stor
 clears the session and tells the WebView at once, without waiting for the store. It then deletes
 the refresh token and the account entry, sends a second snapshot with a notice if the store
 refused, and revokes the sign-in on the server with the token it held in memory (bounded wait).
+- Every stored sign-in carries a random sign-in id (24 hex characters), new at each sign-in and
+  kept when its token rotates.
 - When the store refuses the deletion (a locked keychain, a stopped Secret Service), the host
   writes a tombstone to `signed-out-accounts.json` in the app data directory. It holds only the
-  account id (already a SHA-256 prefix of server and user id) and the sign-out time: no token,
-  email or name. It is written to a temporary file and renamed into place. The account is hidden
-  from the list, and the signed-out session carries `local-copy-pending`.
-- A tombstoned account is never restored. The host finishes its sign-out the next time it can use
-  the store: at the next start (in the background, after the window opens), or when it lists
+  account id (already a SHA-256 prefix of server and user id), the id of the exact sign-in that
+  was signed out, and the sign-out time: no token, email or name. It is written to a temporary
+  file and renamed into place. The account is hidden from the list, and the signed-out session
+  carries `local-copy-pending`.
+- A tombstone applies only to the sign-in it names. No decision compares times, so a system
+  clock that moved (a manual change, a network time correction, a restored virtual machine)
+  never changes an outcome: the person's own sign-out always matches the sign-in it ended, and a
+  later sign-in to the same account has a new id that no earlier tombstone names.
+- A tombstoned sign-in is never restored. The host finishes its sign-out the next time it can
+  use the store: at the next start (in the background, after the window opens), or when it lists
   accounts, starts a sign-in, switches or signs out. Nothing polls the store. It revokes with the
   stored token when the store can read it (that token is used for nothing else), deletes the
-  entries, and clears the tombstone only after the deletion succeeded.
-- Every stored sign-in records when it was stored. A tombstone applies to an account only when it
-  is at least as recent as that account's sign-in. Signing in again clears the account's
-  tombstone before the new sign-in is stored; if that rewrite fails (for example, the file is held
-  open), the newer sign-in time still outranks the old tombstone, so no later start revokes the
-  new sign-in, and the next start drops the stale entry. If the system clock moved backwards
-  between the sign-out and the new sign-in, the tombstone wins: the safe outcome is a sign-out.
-- When the tombstone file cannot be read at start, which accounts were signed out is unknown. The
-  host restores no account and treats every stored account as signed out: once the store can list
-  them, it tombstones each one, rewrites the file cleanly, and then revokes and deletes them as
-  above. The signed-out session carries `record-unreadable`, and the sign-in screen explains why
-  the person was signed out. The next sign-in works as usual. These marks carry the time the file
-  was found unreadable, so a sign-in made after that outranks them even when the file cannot be
-  rewritten. A damaged file is replaced only once every stored account is marked, and the host
-  retries the rewrite at each later store access.
-- Known limit: when the file stays both unreadable and impossible to replace (for example,
-  another program holds it open) across restarts, each start signs the device out again with the
-  same notice. The app cannot tell signed-out accounts apart without the file, so it keeps the
-  safe outcome.
+  entries, and clears the tombstone only after the deletion succeeded. A tombstone that names
+  another sign-in than the stored one is dropped without touching that sign-in. Signing in again
+  also clears the account's tombstone once the new sign-in is stored; if that rewrite fails (for
+  example, the file is held open), the old entry stays harmless and a later start drops it.
+- When the tombstone file cannot be opened at start (another program holds it, permission is
+  denied), the host restores no account, offers no stored account in the list and refuses to
+  switch to one, but marks, revokes and deletes nothing. The signed-out session carries
+  `record-unavailable`. The host reads the file again at the next store access (listing
+  accounts, signing in, switching, signing out) or the next start; once it reads it, the stored
+  accounts are offered again and the notice goes. A sign-in made meanwhile is used normally.
+  Nothing is written to the file before it has been read, so no unread entry is lost.
+- When the tombstone file is damaged (it reads, but is not a valid list), which sign-ins were
+  signed out is unknown. The host restores no account and treats every sign-in stored before
+  this run as signed out: once the store can list them, it tombstones the exact sign-in of each,
+  replaces the file, and then revokes and deletes them as above. A sign-in made in this run is
+  never marked. The signed-out session carries `record-unreadable`, and the sign-in screen
+  explains why the person was signed out. The damaged file is replaced only once every stored
+  sign-in is marked, and the host retries the rewrite at each later store access.
+- Known limit: when the file is damaged and also cannot be replaced or removed across restarts,
+  each start treats the sign-ins stored before it as signed out again, with the same notice.
+  Without the file the app cannot tell signed-out sign-ins apart, so it keeps the safe outcome.
 - When the tombstone cannot be written either, the session still ends, and the signed-out
   session carries `local-copy-kept`. The sign-in screen says plainly that this device may still
   hold the sign-in, that a restart may restore it, and how to remove it: sign out again once the

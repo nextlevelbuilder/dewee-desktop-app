@@ -87,6 +87,7 @@ const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>([
   "local-copy-pending",
   "local-copy-kept",
   "record-unreadable",
+  "record-unavailable",
   "ended-for-safety",
 ]);
 const STORES: ReadonlySet<string> = new Set<SecureStoreKind>(["keychain", "credential-manager", "secret-service"]);
