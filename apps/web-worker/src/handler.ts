@@ -30,8 +30,18 @@ import { authorizeUrl, createTokenClient, pkceChallenge, redirectUriFor, type To
 import { type RelayOperation, resolveOperation } from "./relay";
 import type { SessionApi } from "./session-store";
 
+/** The Workers rate limiting binding's shape (`RateLimit`): one call counts one request against `key`. */
+export interface RateLimiter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface Deps {
   vars: WorkerVars;
+  /**
+   * Sign-in throttles, checked before a pending sign-in (a Durable Object) is created or read:
+   * `ip` per client address, `pending` per browser's pending sign-in cookie.
+   */
+  limits: { ip: RateLimiter; pending: RateLimiter };
   assets: AssetFetcher;
   /** The session (or pending sign-in) with this opaque id. */
   session(id: string): SessionApi;
@@ -43,7 +53,8 @@ const LOGIN_TTL_MS = 10 * 60_000;
 const CLIENT_API = "/api/client/v1";
 const RELAY_TIMEOUT_MS = 30_000;
 
-type SignInFailure = "denied" | "failed" | "expired" | "unavailable";
+/** The one-time reasons `/login?sign_in=` may carry; the web app maps each to human copy. */
+type SignInFailure = "denied" | "failed" | "expired" | "unavailable" | "rate_limited";
 
 /** Where sign-in may return to: a same-origin app path, never `//host`, a backslash path or the BFF itself. */
 export function safeReturnPath(raw: string | null): string {
@@ -81,6 +92,34 @@ function csrfValid(request: Request, config: BffConfig, sessionCsrf: string): bo
   const cookie = readCookies(request).get(CSRF_COOKIE) ?? "";
   return header.length > 0 && safeEqual(header, cookie) && safeEqual(header, sessionCsrf);
 }
+
+/**
+ * True when this browser may start or finish a sign-in now. Counts the client address and,
+ * when the browser holds one, its pending sign-in id. A limiter that fails counts as limited:
+ * sign-in is refused rather than left unthrottled.
+ */
+async function signInAllowed(request: Request, deps: Deps): Promise<boolean> {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const pending = readCookies(request).get(LOGIN_COOKIE);
+  try {
+    const byIp = await deps.limits.ip.limit({ key: `sign-in:${ip}` });
+    if (!byIp.success) return false;
+    if (pending && OPAQUE_ID.test(pending)) {
+      const byPending = await deps.limits.pending.limit({ key: `pending:${pending}` });
+      if (!byPending.success) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The pending sign-in (if any) is kept, so the person can finish it once the limit resets. */
+const rateLimited = () => {
+  const res = loginFailure("rate_limited");
+  res.headers.set("retry-after", "60");
+  return res;
+};
 
 const sessionEnded = () =>
   withCookies(errorResponse(401, "session_ended", "Your session has ended. Sign in again."), clearSessionCookies());
@@ -157,6 +196,10 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
 async function login(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
   if (!config.signIn.available) return loginFailure("unavailable");
   if (fromAnotherSite(request, true)) return errorResponse(403, "origin_not_allowed", "Start sign-in from this app.");
+  if (!(await signInAllowed(request, deps))) {
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "rate_limited", step: "login" }));
+    return rateLimited();
+  }
   const loginId = randomToken();
   const state = randomToken();
   const codeVerifier = randomToken(48);
@@ -178,6 +221,10 @@ async function callback(request: Request, url: URL, config: BffConfig, deps: Dep
   const tokens = tokenClient(config, deps);
   if (!tokens) return fail("unavailable");
 
+  if (!(await signInAllowed(request, deps))) {
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "rate_limited", step: "callback" }));
+    return rateLimited();
+  }
   const loginId = readCookies(request).get(LOGIN_COOKIE);
   if (!loginId || !OPAQUE_ID.test(loginId)) return fail("expired");
   // One-time: whatever happens next, this pending sign-in cannot be completed again.

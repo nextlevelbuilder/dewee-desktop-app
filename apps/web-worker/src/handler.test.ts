@@ -215,6 +215,49 @@ describe("sign-in", () => {
   });
 });
 
+describe("sign-in rate limits", () => {
+  const fromIp = (path: string, cookies?: Record<string, string>) => req(path, { headers: { "cf-connecting-ip": "203.0.113.7" }, cookies });
+
+  it("refuses sign-in starts past the per-address limit without creating a pending sign-in", async () => {
+    const h = createHarness();
+    for (let i = 0; i < 20; i++) expect((await handle(fromIp("/bff/auth/login"), h.deps)).status).toBe(302);
+    const created = h.stores.size;
+    const limited = await handle(fromIp("/bff/auth/login"), h.deps);
+    expect(limited.status).toBe(303);
+    expect(limited.headers.get("location")).toBe("/login?sign_in=rate_limited");
+    expect(limited.headers.get("retry-after")).toBe("60");
+    expect(cookieValue(limited, LOGIN_COOKIE)).toBeUndefined();
+    expect(h.stores.size).toBe(created);
+    // Another address is not affected.
+    const other = await handle(req("/bff/auth/login", { headers: { "cf-connecting-ip": "198.51.100.1" } }), h.deps);
+    expect(other.status).toBe(302);
+  });
+
+  it("refuses callbacks past the per-pending-sign-in limit before reading it, and keeps it", async () => {
+    const h = createHarness();
+    const start = await handle(fromIp("/bff/auth/login"), h.deps);
+    const login = cookieValue(start, LOGIN_COOKIE)!;
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    h.limits.pending.counts.set(`pending:${login}`, 5);
+    const limited = await handle(fromIp(`/bff/auth/callback?code=c&state=${state}`, { [LOGIN_COOKIE]: login }), h.deps);
+    expect(limited.headers.get("location")).toBe("/login?sign_in=rate_limited");
+    expect(h.upstream.callsTo("/api/client/v1/auth/exchange")).toHaveLength(0);
+    // Once the window resets, the same pending sign-in still completes.
+    h.limits.pending.counts.clear();
+    const done = await handle(fromIp(`/bff/auth/callback?code=c&state=${state}`, { [LOGIN_COOKIE]: login }), h.deps);
+    expect(done.headers.get("location")).toBe("/");
+    expect(cookieValue(done, SESSION_COOKIE)).toBeDefined();
+  });
+
+  it("fails closed when the limiter cannot answer", async () => {
+    const h = createHarness();
+    h.limits.ip.failing = true;
+    const res = await handle(fromIp("/bff/auth/login"), h.deps);
+    expect(res.headers.get("location")).toBe("/login?sign_in=rate_limited");
+    expect(h.stores.size).toBe(0);
+  });
+});
+
 describe("CSRF and origin checks on state-changing requests", () => {
   const abort = "/bff/api/workspaces/ws_1/chat/abort";
   const body = { session_key: "agent:super-agent:app:direct:u_1-1" };

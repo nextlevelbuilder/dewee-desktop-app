@@ -3,7 +3,7 @@
  * client API, used by the Worker tests. Test-only: nothing imports it from `index.ts`.
  */
 import type { WorkerVars } from "./config";
-import type { Deps } from "./handler";
+import type { Deps, RateLimiter } from "./handler";
 import { createTokenClient, redirectUriFor } from "./oauth";
 import { type SessionStorage, SessionStore } from "./session-store";
 
@@ -103,6 +103,19 @@ export class FakeUpstream {
   }
 }
 
+/** Fixed-window counter per key, like the Workers rate limiting binding within one period. */
+export class MemoryLimiter implements RateLimiter {
+  readonly counts = new Map<string, number>();
+  failing = false;
+  constructor(private readonly max: number) {}
+  async limit({ key }: { key: string }): Promise<{ success: boolean }> {
+    if (this.failing) throw new Error("limiter unavailable");
+    const n = (this.counts.get(key) ?? 0) + 1;
+    this.counts.set(key, n);
+    return { success: n <= this.max };
+  }
+}
+
 export const INDEX_HTML = "<!doctype html><title>Dewee Chat</title>";
 
 /** Static assets with the SPA fallback Workers static assets applies. */
@@ -126,6 +139,7 @@ export interface Harness {
   stores: Map<string, SessionStore>;
   storages: Map<string, MemoryStorage>;
   clock: { now: number };
+  limits: { ip: MemoryLimiter; pending: MemoryLimiter };
 }
 
 export function createHarness(vars: WorkerVars = VARS): Harness {
@@ -136,8 +150,10 @@ export function createHarness(vars: WorkerVars = VARS): Harness {
   const now = () => clock.now;
   const tokens = () =>
     createTokenClient({ issuer: ISSUER, clientSecret: SECRET, redirectUri: redirectUriFor(APP), fetch: upstream.fetch, now });
+  const limits = { ip: new MemoryLimiter(20), pending: new MemoryLimiter(5) };
   const deps: Deps = {
     vars,
+    limits,
     assets: fakeAssets,
     fetch: upstream.fetch,
     now,
@@ -152,7 +168,7 @@ export function createHarness(vars: WorkerVars = VARS): Harness {
       return store;
     },
   };
-  return { deps, upstream, stores, storages, clock };
+  return { deps, upstream, stores, storages, clock, limits };
 }
 
 /** All `Set-Cookie` values of a response. */

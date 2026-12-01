@@ -16,6 +16,12 @@
     "run_worker_first": true
   },
   "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+  // Sign-in throttles (per client address, per pending sign-in), checked before any
+  // Durable Object is created. Namespace ids are this Worker's own; one pair per environment.
+  "ratelimits": [
+    { "name": "AUTH_IP_LIMIT", "namespace_id": "3601", "simple": { "limit": 20, "period": 60 } },
+    { "name": "AUTH_PENDING_LIMIT", "namespace_id": "3602", "simple": { "limit": 5, "period": 60 } }
+  ],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BffSession"] }],
   "dev": { "port": 5173 },
   // Secrets, never committed (`wrangler secret put <NAME> --env <env>`, or .dev.vars locally):
@@ -29,6 +35,10 @@
       "preview_urls": false,
       "routes": [{ "pattern": "staging.chat.dewee.sh", "custom_domain": true }],
       "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+      "ratelimits": [
+        { "name": "AUTH_IP_LIMIT", "namespace_id": "3611", "simple": { "limit": 20, "period": 60 } },
+        { "name": "AUTH_PENDING_LIMIT", "namespace_id": "3612", "simple": { "limit": 5, "period": 60 } }
+      ],
       // Sign-in ships dark: set "1" in a reviewed change once both secrets are in place.
       "vars": { "APP_ORIGIN": "https://staging.chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" }
     },
@@ -38,6 +48,10 @@
       "preview_urls": false,
       "routes": [{ "pattern": "chat.dewee.sh", "custom_domain": true }],
       "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+      "ratelimits": [
+        { "name": "AUTH_IP_LIMIT", "namespace_id": "3621", "simple": { "limit": 20, "period": 60 } },
+        { "name": "AUTH_PENDING_LIMIT", "namespace_id": "3622", "simple": { "limit": 5, "period": 60 } }
+      ],
       "vars": { "APP_ORIGIN": "https://chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" }
     }
   }

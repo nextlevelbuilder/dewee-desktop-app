@@ -9,6 +9,10 @@ export { BffSession } from "./session-object";
 export interface Env extends WorkerVars {
   ASSETS: Fetcher;
   SESSIONS: DurableObjectNamespace<BffSession>;
+  /** Sign-in starts and callbacks per client address. */
+  AUTH_IP_LIMIT: RateLimit;
+  /** Sign-in starts and callbacks per pending sign-in cookie. */
+  AUTH_PENDING_LIMIT: RateLimit;
 }
 
 function sessionFor(env: Env, id: string): SessionApi {
@@ -29,6 +33,7 @@ export default {
   fetch(request, env): Promise<Response> {
     return handle(request, {
       vars: env,
+      limits: { ip: env.AUTH_IP_LIMIT, pending: env.AUTH_PENDING_LIMIT },
       assets: env.ASSETS,
       session: (id) => sessionFor(env, id),
       fetch: (input, init) => fetch(input, init),

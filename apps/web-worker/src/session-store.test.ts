@@ -104,6 +104,15 @@ describe("session store lifecycle", () => {
     expect(await t.store.takeLogin()).toBeNull();
   });
 
+  it("deletes an abandoned pending sign-in when its alarm fires", async () => {
+    const t = setup();
+    await t.store.startLogin({ state: "s", codeVerifier: "v", returnTo: "/", expiresAt: t.clock.now + 600_000 });
+    expect(await t.store.expire()).toBe(t.clock.now + 600_000);
+    t.clock.now += 600_001;
+    expect(await t.store.expire()).toBeNull();
+    expect(t.storage.data.size).toBe(0);
+  });
+
   it("signs out by revoking the current refresh token and deleting everything", async () => {
     const t = setup();
     await t.create();
