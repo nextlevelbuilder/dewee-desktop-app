@@ -9,9 +9,12 @@
   "preview_urls": false,
   // The web/PWA build. Every request runs the Worker first, so assets get the security
   // headers and cache policy, and /bff/* never falls back to index.html.
+  // `html_handling: none` serves /index.html as itself: the default (auto-trailing-slash)
+  // answers it with a 307 to /, and the service worker precaches /index.html.
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",
+    "html_handling": "none",
     "not_found_handling": "single-page-application",
     "run_worker_first": true
   },

@@ -84,6 +84,12 @@ browser's `Origin`, cookies or headers.
 
   Hashed `/assets/*` are cached for a year as immutable. Everything else, including `index.html`,
   `sw.js`, `registerSW.js` and the manifest, is revalidated on every load.
+- **Service worker.** Assets use `html_handling: "none"`, so `/index.html` is served as itself. The
+  service worker precaches `/index.html` and serves it for app navigations; with the default
+  handling the Worker answered it with a 307 to `/`, which the CSP's `upgrade-insecure-requests`
+  turned into an `https` request on a local `http` origin, and the precache failed. Paths under
+  `/bff`, `/api` and `/auth` are excluded from that navigation fallback and always reach the
+  Worker.
 
 ## Configuration
 
@@ -162,6 +168,11 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   workspace; any other failure keeps the shell's hold on side effects until the adapter has read the
   list again and confirmed the active workspace (retried with backoff). The last choice is
   remembered per server and person. A slow workspace list does not hold up the first screen.
+- **No open workspace.** A screen that finds no open workspace offers Try again. Pressing it reads
+  the list with `?fresh=1` (the press is recognised by the browser's user activation), so a
+  workspace that has just been set up opens at once. Automatic reads and retries take the BFF's
+  45-second cached answer. A list that cannot be read is reported as that failure, not as "no
+  workspace".
 
 ## Known limits
 
