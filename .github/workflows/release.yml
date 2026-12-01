@@ -248,6 +248,24 @@ jobs:
         run: |
           tar -C apps/web/dist -czf "dewee-chat-web-${TAG}.tar.gz" .
           gh release upload "$TAG" "dewee-chat-web-${TAG}.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
+      # Staging is a public site: it serves the real app without demo data (sign-in stays
+      # dark until it is switched on there), never the labelled demo attached above.
+      - name: Build Dewee Chat web for staging (no demo data)
+        if: needs.version.outputs.channel == 'beta'
+        env:
+          VITE_APP_VERSION: ${{ needs.version.outputs.version }}
+          VITE_DEWEE_DEMO: ""
+        run: pnpm --filter @dewee/web build
+      # The Worker serves this build plus the server-side BFF (apps/web-worker).
+      # A failed deploy fails this job, so the release stays a draft.
+      - name: Deploy Dewee Chat web (staging.chat.dewee.sh)
+        if: needs.version.outputs.channel == 'beta'
+        working-directory: apps/web-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: pnpm exec wrangler deploy --env staging
 
   desktop:
     needs: [version, draft]
@@ -344,6 +362,41 @@ jobs:
             echo "::error::Release $TAG stays a draft: web=$WEB desktop=$DESKTOP. Re-run the workflow to finish it."; exit 1
           fi
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false > /dev/null
+
+  web-production:
+    # chat.dewee.sh goes live only once the stable release is published (owner approval,
+    # every artifact built), and serves exactly the web bundle attached to that release.
+    # A failed deploy leaves the release published and the site on its previous build;
+    # re-run this job to finish.
+    needs: [version, publish]
+    if: needs.version.outputs.channel == 'stable' && github.ref == 'refs/heads/main' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the published web bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "dewee-chat-web-${TAG}.tar.gz"
+          rm -rf apps/web/dist && mkdir -p apps/web/dist
+          tar -C apps/web/dist -xzf "dewee-chat-web-${TAG}.tar.gz"
+      - name: Deploy Dewee Chat web (chat.dewee.sh)
+        working-directory: apps/web-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: pnpm exec wrangler deploy --env production
 
   back-merge:
     # Stable tags live on main. Merging main back into dev keeps them reachable from

@@ -78,6 +78,7 @@ Use shared React DOM feature views on web/PWA and desktop, backed by a platform-
 
 ```text
 apps/web/                     web/PWA entry and BFF integration
+apps/web-worker/              Cloudflare Worker: web/PWA assets and the server-side web BFF
 apps/desktop/src/             desktop entry and native platform binding
 packages/app-core/            shared React flows and platform-neutral TS logic
 packages/dewee-client/        typed client interfaces and contracts
