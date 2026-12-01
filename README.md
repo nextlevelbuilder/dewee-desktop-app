@@ -17,7 +17,7 @@ Dewee client is designed to be the everyday collaboration surface for teams: cha
 - DevBox Workbench: a resizable right sidebar for remote terminal/TUI and structured coding-agent chat, with session-aware handoff and artifacts.
 - Planned collaborative, delegated and isolated Computer Use, capability-based macOS/Windows/Linux, scoped resources and explicit consent/revocation through a separate broker.
 - Plugin-first architecture: built-in modules and third-party declarative extensions share versioned contribution contracts.
-- Simultaneous web/PWA and signed macOS, Windows and Linux desktop releases from the same application core; native iOS/Android later, subject to evidence. Hosted, dedicated and self-hosted connections.
+- Simultaneous web/PWA and signed macOS, Windows and Linux desktop releases from the same application core; native iOS/iPadOS and Android develop in parallel in [dewee-mobile-app](https://github.com/nextlevelbuilder/dewee-mobile-app) with independent release gates. Hosted, dedicated and self-hosted connections.
 
 This is a new project, not a fork. Dewee is the authoritative service for identity, authorization, orchestration and shared data. The client does not embed a second agent gateway.
 

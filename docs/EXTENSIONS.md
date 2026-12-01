@@ -2,7 +2,7 @@
 
 ## Cross-platform contract
 
-Use one SDK/registry/manifest and shared core for web/PWA and desktop. Capability declarations distinguish host, permissions, transport and trusted native providers; no platform requirement widens grants. Declarative/MCP Apps render in isolated host-specific bridges; native-only actions and unavailable providers are disabled with safe explanations. Reuse protocol fixtures and test install/unload/revoke on both hosts. Native mobile adapter is future work.
+Use one SDK/registry/manifest and shared core for web/PWA and desktop. Capability declarations distinguish host, permissions, transport and trusted native providers; no platform requirement widens grants. Declarative/MCP Apps render in isolated host-specific bridges; native-only actions and unavailable providers are disabled with safe explanations. Reuse protocol fixtures and test install/unload/revoke on both hosts. Native mobile implementation belongs to nextlevelbuilder/dewee-mobile-app; share versioned extension contracts and fixtures, not the React adapter. Mobile capability gates remain independent.
 
 ## Goals
 

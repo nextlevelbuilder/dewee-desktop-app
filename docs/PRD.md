@@ -18,7 +18,7 @@ Personas: employee (communicate and complete tasks without technical setup), man
 
 ## Cross-platform release requirements
 
-G0–G5b and G7 require shared feature evidence on web/PWA and desktop; G6 is independent. Test adaptive layouts and supported mobile Safari/iOS and Chrome/Android, installability, opt-in Web Push and authenticated deep links, public-shell offline behavior, policy-bound drafts, service-worker updates and rollback. Camera, microphone and local files require explicit user/browser grants; native-only operations require a trusted adapter/broker. Browser support is capability-based; no offline privileged effects. Native iOS/Android remains future work.
+G0–G5b and G7 require shared feature evidence on web/PWA and desktop; G6 is independent. Test adaptive layouts and supported mobile Safari/iOS and Chrome/Android, installability, opt-in Web Push and authenticated deep links, public-shell offline behavior, policy-bound drafts, service-worker updates and rollback. Camera, microphone and local files require explicit user/browser grants; native-only operations require a trusted adapter/broker. Browser support is capability-based; no offline privileged effects. Native iOS/Android develops in parallel in nextlevelbuilder/dewee-mobile-app, with independent release gates.
 
 ## Requirements and acceptance criteria
 
@@ -86,7 +86,7 @@ The [MVP roadmap](../plans/MVP.md) supersedes the original all-at-once alpha ord
 
 ## Scope and non-goals
 
-Alpha: first-time native Dewee SSO/signup, create/join/setup, rooms/DMs, threads, realtime sync, basic attachments, extension registry, native MCP core/forms/Apps and portable plugin import, real Dewee integration and federation contract runway. Beta adds agent work and remote DevBox TUI then structured chat; Computer Use is independently flagged. GA requires enterprise reliability and secure distribution. Do not rebuild Slack calls, Notion docs, CRM, IDE, agent runtime, marketplace backend, or cross-region active-active replication. Do not promise all native Computer Use actions on every OS. Web/PWA and desktop ship together through G0–G7; capability-aware feature parity, not parity of OS-specific actions. Native iOS/Android is a later roadmap. Cross-workspace live collaboration remains separately gated.
+Alpha: first-time native Dewee SSO/signup, create/join/setup, rooms/DMs, threads, realtime sync, basic attachments, extension registry, native MCP core/forms/Apps and portable plugin import, real Dewee integration and federation contract runway. Beta adds agent work and remote DevBox TUI then structured chat; Computer Use is independently flagged. GA requires enterprise reliability and secure distribution. Do not rebuild Slack calls, Notion docs, CRM, IDE, agent runtime, marketplace backend, or cross-region active-active replication. Do not promise all native Computer Use actions on every OS. Web/PWA and desktop ship together through G0–G7; capability-aware feature parity, not parity of OS-specific actions. Native mobile follows its own progressive roadmap; no mobile dependency on G7. Cross-workspace live collaboration remains separately gated.
 
 ## Proposed acceptance targets
 
