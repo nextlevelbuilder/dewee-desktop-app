@@ -1,10 +1,10 @@
 # Clarkcant research and reuse decisions
 
-Reviewed digitopvn/clarkcant at ae71a7591af2a6c8cd4ec814bd73b28da49254c7 (2026-10-09), default branch snapshot, Apache-2.0 repository header. Source/docs review only; no builds, physical devices, real provider accounts or independent conformance runs. README/ledger explicitly distinguish bootstrap, tests and open external gates. Recheck package/file-level licensing, dependencies and public distribution rights before extracting code; prefer original Emree implementation where coupling high. No copy of code in this documentation.
+Reviewed digitopvn/clarkcant at ae71a7591af2a6c8cd4ec814bd73b28da49254c7 (2026-10-09), default branch snapshot, Apache-2.0 repository header. Source/docs review only; no builds, physical devices, real provider accounts or independent conformance runs. README/ledger explicitly distinguish bootstrap, tests and open external gates. Recheck package/file-level licensing, dependencies and public distribution rights before extracting code; prefer original Dewee client implementation where coupling high. No copy of code in this documentation.
 
 ## Valuable components
 
-| Source | Observation | Emree use |
+| Source | Observation | Dewee client use |
 | --- | --- | --- |
 | docs/widgets-and-extensions.md | Catalog JSON widgets and approved custom mini-apps, props/state/actions, snapshots versus live instance, pins; document distinguishes proposed and implemented | First-party declarative renderer, form/chart/table/board/action card, explicit history snapshot, live panel |
 | packages/widget-catalog/src/registry.ts, validate-props.ts | Registry and validation seams | Bounded schemas, discoverable capabilities, no full catalog in model context |
@@ -30,4 +30,4 @@ Two paths, one permission engine: declarative catalog for first-party data-drive
 3. P2: task/effect unknown outcome/recovery patterns; existing Dewee Interaction and task store remain authority; no second supervisor/database.
 4. Later: voice session/adapter and action parity, media player and widget authoring lab if usage justifies. Do not claim all voice vendors or live actions work; verify physical audio and provider account tests separately.
 
-Non-goals: fork Clarkcant desktop/runtime, run its personal agent engine in Emree, copy legacy MCP transport, duplicate Dewee permission system, allow arbitrary JavaScript into trusted renderer, or infer full MCP conformance from widget documentation. A narrow component extraction requires package provenance, compatible license, dependency graph and proof against Emree host; otherwise write original implementation.
+Non-goals: fork Clarkcant desktop/runtime, run its personal agent engine in Dewee client, copy legacy MCP transport, duplicate Dewee permission system, allow arbitrary JavaScript into trusted renderer, or infer full MCP conformance from widget documentation. A narrow component extraction requires package provenance, compatible license, dependency graph and proof against Dewee client host; otherwise write original implementation.

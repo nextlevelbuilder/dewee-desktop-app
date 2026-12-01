@@ -2,11 +2,16 @@
 
 ## System boundaries
 
-Emree is a desktop client, not a standalone multi-agent platform. Use Dewee's authoritative contracts. A new native collaboration module belongs to the Dewee service; an adapter invokes the existing Team Room orchestration path. A dedicated realtime transport is a delivery plane, never a second authorization authority. Device control and DevBox execution use separate brokers; neither is a chat message side effect.
+The Dewee client is one shared application, not a standalone multi-agent platform: Dewee Desktop and Dewee Chat (chat.dewee.sh/mobile PWA) ship together. Use Dewee's authoritative contracts. A new native collaboration module belongs to the Dewee service; an adapter invokes the existing Team Room orchestration path. A dedicated realtime transport is a delivery plane, never a second authorization authority. Device control and DevBox execution use separate brokers; neither is a chat message side effect.
 
 ```mermaid
 flowchart TD
-    U[Emree desktop UI] --> H[Tauri Rust host]
+    CUI[Shared React application core] --> U[Dewee Desktop]
+    CUI --> WEB[Dewee Chat web/PWA]
+    WEB --> BFF[Scoped web BFF]
+    BFF --> G
+    WEB --> W
+    U --> H[Tauri Rust host]
     H --> L[Scoped SQLite cache and OS keychain]
     H --> E[Edge and workspace discovery]
     H --> B[Local device broker]
@@ -32,7 +37,7 @@ Arrows represent logical interactions; database commits, job processing and auth
 
 ## Ownership and planes
 
-| Domain | Authority | Emree responsibility |
+| Domain | Authority | Dewee client responsibility |
 | --- | --- | --- |
 | Users/workspaces/membership/roles | Dewee identity and policy | Display, scoped login, workspace selection |
 | Rooms/messages/events/read state | Dewee native collaboration module | Projections, pending sends, offline cache |
@@ -57,9 +62,11 @@ See [FEDERATION.md](FEDERATION.md): room ownership/home cell and issuer-qualifie
 
 ## Native MCP and portable plugin planes
 
-See [MCP.md](MCP.md) and [PLUGIN-COMPATIBILITY.md](PLUGIN-COMPATIBILITY.md). Dewee owns MCP connection, identity, authorization, invocation/interaction ledger and durable task linkage; Emree hosts native schema forms and isolated MCP Apps, with negotiated vendor overlays. Portable Agent Plugins packages are canonical distribution, native contribution registry stays host-specific. Learn widget registry, typed action and snapshot/instance patterns from [Clarkcant](CLARKCANT-RESEARCH.md); do not port its legacy transport or duplicate runtime.
+See [MCP.md](MCP.md) and [PLUGIN-COMPATIBILITY.md](PLUGIN-COMPATIBILITY.md). Dewee owns MCP connection, identity, authorization, invocation/interaction ledger and durable task linkage; Dewee client hosts native schema forms and isolated MCP Apps, with negotiated vendor overlays. Portable Agent Plugins packages are canonical distribution, native contribution registry stays host-specific. Learn widget registry, typed action and snapshot/instance patterns from [Clarkcant](CLARKCANT-RESEARCH.md); do not port its legacy transport or duplicate runtime.
 
 ## Client layout
+
+Use a shared platform-neutral TypeScript application core for feature flows, state/sync, UI and extension registry. Only adapters call browser or Tauri APIs. Web BFF uses same-origin secure HttpOnly cookies, CSRF/origin checks, current membership and typed operations; no Gateway master token, generic proxy or persistent browser bearer/refresh tokens. Browser transport/realtime uses authorized scoped tickets, same cursor/dedup semantics. Native Rust owns its credentials, IPC, device execution and SQLite. Web IndexedDB/memory caches obey policy; service worker caches public shell only by default. Remote brokers are reached through Gateway and preserve device consent/authority. Native mobile future: contracts/state/design tokens independent of DOM; choose Capacitor, Tauri Mobile or React Native only after evidence. No separate app backend or duplicate business logic.
 
 - Local bundled React 19/TS/Vite shell, accessible design system, TanStack Query for server state, Zustand for transient UI state. Virtualized message timeline; ProseMirror/Tiptap candidate for composer; sanitized content.
 - Rust host (Tauri 2) owns login/refresh, allowlisted IPC, typed Dewee client, OS keyring, network, scoped local persistence, update verification, file dialogs, notification bridge. No untrusted remote pages with privileged IPC.
@@ -70,7 +77,12 @@ See [MCP.md](MCP.md) and [PLUGIN-COMPATIBILITY.md](PLUGIN-COMPATIBILITY.md). Dew
 ## Repository layout (target, not present yet)
 
 ```text
-apps/desktop/src/             React shell and feature surfaces
+apps/web/                     web/PWA entry and BFF integration
+apps/desktop/src/             desktop entry and native platform binding
+packages/app-core/            shared React flows and platform-neutral TS logic
+packages/dewee-client/        typed client interfaces and contracts
+packages/platform-web/        browser transport/storage/notifications
+packages/platform-native/     Tauri IPC adapter
 apps/desktop/src-tauri/       native host and capability declarations
 crates/dewee-client/          typed transport/auth abstraction
 crates/sync-engine/           cursor and pending-send state machine
@@ -88,7 +100,7 @@ packaging/                    installers, release metadata
 docs/ and plans/              specifications and phase plans
 ```
 
-Start with a thin shell, one SDK package and one sync crate; extract modules as ownership boundaries become real. No empty scaffolding or microservices merely to match this tree.
+Start with a thin shared shell and two build targets, one SDK package and minimal adapters; extract modules as ownership boundaries become real. No empty scaffolding or microservices merely to match this tree.
 
 ## Stack and evolution
 

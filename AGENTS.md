@@ -1,10 +1,10 @@
-# Emree development rules
+# Dewee client development rules
 
 ## Product purpose and language
 
-Emree is a greenfield Apache-2.0 desktop workspace powered by Dewee. Read DECISIONS.md, docs/PRD.md, docs/ARCHITECTURE.md, docs/ONBOARDING.md, docs/FEDERATION.md, docs/MCP.md, docs/PLUGIN-COMPATIBILITY.md and plans/IMPLEMENTATION.md before implementation. Public technical docs in English; UI in English/Vietnamese. Reply to collaborators in their language. Treat proposal contracts and performance targets as unverified. Do not copy restricted upstream code; this public repository must not expose internal operational details.
+The Dewee client is a greenfield Apache-2.0 shared application for Dewee Desktop and Dewee Chat (chat.dewee.sh/mobile PWA). Web/PWA and desktop are simultaneous release targets; native iOS/Android later. Shared features must pass both host gates; native-only capabilities are explicitly negotiated. Never import platform-specific APIs into shared core. Read DECISIONS.md, docs/PRD.md, docs/ARCHITECTURE.md, docs/ONBOARDING.md, docs/FEDERATION.md, docs/MCP.md, docs/PLUGIN-COMPATIBILITY.md and plans/IMPLEMENTATION.md before implementation. Public technical docs in English; UI in English/Vietnamese. Reply to collaborators in their language. Treat proposal contracts and performance targets as unverified. Do not copy restricted upstream code; this public repository must not expose internal operational details.
 
-## Emree and Dewee own the complexity
+## Dewee client and Dewee own the complexity
 
 Follow Dewee's product philosophy, adapted to the desktop boundary: optimize UX (people), CX (integrators) and AX (agents) together. Prefer one obvious next action, self-service within verified authority, progressive disclosure, reliable recovery and a single contract across surfaces. Never push API keys, raw IDs, shell commands, per-channel plumbing or security-critical integration work onto users when a supported product flow can handle it. An endpoint working is not a complete feature: prove the full user journey, safe agent operation, partner integration, failure recovery and measurable outcome.
 
@@ -23,7 +23,7 @@ Privileged surfaces ship dark: use centralized upstream feature flags and typed 
 
 ## Canonical control-plane and parity
 
-Dewee CLI is the canonical operable control-plane client, not business-logic owner. All affected Gateway API/RPC, CLI, correctly scoped MCP, CCP/RGD/ACP and Emree surfaces share authoritative validation, scopes, confirmations, errors, trace and results. No workspace credential reaches operator surface. Respect Dewee output contract (text/json/yaml/raw for supported reads; existing legacy exceptions); use current command manifest rather than inventing commands. Transport internals, static assets and local-only UI preferences may be N/A with explicit rationale.
+Dewee CLI is the canonical operable control-plane client, not business-logic owner. All affected Gateway API/RPC, CLI, correctly scoped MCP, CCP/RGD/ACP and Dewee client surfaces share authoritative validation, scopes, confirmations, errors, trace and results. No workspace credential reaches operator surface. Respect Dewee output contract (text/json/yaml/raw for supported reads; existing legacy exceptions); use current command manifest rather than inventing commands. Transport internals, static assets and local-only UI preferences may be N/A with explicit rationale.
 
 For every plan/PR state:
 | Surface | Evidence |
@@ -32,16 +32,16 @@ For every plan/PR state:
 | CLI | Command, help, formats, exit codes, confirmation |
 | MCP | Tool, schema, level, scope or N/A |
 | CCP / RGD / ACP | Affected view and behavior or N/A |
-| Emree | Complete user journey, denied/pending/recovery states |
+| Dewee client | Complete user journey, denied/pending/recovery states |
 | Conversation | Initiation, secure handoff, completion, private outcome |
 | Docs | User-facing docs, contract and compatibility changes |
-| Traces | RGD / CCP / API-CLI / Emree authorized evidence or N/A |
+| Traces | RGD / CCP / API-CLI / Dewee client authorized evidence or N/A |
 
-Upstream changes must follow upstream repository rules and parity; open focused issues for missing paths, not workaround. For Dewee public documentation changes follow the current upstream handoff procedure (deduplicate, issue on public docs repo when authorized); never publish internal details. Local-only Emree operations document their own contract; do not invent Dewee commands for desktop-only state.
+Upstream changes must follow upstream repository rules and parity; open focused issues for missing paths, not workaround. For Dewee public documentation changes follow the current upstream handoff procedure (deduplicate, issue on public docs repo when authorized); never publish internal details. Local-only Dewee client operations document their own contract; do not invent Dewee commands for desktop-only state.
 
 ## Traceability and operational evidence
 
-Every meaningful agent activity has causal trace: run -> model/tool attempt -> policy/approval -> child delegation/task -> delivery. Record refusal, blocked, retry, fallback, partial failure, timeout, cancel and recovery, not just success. Preserve bounded redacted metadata, request/trace correlation and tenant scope; never raw secret-bearing commands, terminal logs, system prompt, private reasoning or unrestricted payload. Same authorized evidence accessible across affected Dewee traces and Emree. If trace deliberately absent, document alternative audit and why. Do not declare production-ready or pass gates without reproducible tests.
+Every meaningful agent activity has causal trace: run -> model/tool attempt -> policy/approval -> child delegation/task -> delivery. Record refusal, blocked, retry, fallback, partial failure, timeout, cancel and recovery, not just success. Preserve bounded redacted metadata, request/trace correlation and tenant scope; never raw secret-bearing commands, terminal logs, system prompt, private reasoning or unrestricted payload. Same authorized evidence accessible across affected Dewee traces and Dewee client. If trace deliberately absent, document alternative audit and why. Do not declare production-ready or pass gates without reproducible tests.
 
 ## Development workflow: coding agents as collaborators
 

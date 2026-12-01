@@ -2,7 +2,7 @@
 
 ## Product intent and existing foundation
 
-The official Emree Workbench extension opens a resizable right sidebar beside the conversation. Users select a permitted DevBox, runtime and session, control a remote coding agent using native TUI or structured Chat UI, and share selected outcomes back to a Team Room. No compute is performed by the desktop WebView.
+The official Dewee client Workbench extension opens a resizable right sidebar beside the conversation. Users select a permitted DevBox, runtime and session, control a remote coding agent using native TUI or structured Chat UI, and share selected outcomes back to a Team Room. No compute is performed by the desktop WebView.
 
 The Dewee DevBox design already exposes lifecycle, versioned initial/wakeup scripts, resource presets and managed runtimes on an isolated Docker/gVisor backend. The documented baseline supports Claude Code, Codex, Pi and Antigravity (agy); add DSH after compatibility and vendor terms tests. Persistent home (/home/dev) survives compute replacement; root is read-only. Disk quotas, resize, snapshots, auto-sleep and interactive terminal must not be represented as available until upstream implements them. Recheck capability discovery against the running deployment, not just a build version.
 

@@ -4,13 +4,13 @@ Version 0.7 | Proposed engineering requirements. See [Decision brief](../DECISIO
 
 ## Problem, audience and success
 
-Teams coordinate in chat, then switch to agent consoles, approval screens, Git tools and execution environments. Work context fragments; people cannot find the right session or understand what changed. Emree gives them a unified collaboration surface over Dewee, not a new system of record for everything.
+Teams coordinate in chat, then switch to agent consoles, approval screens, Git tools and execution environments. Work context fragments; people cannot find the right session or understand what changed. Dewee client gives them a unified collaboration surface over Dewee, not a new system of record for everything.
 
 Personas: employee (communicate and complete tasks without technical setup), manager (decide and review outcomes), engineer (control remote coding agents), workspace administrator (govern access, budgets, retention), extension developer (contribute capabilities without forking). North star: weekly completed human+agent tasks accepted by an authorized reviewer. Measure onboarding success, time to first result, task completion, approvals resolved, recovery success, and cost per accepted task. Avoid storing raw private text in analytics by default.
 
 ## Core journeys
 
-1. Install signed app with no prior Dewee account, sign up/sign in via trusted system browser, return to Emree, create or join workspace, resume native Setup Concierge, reach first useful conversation/room. Existing users resume or switch. Disconnect, draft and reconnect without duplicates.
+1. Install signed app with no prior Dewee account, sign up/sign in via trusted system browser, return to Dewee client, create or join workspace, resume native Setup Concierge, reach first useful conversation/room. Existing users resume or switch. Disconnect, draft and reconnect without duplicates.
 2. Mention a Dewee agent, see who accepted the task, follow structured activity, answer a question or approve a bounded action, see verified result and task link; close the app and later resume observation.
 3. From a task card choose an authorized DevBox, wake explicitly, select runtime and session mode, open right sidebar, detach/reconnect, share chosen diff or artifact, cancel/terminate or release control. Raw terminal stays private by default.
 4. Request access to a specific local folder, browser origin or application; approve from trusted native UI, see active session and indicator, pause/take over/revoke locally. No action without current user/agent/resource policy.
@@ -23,7 +23,7 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 | ID | Priority | Requirement | Acceptance |
 | --- | --- | --- | --- |
 | R01 | P0 | Native login and workspace connection | System-browser PKCE; exact server validation; no long-lived token in renderer; sign-out purges scoped cache and closes connections. |
-| R02 | P0 | Cross-platform shell | Packaged macOS, Windows, Linux builds load local signed assets; keyboard navigation, theme and accessibility smoke tests. |
+| R02 | P0 | Universal shell | Web/PWA at chat.dewee.sh and packaged macOS, Windows, Linux clients; shared UI/core, adaptive layout and platform adapters; keyboard, theme, accessibility and signed local asset tests. |
 | R03 | P0 | Extension kernel | Official module plus example declarative extension use same registry; duplicate IDs refused; disable cancels subscriptions and actions. |
 | R04 | P1 | Workspace switching | Cell routing server-owned; stale response and previous-tenant state never appear after switching. |
 | R05 | P1 | Rooms and membership | Public-to-workspace and private rooms, invite/leave, human and agent membership; revoked member cannot read new events/history. |
@@ -54,9 +54,9 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 | R30 | P4 | Accessibility and i18n | English/Vietnamese, keyboard-only flows, screen reader labels, reduced motion, light/dark/system, zoom and responsive layout. |
 | R31 | P4 | Operability | Contract, load, fault, security and real OS tests with evidence, trace parity, supportable error codes and diagnostics. |
 | R32 | Later | External runtimes, voice/video, arbitrary custom UI outside MCP Apps | Only ship after explicit demand, interoperability/security tests; no parity claim for unsupported capability. |
-| R33 | P1 | First-time native onboarding | First-party Dewee SSO returns to Emree; separately audience-bound desktop session, no dashboard detour, duplicate accounts or generic SSO bearer. |
+| R33 | P1 | First-time native onboarding | First-party Dewee SSO returns to Dewee client; separately audience-bound desktop session, no dashboard detour, duplicate accounts or generic SSO bearer. |
 | R34 | P1 | Workspace create/join | Explicit entitlement/region/confirmation, verified invite, idempotent provisioning, resume and switch; no redundant workspace. |
-| R35 | P1 | Guided Dewee setup in Emree | Reuse server-owned Concierge/structured cards, provider verification, Super Agent handoff; owner/member/managed role split; secret-free recovery. |
+| R35 | P1 | Guided Dewee setup in Dewee client | Reuse server-owned Concierge/structured cards, provider verification, Super Agent handoff; owner/member/managed role split; secret-free recovery. |
 | R36 | P1 | Friendly recovery and first value | New, existing, invited, multiple workspace, offline/expired, no provider, interrupted and self-host capability scenarios; no repeated completed steps; permitted human chat independent of AI readiness only under canonical policy. |
 | R37 | P1 | Federation runway | Issuer-qualified principal, resource ownership, room authority and policy epoch in contracts; external collaboration off by default. |
 | R38 | Later | Shared rooms and cross-workspace DMs | Bilateral approval, exact participants, owner ordering, explicit invitation/history policy/block/revoke; no full tenant membership. |
@@ -82,7 +82,7 @@ The [MVP roadmap](../plans/MVP.md) supersedes the original all-at-once alpha ord
 
 ## Scope and non-goals
 
-Alpha: first-time native Dewee SSO/signup, create/join/setup, rooms/DMs, threads, realtime sync, basic attachments, extension registry, native MCP core/forms/Apps and portable plugin import, real Dewee integration and federation contract runway. Beta adds agent work and remote DevBox TUI then structured chat; Computer Use is independently flagged. GA requires enterprise reliability and secure distribution. Do not rebuild Slack calls, Notion docs, CRM, IDE, agent runtime, marketplace backend, or cross-region active-active replication. Do not promise all native Computer Use actions on every OS. Cross-workspace live collaboration remains separately gated.
+Alpha: first-time native Dewee SSO/signup, create/join/setup, rooms/DMs, threads, realtime sync, basic attachments, extension registry, native MCP core/forms/Apps and portable plugin import, real Dewee integration and federation contract runway. Beta adds agent work and remote DevBox TUI then structured chat; Computer Use is independently flagged. GA requires enterprise reliability and secure distribution. Do not rebuild Slack calls, Notion docs, CRM, IDE, agent runtime, marketplace backend, or cross-region active-active replication. Do not promise all native Computer Use actions on every OS. Web/PWA and desktop ship together through G0–G7; capability-aware feature parity, not parity of OS-specific actions. Native iOS/Android is a later roadmap. Cross-workspace live collaboration remains separately gated.
 
 ## Proposed acceptance targets
 

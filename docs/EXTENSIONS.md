@@ -1,8 +1,12 @@
 # Extension platform and SDK
 
+## Cross-platform contract
+
+Use one SDK/registry/manifest and shared core for web/PWA and desktop. Capability declarations distinguish host, permissions, transport and trusted native providers; no platform requirement widens grants. Declarative/MCP Apps render in isolated host-specific bridges; native-only actions and unavailable providers are disabled with safe explanations. Reuse protocol fixtures and test install/unload/revoke on both hosts. Native mobile adapter is future work.
+
 ## Goals
 
-Learn from DeepSeek Harness's Cordis services, effects, profiles/bundles and conversation registries without importing its in-process trust model. Emree is extensible by construction, not a privileged host with arbitrary package execution. Built-in features use versioned registration contracts; authorization, credentials, consent, update verification, local kill switch and audit are a non-replaceable trusted kernel.
+Learn from DeepSeek Harness's Cordis services, effects, profiles/bundles and conversation registries without importing its in-process trust model. Dewee client is extensible by construction, not a privileged host with arbitrary package execution. Built-in features use versioned registration contracts; authorization, credentials, consent, update verification, local kill switch and audit are a non-replaceable trusted kernel.
 
 ## Trust tiers
 
@@ -40,7 +44,7 @@ Start with navigation, panel, card, command, settings, event subscription and ac
 
 ## Portable distribution and vendor interoperability
 
-Agent Plugins 1.0.0 is the canonical portable package, not the Emree declarative manifest below. Support Claude and ChatGPT/Codex formats through explicit adapters. The native manifest is only a host-specific contribution overlay. Standard MCP Apps are the rich interactive path and are in alpha scope after sandbox gate; arbitrary third-party UI remains deferred. See [MCP](MCP.md) and [compatibility](PLUGIN-COMPATIBILITY.md).
+Agent Plugins 1.0.0 is the canonical portable package, not the Dewee client declarative manifest below. Support Claude and ChatGPT/Codex formats through explicit adapters. The native manifest is only a host-specific contribution overlay. Standard MCP Apps are the rich interactive path and are in alpha scope after sandbox gate; arbitrary third-party UI remains deferred. See [MCP](MCP.md) and [compatibility](PLUGIN-COMPATIBILITY.md).
 
 ## Native contribution manifest
 
@@ -64,4 +68,4 @@ Use the Dewee plugin marketplace/registry as shared catalog when its contract is
 
 ## Developer and agent experience
 
-Proposed emree-ext CLI: init, dev (fixture-only), validate, test, pack, inspect, publish (authorized registry). Template/SDK docs, typed mocks, compatibility fixtures, examples, diagnostic codes, accessibility and geometry tests. Package validation and dry-run permissions available without install. Review contributions for third-party rights, SBOM, provenance and security. First alpha proof: built-in inbox/room panel plus external declarative CRM example can install, use scoped read capability, refuse unauthorized action and cleanly unload. No arbitrary third-party code necessary.
+Proposed dewee-client-ext CLI: init, dev (fixture-only), validate, test, pack, inspect, publish (authorized registry). Template/SDK docs, typed mocks, compatibility fixtures, examples, diagnostic codes, accessibility and geometry tests. Package validation and dry-run permissions available without install. Review contributions for third-party rights, SBOM, provenance and security. First alpha proof: built-in inbox/room panel plus external declarative CRM example can install, use scoped read capability, refuse unauthorized action and cleanly unload. No arbitrary third-party code necessary.

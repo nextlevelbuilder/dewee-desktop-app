@@ -32,7 +32,7 @@ Render MCP Apps inline or in right panel/fullscreen when negotiated, native form
 
 ```text
 +--------------------------------------------------------------------------+
-| emree    workspace v     Search / command palette        Inbox   Workbench |
+| Dewee    workspace v     Search / command palette        Inbox   Workbench |
 +-----------+--------------------------------------+-----------------------+
 | Rooms     | # engineering                        | DevBox Workbench  [^]x|
 | # product | Minh: Fix reconnect in the gateway.  | api-dev v | Ready     |

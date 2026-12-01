@@ -53,13 +53,13 @@ Postgres is authoritative for messages, ACL, metadata and durable event history.
 
 | Cache | Contents / initial policy |
 | --- | --- |
-| Local SQLite | Recent authorized room history, read cursors, drafts, pending outbox; encrypted or no cache for sensitive orgs, size/age caps |
+| Local SQLite (desktop) / IndexedDB or memory (web/PWA) | Recent authorized room history, read cursors, drafts, pending outbox; encrypted or no cache for sensitive orgs, size/age caps |
 | UI memory | Projections and transient state; clear on account/cell switch |
 | Valkey | Presence (~60 s TTL), typing (~3–5 s), short history (~5–15 min), safe versioned settings, rate limit counters |
 | CDN | Public immutable/versioned assets only by default; private files require authorized fetch |
 | Authorization | Never use stale positive cache to grant privileged effect; recheck current policy |
 
-Cache is scoped by server, tenant, principal, resource and policy version. Revocation: disconnect subscription, purge local projection where possible, revoke grants, invalidate keys; cannot recall bytes already read on an untrusted device. Offline viewing governed by policy; no offline device commands or approvals; pending send requires reauthorization. No refresh token or secrets in SQLite. Encrypt using vetted storage/key mechanism after spike; if unavailable do not persist sensitive payloads.
+Cache is scoped by server, tenant, principal, resource and policy version. Web service worker caches public versioned shell only by default; no offline credential, approval or device action. Cross-host reconnect and cursor/dedup behavior use the same fixtures. Revocation: disconnect subscription, purge local projection where possible, revoke grants, invalidate keys; cannot recall bytes already read on an untrusted device. Offline viewing governed by policy; no offline device commands or approvals; pending send requires reauthorization. No refresh token or secrets in SQLite. Encrypt using vetted storage/key mechanism after spike; if unavailable do not persist sensitive payloads.
 
 ## Media pipeline
 

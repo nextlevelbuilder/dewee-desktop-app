@@ -1,4 +1,4 @@
-# Contributing to Emree
+# Contributing to Dewee client
 
 Design/pre-alpha. Start with [DECISIONS.md](DECISIONS.md), [PRD](docs/PRD.md) and [implementation plan](plans/IMPLEMENTATION.md). Propose changes with the problem, alternative, smallest useful scope, security boundary, acceptance criteria and test plan. Keep PRs focused and document contract changes. No implementation/build instructions yet because the app has not been scaffolded.
 

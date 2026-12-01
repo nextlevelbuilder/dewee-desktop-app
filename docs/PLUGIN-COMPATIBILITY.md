@@ -1,6 +1,6 @@
 # Portable plugins and host extensions
 
-Version 0.6 | Proposed. Agent Plugins 1.0.0 is the portable package baseline. Keep Emree's own versioned UI contribution SDK for first-party/local capabilities, but do not force developers to use a bespoke manifest to distribute portable skills and MCP servers.
+Version 0.6 | Proposed. Agent Plugins 1.0.0 is the portable package baseline. Keep Dewee client's own versioned UI contribution SDK for first-party/local capabilities, but do not force developers to use a bespoke manifest to distribute portable skills and MCP servers.
 
 ## Standards and compatibility
 
@@ -13,7 +13,7 @@ Version 0.6 | Proposed. Agent Plugins 1.0.0 is the portable package baseline. Ke
 | Claude hooks, LSP, monitors, themes, channels | Preserve source and report compatibility; implement typed mappings only where verified, otherwise disabled/not supported; executable hooks never auto-run |
 | OpenAI/Codex .codex-plugin/plugin.json, .mcp.json, .app.json | Normalize legacy package; registered app IDs are host-specific references, not portable credentials/endpoints; user may need a permitted MCP URL and fresh auth |
 | extensions.com.openai | Respect documented precedence over fallback overlay; presentation, onboarding, app mapping, hooks as supported, retain unknown metadata inactive |
-| Existing Emree manifest | Native declarative UI SDK only, optional namespaced overlay; keep as internal schema not second portable format |
+| Existing Dewee client manifest | Native declarative UI SDK only, optional namespaced overlay; keep as internal schema not second portable format |
 | External MCP server / Registry | Add remote connector as a minimal package, review tool scopes/credential flow; no auto-discovery of other users' data |
 
 Import/export through canonical package IR (original source/digest, publisher, ID/version, manifest type, skills, MCP server definitions, optional host overlays, capability/risk report). Preserve source bytes and provenance; normalize validated relative paths, no remote script or external ref execution during inspection. User can inspect before installation; report supported/converted/needs authorization/unsupported/blocked per component; don't silently drop or enable hooks. Export only compatible components and explicit loss report; no third-party credentials, registered vendor app IDs as universal identifiers, private artifacts or proprietary code redistributed without rights. Support ZIP/Git pinned ref/approved registry, inspect package before any build or runtime execution; verify licenses and integrity. One shared Dewee catalog, separate installation scope and target status (server, desktop, DevBox). Signed/allowlisted private catalog first. Existing external registries may be discovery sources only where public API and terms allow; no scraping or bypass of commercial access. No assumption that ChatGPT/Claude account library can be synced or downloaded via public API.
@@ -26,7 +26,7 @@ my-plugin/
   mcp.json
   skills/triage/SKILL.md
   assets/
-  com.example.emree/        # optional host-specific resources, namespace owned by publisher
+  com.example.dewee-client/        # optional host-specific resources, namespace owned by publisher
 ```
 
 Use actual Agent Plugins JSON Schema from pinned 1.0.0 release. Example below is portable identity only; application extension metadata is governed by respective schemas. Do not invent an official namespace before ownership/schema review.
@@ -37,7 +37,7 @@ Use actual Agent Plugins JSON Schema from pinned 1.0.0 release. Example below is
 
 ## OpenAI MCP Extensions host compatibility
 
-Implement standard MCP Apps first, then negotiated [OpenAI MCP Extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md) adapter; [official docs](https://developers.openai.com/plugins/build/extensions) identify surfaces and platform limits. This is an Apache-2.0 public specification/SDK, not blanket access to proprietary ChatGPT services. Support feature-by-feature, not host spoofing. Native Emree slots map to shared extension registry:
+Implement standard MCP Apps first, then negotiated [OpenAI MCP Extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md) adapter; [official docs](https://developers.openai.com/plugins/build/extensions) identify surfaces and platform limits. This is an Apache-2.0 public specification/SDK, not blanket access to proprietary ChatGPT services. Support feature-by-feature, not host spoofing. Native Dewee client slots map to shared extension registry:
 - Global sidebar entrypoint and thread panel -> approved navigation/room panel.
 - Structured settings/onboarding -> trusted host renderer or permitted app surface; same server-owned setup/credential handoff.
 - Display modes, deep links -> validated app instance navigation, no raw privileged URI.
@@ -56,4 +56,4 @@ Discover -> inspect/normalize -> resolve target/dependencies -> show capability 
 
 ## Acceptance
 
-Use public, licensed samples: portable skill-only, remote MCP app, Claude-format skill/commands/MCP and subagent, OpenAI-format package + registered ID requiring rebind, hooks disabled, unknown overlay, malformed archive/path, revoked publisher, conflicting version/permission. Import report must be precise; unsupported features remain inactive, never pretend to execute. Export round-trip supported portable content with no secrets, loss report. Verify install/update/revoke and same scoped authorization via Emree/Dewee/CLI/MCP; no public directory listing or vendor API claim without approval and terms. Test at least one real official MCP Apps sample and a public plugin package from each format, pinned to actual versions.
+Use public, licensed samples: portable skill-only, remote MCP app, Claude-format skill/commands/MCP and subagent, OpenAI-format package + registered ID requiring rebind, hooks disabled, unknown overlay, malformed archive/path, revoked publisher, conflicting version/permission. Import report must be precise; unsupported features remain inactive, never pretend to execute. Export round-trip supported portable content with no secrets, loss report. Verify install/update/revoke and same scoped authorization via Dewee client/Dewee/CLI/MCP; no public directory listing or vendor API claim without approval and terms. Test at least one real official MCP Apps sample and a public plugin package from each format, pinned to actual versions.

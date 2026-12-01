@@ -1,14 +1,14 @@
-# Emree decision brief
+# Dewee client decision brief
 
-Version 0.8 | 2026-11-29 | Design baseline, not release approval.
+Version 0.9 | 2026-12-01 | Design baseline, not release approval.
 
 ## Executive decision
 
-Build Emree as a public, greenfield desktop client for Dewee. Optimize completed and accepted team work, not message volume or number of agents. Do not fork Buzz, OpenAgents, agentes.chat or a previous desktop application. Study their solutions but implement original code against public contracts. Dewee remains the sole authority for identity, organization, permissions, shared tasks, agent execution and data. Emree adds the user experience, safe device execution and extensibility.
+Build a public, greenfield Dewee collaboration client in nextlevelbuilder/dewee-desktop-app: Dewee Desktop and Dewee Chat (chat.dewee.sh, mobile-first PWA). Shared application core, simultaneous delivery, capability-based parity; native iOS/Android is a later roadmap. Optimize completed and accepted team work, not message volume or number of agents. Do not fork Buzz, OpenAgents, agentes.chat or a previous desktop application. Study their solutions but implement original code against public contracts. Dewee remains the sole authority for identity, organization, permissions, shared tasks, agent execution and data. Dewee client adds the user experience, safe device execution and extensibility.
 
 ### Tóm tắt quyết định
 
-Emree là desktop app mã nguồn mở của Dewee, nơi con người và AI agents cùng làm việc. Xây mới trên Tauri 2, Rust, React/TypeScript; không nhúng Gateway riêng. Thiết kế plugin-first từ foundation, giữ security kernel không thể bị extension ghi đè. Realtime messaging, durable jobs, media và DevBox terminal là các luồng độc lập. DevBox Workbench mở ở right sidebar, có TUI và Chat UI. Compute, phân quyền và dữ liệu chia sẻ thuộc Dewee. Bắt đầu nhỏ, đo tải thực tế rồi mở rộng theo cell; không xây toàn bộ marketplace hay hạ tầng phân tán ngay từ alpha.
+Dewee Desktop và Dewee Chat (chat.dewee.sh) là ứng dụng mã nguồn mở đa nền tảng của Dewee, nơi con người và AI agents cùng làm việc. Dùng chung React/TypeScript, Vite, application core; web/PWA qua BFF, desktop qua Tauri 2/Rust (spike); không nhúng Gateway riêng. Thiết kế plugin-first từ foundation, giữ security kernel không thể bị extension ghi đè. Realtime messaging, durable jobs, media và DevBox terminal là các luồng độc lập. DevBox Workbench mở ở right sidebar, có TUI và Chat UI. Compute, phân quyền và dữ liệu chia sẻ thuộc Dewee. Bắt đầu nhỏ, đo tải thực tế rồi mở rộng theo cell; không xây toàn bộ marketplace hay hạ tầng phân tán ngay từ alpha.
 
 ## Decision register
 
@@ -18,7 +18,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | --- | --- | --- | --- |
 | D01 | Baseline | Greenfield Apache-2.0 client, public repo | No source copy from noncommercial/copy-left systems without separate clearance. Permissive license with patent grant; owner may review license before external contributions. |
 | D02 | Baseline | Dewee authoritative backend; native collaboration is a Dewee module with adapter to existing Team Room coordinator | No duplicate backend, auth, or agent runtime; avoid breaking external group/mailbox semantics. |
-| D03 | Spike | Tauri 2, Rust, React/TS, Vite, pnpm, Cargo | Electron fallback if WebView/IPC/accessibility/build benchmarks fail. Wails not preferred for greenfield. |
+| D03 | Baseline / Spike | Shared React/TS/Vite application core with web/PWA and desktop platform adapters; Tauri 2/Rust preferred desktop shell pending F01 | Electron fallback if native spike fails; platform-independent TS logic/contracts, not a second backend. |
 | D04 | Baseline | Plugin-first with non-replaceable trusted kernel; built-ins consume versioned extension contracts | Do not run arbitrary npm/Rust third-party code in privileged host. Declarative first-party UI and isolated standard MCP Apps in alpha; arbitrary executable UI plugins later. |
 | D05 | Baseline | Home-cell routing, PostgreSQL authoritative, client SQLite cache | No cross-cell shared DB; no global chat DB or active-active writes. |
 | D06 | Spike | Centrifugo + Valkey for realtime; scoped connection/subscription authorization; REST durable writes, WS event delivery | Self-built Go WS fallback if revocation/recovery gates fail. Keep durable event cursor independent of transport history. |
@@ -31,16 +31,17 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D13 | Deferred | WebRTC/SFU calls, arbitrary sandboxed UI plugins, public marketplace, local external runtimes | Establish seams now, deliver only if real usage justifies; signed private catalog first. |
 | D14 | Baseline | Secure authorization and trace parity across Gateway, desktop, CCP/RGD, CLI and appropriately scoped MCP | No new generic privileged proxy, no UI-only authorization. |
 | D15 | Owner | Product launch scope, staffing, pricing, supported OS versions, enterprise retention/data residency | Actual scope requires product owner and security review; use measured agent-slice throughput, not human labor estimates. |
-| D16 | Baseline | Native first-party Dewee SSO and conversational onboarding, including new accounts/workspaces | Existing SSO tokens are userinfo-only; add separate desktop session and native adapters, reuse Setup Concierge and provisioning. See [onboarding](docs/ONBOARDING.md). |
+| D16 | Baseline | First-party Dewee SSO and conversational onboarding across web/PWA and desktop | Web BFF session cookie, native OIDC/PKCE and separate desktop credentials; canonical provisioning and Setup Concierge. See [onboarding](docs/ONBOARDING.md). |
 | D17 | Baseline / Deferred delivery | Federation-ready identities, room ownership and policy from alpha; cross-workspace rooms, DMs, agents/resources follow explicit bilateral approval | Owner-anchored shared context, no global DB/tenant membership; same-cell then cross-cell/independent deployment. See [federation](docs/FEDERATION.md). |
 | D18 | Baseline | Agent-first execution slices, independent review and measured calendar throughput | No human-hour estimate; reforecast after P0. See [plan](plans/IMPLEMENTATION.md). |
-| D19 | Baseline | First-class MCP host and server interoperability; modern stable protocol, native Apps, Tasks, MRTR/forms, stable authorization extensions | Dewee owns invocation and policy, Emree renders; legacy explicit; beta/drafts gated. See [MCP](docs/MCP.md). |
+| D19 | Baseline | First-class MCP host and server interoperability; modern stable protocol, native Apps, Tasks, MRTR/forms, stable authorization extensions | Dewee owns invocation and policy, Dewee client renders; legacy explicit; beta/drafts gated. See [MCP](docs/MCP.md). |
 | D20 | Baseline | Agent Plugins 1.0.0 portable format and Claude/ChatGPT/Codex adapters; native UI SDK is host-specific overlay | No vendor credential import or blanket hook/runtime parity; standard Apps before OpenAI extensions. See [compatibility](docs/PLUGIN-COMPATIBILITY.md). |
 | D21 | Baseline | MVP-first vertical releases; G1 real existing Dewee chat before native room, G2 self-service onboarding, G3–G5 real collaboration/MCP; separately gated G6 DevBox | Retain target scope; [MVP roadmap](plans/MVP.md) governs first pilot sequencing; [gap audit](docs/MVP-GAP-AUDIT.md), [evidence ledger](plans/EVIDENCE.md). No mock counts as product readiness. |
+| D22 | Baseline | Simultaneous web/PWA and desktop delivery from G0, shared capability-based G1–G7 gates; no separate account, backend or repo | Compatible independent hotfixes/rollbacks; public launch coordinated. Native mobile is deferred, platform-neutral logic and adapters now. |
 
 ## What makes this worth building
 
-Dewee's durable value is agent coordination, governance and organizational knowledge. Emree makes that accessible in everyday work. A Slack clone alone is not a defensible product. A new terminal alone is also not a defensible product. The combination of human/agent collaboration, shared work context, safe execution and visible evidence is the hypothesis.
+Dewee's durable value is agent coordination, governance and organizational knowledge. Dewee client makes that accessible in everyday work. A Slack clone alone is not a defensible product. A new terminal alone is also not a defensible product. The combination of human/agent collaboration, shared work context, safe execution and visible evidence is the hypothesis.
 
 Validate with 3–5 design-partner teams, including a user new to Dewee and a cross-workspace pilot when approved; measure weekly accepted human+agent tasks, time-to-first accepted result, inbox resolution, adoption, failed/retried work, support incidents and cost per accepted task. Baseline metrics during alpha before setting growth targets. Do not optimize tokens or messages as proxy for customer value.
 
@@ -48,7 +49,7 @@ Validate with 3–5 design-partner teams, including a user new to Dewee and a cr
 
 - Verify modern/legacy MCP conformance and peer feature negotiation; exercise a real MCP App, MRTR form, durable task and portable/legacy plugin import. No advertised untested capability; independent isolation and authorization review.
 
-- Prove a new user can create or join a workspace from Emree, safely resume the same server-owned onboarding, and reach a first useful task.
+- Prove a new user can create or join a workspace from Dewee client, safely resume the same server-owned onboarding, and reach a first useful task.
 - Verify issuer-qualified identity, room ownership and policy contracts without granting external access; separate federation pilot requires bilateral consent and revocation tests.
 
 - Confirm licensing and contributor policy; no private operational details, secrets or copied restricted code in this public repo.
