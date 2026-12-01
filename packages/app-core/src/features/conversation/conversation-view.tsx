@@ -5,7 +5,7 @@ import { useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { isRunActive, type RunState } from "./chat-reducer";
 import { Composer, type ComposerItem } from "./composer";
-import type { DemoPin } from "./demo-data";
+import type { DemoPin } from "./demo-store";
 import type { MessageHandlers } from "./message-item";
 import { MessageList } from "./message-list";
 import { convMessages, roomMessages } from "./messages";

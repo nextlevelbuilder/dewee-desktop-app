@@ -59,3 +59,10 @@ export function catalogSamples(today = new Date()): WidgetData[] {
     },
   ];
 }
+
+/** Snapshot time used by the "snapshot vs live" example: today at 09:20. */
+export function catalogSnapshotAt(today = new Date()): number {
+  const d = new Date(today);
+  d.setHours(9, 20, 0, 0);
+  return d.getTime();
+}

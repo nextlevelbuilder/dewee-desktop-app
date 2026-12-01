@@ -1,8 +1,9 @@
 import { Avatar, DemoBadge, Icon, StateNotice } from "@dewee/ui";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { DEMO_PEOPLE, useDemoRooms } from "../../features/conversation/demo-data";
-import { goBack } from "../../features/conversation/ui-helpers";
+import { useDemoRooms } from "../../features/conversation/demo-store";
+import { useConversationSamples } from "../../features/conversation/samples";
+import { goBack, SamplesNotice } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
 import { useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
@@ -18,6 +19,7 @@ export default function NewRoomScreen() {
   const { demo } = useRuntime();
   const navigate = useNavigate();
   const rooms = useDemoRooms();
+  const { samples, status: samplesStatus } = useConversationSamples();
   const agentsQ = useAgents();
   const dockApps = useDock((s) => s.apps);
   const apps = dockApps.filter((a) => a.trust === "official").slice(0, 2);
@@ -30,8 +32,11 @@ export default function NewRoomScreen() {
   const ids = { name: useId(), err: useId(), hint: useId(), bridge: useId() };
   const close = () => goBack(navigate, "/chat");
 
+  const ready = samplesStatus === "ready";
   useEffect(() => {
-    nameRef.current?.focus();
+    if (ready) nameRef.current?.focus();
+  }, [ready]);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) goBack(navigate, "/chat");
     };
@@ -51,6 +56,14 @@ export default function NewRoomScreen() {
             </Link>
           }
         />
+      </main>
+    );
+  }
+
+  if (!samples) {
+    return (
+      <main className="main cv-room">
+        <SamplesNotice status={samplesStatus === "pending" ? "pending" : "error"} />
       </main>
     );
   }
@@ -112,7 +125,7 @@ export default function NewRoomScreen() {
               ref={nameRef}
               className="input"
               value={name}
-              placeholder="tết-2027"
+              placeholder={t("namePlaceholder")}
               aria-invalid={!!error}
               aria-describedby={error ? ids.err : ids.hint}
               onChange={(e) => {
@@ -135,7 +148,7 @@ export default function NewRoomScreen() {
             {radio("private", t("private"), t("privateHint"))}
             {radio("workspace", t("workspace"), t("workspaceHint"))}
           </fieldset>
-          <PeoplePicker options={DEMO_PEOPLE} value={people} onChange={setPeople} />
+          <PeoplePicker options={samples.DEMO_PEOPLE} value={people} onChange={setPeople} />
           <div className="card pad col">
             <b className="s13">{t("agents")}</b>
             {agentsQ.status === "pending" && <div className="small muted">{t("agentsLoading")}</div>}

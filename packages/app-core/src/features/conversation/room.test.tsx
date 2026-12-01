@@ -78,8 +78,11 @@ describe("demo room", () => {
     expect(screen.queryByText("Sending… · will retry if offline")).toBeNull();
   });
 
-  it("explains a room that no longer exists", async () => {
+  it("waits for sample data before deciding a room is missing", async () => {
     setup("/chat/khong-ton-tai");
+    // Samples load asynchronously; until then the room must not be reported missing.
+    expect(screen.getByText("Loading sample data")).toBeTruthy();
+    expect(screen.queryByText("This room isn't available")).toBeNull();
     await flush(50);
     expect(await screen.findByText("This room isn't available")).toBeTruthy();
   });

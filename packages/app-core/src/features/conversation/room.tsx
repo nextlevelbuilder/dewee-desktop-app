@@ -6,12 +6,13 @@ import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { isRunActive } from "./chat-reducer";
 import { ConversationView, PinStrip } from "./conversation-view";
-import { DEMO_PEOPLE, useDemoPins, useDemoRooms } from "./demo-data";
+import { useDemoPins, useDemoRooms } from "./demo-store";
 import { convMessages, roomMessages } from "./messages";
 import { MiniAppPanel } from "./mini-app-panel";
 import { RoomHeader } from "./room-header";
 import { type ConversationEntry, RoomSidebar } from "./room-sidebar";
-import { COMPACT_QUERY, mentionedAgent, useMediaQuery } from "./ui-helpers";
+import { useConversationSamples } from "./samples";
+import { COMPACT_QUERY, mentionedAgent, SamplesNotice, useMediaQuery } from "./ui-helpers";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
 import { useAgents, useSessions } from "./use-directory";
 
@@ -32,6 +33,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const dockApps = useDock((s) => s.apps);
   const pins = useDemoPins((s) => s.pins);
   const rooms = useDemoRooms((s) => s.rooms);
+  const { samples, status: samplesStatus } = useConversationSamples();
   const agentsQ = useAgents();
   const sessionsQ = useSessions(!demo);
   const agents = agentsQ.data ?? [];
@@ -79,6 +81,15 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
     return () => useDock.getState().setActive(null);
   }, [appId]);
 
+  // Demo rooms exist only once the sample bundle has loaded; never report them missing before.
+  if (demo && samplesStatus !== "ready") {
+    return (
+      <div className="cv-room">
+        <SamplesNotice status={samplesStatus === "pending" ? "pending" : "error"} />
+      </div>
+    );
+  }
+
   const listStatus = demo ? "success" : sessionsQ.status;
   const sidebar = (alone?: boolean) => (
     <RoomSidebar
@@ -110,7 +121,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
 
   const missing = listStatus === "success" && !room && !session;
   const title = room ? `# ${room.name}` : (session?.title ?? "");
-  const names = [...agents.map((a) => a.name), ...(demo ? DEMO_PEOPLE : []), me?.name ?? ""];
+  const names = [...agents.map((a) => a.name), ...(samples?.DEMO_PEOPLE ?? []), me?.name ?? ""];
   const taskCount = chat.messages.filter((m) => m.widget?.kind === "task").length;
   const model = { ...chat, send: (text: string) => chat.send(text, mentionedAgent(text, agents)?.id) };
 

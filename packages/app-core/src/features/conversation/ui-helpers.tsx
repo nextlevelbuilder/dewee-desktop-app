@@ -1,5 +1,9 @@
+import { Skeleton, StateNotice } from "@dewee/ui";
 import { createContext, type ReactNode, useContext, useSyncExternalStore } from "react";
 import type { NavigateFunction } from "react-router";
+import { useT } from "../../runtime";
+import { convMessages } from "./messages";
+import type { SamplesStatus } from "./samples";
 
 /**
  * A control that exists in the design but cannot act in this build. It stays visible,
@@ -66,4 +70,31 @@ export function splitMentions(text: string, names: string[]): { text: string; me
 export function mentionedAgent<T extends { id: string; name: string }>(text: string, agents: T[]): T | undefined {
   const lower = text.toLowerCase();
   return [...agents].sort((a, b) => b.name.length - a.name.length).find((a) => lower.includes(`@${a.name.toLowerCase()}`));
+}
+
+/** Shown while demo sample data loads, or when it failed to load. Callers provide the landmark. */
+export function SamplesNotice({ status }: { status: Exclude<SamplesStatus, "ready" | "off"> }) {
+  const t = useT(convMessages);
+  return (
+    <div className="cv-main" style={{ padding: 28 }} aria-busy={status === "pending"}>
+      {status === "pending" ? (
+        <>
+          <span className="sr" role="status">
+            {t("samplesLoading")}
+          </span>
+          <Skeleton lines={4} />
+        </>
+      ) : (
+        <StateNotice
+          title={t("samplesFailed")}
+          body={t("samplesFailedBody")}
+          action={
+            <button type="button" className="btn" onClick={() => window.location.reload()}>
+              {t("reload")}
+            </button>
+          }
+        />
+      )}
+    </div>
+  );
 }

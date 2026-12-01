@@ -62,6 +62,10 @@ export const convMessages = defineMessages({
     noAgents: "No agents in this workspace yet",
     noMiniApps: "No mini-apps installed",
     localOnly: "Demo · kept on this device, not sent",
+    samplesLoading: "Loading sample data",
+    samplesFailed: "Sample data didn't load",
+    samplesFailedBody: "Reload the page to try again. Nothing was sent.",
+    reload: "Reload",
   },
   vi: {
     messages: "Tin nhắn",
@@ -123,6 +127,10 @@ export const convMessages = defineMessages({
     noAgents: "Workspace chưa có agent nào",
     noMiniApps: "Chưa cài mini-app nào",
     localOnly: "Dữ liệu mẫu · chỉ lưu trên máy này, chưa gửi",
+    samplesLoading: "Đang tải dữ liệu mẫu",
+    samplesFailed: "Không tải được dữ liệu mẫu",
+    samplesFailedBody: "Tải lại trang để thử lại. Chưa có gì được gửi.",
+    reload: "Tải lại",
   },
 });
 

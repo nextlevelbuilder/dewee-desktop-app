@@ -2,10 +2,12 @@ import { Avatar, DemoBadge, Icon, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, NavLink, useParams, useSearchParams } from "react-router";
 import { ConversationView, useLocalConversation } from "../../features/conversation/conversation-view";
-import { DEMO_PEERS, type DemoPeer, humanDmSeed } from "../../features/conversation/demo-data";
+import type { DemoPeer } from "../../features/conversation/demo-store";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
-import { COMPACT_QUERY, useMediaQuery } from "../../features/conversation/ui-helpers";
+import { useConversationSamples } from "../../features/conversation/samples";
+import type { ChatMessage } from "../../features/conversation/types";
+import { COMPACT_QUERY, SamplesNotice, useMediaQuery } from "../../features/conversation/ui-helpers";
 import { useChatSession } from "../../features/conversation/use-chat-session";
 import { useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
@@ -14,13 +16,15 @@ import { threadMessages } from "./messages";
 import { ThreadPanel } from "./thread-panel";
 import "../../features/conversation/conversation.css";
 
+const NO_PEERS: DemoPeer[] = [];
+
 function PeerAvatar({ peer, small }: { peer: DemoPeer; small?: boolean }) {
   if (peer.kind === "agent") return <Avatar name={peer.name} kind="agent" small={small} />;
   if (peer.kind === "group") return <Avatar name="+" small={small} />;
   return <AuthorAvatar author={{ kind: "person", name: peer.name }} small={small} />;
 }
 
-function DirectList({ alone }: { alone?: boolean }) {
+function DirectList({ peers, alone }: { peers: DemoPeer[]; alone?: boolean }) {
   const t = useT(threadMessages);
   return (
     <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={t("direct")}>
@@ -28,7 +32,7 @@ function DirectList({ alone }: { alone?: boolean }) {
         <h2 className="eyebrow" style={{ margin: 0, padding: "0 10px 8px" }}>
           {t("direct")}
         </h2>
-        {DEMO_PEERS.map((p) => (
+        {peers.map((p) => (
           <NavLink key={p.id} to={`/dm/${p.id}`} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
             <PeerAvatar peer={p} small />
             <span className="grow">{p.name}</span>
@@ -77,8 +81,10 @@ export default function ThreadScreen() {
   const { peerId } = useParams();
   const [search, setSearch] = useSearchParams();
   const compact = useMediaQuery(COMPACT_QUERY);
-  const peer = DEMO_PEERS.find((p) => p.id === peerId);
-  const seed = useMemo(() => humanDmSeed(peer?.id ?? ""), [peer?.id]);
+  const { samples, status: samplesStatus } = useConversationSamples();
+  const peers = samples?.DEMO_PEERS ?? NO_PEERS;
+  const peer = peers.find((p) => p.id === peerId);
+  const seed = useMemo<ChatMessage[]>(() => samples?.humanDmSeed(peer?.id ?? "") ?? [], [samples, peer?.id]);
   const local = useLocalConversation(seed);
   const agentTarget =
     peer?.kind === "agent" && peer.agentId && peer.sessionKey
@@ -104,18 +110,26 @@ export default function ThreadScreen() {
       </main>
     );
   }
-  if (!peerId) {
-    if (!compact) return <Navigate replace to={`/dm/${DEMO_PEERS[0]!.id}`} />;
+  if (samplesStatus !== "ready") {
     return (
       <div className="cv-room">
-        <DirectList alone />
+        <SamplesNotice status={samplesStatus === "pending" ? "pending" : "error"} />
+      </div>
+    );
+  }
+  if (!peerId) {
+    const first = peers[0];
+    if (!compact && first) return <Navigate replace to={`/dm/${first.id}`} />;
+    return (
+      <div className="cv-room">
+        <DirectList peers={peers} alone />
       </div>
     );
   }
   if (!peer) {
     return (
       <div className="cv-room">
-        {!compact && <DirectList />}
+        {!compact && <DirectList peers={peers} />}
         <main className="cv-main" style={{ padding: 28 }}>
           <StateNotice
             title={t("notFound")}
@@ -132,9 +146,15 @@ export default function ThreadScreen() {
   }
 
   const model = agentTarget ? agentChat : local;
-  const names = [...DEMO_PEERS.map((p) => p.name), me?.name ?? ""];
+  const names = [...peers.map((p) => p.name), me?.name ?? ""];
   const status =
-    peer.kind === "agent" ? t("agentDm") : peer.kind === "group" ? t("group", { n: 3 }) : peer.online ? t("activeNow") : t("privateTwo");
+    peer.kind === "agent"
+      ? t("agentDm")
+      : peer.kind === "group"
+        ? t("group", { n: samples?.DEMO_GROUP_SIZE ?? 0 })
+        : peer.online
+          ? t("activeNow")
+          : t("privateTwo");
   const header = (
     <div className="row cv-head">
       {compact && (
@@ -153,7 +173,7 @@ export default function ThreadScreen() {
 
   return (
     <div className={threadId ? "cv-room has-panel" : "cv-room"}>
-      {!compact && <DirectList />}
+      {!compact && <DirectList peers={peers} />}
       <ConversationView
         key={peer.id}
         label={peer.name}
@@ -169,7 +189,15 @@ export default function ThreadScreen() {
         compact={compact}
         minimal={peer.kind !== "agent"}
       />
-      {threadId && <ThreadPanel threadId={threadId} names={names} onClose={closeThread} onAlsoSend={model.send} />}
+      {threadId && (
+        <ThreadPanel
+          key={threadId}
+          thread={samples && Object.hasOwn(samples.DEMO_THREADS, threadId) ? samples.DEMO_THREADS[threadId] : undefined}
+          names={names}
+          onClose={closeThread}
+          onAlsoSend={model.send}
+        />
+      )}
     </div>
   );
 }

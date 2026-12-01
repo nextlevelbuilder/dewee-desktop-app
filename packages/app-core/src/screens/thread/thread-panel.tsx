@@ -1,6 +1,6 @@
 import { Icon } from "@dewee/ui";
 import { useEffect, useId, useRef, useState } from "react";
-import { DEMO_THREADS } from "../../features/conversation/demo-data";
+import type { DemoThread } from "../../features/conversation/demo-store";
 import { MessageItem } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
 import type { ChatMessage } from "../../features/conversation/types";
@@ -16,12 +16,13 @@ const noHandlers = {};
  * into the open conversation through its own send path.
  */
 export function ThreadPanel({
-  threadId,
+  thread,
   names,
   onClose,
   onAlsoSend,
 }: {
-  threadId: string;
+  /** Undefined when the thread is not available to this user. */
+  thread: DemoThread | undefined;
   names: string[];
   onClose(): void;
   onAlsoSend(text: string): void;
@@ -29,7 +30,6 @@ export function ThreadPanel({
   const t = useT(threadMessages);
   const tc = useT(convMessages);
   const me = useSession((s) => s.user);
-  const thread = DEMO_THREADS[threadId];
   const [replies, setReplies] = useState<ChatMessage[]>(() => thread?.replies ?? []);
   const [text, setText] = useState("");
   const [also, setAlso] = useState(false);

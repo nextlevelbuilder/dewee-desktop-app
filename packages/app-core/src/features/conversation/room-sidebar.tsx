@@ -1,10 +1,10 @@
 import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link, NavLink } from "react-router";
-import { useRuntime, useT } from "../../runtime";
-import { DEMO_PEERS } from "./demo-data";
+import { useT } from "../../runtime";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
+import { useConversationSamples } from "./samples";
 import type { AgentSummary } from "./types";
 
 export interface ConversationEntry {
@@ -49,7 +49,7 @@ export function RoomSidebar({
 }) {
   const t = useT(roomMessages);
   const tc = useT(convMessages);
-  const { demo } = useRuntime();
+  const { samples } = useConversationSamples();
   return (
     <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title}>
       <nav className="col" style={{ gap: 2 }} aria-label={title}>
@@ -92,10 +92,10 @@ export function RoomSidebar({
           </NavLink>
         ))}
       </nav>
-      {demo && (
+      {samples && (
         <nav className="col" style={{ gap: 2 }} aria-label={t("direct")}>
           <Heading>{t("direct")}</Heading>
-          {DEMO_PEERS.filter((p) => p.kind === "person").map((p) => (
+          {samples.DEMO_PEERS.filter((p) => p.kind === "person").map((p) => (
             <Link key={p.id} className="list-i" to={`/dm/${p.id}`}>
               <AuthorAvatar author={{ kind: "person", name: p.name }} small />
               <span className="grow">{p.name}</span>
@@ -123,9 +123,9 @@ export function RoomSidebar({
           </Link>
         ))}
       </nav>
-      {demo && (
+      {samples && (
         <Link to="/onboarding" className="card pad small sub" style={{ marginTop: "auto", textDecoration: "none", borderStyle: "dashed" }}>
-          {t("setup", { done: 4, total: 5 })} · <span style={{ color: "var(--accent-ink)" }}>{t("setupNext")}</span>
+          {t("setup", samples.DEMO_SETUP)} · <span style={{ color: "var(--accent-ink)" }}>{t("setupNext")}</span>
         </Link>
       )}
     </aside>

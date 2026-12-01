@@ -1,5 +1,6 @@
 import { type AgentEvent, type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
-import { DEMO_AGENTS, DEMO_ME, DEMO_PEERS, seedHistories, useDemoRooms } from "./demo-data";
+import { DEMO_AGENTS, DEMO_ME, DEMO_PEERS, seedHistories } from "./demo-data";
+import { useDemoRooms } from "./demo-store";
 import type { ChatMessage } from "./types";
 
 /**

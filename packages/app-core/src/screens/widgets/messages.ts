@@ -15,6 +15,8 @@ export const catalogMessages = defineMessages({
     snapshotBody: "History shows what the widget said at the time, with its timestamp. A pinned widget shows current data and says so.",
     livePinned: "Live · pinned",
     snapshotAt: "Snapshot · {time}",
+    unavailableTitle: "Widget samples are in preview builds",
+    unavailableBody: "This build carries no sample data. Widgets appear in your rooms when an agent sends one.",
   },
   vi: {
     eyebrow: "— Danh mục widget",
@@ -30,5 +32,7 @@ export const catalogMessages = defineMessages({
     snapshotBody: "Lịch sử hiển thị nội dung widget tại thời điểm đó, kèm giờ. Widget đã ghim hiển thị dữ liệu hiện tại và ghi rõ điều đó.",
     livePinned: "Trực tiếp · đã ghim",
     snapshotAt: "Ảnh chụp · {time}",
+    unavailableTitle: "Widget mẫu chỉ có trong bản xem trước",
+    unavailableBody: "Bản này không chứa dữ liệu mẫu. Widget sẽ hiện trong phòng khi agent gửi.",
   },
 });

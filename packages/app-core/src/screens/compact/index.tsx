@@ -1,8 +1,9 @@
 import { defineMessages } from "@dewee/core";
 import { logoUrl } from "@dewee/ui";
 import { ChatRoom } from "../../features/conversation/room";
+import { useConversationSamples } from "../../features/conversation/samples";
 import { COMPACT_QUERY, useMediaQuery } from "../../features/conversation/ui-helpers";
-import { useRuntime, useT } from "../../runtime";
+import { useT } from "../../runtime";
 import "../../features/conversation/conversation.css";
 
 const compactMessages = defineMessages({
@@ -28,9 +29,8 @@ const compactMessages = defineMessages({
  */
 export default function CompactScreen() {
   const t = useT(compactMessages);
-  const { demo } = useRuntime();
   const narrow = useMediaQuery(COMPACT_QUERY);
-  const roomId = demo ? "ops-don-hang" : undefined;
+  const roomId = useConversationSamples().samples?.COMPACT_ROOM_ID;
   if (narrow) return <ChatRoom forceCompact roomId={roomId} />;
   return (
     <main className="main" style={{ background: "var(--paper-2)", position: "relative", overflow: "auto" }}>

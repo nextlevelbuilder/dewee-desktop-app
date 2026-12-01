@@ -3,7 +3,7 @@ import { Icon } from "@dewee/ui";
 import { Link } from "react-router";
 import { useLocale, useRuntime, useT } from "../../../runtime";
 import { useDock } from "../../../shell/mini-app-dock";
-import { useDemoPins } from "../demo-data";
+import { useDemoPins } from "../demo-store";
 import type { CompareBarsData, MiniAppCardData, TableWidgetData } from "../types";
 import { OffButton, useWidgetActions } from "../ui-helpers";
 import { widgetMessages } from "../widget-messages";

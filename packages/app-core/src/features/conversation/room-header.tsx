@@ -2,7 +2,7 @@ import { DemoBadge, Icon } from "@dewee/ui";
 import { Link } from "react-router";
 import { useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
-import type { DemoRoom } from "./demo-data";
+import type { DemoRoom } from "./demo-store";
 import { roomMessages } from "./messages";
 import { OffButton } from "./ui-helpers";
 

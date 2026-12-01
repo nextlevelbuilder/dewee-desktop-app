@@ -2,14 +2,12 @@ import { formatNumber } from "@dewee/core";
 import { Chip, Icon, StateNotice } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { useLocale, useRuntime, useT } from "../../runtime";
+import { useLocale, useT } from "../../runtime";
 import { type DockApp, useDock } from "../../shell/mini-app-dock";
-import { DEMO_REORDER_POINT, DEMO_STOCK, useDemoPins } from "./demo-data";
+import { useDemoPins } from "./demo-store";
+import { type ConversationSamples, useConversationSamples } from "./samples";
 import { OffButton } from "./ui-helpers";
 import { panelMessages } from "./widget-messages";
-
-/** Sample version label for the official stock app in demo builds. */
-const DEMO_VERSIONS: Record<string, string> = { kho: "v2.1" };
 
 function AppIcon({ app, size = 28 }: { app: DockApp; size?: number }) {
   return (
@@ -24,7 +22,8 @@ function AppIcon({ app, size = 28 }: { app: DockApp; size?: number }) {
 }
 
 /** Demo content of the official "Kho hàng" stock mini-app (design board 04). */
-function StockApp() {
+function StockApp({ samples }: { samples: ConversationSamples }) {
+  const { DEMO_STOCK, DEMO_REORDER_POINT, STOCK_PIN } = samples;
   const t = useT(panelMessages);
   const locale = useLocale();
   const pins = useDemoPins();
@@ -34,7 +33,7 @@ function StockApp() {
   const rows = DEMO_STOCK.filter((r) => !needle || r.title.toLowerCase().includes(needle) || r.sku.toLowerCase().includes(needle));
   const low = DEMO_STOCK.filter((r) => r.hcm < DEMO_REORDER_POINT);
   const lowest = Math.min(...DEMO_STOCK.map((r) => r.hcm));
-  const pinned = pins.pins.some((p) => p.id === "p-stock");
+  const pinned = pins.pins.some((p) => p.id === STOCK_PIN.id);
   const tabs = [
     ["stock", t("tabStock")],
     ["in", t("tabIn")],
@@ -127,7 +126,7 @@ function StockApp() {
                 className="btn grow"
                 style={{ justifyContent: "center" }}
                 disabled={pinned}
-                onClick={() => pins.add({ id: "p-stock", label: "Tồn kho HCM · Kho hàng", appId: "kho", live: true })}
+                onClick={() => pins.add(STOCK_PIN)}
               >
                 <Icon name="pin" size={14} />
                 {pinned ? t("pinnedToRoom") : t("pinToRoom")}
@@ -150,7 +149,7 @@ function StockApp() {
  */
 export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: string; onClose(): void; variant?: "panel" | "sheet" }) {
   const t = useT(panelMessages);
-  const { demo } = useRuntime();
+  const { samples } = useConversationSamples();
   const app = useDock((s) => s.apps.find((a) => a.id === appId));
   const ref = useRef<HTMLElement>(null);
 
@@ -166,10 +165,10 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
   }, [variant]);
 
   if (!app) return null;
-  const version = demo ? DEMO_VERSIONS[app.id] : undefined;
+  const version = samples?.DEMO_VERSIONS[app.id];
   const body =
-    demo && app.id === "kho" ? (
-      <StockApp />
+    samples && app.id === samples.STOCK_APP_ID ? (
+      <StockApp samples={samples} />
     ) : (
       <div style={{ padding: 12 }}>
         <StateNotice
