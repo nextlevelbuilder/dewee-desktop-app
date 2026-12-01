@@ -1,4 +1,4 @@
-import { App, createDemoParts, createRouter, createSignedOutParts, isDemoBuild, type Runtime } from "@dewee/app-core";
+import { App, createRouter, createSignedOutParts, type Runtime } from "@dewee/app-core";
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -10,11 +10,13 @@ const storage: PreferenceStorage = {
 
 // Sign-in is not available yet (G1). Development and beta builds show labelled demo
 // data; stable builds start signed out and explain what is unavailable.
-const demo = isDemoBuild(import.meta.env);
+// The condition is a build-time constant, so stable bundles contain no demo module.
+const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
+const parts = demo ? (await import("@dewee/app-core/demo")).createDemoParts() : createSignedOutParts("web");
 const runtime: Runtime = {
   platform: "web",
   demo,
-  ...(demo ? createDemoParts() : createSignedOutParts("web")),
+  ...parts,
   preferences: createPreferences(storage, detectLocale(navigator.languages)),
   openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 };
