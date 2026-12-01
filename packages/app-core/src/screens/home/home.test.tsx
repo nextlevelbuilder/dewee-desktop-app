@@ -1,16 +1,28 @@
 // @vitest-environment jsdom
 import { createSignedOutTransport } from "@dewee/core";
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER, TEST_WORKSPACE } from "../../features/start/test-runtime";
+import { startDemo } from "../../features/start/demo-registry";
+import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
+import {
+  createFakeAdapter,
+  createTestRuntime,
+  renderScreen,
+  restoreDemoSession,
+  stubMatchMedia,
+  TEST_ACCOUNT,
+  TEST_USER,
+  TEST_WORKSPACE,
+} from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import { dayPart, formatDuration } from "./home-format";
 import HomeScreen from "./index";
 
 beforeAll(stubMatchMedia);
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   useSession.getState().setSession(null, null);
+  await restoreDemoSession();
 });
 
 describe("home formatting", () => {
@@ -28,18 +40,28 @@ describe("home formatting", () => {
 });
 
 describe("home screen", () => {
-  it("sends a signed-out user to sign in", () => {
+  it("sends a user to sign in when this build has no sign-in adapter", () => {
     const { runtime } = createTestRuntime({ demo: false });
-    runtime.transport = createSignedOutTransport("desktop");
     const { router } = renderScreen(runtime, <HomeScreen />, "/");
     expect(router.state.location.pathname).toBe("/login");
   });
 
-  it("explains a missing summary on a connected server without fixtures", () => {
+  it("follows the adapter session, not the transport state", () => {
     const { runtime } = createTestRuntime({ demo: false });
-    renderScreen(runtime, <HomeScreen />, "/");
+    runtime.transport = createSignedOutTransport("desktop");
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { router } = renderScreen(
+      runtime,
+      <SignInAdapterProvider adapter={fake.adapter}>
+        <HomeScreen />
+      </SignInAdapterProvider>,
+      "/",
+    );
     expect(screen.getByText("Your Home summary isn't available on this server yet")).toBeTruthy();
     expect(screen.queryByText("DEMO DATA")).toBeNull();
+    expect(useSession.getState().user?.name).toBe("Lan");
+    act(() => fake.setSession({ status: "signed-out" }));
+    expect(router.state.location.pathname).toBe("/login");
   });
 
   it("renders labelled sample cards in the demo runtime", async () => {
@@ -51,9 +73,11 @@ describe("home screen", () => {
     expect(screen.getByText("Needs you")).toBeTruthy();
   });
 
-  it("sends an ended demo session back to sign in", () => {
+  it("sends an ended demo session back to sign in", async () => {
+    const { signIn } = await startDemo();
+    await signIn.signOut("acc-cloud", new AbortController().signal);
     const { runtime } = createTestRuntime({ demo: true });
     const { router } = renderScreen(runtime, <HomeScreen />, "/");
-    expect(router.state.location.pathname).toBe("/login");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
   });
 });

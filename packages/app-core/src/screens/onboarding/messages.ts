@@ -34,6 +34,8 @@ export const onboardingMessages = defineMessages({
     joinWorkspace: "Join {workspace}",
     joining: "Joining…",
     idempotent: "Safe to retry. Pressing twice will not create two.",
+    createFailed: "Couldn't create the workspace. Nothing was duplicated; try again.",
+    joinFailed: "Couldn't join the workspace. Try again, or ask for a new invite.",
     openDewee: "Open Dewee",
   },
   vi: {
@@ -69,6 +71,8 @@ export const onboardingMessages = defineMessages({
     joinWorkspace: "Tham gia {workspace}",
     joining: "Đang tham gia…",
     idempotent: "Có thể thử lại an toàn. Bấm hai lần cũng không tạo hai workspace.",
+    createFailed: "Chưa tạo được workspace. Không có bản trùng nào được tạo; hãy thử lại.",
+    joinFailed: "Chưa tham gia được workspace. Hãy thử lại hoặc xin lời mời mới.",
     openDewee: "Mở Dewee",
   },
 });

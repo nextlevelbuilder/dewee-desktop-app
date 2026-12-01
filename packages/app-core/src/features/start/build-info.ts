@@ -15,3 +15,8 @@ export function formatBytes(bytes: number, locale: "en" | "vi"): string {
   if (bytes < 1024 ** 3) return `${nf(bytes / 1024 ** 2, 1)} MB`;
   return `${nf(bytes / 1024 ** 3, 1)} GB`;
 }
+
+/** Localized relative days: "3 days ago", "yesterday", "3 ngày trước". */
+export function formatDaysAgo(days: number, locale: "en" | "vi"): string {
+  return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
+}

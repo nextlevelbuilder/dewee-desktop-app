@@ -1,10 +1,12 @@
 import { formatDate } from "@dewee/core";
-import { mascotUrl, StateNotice } from "@dewee/ui";
+import { mascotUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { Link, Navigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
-import { useConnectionState, useLocale, useRuntime, useT } from "../../runtime";
+import { useSignInSession } from "../../features/start/sign-in-adapter";
+import { useLocale, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
@@ -29,12 +31,28 @@ export default function HomeScreen() {
   const t = useT(homeMessages);
   const locale = useLocale();
   const { demo } = useRuntime();
-  const connection = useConnectionState();
+  const { session } = useSignInSession();
   const user = useSession((s) => s.user);
+  const setSession = useSession((s) => s.setSession);
   const summary = useHomeSummary();
+  const account = session.status === "signed-in" ? session.account : null;
 
-  // Signed out (or a demo session that was ended): sign in first.
-  if (connection === "signed-out" || (demo && !user)) return <Navigate to="/login" replace />;
+  // A session the adapter restored (for example after a reload) fills in the display identity.
+  useEffect(() => {
+    if (account && !user) setSession(account.user, account.workspace);
+  }, [account, user, setSession]);
+
+  // The sign-in adapter is the authority on the session: signed out means sign in first.
+  if (session.status === "signed-out") return <Navigate to="/login" replace />;
+  if (session.status === "loading") {
+    return (
+      <main className="main">
+        <div className="st-page">
+          <Skeleton lines={4} />
+        </div>
+      </main>
+    );
+  }
 
   const now = new Date();
   const part = dayPart(now.getHours());

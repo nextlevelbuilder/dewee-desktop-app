@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime";
+import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime.test-utils";
 import TokensScreen from "./index";
 
 beforeAll(stubMatchMedia);

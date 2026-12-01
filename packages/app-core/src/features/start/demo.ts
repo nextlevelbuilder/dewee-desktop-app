@@ -1,5 +1,6 @@
 import type { ClientMethod, FixtureHandler } from "@dewee/core";
-import { type HomeSummary, registerStartDemo } from "./demo-registry";
+import { type CreatedWorkspace, type HomeSummary, registerStartDemo } from "./demo-registry";
+import type { SignInSession } from "./sign-in-adapter";
 import { type ServerInfo, type SignedInAccount, SignInFailure } from "./sign-in-flow";
 
 /**
@@ -72,6 +73,24 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Simulated session: the demo runtime starts signed in as the sample account. */
+let session: SignInSession = { status: "signed-in", account: DEMO_ACCOUNTS[0] as SignedInAccount };
+const listeners = new Set<() => void>();
+function setSession(next: SignInSession): void {
+  session = next;
+  for (const listener of listeners) listener();
+}
+
+/** Idempotent create: one workspace per key, however often it is pressed or retried. */
+const workspacesByKey = new Map<string, CreatedWorkspace>();
+function once(key: string, make: () => CreatedWorkspace): CreatedWorkspace {
+  const existing = workspacesByKey.get(key) ?? make();
+  workspacesByKey.set(key, existing);
+  return existing;
+}
+
+const INVITES = [{ id: "inv-1", workspace: "Công ty Minh An" }];
+
 registerStartDemo({
   sampleServer: "dewee.nhasachmay.example",
   otherDevice: { name: "Windows PC", daysAgo: 3 },
@@ -83,8 +102,18 @@ registerStartDemo({
         { id: "sg-1", label: "Singapore (sg-1)", closest: true },
         { id: "jp-1", label: "Tokyo (jp-1)", closest: false },
       ],
-      invites: [{ id: "inv-1", workspace: "Công ty Minh An" }],
+      invites: INVITES,
     })),
+  async createWorkspace({ name, region, key }, signal) {
+    await wait(600, signal);
+    return once(key, () => ({ id: `demo-ws-${key}`, name, region }));
+  },
+  async joinWorkspace({ inviteId, key }, signal) {
+    await wait(600, signal);
+    const invite = INVITES.find((i) => i.id === inviteId);
+    if (!invite) throw new Error("Invite not found");
+    return once(key, () => ({ id: `demo-ws-${inviteId}`, name: invite.workspace, region: "" }));
+  },
   signIn: {
     async discover(origin, kind, signal) {
       await wait(600, signal);
@@ -96,6 +125,7 @@ registerStartDemo({
         host,
         kind,
         version: "4.2",
+        requiredVersion: "4.0",
         compatible: true,
         signInMethod: kind === "cloud" ? "Dewee account" : "Company SSO",
         privateCa: kind === "self-hosted",
@@ -108,7 +138,15 @@ registerStartDemo({
       onWaiting(Date.now() + LINK_LIFETIME_MS);
       await wait(APPROVAL_MS, signal);
       const known = DEMO_ACCOUNTS.find((a) => a.server === server.kind && (a.server === "cloud" || a.where === server.host));
-      return known ?? { id: `acc-${server.host}`, user: DEMO_USER, workspace: DEMO_WORKSPACE, server: server.kind, where: server.host };
+      const account = known ?? {
+        id: `acc-${server.host}`,
+        user: DEMO_USER,
+        workspace: DEMO_WORKSPACE,
+        server: server.kind,
+        where: server.host,
+      };
+      setSession({ status: "signed-in", account });
+      return account;
     },
     async listAccounts() {
       return DEMO_ACCOUNTS;
@@ -117,7 +155,17 @@ registerStartDemo({
       await wait(400, signal);
       const account = DEMO_ACCOUNTS.find((a) => a.id === id);
       if (!account) throw new SignInFailure("failed");
+      setSession({ status: "signed-in", account });
       return account;
+    },
+    getSession: () => session,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async signOut(accountId, signal) {
+      await wait(300, signal);
+      if (session.status === "signed-in" && session.account.id === accountId) setSession({ status: "signed-out" });
     },
   },
 });

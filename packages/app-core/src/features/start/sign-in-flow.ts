@@ -43,6 +43,8 @@ export interface ServerInfo {
   host: string;
   kind: ServerChoice["kind"];
   version: string;
+  /** Oldest server version this app supports, as the adapter reports it. */
+  requiredVersion: string;
   compatible: boolean;
   signInMethod: string;
   /** True when the certificate chains to a private CA rather than a public one. */

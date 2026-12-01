@@ -8,6 +8,7 @@ const server: ServerInfo = {
   host: "dewee.acme.example",
   kind: "self-hosted",
   version: "4.2",
+  requiredVersion: "4.0",
   compatible: true,
   signInMethod: "Company SSO",
   privateCa: false,

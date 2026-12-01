@@ -1,5 +1,6 @@
 import type { Locale, ThemePref } from "@dewee/core";
 import { type ReactNode, useId, useSyncExternalStore } from "react";
+import { OFF_STYLE } from "../../features/start/off-control";
 import { Segmented } from "../../features/start/segmented";
 import { useRuntime, useT } from "../../runtime";
 import { settingsMessages } from "./messages";
@@ -28,18 +29,19 @@ export function ToggleRow({
   label,
   hint,
   checked,
-  disabled,
+  off,
   onChange,
 }: {
   label: string;
   hint?: ReactNode;
   checked: boolean;
-  disabled?: boolean;
+  /** Shown but not changeable here; stays focusable and announces `hint` as the reason. */
+  off?: boolean;
   onChange?: (checked: boolean) => void;
 }) {
   const hintId = useId();
   return (
-    <label className="row s13" style={{ alignItems: "flex-start", cursor: disabled ? "default" : "pointer" }}>
+    <label className="row s13" style={{ alignItems: "flex-start", cursor: off ? "not-allowed" : "pointer" }}>
       <span className="grow">
         {label}
         {hint && (
@@ -51,9 +53,10 @@ export function ToggleRow({
       <input
         type="checkbox"
         checked={checked}
-        disabled={disabled}
+        aria-disabled={off ? true : undefined}
+        style={off ? OFF_STYLE : undefined}
         aria-describedby={hint ? hintId : undefined}
-        onChange={(e) => onChange?.(e.target.checked)}
+        onChange={(e) => !off && onChange?.(e.target.checked)}
       />
     </label>
   );
@@ -109,16 +112,16 @@ export function AppearanceSection() {
         <select
           className="input"
           aria-label={t("density")}
-          style={{ width: "auto" }}
-          disabled
+          style={{ width: "auto", ...OFF_STYLE }}
+          aria-disabled="true"
           aria-describedby={densityHint}
           defaultValue="comfortable"
         >
           <option value="comfortable">{t("densityComfortable")}</option>
         </select>
       </label>
-      <ToggleRow label={t("drum")} hint={t("drumHint")} checked disabled />
-      <ToggleRow label={t("reduceMotion")} hint={t("reduceMotionHint")} checked={reducedMotion} disabled />
+      <ToggleRow label={t("drum")} hint={t("drumHint")} checked off />
+      <ToggleRow label={t("reduceMotion")} hint={t("reduceMotionHint")} checked={reducedMotion} off />
     </section>
   );
 }

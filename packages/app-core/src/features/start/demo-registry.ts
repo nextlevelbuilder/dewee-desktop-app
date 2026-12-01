@@ -1,4 +1,4 @@
-import type { SignInAdapter } from "./use-sign-in";
+import type { SignInAdapter } from "./sign-in-adapter";
 
 /**
  * Hand-off point for the start screens' demo content. The content itself lives in
@@ -30,11 +30,23 @@ export interface WorkspaceOptions {
   invites: readonly { id: string; workspace: string }[];
 }
 
+export interface CreatedWorkspace {
+  id: string;
+  name: string;
+  region: string;
+}
+
 export interface StartDemo {
   /** Sample self-hosted address prefilled on the sign-in screen. */
   sampleServer: string;
   home(): Promise<HomeSummary>;
   workspaceOptions(): Promise<WorkspaceOptions>;
+  /**
+   * Idempotent by `key`: the same key always returns the same workspace, so pressing
+   * twice or retrying after a failure never creates two.
+   */
+  createWorkspace(input: { name: string; region: string; key: string }, signal: AbortSignal): Promise<CreatedWorkspace>;
+  joinWorkspace(input: { inviteId: string; key: string }, signal: AbortSignal): Promise<CreatedWorkspace>;
   /** A second signed-in device shown in the Settings sessions list. */
   otherDevice: { name: string; daysAgo: number };
   signIn: SignInAdapter;

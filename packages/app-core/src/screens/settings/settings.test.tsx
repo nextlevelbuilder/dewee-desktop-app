@@ -1,14 +1,26 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER, TEST_WORKSPACE } from "../../features/start/test-runtime";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
+import { SignInFailure } from "../../features/start/sign-in-flow";
+import {
+  createFakeAdapter,
+  createTestRuntime,
+  renderScreen,
+  restoreDemoSession,
+  stubMatchMedia,
+  TEST_ACCOUNT,
+  TEST_USER,
+  TEST_WORKSPACE,
+} from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import SettingsScreen from "./index";
 
 beforeAll(stubMatchMedia);
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   useSession.getState().setSession(null, null);
+  await restoreDemoSession();
 });
 
 describe("settings", () => {
@@ -47,17 +59,58 @@ describe("settings", () => {
     expect(screen.getByText("You're not signed in")).toBeTruthy();
   });
 
-  it("signs out only after confirmation and clears the session", async () => {
+  it("signs out through the demo adapter only after confirmation", async () => {
     useSession.getState().setSession(TEST_USER, TEST_WORKSPACE);
     const { runtime } = createTestRuntime({ demo: true });
-    renderScreen(runtime, <SettingsScreen />, "/settings");
-    fireEvent.click(screen.getByText("Sign out of this account"));
-    expect(useSession.getState().user).not.toBeNull();
+    const { router } = renderScreen(runtime, <SettingsScreen />, "/settings");
+    fireEvent.click(await screen.findByText("Sign out of this account"));
+    expect(screen.getByText("Demo: this ends the sample session only.")).toBeTruthy();
     fireEvent.click(screen.getByText("Cancel"));
     expect(useSession.getState().user).not.toBeNull();
     fireEvent.click(screen.getByText("Sign out of this account"));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
-    expect(useSession.getState().user).toBeNull();
     await waitFor(() => expect(screen.getByTestId("navigated")).toBeTruthy());
+    expect(useSession.getState().user).toBeNull();
+    expect(router.state.historyAction).toBe("REPLACE");
+  });
+
+  it("asks the host adapter to sign out and keeps the session when that fails", async () => {
+    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    const signOut = vi.fn(async () => {
+      throw new SignInFailure("failed");
+    });
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { router } = renderScreen(
+      runtime,
+      <SignInAdapterProvider adapter={fake.adapter}>
+        <SettingsScreen />
+      </SignInAdapterProvider>,
+      "/settings",
+    );
+    expect(screen.queryByText("Demo: this ends the sample session only.")).toBeNull();
+    fireEvent.click(screen.getByText("Sign out of this account"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Couldn't sign out. You're still signed in on this device; try again.");
+    expect(signOut).toHaveBeenCalledWith(TEST_ACCOUNT.id, expect.any(AbortSignal));
+    expect(useSession.getState().user?.name).toBe("Lan");
+    expect(router.state.location.pathname).toBe("/settings");
+  });
+
+  it("shows unavailable controls as reachable, described and unchangeable", async () => {
+    useSession.getState().setSession(TEST_USER, TEST_WORKSPACE);
+    const { runtime } = createTestRuntime({ demo: true });
+    renderScreen(runtime, <SettingsScreen />, "/settings");
+    expect(await screen.findByText(/Windows PC · last active 3 days ago/)).toBeTruthy();
+    const deviceSignOut = screen.getByRole("button", { name: "Sign out" });
+    expect(deviceSignOut.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(deviceSignOut.getAttribute("aria-describedby") ?? "")?.textContent).toContain(
+      "Signing out other devices needs session management on your server.",
+    );
+    const crash = screen.getByRole("checkbox", { name: /Anonymous crash reports/ }) as HTMLInputElement;
+    expect(crash.disabled).toBe(false);
+    expect(crash.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(crash);
+    expect(crash.checked).toBe(false);
   });
 });

@@ -53,7 +53,7 @@ export function DeviceSection() {
         label={t("offlineHistory")}
         hint={platform === "desktop" ? t("offlineHistoryDesktop") : t("offlineHistoryWeb")}
         checked={false}
-        disabled
+        off
       />
       <div className="row wrap s13">
         <span className="grow">
@@ -82,7 +82,7 @@ export function DeviceSection() {
           <span className="sub">{t("clearCacheDone")}</span>
         </div>
       )}
-      <ToggleRow label={t("crashReports")} hint={t("crashReportsHint")} checked={false} disabled />
+      <ToggleRow label={t("crashReports")} hint={t("crashReportsHint")} checked={false} off />
       <ConfirmDialog
         open={confirming}
         title={t("clearCacheConfirmTitle")}

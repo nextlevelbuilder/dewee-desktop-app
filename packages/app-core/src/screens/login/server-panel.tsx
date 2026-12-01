@@ -1,5 +1,6 @@
 import { Button, Chip } from "@dewee/ui";
 import { useId } from "react";
+import { OFF_STYLE } from "../../features/start/off-control";
 import type { ServerChoice } from "../../features/start/sign-in-flow";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
@@ -30,6 +31,7 @@ export function ServerPanel({
   const hintId = useId();
   const errorId = useId();
   const trustId = useId();
+  const addressId = useId();
   const choice: ServerChoice = kind === "cloud" ? { kind } : { kind, address };
   const unavailable = signIn.status === "unavailable";
   const busy = signIn.status === "checking" || signIn.status === "starting" || signIn.status === "waiting-browser";
@@ -68,10 +70,11 @@ export function ServerPanel({
         }}
       >
         {kind === "self-hosted" && (
-          <label className="field">
-            {t("address")}
+          <div className="field">
+            <label htmlFor={addressId}>{t("address")}</label>
             <div className="row">
               <input
+                id={addressId}
                 className="input grow"
                 value={address}
                 placeholder={t("addressPlaceholder")}
@@ -87,7 +90,7 @@ export function ServerPanel({
                 {signIn.status === "checking" ? t("checking") : t("check")}
               </button>
             </div>
-          </label>
+          </div>
         )}
         {kind === "self-hosted" && (
           <div id={hintId} className="small muted">
@@ -111,7 +114,11 @@ export function ServerPanel({
           <div className="col s13" style={{ gap: 6, borderTop: "1px solid var(--rule)", paddingTop: 10 }} aria-live="polite">
             <div className="row">
               <Chip tone={server.compatible ? "ok" : "bad"}>{t("found")}</Chip>
-              <span className="grow">{t("foundBody", { version: server.version })}</span>
+              <span className="grow">
+                {server.compatible
+                  ? t("foundBody", { version: server.version })
+                  : t("foundIncompatible", { version: server.version, required: server.requiredVersion })}
+              </span>
             </div>
             <div className="row">
               <Chip tone="neutral">{t("signInChip")}</Chip>
@@ -123,7 +130,7 @@ export function ServerPanel({
                 <span className="grow">
                   {t("privateCa")} {server.fingerprint && <span className="mono small muted">{server.fingerprint}</span>}
                   <label className="row small sub" style={{ gap: 6, marginTop: 4 }}>
-                    <input type="checkbox" checked={false} disabled readOnly aria-describedby={trustId} />
+                    <input type="checkbox" checked={false} readOnly aria-disabled="true" aria-describedby={trustId} style={OFF_STYLE} />
                     {t("trustCert")}
                   </label>
                   <span id={trustId} className="small muted" style={{ display: "block" }}>
@@ -145,9 +152,10 @@ export function ServerPanel({
         >
           {kind === "cloud" ? t("continueCloud") : t("continue")}
         </Button>
-        {host && <div className="small muted">{t(platform === "desktop" ? "continueNoteDesktop" : "continueNoteWeb", { host })}</div>}
+        {host && !unavailable && (
+          <div className="small muted">{t(platform === "desktop" ? "continueNoteDesktop" : "continueNoteWeb", { host })}</div>
+        )}
       </div>
-      <div className="small muted">{t("adminPreset")}</div>
     </>
   );
 }

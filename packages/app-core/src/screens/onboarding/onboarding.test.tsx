@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER } from "../../features/start/test-runtime";
+import { startDemo } from "../../features/start/demo-registry";
+import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER } from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import OnboardingScreen from "./index";
-import { checkWorkspaceName, createIdempotentCreator, readiness } from "./onboarding-logic";
+import { checkWorkspaceName, readiness } from "./onboarding-logic";
 
 beforeAll(stubMatchMedia);
 afterEach(() => {
@@ -19,11 +20,15 @@ describe("onboarding logic", () => {
     expect(checkWorkspaceName("   ")).toEqual({ ok: false, reason: "empty" });
     expect(checkWorkspaceName("x".repeat(61))).toEqual({ ok: false, reason: "too-long" });
   });
-  it("creates once per idempotency key", () => {
-    const make = vi.fn((name: string, region: string, key: string) => ({ id: key, name, region }));
-    const create = createIdempotentCreator(make);
-    expect(create("A", "sg-1", "k1")).toBe(create("B", "jp-1", "k1"));
-    expect(make).toHaveBeenCalledTimes(1);
+  it("creates once per idempotency key", async () => {
+    const demo = await startDemo();
+    const signal = new AbortController().signal;
+    const [a, b] = await Promise.all([
+      demo.createWorkspace({ name: "A", region: "sg-1", key: "k1" }, signal),
+      demo.createWorkspace({ name: "B", region: "jp-1", key: "k1" }, signal),
+    ]);
+    expect(b).toBe(a);
+    expect(a.name).toBe("A");
   });
   it("counts readiness", () => {
     expect(
@@ -53,7 +58,12 @@ describe("onboarding screen", () => {
       await vi.advanceTimersByTimeAsync(700);
     });
     expect(await screen.findByText("3 / 5 ready")).toBeTruthy();
-    expect((screen.getByText("Connect").closest("button") as HTMLButtonElement).disabled).toBe(true);
+    const connect = screen.getByText("Connect").closest("button") as HTMLButtonElement;
+    expect(connect.disabled).toBe(false);
+    expect(connect.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(connect.getAttribute("aria-describedby") ?? "")?.textContent).toContain(
+      "Available when your server supports secure channel connection.",
+    );
     fireEvent.click(screen.getByText("Open Dewee"));
     expect(useSession.getState().workspace?.name).toBe("Công ty An Phát");
     expect(router.state.location.pathname).toBe("/");
@@ -62,7 +72,7 @@ describe("onboarding screen", () => {
   it("explains instead of rendering fixtures outside the demo runtime", () => {
     const { runtime } = createTestRuntime({ demo: false });
     renderScreen(runtime, <OnboardingScreen />, "/onboarding");
-    expect(screen.getByText("Sign-in for this app is not available on this server yet")).toBeTruthy();
+    expect(screen.getByText("Sign-in isn't available in this version of the app yet")).toBeTruthy();
     expect(screen.queryByText("Create workspace")).toBeNull();
   });
 });

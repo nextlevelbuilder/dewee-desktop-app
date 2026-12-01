@@ -1,11 +1,11 @@
-import { createContext, createElement, type ReactNode, useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
+import { type SignInAdapter, useSignInAdapter } from "./sign-in-adapter";
 import {
   initialSignInState,
   resolveServer,
   type ServerChoice,
-  type ServerInfo,
   type SignedInAccount,
   type SignInError,
   SignInFailure,
@@ -13,46 +13,23 @@ import {
   signInReducer,
 } from "./sign-in-flow";
 
-/**
- * One sign-in implementation. Desktop (loopback PKCE run by the native host) and web
- * (same-origin BFF with an HttpOnly cookie) provide their own; the demo runtime uses
- * a simulated one. Adapters keep every credential outside UI code and return only
- * display identity.
- */
-export interface SignInAdapter {
-  /** Check a server: reachable, compatible version, supported sign-in method. */
-  discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
-  /**
-   * Start the trusted browser handoff. Call `onWaiting` once the browser step is
-   * pending; resolve when the session exists. Must honour `signal` (cancel/expiry).
-   */
-  begin(server: ServerInfo, opts: { signal: AbortSignal; onWaiting: (expiresAt: number) => void }): Promise<SignedInAccount>;
-  /** Re-open the pending browser step, when the platform supports it. */
-  reopen?(): void;
-  /** Accounts stored on this device (display identity only). */
-  listAccounts(): Promise<readonly SignedInAccount[]>;
-  switchTo(id: string, signal: AbortSignal): Promise<SignedInAccount>;
-}
-
-const SignInAdapterContext = createContext<SignInAdapter | null>(null);
-
-/** Hosts wrap the app with their real adapter once the server supports client sign-in. */
-export function SignInAdapterProvider({ adapter, children }: { adapter: SignInAdapter; children: ReactNode }) {
-  return createElement(SignInAdapterContext.Provider, { value: adapter }, children);
-}
-
 export interface SignInApi extends SignInState {
   /** Stored accounts; null while loading. */
   accounts: readonly SignedInAccount[] | null;
   canReopen: boolean;
+  /** The simulated demo adapter is in use, so outcomes and accounts are sample data. */
+  simulated: boolean;
   check(choice: ServerChoice): void;
   start(choice: ServerChoice): void;
   cancel(): void;
+  /** Repeat the last attempt (server sign-in or account switch); otherwise start over. */
   retry(): void;
   reopen(): void;
   reset(): void;
   switchTo(id: string): void;
 }
+
+type Attempt = { kind: "start"; choice: ServerChoice } | { kind: "switch"; id: string };
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
 const toError = (e: unknown): SignInError => (e instanceof SignInFailure ? e.reason : "failed");
@@ -64,14 +41,15 @@ const toError = (e: unknown): SignInError => (e instanceof SignInFailure ? e.rea
  */
 export function useSignIn(): SignInApi {
   const { demo } = useRuntime();
-  const provided = useContext(SignInAdapterContext);
+  const source = useSignInAdapter();
+  const provided = source.simulated ? null : source.adapter;
   const available = provided !== null || demo;
   const [state, dispatch] = useReducer(signInReducer, available, initialSignInState);
   const [accounts, setAccounts] = useState<readonly SignedInAccount[] | null>(available ? null : []);
   const stateRef = useRef(state);
   stateRef.current = state;
   const ctrl = useRef<AbortController | null>(null);
-  const last = useRef<ServerChoice | null>(null);
+  const last = useRef<Attempt | null>(null);
 
   const adapter = useCallback(async (): Promise<SignInAdapter | null> => {
     if (provided) return provided;
@@ -91,7 +69,7 @@ export function useSignIn(): SignInApi {
     async (choice: ServerChoice, begin: boolean) => {
       if (!available) return;
       const target = resolveServer(choice);
-      last.current = choice;
+      last.current = { kind: "start", choice };
       if (!target.ok) {
         ctrl.current?.abort();
         dispatch({ type: "fail", error: target.reason === "not-https" ? "not-https" : "invalid-address" });
@@ -100,7 +78,8 @@ export function useSignIn(): SignInApi {
       const c = fresh();
       try {
         const a = await adapter();
-        if (!a || c.signal.aborted) return;
+        if (!a) throw new SignInFailure("failed");
+        if (c.signal.aborted) return;
         let server = stateRef.current.server;
         if (!server || server.origin !== target.origin || server.kind !== choice.kind || stateRef.current.status === "error") {
           dispatch({ type: "check" });
@@ -122,6 +101,20 @@ export function useSignIn(): SignInApi {
         if (c.signal.aborted || isAbort(e)) return;
         dispatch({ type: "fail", error: toError(e) });
       }
+    },
+    [available, adapter, fresh],
+  );
+
+  const switchTo = useCallback(
+    (id: string) => {
+      if (!available) return;
+      last.current = { kind: "switch", id };
+      const c = fresh();
+      dispatch({ type: "start" });
+      adapter()
+        .then((a) => (a ? a.switchTo(id, c.signal) : Promise.reject(new SignInFailure("failed"))))
+        .then((account) => !c.signal.aborted && dispatch({ type: "done", account }))
+        .catch((e: unknown) => !c.signal.aborted && !isAbort(e) && dispatch({ type: "fail", error: toError(e) }));
     },
     [available, adapter, fresh],
   );
@@ -153,32 +146,30 @@ export function useSignIn(): SignInApi {
   // Leaving the screen abandons any pending attempt.
   useEffect(() => () => ctrl.current?.abort(), []);
 
+  const reset = () => {
+    ctrl.current?.abort();
+    if (available) dispatch({ type: "reset" });
+  };
+
   return {
     ...state,
     accounts,
     canReopen: provided?.reopen !== undefined,
+    simulated: provided === null && demo,
     check: (choice) => void run(choice, false),
     start: (choice) => void run(choice, true),
     retry: () => {
-      if (last.current) void run(last.current, true);
+      const attempt = last.current;
+      if (attempt?.kind === "start") void run(attempt.choice, true);
+      else if (attempt?.kind === "switch") switchTo(attempt.id);
+      else reset();
     },
     cancel: () => {
       ctrl.current?.abort();
       dispatch({ type: "cancel" });
     },
     reopen: () => provided?.reopen?.(),
-    reset: () => {
-      ctrl.current?.abort();
-      if (available) dispatch({ type: "reset" });
-    },
-    switchTo: (id) => {
-      if (!available) return;
-      const c = fresh();
-      dispatch({ type: "start" });
-      adapter()
-        .then((a) => (a ? a.switchTo(id, c.signal) : Promise.reject(new SignInFailure("failed"))))
-        .then((account) => !c.signal.aborted && dispatch({ type: "done", account }))
-        .catch((e: unknown) => !c.signal.aborted && !isAbort(e) && dispatch({ type: "fail", error: toError(e) }));
-    },
+    reset,
+    switchTo,
   };
 }

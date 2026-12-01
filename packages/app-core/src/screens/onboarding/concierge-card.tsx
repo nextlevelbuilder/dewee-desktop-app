@@ -1,6 +1,7 @@
-import { Button, channelFacebookUrl, channelZaloUrl, Icon, mascotConciergeUrl } from "@dewee/ui";
+import { channelFacebookUrl, channelZaloUrl, Icon, mascotConciergeUrl } from "@dewee/ui";
 import { type FormEvent, useId, useState } from "react";
 import { Link } from "react-router";
+import { OffButton } from "../../features/start/off-control";
 import { useT } from "../../runtime";
 import { conciergeMessages } from "./concierge-messages";
 import { readiness, type SetupStep } from "./onboarding-logic";
@@ -79,9 +80,7 @@ export default function ConciergeCard({ userName, workspace }: { userName: strin
                   {t("channelUnavailable")}
                 </div>
               </div>
-              <Button variant="primary" disabled aria-describedby={channelNote}>
-                {t("connect")}
-              </Button>
+              <OffButton variant="primary" label={t("connect")} reasonId={channelNote} />
             </div>
             <div className="card pad row" style={{ borderStyle: "dashed" }}>
               <span className="muted" aria-hidden="true">

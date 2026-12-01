@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime";
+import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime.test-utils";
 import StatesScreen from "./index";
 
 beforeAll(stubMatchMedia);

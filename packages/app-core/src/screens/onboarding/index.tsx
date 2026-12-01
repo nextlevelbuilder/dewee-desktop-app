@@ -1,14 +1,14 @@
 import { Button, Icon, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useMemo, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { startDemo } from "../../features/start/demo-registry";
+import { type CreatedWorkspace, type StartDemo, startDemo } from "../../features/start/demo-registry";
 import { startMessages } from "../../features/start/messages";
 import { SampleBadge } from "../../features/start/page-header";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { onboardingMessages } from "./messages";
-import { type CreatedWorkspace, checkWorkspaceName, createIdempotentCreator, type NameCheck } from "./onboarding-logic";
+import { checkWorkspaceName, type NameCheck } from "./onboarding-logic";
 import { type Mode, WorkspaceStep } from "./workspace-step";
 
 type StepState = "done" | "current" | "pending";
@@ -52,32 +52,43 @@ export default function OnboardingScreen() {
   const [inviteId, setInviteId] = useState<string | null>(null);
   const [nameError, setNameError] = useState<Extract<NameCheck, { ok: false }>["reason"] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [created, setCreated] = useState<CreatedWorkspace | null>(null);
   // One key per form: pressing twice or retrying returns the same workspace.
   const key = useRef(`ws-${Date.now().toString(36)}`);
-  const create = useMemo(() => createIdempotentCreator((n, r, k) => ({ id: k, name: n, region: r })), []);
+  const ctrl = useRef<AbortController | null>(null);
+  useEffect(() => () => ctrl.current?.abort(), []);
 
   const opts = options.data;
   const invite = opts?.invites.find((i) => i.id === inviteId) ?? opts?.invites[0] ?? null;
   const chosenRegion = region || opts?.regions[0]?.id || "";
 
-  const submit = () => {
+  const submit = async () => {
     if (!opts || busy) return;
-    let result: { name: string; region: string };
+    let request: (demo: StartDemo, signal: AbortSignal) => Promise<CreatedWorkspace>;
     if (mode === "create") {
       const check = checkWorkspaceName(name);
       if (!check.ok) return setNameError(check.reason);
-      result = { name: check.name, region: chosenRegion };
+      const input = { name: check.name, region: chosenRegion, key: key.current };
+      request = (d, signal) => d.createWorkspace(input, signal);
     } else {
       if (!invite) return;
-      result = { name: invite.workspace, region: "" };
+      const input = { inviteId: invite.id, key: `join-${invite.id}` };
+      request = (d, signal) => d.joinWorkspace(input, signal);
     }
     setNameError(null);
+    setFailed(false);
     setBusy(true);
-    setTimeout(() => {
-      setCreated(create(result.name, result.region, mode === "create" ? key.current : `join-${invite?.id}`));
-      setBusy(false);
-    }, 600);
+    const c = new AbortController();
+    ctrl.current = c;
+    try {
+      const workspace = await request(await startDemo(), c.signal);
+      if (!c.signal.aborted) setCreated(workspace);
+    } catch {
+      if (!c.signal.aborted) setFailed(true);
+    } finally {
+      if (!c.signal.aborted) setBusy(false);
+    }
   };
 
   const open = () => {
@@ -173,7 +184,7 @@ export default function OnboardingScreen() {
                   {t("openDewee")}
                 </Button>
               ) : (
-                <Button variant="primary" style={{ padding: "12px 22px" }} disabled={busy || !user || !opts} onClick={submit}>
+                <Button variant="primary" style={{ padding: "12px 22px" }} disabled={busy || !user || !opts} onClick={() => void submit()}>
                   {mode === "create"
                     ? busy
                       ? t("creating")
@@ -185,6 +196,11 @@ export default function OnboardingScreen() {
               )}
               {!created && mode === "create" && <span className="small muted">{t("idempotent")}</span>}
             </div>
+            {failed && (
+              <div className="small" role="alert" style={{ color: "var(--danger)" }}>
+                {mode === "create" ? t("createFailed") : t("joinFailed")}
+              </div>
+            )}
           </>
         )}
       </main>

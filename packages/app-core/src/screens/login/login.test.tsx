@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime";
+import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import LoginScreen from "./index";
 
@@ -16,12 +16,36 @@ describe("login without a sign-in implementation", () => {
   it("explains that sign-in is unavailable and never fakes a session", () => {
     const { runtime, opened } = createTestRuntime({ demo: false });
     const { router } = renderScreen(runtime, <LoginScreen />, "/login");
-    expect(screen.getByText("Sign-in for this app is not available on this server yet")).toBeTruthy();
+    expect(screen.getByText("Sign-in isn't available in this version of the app yet")).toBeTruthy();
     fireEvent.click(screen.getByText("Continue with Dewee"));
     expect(useSession.getState().user).toBeNull();
     expect(router.state.location.pathname).toBe("/login");
     expect(opened).toEqual([]);
     expect(screen.getByText("No accounts yet. Accounts you sign in to appear here.")).toBeTruthy();
+  });
+
+  it("advertises no browser handoff, managed preset or version floor that this build lacks", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    fireEvent.click(screen.getByLabelText(/Self-hosted/));
+    fireEvent.change(screen.getByLabelText("Server address"), { target: { value: "dewee.acme.example" } });
+    for (const claim of [
+      /Opens your browser at/,
+      /Continues on the .* sign-in page/,
+      /config file or MDM/,
+      /Admins can preset/,
+      /4\.0 or newer/,
+    ]) {
+      expect(screen.queryByText(claim)).toBeNull();
+    }
+    expect(screen.queryByText(/Signing out removes that account/)).toBeNull();
+  });
+
+  it("names the address field without the Check button", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    fireEvent.click(screen.getByLabelText(/Self-hosted/));
+    expect(screen.getByRole("textbox", { name: "Server address" })).toBeTruthy();
   });
 
   it("offers one next action that opens only the validated server origin", () => {

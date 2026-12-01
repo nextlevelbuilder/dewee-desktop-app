@@ -1,7 +1,8 @@
 import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
-import type { Ref } from "react";
+import { type Ref, useId } from "react";
 import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
 import { startMessages } from "../../features/start/messages";
+import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
@@ -22,8 +23,9 @@ export function HandoffCard({
 }) {
   const t = useT(loginMessages);
   const ts = useT(startMessages);
-  const { platform, demo, openExternal } = useRuntime();
+  const { platform, openExternal } = useRuntime();
   const errorText = useErrorText();
+  const reopenNote = useId();
   const seconds = useSecondsLeft(signIn.status === "waiting-browser" ? signIn.expiresAt : null);
   const shownHost = host ?? "";
 
@@ -49,31 +51,42 @@ export function HandoffCard({
   if (signIn.status === "starting" || signIn.status === "waiting-browser") {
     const waiting = signIn.status === "waiting-browser";
     return (
-      <div className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }} aria-live="polite">
-        <div className="row wrap">
-          <Chip>{t("waiting")}</Chip>
-          <span className="small muted">{t("stepOf", { n: 2, m: 3 })}</span>
+      <div className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }}>
+        {/* Only the status and title are live; the per-second countdown is not announced. */}
+        <div className="col" style={{ gap: 12 }} aria-live="polite">
+          <div className="row wrap">
+            <Chip>{t("waiting")}</Chip>
+            <span className="small muted">{t("stepOf", { n: 2, m: 3 })}</span>
+          </div>
+          <h2 className="h2">{platform === "desktop" ? t("waitingTitleDesktop") : t("waitingTitleWeb")}</h2>
+          <p className="sub s13" style={{ margin: 0 }}>
+            {waiting ? t(platform === "desktop" ? "waitingBodyDesktop" : "waitingBodyWeb", { host: shownHost }) : t("starting")}
+          </p>
         </div>
-        <h2 className="h2">{platform === "desktop" ? t("waitingTitleDesktop") : t("waitingTitleWeb")}</h2>
-        <p className="sub s13" style={{ margin: 0 }}>
-          {waiting ? t(platform === "desktop" ? "waitingBodyDesktop" : "waitingBodyWeb", { host: shownHost }) : t("starting")}
-        </p>
-        {demo && <div className="small muted">{t("demoApproval")}</div>}
+        {signIn.simulated && <div className="small muted">{t("demoApproval")}</div>}
         <div className="row wrap">
-          {platform === "desktop" && (
-            <Button
-              disabled={!waiting || !signIn.canReopen}
-              title={signIn.canReopen ? undefined : t("openAgainUnavailable")}
-              onClick={signIn.reopen}
-            >
-              {t("openAgain")}
-            </Button>
-          )}
+          {platform === "desktop" &&
+            (signIn.canReopen ? (
+              <Button disabled={!waiting} onClick={signIn.reopen}>
+                {t("openAgain")}
+              </Button>
+            ) : (
+              <OffButton label={t("openAgain")} reasonId={reopenNote} />
+            ))}
           <Button variant="ghost" onClick={signIn.cancel}>
             {t("cancel")}
           </Button>
         </div>
-        {waiting && seconds !== null && <div className="small muted">{t("expiresIn", { time: formatCountdown(seconds) })}</div>}
+        {platform === "desktop" && !signIn.canReopen && (
+          <div id={reopenNote} className="small muted">
+            {t("openAgainUnavailable")}
+          </div>
+        )}
+        {waiting && seconds !== null && (
+          <div className="small muted" role="timer">
+            {t("expiresIn", { time: formatCountdown(seconds) })}
+          </div>
+        )}
       </div>
     );
   }
@@ -119,7 +132,7 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
     <div className="card pad col">
       <div className="row">
         <div className="eyebrow grow">{platform === "desktop" ? t("accounts") : t("accountsBrowser")}</div>
-        {signIn.accounts && signIn.accounts.length > 0 && <SampleBadge />}
+        {signIn.simulated && signIn.accounts && signIn.accounts.length > 0 && <SampleBadge show />}
       </div>
       {signIn.accounts === null ? (
         <Skeleton lines={2} />
@@ -144,7 +157,7 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
           );
         })
       )}
-      <div className="small muted">{t("accountsNote")}</div>
+      {signIn.status !== "unavailable" && <div className="small muted">{t("accountsNote")}</div>}
     </div>
   );
 }

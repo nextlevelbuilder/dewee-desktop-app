@@ -10,27 +10,6 @@ export function checkWorkspaceName(input: string): NameCheck {
   return { ok: true, name };
 }
 
-export interface CreatedWorkspace {
-  id: string;
-  name: string;
-  region: string;
-}
-
-/**
- * Demo stand-in for an idempotent create: the same key always yields the same
- * workspace, so pressing twice (or retrying after a timeout) never makes two.
- */
-export function createIdempotentCreator(make: (name: string, region: string, key: string) => CreatedWorkspace) {
-  const byKey = new Map<string, CreatedWorkspace>();
-  return (name: string, region: string, key: string): CreatedWorkspace => {
-    const existing = byKey.get(key);
-    if (existing) return existing;
-    const created = make(name, region, key);
-    byKey.set(key, created);
-    return created;
-  };
-}
-
 export interface SetupStep {
   id: "workspace" | "provider" | "teammates" | "channel" | "apps";
   done: boolean;
