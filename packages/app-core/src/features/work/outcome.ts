@@ -8,8 +8,11 @@ export type SideEffectOutcome =
   | { kind: "confirmed" }
   /** The item no longer exists or is no longer pending (already decided, expired, finished). */
   | { kind: "stale" }
-  /** The server refused: no authority, or the request cannot be taken as asked. */
-  | { kind: "refused" }
+  /**
+   * The server refused: no authority, or the request cannot be taken as asked.
+   * `code` is the server's error code, used to explain why.
+   */
+  | { kind: "refused"; code: string }
   /** An earlier run of the same command started but never reported a result. */
   | { kind: "prior-unknown" }
   /**
@@ -40,7 +43,7 @@ export function classifyError(err: unknown): SideEffectOutcome {
   // Proposed mapping: the published contract for these methods does not list this
   // code, so the copy for it stays hedged ("may not have finished").
   if (code === "FAILED_PRECONDITION") return { kind: "prior-unknown" };
-  if (REFUSED.has(code)) return { kind: "refused" };
+  if (REFUSED.has(code)) return { kind: "refused", code };
   if (code === "UNAVAILABLE" && isRetryable(err)) return { kind: "unknown", notApplied: true };
   return { kind: "unknown" };
 }

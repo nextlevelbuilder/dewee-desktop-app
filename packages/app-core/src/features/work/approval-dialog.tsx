@@ -38,6 +38,7 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
   const [reason, setReason] = useState("");
   const reasonId = useId();
   const blockId = useId();
+  const denyHintId = useId();
   const decision = useDecision();
   const list = useApprovals(false);
   const expired = useIsPast(approval.expiresAt);
@@ -52,6 +53,8 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
   const sending = useRef(false);
   const send = (d: Decision) => {
     if (sending.current || busy) return;
+    // The expiry timer can trail the clock slightly; never send an approval past its expiry.
+    if (d.kind === "approve" && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) return;
     sending.current = true;
     decision.mutate(d);
   };
@@ -142,6 +145,17 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
             </span>
           )}
         </div>
+      ) : step === "approve" && expired ? (
+        // The request expired while the person was confirming: say so instead of offering a send.
+        <section role="status" className="card pad col" aria-label={t("expired")}>
+          <p className="s13" style={{ margin: 0 }}>
+            <Chip tone="bad">{t("expired")}</Chip> {t("expiredNote")}
+          </p>
+          <div className="row wrap">
+            <Button onClick={() => setStep("review")}>{t("back")}</Button>
+            <Button onClick={onClose}>{t("close")}</Button>
+          </div>
+        </section>
       ) : step === "approve" ? (
         <section className="card pad col" aria-label={t("confirmApproveTitle")}>
           <b>{t("confirmApproveTitle")}</b>
@@ -176,14 +190,20 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
           </label>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
-            <Button
+            <GuardedButton
               variant="danger"
-              disabled={reason.trim() === ""}
+              blocked={reason.trim() === ""}
+              describedBy={denyHintId}
               onClick={() => send({ id: approval.id, kind: "deny", reason: reason.trim() })}
             >
               {t("confirmDenyBtn")}
-            </Button>
+            </GuardedButton>
           </div>
+          {reason.trim() === "" && (
+            <span id={denyHintId} className="small muted">
+              {t("addReason")}
+            </span>
+          )}
         </section>
       )}
     </div>
