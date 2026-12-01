@@ -23,7 +23,9 @@ export const agentsMessages = defineMessages({
     skillOff: "{name} · off",
     skillsError: "Skills couldn't load right now.",
     skillsUnavailable: "Skills aren't reported by your server yet.",
-    notFoundBody: "This agent was removed or you no longer have access to it.",
+    agentUnavailableTitle: "Agent not available",
+    notFoundBody:
+      "This agent isn't available in your workspace right now. It may be switched off, still being set up, removed, or not shared with you.",
     allAgents: "All agents",
     message: "Message",
     giveTask: "Give a task",
@@ -75,7 +77,9 @@ export const agentsMessages = defineMessages({
     skillOff: "{name} · đang tắt",
     skillsError: "Chưa tải được danh sách kỹ năng.",
     skillsUnavailable: "Máy chủ chưa báo các kỹ năng.",
-    notFoundBody: "Agent này đã bị gỡ hoặc bạn không còn quyền truy cập.",
+    agentUnavailableTitle: "Agent không khả dụng",
+    notFoundBody:
+      "Agent này hiện không có trong workspace của bạn. Có thể agent đang tắt, đang được thiết lập, đã bị gỡ hoặc chưa được chia sẻ với bạn.",
     allAgents: "Tất cả agent",
     message: "Nhắn tin",
     giveTask: "Giao việc",

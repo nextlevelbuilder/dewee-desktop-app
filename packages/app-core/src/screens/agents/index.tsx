@@ -1,7 +1,7 @@
 import { Skeleton, StateNotice } from "@dewee/ui";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { useAgents } from "../../features/agents/hooks";
-import { laneMessages } from "../../features/agents/messages";
 import { LoadError } from "../../features/agents/ui";
 import { useT } from "../../runtime";
 import { AgentList } from "./agent-list";
@@ -9,24 +9,36 @@ import { agentsMessages } from "./messages";
 import { AgentProfileView } from "./profile";
 
 /**
- * Board 12: workspace agent roster and one agent's profile. The roster decides
- * whether an agent exists: the Gateway answers `agent.identity.get` for an
- * unknown id with a minimal record instead of an error, so a deep link to an
- * agent missing from the roster is shown as not found and its identity is
- * never read.
+ * Board 12: workspace agent roster and one agent's profile.
+ *
+ * The Gateway answers `agent.identity.get` for an unknown id with a minimal
+ * record instead of an error, so the roster is used to decide whether a
+ * linked agent can be shown. The roster lists only agents that are switched
+ * on, so a miss says nothing about why (off, still being set up, removed or
+ * not shared), and a cached roster may be stale: on a miss the roster is
+ * fetched again once for that id, and the cause-neutral notice appears only
+ * if the fresh roster still lacks it. Its identity is never read meanwhile.
  */
 export default function AgentsScreen() {
   const t = useT(agentsMessages);
-  const tl = useT(laneMessages);
   const { agentId } = useParams();
   const agents = useAgents();
+  const { refetch, isSuccess, isFetching } = agents;
   const list = agents.data ?? [];
   const selected = agentId ? list.find((a) => a.id === agentId) : list.find((a) => !a.partner);
+  const missing = Boolean(agentId) && isSuccess && !selected;
+  const [recheckedFor, setRecheckedFor] = useState<string>();
+  useEffect(() => {
+    if (!missing || !agentId || recheckedFor === agentId) return;
+    setRecheckedFor(agentId);
+    void refetch();
+  }, [missing, agentId, recheckedFor, refetch]);
+  const rechecking = missing && (recheckedFor !== agentId || isFetching);
   return (
     <div className="ak-screen">
       <AgentList agents={list} selectedId={selected?.id} loading={agents.isPending} />
       <main className="main ak-page" aria-label={t("title")}>
-        {agents.isPending ? (
+        {agents.isPending || rechecking ? (
           <Skeleton lines={5} />
         ) : agents.isError ? (
           <LoadError error={agents.error} onRetry={() => void agents.refetch()} />
@@ -40,7 +52,7 @@ export default function AgentsScreen() {
           />
         ) : agentId ? (
           <StateNotice
-            title={tl("notFoundTitle")}
+            title={t("agentUnavailableTitle")}
             body={t("notFoundBody")}
             action={
               <Link className="btn" to="/agents">

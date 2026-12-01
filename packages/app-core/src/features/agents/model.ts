@@ -106,10 +106,11 @@ function toRoomName(x: unknown): string | undefined {
 /**
  * Null comes only from a null payload. The current Gateway does not report a
  * missing agent as an error: for an unknown id `agent.identity.get` succeeds
- * with a minimal record carrying only the requested id. Whether an agent
- * exists is therefore decided against the workspace roster (`agents.list`)
- * before this read is made. A record without an id or a name, or any other
- * value, is a shape error.
+ * with a minimal record carrying only the requested id. Until it reports an
+ * unknown id as NOT_FOUND, the agents screen checks a freshly fetched roster
+ * (`agents.list`, which lists only switched-on agents) before this read is
+ * made, and explains a miss without claiming a cause. A record without an id
+ * or a name, or any other value, is a shape error.
  */
 export function parseAgentProfile(raw: unknown, requestedId: string): AgentProfile | null {
   if (raw === null) return null;
