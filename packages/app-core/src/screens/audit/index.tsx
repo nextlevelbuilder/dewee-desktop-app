@@ -2,7 +2,7 @@ import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { DisabledAction, WorkDemoBadge } from "../../features/work/parts";
-import { useSamples } from "../../features/work/samples";
+import { useSampleState } from "../../features/work/samples";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { AUDIT_RESULTS, type AuditRow, countByResult, filterAudit, formatAuditTime, parseResultFilter, type ResultFilter } from "./filter";
 import { auditMessages } from "./messages";
@@ -20,7 +20,8 @@ export default function AuditScreen() {
   const t = useT(auditMessages);
   const { demo } = useRuntime();
   const locale = useLocale();
-  const samples = useSamples("audit", loadSamples);
+  const sampleState = useSampleState("audit", loadSamples);
+  const samples = sampleState.data;
   const [params, setParams] = useSearchParams();
   const result = parseResultFilter(params.get("result"));
   const query = params.get("q") ?? "";
@@ -66,7 +67,7 @@ export default function AuditScreen() {
           <DisabledAction label={t("exportCsv")} reason={t("exportOff")} />
         </div>
         <div className="tile-band thin" aria-hidden="true" />
-        {demo && !samples ? (
+        {sampleState.loading ? (
           <Skeleton lines={5} />
         ) : !samples ? (
           <StateNotice

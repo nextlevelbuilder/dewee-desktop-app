@@ -3,8 +3,8 @@ import { useId, useState } from "react";
 import { Link } from "react-router";
 import { workMessages } from "../../features/work/messages";
 import { TechDetails, WorkDemoBadge } from "../../features/work/parts";
-import { useSamples } from "../../features/work/samples";
-import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
+import { useSampleState } from "../../features/work/samples";
+import { useAvailability, useLocale, useT } from "../../runtime";
 import type { DiffFile } from "./demo";
 import { reviewMessages } from "./messages";
 
@@ -20,12 +20,12 @@ const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEM
 
 export default function DiffReviewScreen() {
   const t = useT(reviewMessages);
-  const { demo } = useRuntime();
   const dark = useAvailability("workbench") === "dark";
-  const r = useSamples("diff-review", loadSamples)?.DEMO_REVIEW;
+  const samples = useSampleState("diff-review", loadSamples);
+  const r = samples.data?.DEMO_REVIEW;
 
   const offNotice = dark && <StateNotice tone="warn" title={t("offTitle")} body={t("offBody")} />;
-  if (demo && !r) {
+  if (samples.loading) {
     return (
       <main className="main" style={{ padding: 28 }}>
         <Skeleton lines={5} />

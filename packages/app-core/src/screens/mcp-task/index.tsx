@@ -2,7 +2,7 @@ import { Button, Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BoardCard, nativeCard, teamCard } from "../../features/work/board";
-import { canQuery, useNativeTask, usePendingStops, useRunTimeline, useTeamTask } from "../../features/work/hooks";
+import { canQuery, useNativeTask, useRunTimeline, useTeamTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import { DisabledAction, LoadError, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
 import { useSamples, useWorkSamples } from "../../features/work/samples";
@@ -30,7 +30,6 @@ export default function McpTaskScreen() {
   const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
   const [stopOpen, setStopOpen] = useState(false);
   const closeStop = useCallback(() => setStopOpen(false), []);
-  const stopping = usePendingStops().has(taskId);
   const workSamples = useWorkSamples();
   const mcp = useSamples("mcp-task", loadSamples);
 
@@ -94,7 +93,7 @@ export default function McpTaskScreen() {
         </StatusChip>
         <DisabledAction label={t("pause")} reason={t("pauseOff")} />
         {native.data ? (
-          <Button onClick={() => setStopOpen(true)} disabled={!running || stopping} style={{ color: "var(--danger)" }}>
+          <Button onClick={() => setStopOpen(true)} disabled={!running} style={{ color: "var(--danger)" }}>
             {t("cancelTask")}
           </Button>
         ) : (
