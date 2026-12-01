@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
+import { loginMessages } from "../../screens/login/messages";
 import { useSession } from "../../shell/session";
 import type { SignInAdapter } from "./sign-in-adapter";
 import { SignInFailure } from "./sign-in-flow";
@@ -142,6 +143,34 @@ describe("sign-in adapter seam", () => {
     expect(useSession.getState().user).toBeNull();
   });
 
+  it("explains a server that does not offer sign-in for this app", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { adapter } = createFakeAdapter({
+      discover: async () => {
+        throw new SignInFailure("not-offered");
+      },
+    });
+    renderWithAdapter(adapter);
+    fireEvent.click(screen.getByText("Continue with Dewee"));
+    await settle();
+    expect(screen.getByRole("alert").textContent).toContain("dewee.sh doesn't offer sign-in for this app yet.");
+    expect(useSession.getState().user).toBeNull();
+  });
+
+  it("names no version when the server does not report one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const begin = vi.fn(() => new Promise<never>(() => {}));
+    const { adapter } = createFakeAdapter({
+      discover: async (origin, kind) => testServer(origin, kind, { version: "", requiredVersion: "" }),
+      begin,
+    });
+    renderWithAdapter(adapter);
+    fireEvent.click(screen.getByText("Continue with Dewee"));
+    await settle();
+    expect(screen.getByText("Dewee · offers sign-in for this app")).toBeTruthy();
+    expect(screen.queryByText(/Dewee {2}·/)).toBeNull();
+  });
+
   it("does not call an incompatible server compatible and names the version it needs", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const begin = vi.fn();
@@ -161,6 +190,14 @@ describe("sign-in adapter seam", () => {
 
   it.each([
     [new SignInFailure("denied"), "Sign-in was declined in the browser. Nothing was saved."],
+    [
+      new SignInFailure("secure-store"),
+      "Dewee can't use this device's secure storage, so it can't keep you signed in. Make sure this device's secure storage is unlocked and running, then try again. Nothing was saved.",
+    ],
+    [
+      new SignInFailure("account-limit"),
+      "This computer already keeps as many Dewee accounts as it can. Sign out of one you no longer use, then try again.",
+    ],
     [new Error("socket closed"), "Sign-in didn't finish. Nothing was saved."],
   ])("explains a failed browser step (%s) and offers to start again", async (failure, message) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -176,6 +213,66 @@ describe("sign-in adapter seam", () => {
     await settle();
     expect(begin).toHaveBeenCalledTimes(2);
     expect(useSession.getState().user).toBeNull();
+  });
+
+  it.each([
+    ["keychain", "Dewee can't use your Keychain, so it can't keep you signed in. Make sure your Keychain is unlocked"],
+    ["credential-manager", "Dewee can't use Windows Credential Manager, so it can't keep you signed in."],
+    ["secret-service", "Dewee can't use your keyring (Secret Service), so it can't keep you signed in."],
+  ] as const)("names the platform's secure store (%s) when it is unavailable", async (secureStore, message) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { adapter } = createFakeAdapter({
+      secureStore,
+      begin: async () => {
+        throw new SignInFailure("secure-store");
+      },
+    });
+    renderWithAdapter(adapter);
+    fireEvent.click(screen.getByText("Continue with Dewee"));
+    await settle();
+    expect(screen.getByRole("alert").textContent).toContain(message);
+  });
+
+  it.each([
+    [
+      "local-copy-pending",
+      "You're signed out. Dewee couldn't delete the saved sign-in from your Keychain yet. It won't sign this account back in, and deletes the copy the next time it can use your Keychain.",
+    ],
+    [
+      "local-copy-kept",
+      "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from your Keychain or record that it should.",
+    ],
+    [
+      "record-unreadable",
+      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe. Sign in again to continue.",
+    ],
+    [
+      "record-unavailable",
+      "Dewee couldn't open its record of signed-out accounts just now, so it didn't sign you back in. Nothing was signed out.",
+    ],
+    ["ended-for-safety", "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed."],
+  ] as const)("tells the person how the last session ended (%s)", (notice, message) => {
+    const { adapter } = createFakeAdapter({ secureStore: "keychain" }, { status: "signed-out", notice });
+    renderWithAdapter(adapter);
+    expect(screen.getByText("Signed out")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain(message);
+  });
+
+  it("does not promise that signing in again repairs a damaged record", () => {
+    const { adapter } = createFakeAdapter({ secureStore: "keychain" }, { status: "signed-out", notice: "record-unreadable" });
+    renderWithAdapter(adapter);
+    const text = screen.getByRole("status").textContent ?? "";
+    expect(text.endsWith("Sign in again to continue.")).toBe(true);
+    expect(text).not.toMatch(/fix|repair/i);
+    const vi = loginMessages.vi.noticeRecordUnreadable;
+    expect(vi.endsWith("Hãy đăng nhập lại để tiếp tục.")).toBe(true);
+    expect(vi).not.toContain("sửa lại");
+  });
+
+  it("shows no notice after an ordinary sign-out", () => {
+    const { adapter } = createFakeAdapter();
+    renderWithAdapter(adapter);
+    expect(screen.queryByText("Signed out")).toBeNull();
   });
 
   it("retries a failed account switch with Start again", async () => {

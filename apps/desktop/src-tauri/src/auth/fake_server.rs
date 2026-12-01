@@ -1,0 +1,538 @@
+//! A stateful fake of the issuer's client API for tests, following the published
+//! contract: exact token bodies, PKCE S256, single-use codes, strict refresh rotation
+//! (a reused refresh token ends the whole sign-in), the 404/401 availability probe,
+//! the server-side switch for this client, membership checks and an SSE chat stream
+//! that re-checks that switch.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+
+use super::secret::s256;
+
+const CLIENT_ID: &str = "dewee-desktop";
+
+struct CodeGrant {
+    challenge: String,
+    redirect_uri: String,
+    user: String,
+}
+
+struct RefreshEntry {
+    family: String,
+    used: bool,
+}
+
+/// A sign-in: its person.
+struct Family {
+    user: String,
+}
+
+/// Server state and the switches tests turn.
+pub struct State {
+    /// The server offers the client sign-in and API at all.
+    pub enabled: bool,
+    /// The server lets this client reach workspaces (its operator switch).
+    pub gateway_on: bool,
+    pub suspended: bool,
+    /// The person who approves the next consent.
+    pub user: String,
+    pub rate_limited: bool,
+    pub run_in_progress: bool,
+    /// Answer refreshes with this status and a body that is not an error envelope,
+    /// as a proxy in front of the server would.
+    pub refresh_status: Option<u16>,
+    /// Close the connection without answering a revoke.
+    pub drop_revoke: bool,
+    /// Rotate on the next refresh, then close the connection without answering, as when
+    /// the answer is lost on the way back.
+    pub lose_refresh_answer: bool,
+    /// Close the connection of the next refresh before reading it, as when the request
+    /// never arrives.
+    pub drop_refresh: bool,
+    /// Hold the next workspace request after its sign-in check until `proceed` is
+    /// notified (`arrived` is notified when it is held), then answer with this status:
+    /// 401 refuses its token, anything else answers it normally.
+    pub hold_once: Option<u16>,
+    /// Each workspace request that passed the sign-in check: its route and its person.
+    pub calls: Vec<(String, String)>,
+    /// Hold a chat stream after its first frame until released or the flag goes off.
+    pub hold_stream: bool,
+    pub refresh_calls: u32,
+    pub revoked: Vec<String>,
+    pub stream_bodies: Vec<Value>,
+    codes: HashMap<String, CodeGrant>,
+    used_codes: HashSet<String>,
+    refresh: HashMap<String, RefreshEntry>,
+    access: HashMap<String, String>,
+    families: HashMap<String, Family>,
+    revoked_families: HashSet<String>,
+    next: u64,
+}
+
+impl State {
+    fn token(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}{:043}", self.next)
+    }
+
+    fn issue(&mut self, family: &str) -> Value {
+        let access = self.token("dfa_");
+        let refresh = self.token("dfr_");
+        self.access.insert(access.clone(), family.to_string());
+        self.refresh.insert(
+            refresh.clone(),
+            RefreshEntry {
+                family: family.to_string(),
+                used: false,
+            },
+        );
+        json!({
+            "access_token": access, "token_type": "Bearer", "expires_in": 900,
+            "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": "workspaces chat",
+        })
+    }
+
+    fn revoke_family(&mut self, family: &str) {
+        self.revoked_families.insert(family.to_string());
+        self.access.retain(|_, f| f != family);
+    }
+
+    /// Make every current access token invalid, as if all had expired.
+    pub fn expire_access_tokens(&mut self) {
+        self.access.clear();
+    }
+
+    /// End every sign-in, as a sign-out elsewhere or a password recovery would.
+    pub fn revoke_all(&mut self) {
+        let families: Vec<String> = self.refresh.values().map(|e| e.family.clone()).collect();
+        for family in families {
+            self.revoke_family(&family);
+        }
+    }
+
+    pub fn live_families(&self) -> usize {
+        let all: HashSet<&String> = self.refresh.values().map(|e| &e.family).collect();
+        all.iter()
+            .filter(|f| !self.revoked_families.contains(**f))
+            .count()
+    }
+}
+
+#[derive(Clone)]
+pub struct FakeServer {
+    pub port: u16,
+    pub state: Arc<Mutex<State>>,
+    pub release: Arc<Notify>,
+    pub arrived: Arc<Notify>,
+    pub proceed: Arc<Notify>,
+}
+
+impl FakeServer {
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Self {
+            port,
+            state: Arc::new(Mutex::new(State {
+                enabled: true,
+                gateway_on: true,
+                suspended: false,
+                user: "lan".into(),
+                rate_limited: false,
+                run_in_progress: false,
+                refresh_status: None,
+                drop_revoke: false,
+                lose_refresh_answer: false,
+                drop_refresh: false,
+                hold_once: None,
+                calls: Vec::new(),
+                hold_stream: false,
+                refresh_calls: 0,
+                revoked: Vec::new(),
+                stream_bodies: Vec::new(),
+                codes: HashMap::new(),
+                used_codes: HashSet::new(),
+                refresh: HashMap::new(),
+                access: HashMap::new(),
+                families: HashMap::new(),
+                revoked_families: HashSet::new(),
+                next: 0,
+            })),
+            release: Arc::new(Notify::new()),
+            arrived: Arc::new(Notify::new()),
+            proceed: Arc::new(Notify::new()),
+        };
+        let accept = server.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let server = accept.clone();
+                tokio::spawn(async move { server.serve(stream).await });
+            }
+        });
+        server
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut self.state.lock().unwrap())
+    }
+
+    /// The consent page: checks the authorize request and returns the loopback
+    /// callback target the browser would be redirected to, or `None` when Dewee would
+    /// show an error page instead of redirecting.
+    pub fn authorize(&self, url: &str, approve: bool) -> Option<String> {
+        let url = url::Url::parse(url).ok()?;
+        if url.path() != "/oauth/client/authorize" {
+            return None;
+        }
+        let q: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let redirect = q.get("redirect_uri")?;
+        let ok_redirect = redirect
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|r| r.strip_suffix("/callback"));
+        if q.get("client_id").map(String::as_str) != Some(CLIENT_ID)
+            || !ok_redirect.is_some_and(|p| p.parse::<u16>().is_ok())
+        {
+            return None;
+        }
+        let state = q.get("state")?;
+        let valid = q.get("response_type").map(String::as_str) == Some("code")
+            && q.get("code_challenge_method").map(String::as_str) == Some("S256")
+            && q.get("code_challenge").is_some_and(|c| c.len() == 43)
+            && q.get("scope").map(String::as_str) == Some("workspaces chat");
+        let target = |query: String| format!("{}?{query}", "/callback");
+        if !valid {
+            return Some(target(format!("error=invalid_request&state={state}")));
+        }
+        if !approve {
+            return Some(target(format!("error=access_denied&state={state}")));
+        }
+        let code = self.with(|s| {
+            let code = s.token("dfc_");
+            s.codes.insert(
+                code.clone(),
+                CodeGrant {
+                    challenge: q["code_challenge"].clone(),
+                    redirect_uri: redirect.clone(),
+                    user: s.user.clone(),
+                },
+            );
+            code
+        });
+        Some(target(format!("code={code}&state={state}")))
+    }
+
+    async fn serve(&self, mut stream: TcpStream) {
+        let Some((method, path, headers, body)) = read_request(&mut stream).await else {
+            return;
+        };
+        let (route, _) = path.split_once('?').unwrap_or((path.as_str(), ""));
+        if !self.with(|s| s.enabled)
+            && (route.starts_with("/api/client/v1") || route.starts_with("/oauth/client"))
+        {
+            return respond(&mut stream, 404, &error("not_found", "Not found.")).await;
+        }
+        let bearer = headers
+            .get("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string);
+        match (method.as_str(), route) {
+            ("POST", "/api/client/v1/auth/exchange") => self.exchange(&mut stream, &body).await,
+            ("POST", "/api/client/v1/auth/refresh") => {
+                if !self.with(|s| std::mem::take(&mut s.drop_refresh)) {
+                    self.refresh(&mut stream, &body).await
+                }
+            }
+            ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
+            (_, r) if r.starts_with("/api/client/v1/") => {
+                self.member(&mut stream, &method, r, bearer, &body).await
+            }
+            _ => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
+        }
+    }
+
+    async fn exchange(&self, stream: &mut TcpStream, body: &str) {
+        let Some(b) = exact(
+            body,
+            &[
+                "grant_type",
+                "code",
+                "code_verifier",
+                "redirect_uri",
+                "client_id",
+            ],
+        ) else {
+            return respond(stream, 400, &error("invalid_request", "Bad body.")).await;
+        };
+        let answer = self.with(|s| {
+            let code = b["code"].as_str().unwrap_or_default().to_string();
+            if b["grant_type"] != "authorization_code"
+                || b["client_id"] != CLIENT_ID
+                || !s.used_codes.insert(code.clone())
+            {
+                return None;
+            }
+            let grant = s.codes.remove(&code)?;
+            let verifier = b["code_verifier"].as_str().unwrap_or_default();
+            if s256(verifier) != grant.challenge || b["redirect_uri"] != grant.redirect_uri.as_str()
+            {
+                return None;
+            }
+            let family = s.token("family_");
+            s.families
+                .insert(family.clone(), Family { user: grant.user });
+            Some(s.issue(&family))
+        });
+        match answer {
+            Some(tokens) => respond(stream, 200, &tokens).await,
+            None => {
+                respond(
+                    stream,
+                    400,
+                    &error("invalid_grant", "The code is not valid."),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn refresh(&self, stream: &mut TcpStream, body: &str) {
+        let Some(b) = exact(body, &["refresh_token", "client_id"]) else {
+            return respond(stream, 400, &error("invalid_request", "Bad body.")).await;
+        };
+        let answer = self.with(|s| {
+            s.refresh_calls += 1;
+            if let Some(status) = s.refresh_status {
+                return Err((status, json!({})));
+            }
+            let token = b["refresh_token"].as_str().unwrap_or_default();
+            let invalid = || (400, error("invalid_grant", "The sign-in has ended."));
+            let entry = s.refresh.get_mut(token).ok_or_else(invalid)?;
+            let family = entry.family.clone();
+            if entry.used {
+                // Reuse of a rotated token: end the whole sign-in.
+                s.revoke_family(&family);
+                return Err(invalid());
+            }
+            entry.used = true;
+            if s.revoked_families.contains(&family) || b["client_id"] != CLIENT_ID {
+                return Err((401, error("token_revoked", "The sign-in was revoked.")));
+            }
+            s.access.retain(|_, f| *f != family);
+            Ok(s.issue(&family))
+        });
+        if self.with(|s| std::mem::take(&mut s.lose_refresh_answer)) {
+            return;
+        }
+        match answer {
+            Ok(tokens) => respond(stream, 200, &tokens).await,
+            Err((status, body)) => respond(stream, status, &body).await,
+        }
+    }
+
+    async fn revoke(&self, stream: &mut TcpStream, body: &str) {
+        if self.with(|s| s.drop_revoke) {
+            return;
+        }
+        let Some(b) = exact(body, &["token", "client_id", "token_type_hint"]) else {
+            return respond(stream, 400, &error("invalid_request", "Bad body.")).await;
+        };
+        self.with(|s| {
+            let token = b["token"].as_str().unwrap_or_default().to_string();
+            if let Some(family) = s.refresh.get(&token).map(|e| e.family.clone()) {
+                s.revoke_family(&family);
+            }
+            s.revoked.push(token);
+        });
+        respond(stream, 200, &json!({ "revoked": true })).await
+    }
+
+    async fn member(
+        &self,
+        stream: &mut TcpStream,
+        method: &str,
+        route: &str,
+        bearer: Option<String>,
+        body: &str,
+    ) {
+        let user = self.with(|s| {
+            let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
+            s.families.get(family).map(|f| f.user.clone())
+        });
+        let Some(user) = user else {
+            return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
+        };
+        let hold = self.with(|s| {
+            s.calls.push((route.to_string(), user.clone()));
+            s.hold_once.take()
+        });
+        if let Some(status) = hold {
+            self.arrived.notify_one();
+            self.proceed.notified().await;
+            if status == 401 {
+                return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
+            }
+        }
+        if self.with(|s| s.rate_limited) {
+            let mut body = error("rate_limited", "Slow down.");
+            body["error"]["retry_after_seconds"] = json!(7);
+            return respond(stream, 429, &body).await;
+        }
+        if route == "/api/client/v1/me" {
+            let me = json!({ "user": { "id": format!("user_{user}"), "email": format!("{user}@acme.example"), "display_name": user } });
+            return respond(stream, 200, &me).await;
+        }
+        if self.with(|s| s.suspended) {
+            return respond(
+                stream,
+                403,
+                &error("membership_suspended", "Your access was suspended."),
+            )
+            .await;
+        }
+        if route == "/api/client/v1/workspaces" {
+            let list = json!({ "workspaces": [
+                { "id": "ws_setup", "name": "Setting up", "role": "member", "status": "setting_up" },
+                { "id": "ws_acme", "name": "Acme", "role": "owner", "status": "ready" },
+            ]});
+            return respond(stream, 200, &list).await;
+        }
+        if !self.with(|s| s.gateway_on) {
+            return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
+        }
+        let tail = route.strip_prefix("/api/client/v1/workspaces/ws_acme/");
+        match (method, tail) {
+            ("GET", Some("agents")) => {
+                respond(
+                    stream,
+                    200,
+                    &json!({ "agents": [{ "key": "super-agent", "name": "Super" }] }),
+                )
+                .await
+            }
+            ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
+            ("POST", Some("chat/history")) => {
+                respond(stream, 200, &json!({ "messages": [], "next_cursor": null })).await
+            }
+            ("POST", Some("chat/abort")) => respond(stream, 200, &json!({ "aborted": true })).await,
+            ("POST", Some("chat/stream")) => self.stream(stream, body).await,
+            _ => respond(stream, 404, &error("not_found", "Not found.")).await,
+        }
+    }
+
+    async fn stream(&self, stream: &mut TcpStream, body: &str) {
+        if self.with(|s| s.run_in_progress) {
+            return respond(
+                stream,
+                409,
+                &error("run_in_progress", "A reply is still running."),
+            )
+            .await;
+        }
+        self.with(|s| {
+            s.stream_bodies
+                .push(serde_json::from_str(body).unwrap_or(Value::Null))
+        });
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        if stream.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        let _ = stream
+            .write_all(b"event: chat.started\ndata: {\"run_id\":\"run_1\"}\n\n")
+            .await;
+        if self.with(|s| s.hold_stream) {
+            // Re-check the flag the way the server does, until released.
+            let released = self.release.notified();
+            tokio::pin!(released);
+            loop {
+                tokio::select! {
+                    _ = &mut released => break,
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                        if !self.with(|s| s.gateway_on) {
+                            let _ = stream.write_all(b"event: chat.stopped\ndata: {}\n\n").await;
+                            let _ = stream.shutdown().await;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let _ = stream
+            .write_all(
+                b": keep-alive\n\nevent: message.delta\ndata: {\"text\":\"Xin ch\xc3\xa0o\"}\n\n",
+            )
+            .await;
+        let _ = stream
+            .write_all(b"event: message.completed\ndata: {\"run_id\":\"run_1\"}\n\n")
+            .await;
+        let _ = stream.shutdown().await;
+    }
+}
+
+fn error(code: &str, message: &str) -> Value {
+    json!({ "error": { "code": code, "message": message } })
+}
+
+/// The JSON body when it has exactly these keys, as the server's strict parser requires.
+fn exact(body: &str, keys: &[&str]) -> Option<Value> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let object = value.as_object()?;
+    (object.len() == keys.len()
+        && keys
+            .iter()
+            .all(|k| object.get(*k).is_some_and(Value::is_string)))
+    .then_some(value)
+}
+
+async fn read_request(
+    stream: &mut TcpStream,
+) -> Option<(String, String, HashMap<String, String>, String)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+    };
+    let head = String::from_utf8(buf[..head_end].to_vec()).ok()?;
+    let mut lines = head.lines();
+    let mut first = lines.next()?.split(' ');
+    let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+    let headers: HashMap<String, String> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = buf[head_end..].to_vec();
+    while body.len() < length {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Some((method, path, headers, String::from_utf8(body).ok()?))
+}
+
+async fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
+    let body = body.to_string();
+    let response = format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}

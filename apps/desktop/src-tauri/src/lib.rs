@@ -3,7 +3,11 @@
 //! The host owns credentials, network and OS integration. The WebView reaches only
 //! the commands registered here, each with typed and validated input.
 
+use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
+
+mod auth;
+mod auth_commands;
 
 /// Only absolute http(s) URLs with a host may leave the app for the system browser.
 /// URLs with user info are rejected: `https://dewee.sh@evil.example` looks like a
@@ -30,8 +34,37 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First: a second launch hands over to the running app instead of starting
+        // another process that would refresh the same stored sign-in.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![open_external])
+        .setup(|app| {
+            let session = auth_commands::create(app.handle())?;
+            app.manage(session);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            open_external,
+            auth_commands::auth_session,
+            auth_commands::auth_discover,
+            auth_commands::auth_begin,
+            auth_commands::auth_cancel,
+            auth_commands::auth_reopen,
+            auth_commands::auth_accounts,
+            auth_commands::auth_switch,
+            auth_commands::auth_sign_out,
+            auth_commands::client_workspaces,
+            auth_commands::client_agents,
+            auth_commands::client_sessions,
+            auth_commands::client_history,
+            auth_commands::client_abort,
+            auth_commands::client_stream,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Dewee Desktop");
 }
