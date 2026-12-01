@@ -3,16 +3,30 @@ import { Avatar, ProgressBar } from "@dewee/ui";
 import { useId, useState } from "react";
 import { Link } from "react-router";
 import type { BoardCard } from "../../features/work/board";
+import { useWorkScope } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import { GuardedButton, StatusChip } from "../../features/work/parts";
+import { type ReviewLinkState, reviewLinkState } from "../../features/work/return-path";
 import { useWorkSamples } from "../../features/work/samples";
 import { useLocale, useRuntime, useT } from "../../runtime";
+import { useSession } from "../../shell/session";
 import { tasksMessages } from "./messages";
 
 export function cardHref(card: BoardCard): string {
   if (card.source === "approval") return `/inbox?review=${encodeURIComponent(card.id)}`;
   const base = `/tasks/${encodeURIComponent(card.id)}`;
   return card.source === "team" && card.teamId ? `${base}?team=${encodeURIComponent(card.teamId)}` : base;
+}
+
+/**
+ * Where a card opens. An approval's Inbox review link is stamped with the signed-in
+ * session that opens it, as the conversation approval card does, so the Inbox explains a
+ * request decided in the meantime; another session gets the plain Inbox.
+ */
+export function useCardLink(card: BoardCard): { to: string; state: ReviewLinkState | undefined } {
+  const scope = useWorkScope();
+  const signedIn = useSession((s) => s.user !== null);
+  return { to: cardHref(card), state: card.source === "approval" && signedIn ? reviewLinkState(scope) : undefined };
 }
 
 /** Display context for a card; demo framing only when the runtime is a demo. */
@@ -40,6 +54,7 @@ export function TaskCard({ card }: { card: BoardCard }) {
   const tw = useT(workMessages);
   const locale = useLocale();
   const ctx = useCardContext(card);
+  const link = useCardLink(card);
   const [decided, setDecided] = useState<"accepted" | "changes" | null>(null);
   const offId = useId();
 
@@ -51,7 +66,9 @@ export function TaskCard({ card }: { card: BoardCard }) {
         </span>
         <div>
           <b>
-            <Link to={cardHref(card)}>{card.title}</Link>
+            <Link to={link.to} state={link.state}>
+              {card.title}
+            </Link>
           </b>
           <div className="small muted">{t("acceptedBy", { ref: ctx.ref ?? "", who: ctx.acceptedBy })}</div>
         </div>
@@ -68,7 +85,7 @@ export function TaskCard({ card }: { card: BoardCard }) {
         </span>
       </div>
       <b>
-        <Link to={cardHref(card)} style={{ color: "inherit" }}>
+        <Link to={link.to} state={link.state} style={{ color: "inherit" }}>
           {card.title}
         </Link>
       </b>
