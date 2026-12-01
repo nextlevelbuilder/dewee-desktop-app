@@ -138,6 +138,25 @@ describe("session observer", () => {
     expect(queryClient().getQueryData(["rooms"])).toBeUndefined();
   });
 
+  it("ends the session once when a notice follows the sign-out, and shows the notice", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    const { router } = renderScreen(runtime, <output data-testid="chat" />, "/chat", {
+      adapter: fake.adapter,
+      routes: [{ path: "/login", element: <LoginScreen /> }],
+    });
+
+    // The host announces the sign-out first, then the secure store's answer.
+    act(() => fake.setSession({ status: "signed-out" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    const ended = router.state.location.key;
+    act(() => fake.setSession({ status: "signed-out", notice: "local-copy-pending" }));
+
+    expect(await screen.findByText(/couldn.t delete the saved sign-in/i)).toBeTruthy();
+    expect(router.state.location.key).toBe(ended);
+    expect(router.state.location.state).toEqual({ from: "/chat" });
+  });
+
   it("stays on sign-in, keeping where to return, when the session ends there", () => {
     const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
     const { runtime } = createTestRuntime({ demo: false });

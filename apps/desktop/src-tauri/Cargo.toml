@@ -16,9 +16,26 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
+# One app process at a time: refresh tokens rotate, and two processes refreshing the
+# same stored token would end the sign-in.
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+# Client sign-in and relay to the Dewee server. No redirects are followed; TLS uses
+# rustls with the operating system's certificate verifier.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2", "system-proxy"] }
+tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt"] }
+# Refresh tokens live only in the OS secure store: macOS Keychain, Windows Credential
+# Manager, Linux Secret Service. No plaintext or mock fallback is enabled.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+# PKCE (RFC 7636): random verifier and state, S256 challenge.
+getrandom = "0.3"
+sha2 = "0.11"
+base64 = "0.23"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt-multi-thread"] }
 
 [profile.release]
 lto = true

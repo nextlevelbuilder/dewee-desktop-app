@@ -1,0 +1,471 @@
+//! HTTP calls to the issuer's client API (`/api/client/v1`). Token bodies are exact
+//! structs, because the server refuses unknown keys. Redirects are never followed: a
+//! redirected POST would resend a code or refresh token to another location.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::issuer::Issuer;
+use super::secret::Secret;
+
+pub const CLIENT_ID: &str = "dewee-desktop";
+/// Largest JSON answer accepted from the server.
+const MAX_JSON: usize = 4 * 1024 * 1024;
+/// Largest single server-sent event accepted during a chat stream.
+const MAX_EVENT: usize = 1024 * 1024;
+
+/// A failed call: an answer from the server, or no usable answer at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiError {
+    /// The server answered with this status and its error envelope (`code` is empty
+    /// when the body was not an envelope).
+    Status {
+        status: u16,
+        code: String,
+        message: String,
+        retry_after_seconds: Option<u64>,
+    },
+    /// No answer, or an answer that could not be read.
+    Network,
+}
+
+impl ApiError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            ApiError::Status { status, .. } => Some(*status),
+            ApiError::Network => None,
+        }
+    }
+}
+
+/// Exchange and refresh answer. Tokens stay in `Secret`s.
+pub struct TokenSet {
+    pub access: Secret,
+    pub refresh: Secret,
+    pub expires_in: u64,
+}
+
+#[derive(Deserialize)]
+struct TokenWire {
+    access_token: String,
+    refresh_token: String,
+    expires_in: u64,
+}
+
+#[derive(Serialize)]
+struct ExchangeBody<'a> {
+    grant_type: &'a str,
+    code: &'a str,
+    code_verifier: &'a str,
+    redirect_uri: &'a str,
+    client_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct RefreshBody<'a> {
+    refresh_token: &'a str,
+    client_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct RevokeBody<'a> {
+    token: &'a str,
+    client_id: &'a str,
+    token_type_hint: &'a str,
+}
+
+/// Whether a server offers this app's sign-in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Probe {
+    Available,
+    NotOffered,
+    Unreachable,
+}
+
+/// One server-sent event from `chat/stream`, forwarded to the WebView unchanged.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StreamFrame {
+    pub event: String,
+    pub data: Value,
+}
+
+#[derive(Clone)]
+pub struct Api {
+    http: reqwest::Client,
+    stream_http: reqwest::Client,
+}
+
+impl Api {
+    pub fn new() -> Result<Self, String> {
+        let user_agent = concat!("DeweeDesktop/", env!("CARGO_PKG_VERSION"));
+        let base = || {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(user_agent)
+                .connect_timeout(Duration::from_secs(10))
+        };
+        let http = base()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| e.to_string())?;
+        // A stream may be quiet while an agent works; the server sends frames at least
+        // every few seconds, so a long silence means the connection is gone.
+        let stream_http = base()
+            .read_timeout(Duration::from_secs(90))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self { http, stream_http })
+    }
+
+    pub async fn probe(&self, issuer: &Issuer) -> Probe {
+        // Without a token, an enabled client API answers 401 `unauthenticated`; a
+        // server without it (switched off, older, self-hosted without it) answers 404.
+        match self.http.get(issuer.url("/api/client/v1/me")).send().await {
+            Err(_) => Probe::Unreachable,
+            Ok(resp) => match resp.status().as_u16() {
+                401 => match read_error(resp).await {
+                    ApiError::Status { code, .. } if code == "unauthenticated" => Probe::Available,
+                    _ => Probe::NotOffered,
+                },
+                404 => Probe::NotOffered,
+                _ => Probe::Unreachable,
+            },
+        }
+    }
+
+    pub async fn exchange(
+        &self,
+        issuer: &Issuer,
+        code: &Secret,
+        verifier: &Secret,
+        redirect_uri: &str,
+    ) -> Result<TokenSet, ApiError> {
+        let body = ExchangeBody {
+            grant_type: "authorization_code",
+            code: code.expose(),
+            code_verifier: verifier.expose(),
+            redirect_uri,
+            client_id: CLIENT_ID,
+        };
+        self.tokens(issuer, "/api/client/v1/auth/exchange", &body)
+            .await
+    }
+
+    pub async fn refresh(&self, issuer: &Issuer, refresh: &Secret) -> Result<TokenSet, ApiError> {
+        let body = RefreshBody {
+            refresh_token: refresh.expose(),
+            client_id: CLIENT_ID,
+        };
+        self.tokens(issuer, "/api/client/v1/auth/refresh", &body)
+            .await
+    }
+
+    /// Revoke the whole sign-in this refresh token belongs to.
+    pub async fn revoke(&self, issuer: &Issuer, refresh: &Secret) -> Result<(), ApiError> {
+        let body = RevokeBody {
+            token: refresh.expose(),
+            client_id: CLIENT_ID,
+            token_type_hint: "refresh_token",
+        };
+        let resp = self
+            .http
+            .post(issuer.url("/api/client/v1/auth/revoke"))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(read_error(resp).await)
+        }
+    }
+
+    async fn tokens<B: Serialize>(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &B,
+    ) -> Result<TokenSet, ApiError> {
+        let resp = self
+            .http
+            .post(issuer.url(path))
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        if !resp.status().is_success() {
+            return Err(read_error(resp).await);
+        }
+        let bytes = read_limited(resp, MAX_JSON).await?;
+        let wire: TokenWire = serde_json::from_slice(&bytes).map_err(|_| ApiError::Network)?;
+        Ok(TokenSet {
+            access: Secret::new(wire.access_token),
+            refresh: Secret::new(wire.refresh_token),
+            expires_in: wire.expires_in,
+        })
+    }
+
+    pub async fn get_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        query: &[(&str, String)],
+        token: &Secret,
+    ) -> Result<Value, ApiError> {
+        let mut url = issuer.url(path);
+        if !query.is_empty() {
+            url.query_pairs_mut()
+                .extend_pairs(query.iter().map(|(k, v)| (*k, v.as_str())));
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        json_answer(resp).await
+    }
+
+    pub async fn post_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        json_answer(resp).await
+    }
+
+    /// Send a chat turn and forward each event while `keep_going` holds. An error
+    /// before any event means the turn was refused; after one, it is part of the stream.
+    /// `Stopped` means `keep_going` ended the forwarding before the stream did.
+    pub async fn stream(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+        keep_going: &(dyn Fn() -> bool + Send + Sync),
+        on_frame: &mut (dyn FnMut(StreamFrame) + Send),
+    ) -> Result<StreamEnd, ApiError> {
+        let mut resp = self
+            .stream_http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        if !resp.status().is_success() {
+            return Err(read_error(resp).await);
+        }
+        let mut parser = SseParser::default();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
+            if !keep_going() {
+                return Ok(StreamEnd::Stopped);
+            }
+            for frame in parser.push(&chunk)? {
+                on_frame(frame);
+            }
+        }
+        Ok(StreamEnd::Finished)
+    }
+}
+
+/// How a chat stream's forwarding ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// The server closed the stream.
+    Finished,
+    /// Forwarding stopped first, because the session changed.
+    Stopped,
+}
+
+async fn json_answer(resp: reqwest::Response) -> Result<Value, ApiError> {
+    if !resp.status().is_success() {
+        return Err(read_error(resp).await);
+    }
+    let bytes = read_limited(resp, MAX_JSON).await?;
+    serde_json::from_slice(&bytes).map_err(|_| ApiError::Network)
+}
+
+async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
+        if out.len() + chunk.len() > max {
+            return Err(ApiError::Network);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    error: EnvelopeError,
+}
+
+#[derive(Deserialize)]
+struct EnvelopeError {
+    code: String,
+    #[serde(default)]
+    message: String,
+    retry_after_seconds: Option<u64>,
+}
+
+/// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
+/// code made from the status when the body is not one.
+async fn read_error(resp: reqwest::Response) -> ApiError {
+    let status = resp.status().as_u16();
+    let parsed = read_limited(resp, 64 * 1024)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Envelope>(&bytes).ok());
+    match parsed {
+        Some(Envelope { error }) => ApiError::Status {
+            status,
+            code: error.code,
+            message: error.message,
+            retry_after_seconds: error.retry_after_seconds,
+        },
+        // Not the server's envelope (a proxy, or a plain 404): no code to act on.
+        None => ApiError::Status {
+            status,
+            code: String::new(),
+            message: String::new(),
+            retry_after_seconds: None,
+        },
+    }
+}
+
+/// Incremental `text/event-stream` parser.
+#[derive(Default)]
+pub struct SseParser {
+    buffer: String,
+    pending: Vec<u8>,
+}
+
+impl SseParser {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<StreamFrame>, ApiError> {
+        // Keep an incomplete UTF-8 sequence until its remaining bytes arrive.
+        self.pending.extend_from_slice(bytes);
+        let valid = match std::str::from_utf8(&self.pending) {
+            Ok(text) => text.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => return Err(ApiError::Network),
+        };
+        let text = String::from_utf8(self.pending.drain(..valid).collect())
+            .map_err(|_| ApiError::Network)?;
+        self.buffer.push_str(&text.replace("\r\n", "\n"));
+        if self.buffer.len() > MAX_EVENT {
+            return Err(ApiError::Network);
+        }
+        let mut frames = Vec::new();
+        while let Some(end) = self.buffer.find("\n\n") {
+            let block: String = self.buffer.drain(..end + 2).collect();
+            if let Some(frame) = parse_block(&block) {
+                frames.push(frame);
+            }
+        }
+        Ok(frames)
+    }
+}
+
+fn parse_block(block: &str) -> Option<StreamFrame> {
+    let mut event = String::from("message");
+    let mut data: Vec<&str> = Vec::new();
+    for line in block.lines() {
+        if line.starts_with(':') {
+            continue;
+        }
+        let (field, value) = line
+            .split_once(':')
+            .map_or((line, ""), |(f, v)| (f, v.strip_prefix(' ').unwrap_or(v)));
+        match field {
+            "event" => event = value.to_string(),
+            "data" => data.push(value),
+            _ => {}
+        }
+    }
+    if data.is_empty() {
+        return None;
+    }
+    let raw = data.join("\n");
+    let data = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+    Some(StreamFrame { event, data })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_events_across_chunks() {
+        let mut parser = SseParser::default();
+        assert!(parser
+            .push(b"event: chat.started\ndata: {\"run_")
+            .unwrap()
+            .is_empty());
+        let frames = parser
+            .push(b"id\":\"r1\"}\n\n: keep-alive\n\nevent: message.completed\r\ndata: {}\r\n\r\n")
+            .unwrap();
+        assert_eq!(
+            frames,
+            vec![
+                StreamFrame {
+                    event: "chat.started".into(),
+                    data: serde_json::json!({"run_id": "r1"})
+                },
+                StreamFrame {
+                    event: "message.completed".into(),
+                    data: serde_json::json!({})
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_a_split_utf8_character() {
+        let mut parser = SseParser::default();
+        let text = "data: \"xin chào\"\n\n".as_bytes();
+        let split = text.iter().position(|b| *b == 0xC3).unwrap() + 1;
+        assert!(parser.push(&text[..split]).unwrap().is_empty());
+        let frames = parser.push(&text[split..]).unwrap();
+        assert_eq!(frames[0].data, serde_json::json!("xin chào"));
+    }
+
+    #[test]
+    fn token_bodies_carry_exactly_the_contract_keys() {
+        let body = serde_json::to_value(RefreshBody {
+            refresh_token: "r",
+            client_id: CLIENT_ID,
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"refresh_token": "r", "client_id": "dewee-desktop"})
+        );
+        let body = serde_json::to_value(ExchangeBody {
+            grant_type: "authorization_code",
+            code: "c",
+            code_verifier: "v",
+            redirect_uri: "http://127.0.0.1:1/callback",
+            client_id: CLIENT_ID,
+        })
+        .unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 5);
+    }
+}

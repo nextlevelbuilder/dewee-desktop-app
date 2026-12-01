@@ -1,15 +1,26 @@
-import { logoUrl, mascotUrl } from "@dewee/ui";
+import { logoUrl, mascotUrl, StateNotice } from "@dewee/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
+import { useSignInSession } from "../../features/start/sign-in-adapter";
 import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
 import { useSignIn } from "../../features/start/use-sign-in";
 import { safeReturnPath } from "../../features/work/return-path";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
 import { ServerPanel } from "./server-panel";
+import { useNoticeText } from "./sign-in-text";
 import { AccountsCard, HandoffCard, HelpCard } from "./status-panel";
+
+/** How the last session ended, when the person should know (a pending local deletion, a safety sign-out). */
+function SignedOutNote() {
+  const t = useT(loginMessages);
+  const { session } = useSignInSession();
+  const noticeText = useNoticeText();
+  if (session.status !== "signed-out" || !session.notice) return null;
+  return <StateNotice title={t("noticeTitle")} body={noticeText(session.notice)} />;
+}
 
 /** Sign in (design board 01). */
 export default function LoginScreen() {
@@ -73,6 +84,7 @@ export default function LoginScreen() {
         <p className="sub" style={{ margin: 0, fontSize: 16, maxWidth: "46ch" }}>
           {t("lead")}
         </p>
+        <SignedOutNote />
         <ServerPanel
           kind={kind}
           address={address}
