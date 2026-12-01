@@ -46,13 +46,26 @@ export function MiniAppPanelBody({
   });
 
   if (!enabled) return <>{fallback}</>;
-  const entry = query.data?.catalog.find((e) => e.id === appId && e.installed && e.trust !== "mcp");
-  if (query.isSuccess && !entry) return <>{fallback}</>;
+  const listed = query.data?.catalog.find((e) => e.id === appId);
+  const entry = listed?.installed && listed.trust !== "mcp" ? listed : undefined;
   const aboutLink = (
     <Link className="btn btn-sm" to={detailHref(appId)}>
       {t("aboutApp")}
     </Link>
   );
+  // Listed but not openable here: say why, rather than the build-wide "switched off" notice.
+  if (query.isSuccess && listed && !entry) {
+    return (
+      <div style={{ padding: 12 }}>
+        <StateNotice
+          title={t("notHereTitle", { name })}
+          body={t(listed.trust === "mcp" ? "serverAppBody" : "notInstalledBody")}
+          action={aboutLink}
+        />
+      </div>
+    );
+  }
+  if (query.isSuccess && !entry) return <>{fallback}</>;
 
   if (desktop) {
     return (

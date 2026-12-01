@@ -80,9 +80,12 @@ describe("mini-app panel host", () => {
     expect(document.querySelector("iframe")).toBeNull();
   });
 
-  it("does not open a catalog app that is not installed", async () => {
+  it("does not open a catalog app that is not installed, and says why", async () => {
     show({ app: WIKI });
-    expect(await screen.findByText("AgentWiki can't open here yet")).toBeTruthy();
+    expect(await screen.findByText("AgentWiki isn't available here")).toBeTruthy();
+    expect(screen.getByText("It isn't installed in this workspace. Install it from its page, then open it again.")).toBeTruthy();
+    expect(screen.queryByText(/switched off in this build/)).toBeNull();
+    expect(screen.getByRole("link", { name: "About this app" }).getAttribute("href")).toBe("/apps/agentwiki");
     expect(document.querySelector("iframe")).toBeNull();
   });
 
