@@ -26,6 +26,21 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.queryByText("Limits aren't available right now.")).toBeNull();
   });
 
+  it("explains a usage method the server does not offer, with one way back and no retry", async () => {
+    show({ "usage.summary": rejectWith("METHOD_NOT_FOUND"), "quota.usage": quota });
+    await screen.findByText("Not available on this server");
+    expect(screen.getAllByRole("link", { name: "Back to Home" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("tells a member without billing access to ask an admin, without a retry", async () => {
+    show({ "usage.summary": rejectWith("PERMISSION_DENIED"), "quota.usage": rejectWith("PERMISSION_DENIED") });
+    await screen.findByText("You don't have access to this");
+    expect(screen.getByText("Ask a workspace admin for access.")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Back to Home" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("keeps a limits failure inline, with retry only when it can help", async () => {
     show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("INTERNAL") });
     await screen.findByText("Limits aren't available right now.");
