@@ -1,13 +1,15 @@
 import { Icon, Tag } from "@dewee/ui";
 import { Link } from "react-router";
 import type { DemoSamples } from "../../features/agents/samples";
+import { OffButton } from "../../features/agents/ui";
 import { useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { workbenchChatMessages } from "./messages";
 
 /**
  * Sample structured coding-agent events. The command approval is drawn but
- * cannot be answered: its buttons stay disabled and point at the off notice.
+ * cannot be answered: its buttons are switched off (focusable, no handler) and
+ * point at the off notice.
  */
 export function ChatEvents({ chat: c, offId }: { chat: DemoSamples["demoCodingChat"]; offId: string }) {
   const t = useT(workbenchChatMessages);
@@ -36,8 +38,8 @@ export function ChatEvents({ chat: c, offId }: { chat: DemoSamples["demoCodingCh
           <div className="col" style={{ gap: 8, marginTop: 4 }}>
             <div className="card pad mono small ak-term">
               {c.events.map((e) => (
-                <div key={e} className="muted">
-                  ▸ {e}
+                <div key={e.id} className="muted">
+                  ▸ {e.text}
                 </div>
               ))}
               <div className="ak-pass">▸ {c.testResult}</div>
@@ -57,15 +59,15 @@ export function ChatEvents({ chat: c, offId }: { chat: DemoSamples["demoCodingCh
                 </code>
                 <div className="small muted">{t("approvalScope", { owner: user, host: c.networkAllow })}</div>
                 <div className="row wrap">
-                  <button type="button" className="btn-p" disabled aria-describedby={offId}>
+                  <OffButton className="btn-p" describedBy={offId}>
                     {t("runOnce")}
-                  </button>
-                  <button type="button" className="btn" disabled aria-describedby={offId}>
+                  </OffButton>
+                  <OffButton className="btn" describedBy={offId}>
                     {t("allowSession")}
-                  </button>
-                  <button type="button" className="btn-d" disabled aria-describedby={offId}>
+                  </OffButton>
+                  <OffButton className="btn-d" describedBy={offId}>
                     {t("deny")}
-                  </button>
+                  </OffButton>
                 </div>
               </div>
             </section>

@@ -1,12 +1,12 @@
-import { Chip, Tag } from "@dewee/ui";
+import { Chip, Skeleton, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import type { PermissionTier } from "../../features/agents/demo-samples";
 import { useAgentSkills } from "../../features/agents/hooks";
 import { laneMessages } from "../../features/agents/messages";
-import { type AgentProfile, formatMoney } from "../../features/agents/model";
+import { type AgentProfile, classifyError, formatMoney } from "../../features/agents/model";
 import { useDemoSamples } from "../../features/agents/samples";
-import { ActionsOff } from "../../features/agents/ui";
+import { ActionsOff, OffButton } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
 import { agentsMessages } from "./messages";
 
@@ -21,12 +21,35 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Permission tiers are sample-only until the server reports them; skills come from `skills.list`. */
+/** Skills from `skills.list`; a skill the server reports as disabled is labelled off, not shown as active. */
+function SkillsRow({ agentId }: { agentId: string }) {
+  const t = useT(agentsMessages);
+  const skills = useAgentSkills(agentId);
+  if (skills.isPending) return <Skeleton lines={1} />;
+  if (skills.isError)
+    return <span className="small muted">{classifyError(skills.error) === "unavailable" ? t("skillsUnavailable") : t("skillsError")}</span>;
+  return (
+    <div className="row wrap s13" style={{ gap: 6 }}>
+      <span className="sub">{t("skills")}</span>
+      {skills.data.length === 0 && <span className="small muted">{t("skillsNone")}</span>}
+      {skills.data.map((s) =>
+        s.enabled ? (
+          <Tag key={s.name}>{s.name}</Tag>
+        ) : (
+          <span key={s.name} className="tag muted" style={{ textDecoration: "line-through" }}>
+            {t("skillOff", { name: s.name })}
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
+
+/** Permission tiers are sample-only until the server reports them. */
 export function CapabilitiesCard({ agentId }: { agentId: string }) {
   const t = useT(agentsMessages);
   const locale = useLocale();
   const { samples } = useDemoSamples();
-  const skills = useAgentSkills(agentId);
   const tiers = samples?.demoPermissions[agentId];
   const tierLabel: Record<PermissionTier, string> = { allowed: t("allowed"), asks: t("asks"), never: t("never") };
   return (
@@ -44,19 +67,12 @@ export function CapabilitiesCard({ agentId }: { agentId: string }) {
       ) : (
         <span className="small muted">{t("tiersUnavailable")}</span>
       )}
-      {skills.data && skills.data.length > 0 && (
-        <div className="row wrap s13" style={{ gap: 6 }}>
-          <span className="sub">{t("skills")}</span>
-          {skills.data.map((s) => (
-            <Tag key={s.name}>{s.name}</Tag>
-          ))}
-        </div>
-      )}
+      <SkillsRow agentId={agentId} />
       <ActionsOff reason={t("changePermissionsOff")}>
         {(describedBy) => (
-          <button type="button" className="btn btn-sm" disabled aria-describedby={describedBy}>
+          <OffButton className="btn btn-sm" describedBy={describedBy}>
             {t("changePermissions")}
-          </button>
+          </OffButton>
         )}
       </ActionsOff>
     </section>

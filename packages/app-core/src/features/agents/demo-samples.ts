@@ -136,19 +136,20 @@ export const demoDevbox = {
 export type TerminalLineKind = "prompt" | "step" | "del" | "add" | "pass" | "ask";
 
 export interface TerminalLine {
+  id: string;
   kind: TerminalLineKind;
   text: string;
 }
 
 /** Terminal content is not localised: it is what the program printed. */
 export const demoTerminal: TerminalLine[] = [
-  { kind: "prompt", text: "~/web-nhasach (fix/combo-cart) $ claude" },
-  { kind: "step", text: "Reading src/cart/combo.ts, src/cart/total.ts" },
-  { kind: "step", text: "Combo discount applied twice when bundle has a gift item." },
-  { kind: "del", text: "-  total -= combo.discount * items.length" },
-  { kind: "add", text: "+  total -= combo.discount" },
-  { kind: "pass", text: "pnpm test cart · 42 passed (3.1s)" },
-  { kind: "ask", text: "? Run database migration on staging?  [y/N]" },
+  { id: "t1", kind: "prompt", text: "~/web-nhasach (fix/combo-cart) $ claude" },
+  { id: "t2", kind: "step", text: "Reading src/cart/combo.ts, src/cart/total.ts" },
+  { id: "t3", kind: "step", text: "Combo discount applied twice when bundle has a gift item." },
+  { id: "t4", kind: "del", text: "-  total -= combo.discount * items.length" },
+  { id: "t5", kind: "add", text: "+  total -= combo.discount" },
+  { id: "t6", kind: "pass", text: "pnpm test cart · 42 passed (3.1s)" },
+  { id: "t7", kind: "ask", text: "? Run database migration on staging?  [y/N]" },
 ];
 
 export const demoRoom = {
@@ -166,7 +167,10 @@ export const demoCodingChat = {
   runtime: "codex",
   avatar: "X",
   instruction: "Thêm test cho combo có quà tặng, rồi mở PR.",
-  events: ["read src/cart/combo.test.ts", "edit src/cart/combo.test.ts  +24 −0"],
+  events: [
+    { id: "e1", text: "read src/cart/combo.test.ts" },
+    { id: "e2", text: "edit src/cart/combo.test.ts  +24 −0" },
+  ],
   testResult: "pnpm test cart · 43 passed",
   command: "git push origin fix/combo-cart && gh pr create",
   networkAllow: "github.com",

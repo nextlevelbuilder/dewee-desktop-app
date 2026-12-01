@@ -59,11 +59,22 @@ const IDENTITIES: Record<string, Record<string, unknown>> = {
   },
 };
 
-const SKILLS: Record<string, string[]> = {
-  quote: ["price-sheet-lookup", "quote-draft"],
-  super: ["order-status", "policy-answer", "stock-check"],
-  code: ["repo-read", "test-runner"],
-  dispatch: ["delivery-booking"],
+const SKILLS: Record<string, Array<{ name: string; enabled: boolean }>> = {
+  quote: [
+    { name: "price-sheet-lookup", enabled: true },
+    { name: "quote-draft", enabled: true },
+  ],
+  super: [
+    { name: "order-status", enabled: true },
+    { name: "policy-answer", enabled: true },
+    { name: "stock-check", enabled: true },
+  ],
+  code: [
+    { name: "repo-read", enabled: true },
+    { name: "test-runner", enabled: true },
+    { name: "deploy-preview", enabled: false },
+  ],
+  dispatch: [{ name: "delivery-booking", enabled: true }],
 };
 
 const USAGE: Record<string, Record<string, unknown>> = {
@@ -114,10 +125,7 @@ export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
     if (!identity) throw new RpcError({ code: "NOT_FOUND", message: "Agent not found" });
     return identity;
   },
-  "skills.list": (params) => {
-    const names = SKILLS[param(params, "agentId") ?? ""] ?? [];
-    return { skills: names.map((name) => ({ name, enabled: true })) };
-  },
+  "skills.list": (params) => ({ skills: SKILLS[param(params, "agentId") ?? ""] ?? [] }),
   "usage.summary": (params) => USAGE[param(params, "period") ?? "this-month"] ?? USAGE["this-month"],
   "quota.usage": () => ({ currency: "VND", monthlyCap: 1_000_000, perAgentDaily: 200_000, atLimit: "pause-agents" }),
 };

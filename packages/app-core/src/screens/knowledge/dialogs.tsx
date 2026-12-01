@@ -1,6 +1,6 @@
 import { Dialog, Icon } from "@dewee/ui";
 import { type ReactNode, useId } from "react";
-import { ActionsOff } from "../../features/agents/ui";
+import { ActionsOff, OffButton } from "../../features/agents/ui";
 import { useT } from "../../runtime";
 import { knowledgeMessages } from "./messages";
 
@@ -49,9 +49,9 @@ export function AddDocumentDialog({ open, onClose }: { open: boolean; onClose: (
               <button type="button" className="btn" onClick={onClose}>
                 {t("cancel")}
               </button>
-              <button type="button" className="btn-p" disabled aria-describedby={describedBy}>
+              <OffButton className="btn-p" describedBy={describedBy}>
                 {t("addDocument")}
-              </button>
+              </OffButton>
             </>
           )}
         </ActionsOff>
@@ -75,9 +75,9 @@ export function ConnectDriveDialog({ open, onClose }: { open: boolean; onClose: 
               <button type="button" className="btn" onClick={onClose}>
                 {t("cancel")}
               </button>
-              <button type="button" className="btn-p" disabled aria-describedby={describedBy}>
+              <OffButton className="btn-p" describedBy={describedBy}>
                 {t("driveContinue")}
-              </button>
+              </OffButton>
             </>
           )}
         </ActionsOff>

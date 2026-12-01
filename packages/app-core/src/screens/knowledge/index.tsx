@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import { useDemoSamples } from "../../features/agents/samples";
-import { ActionsOff, LaneDemoBadge } from "../../features/agents/ui";
+import { ActionsOff, LaneDemoBadge, OffButton } from "../../features/agents/ui";
 import { useRuntime, useT } from "../../runtime";
 import { AddDocumentDialog, ConnectDriveDialog } from "./dialogs";
 import { knowledgeMessages } from "./messages";
@@ -23,15 +23,27 @@ export default function KnowledgeScreen() {
   const [dialog, setDialog] = useState<"doc" | "drive" | null>(null);
   const { samples, pending } = useDemoSamples();
   const sources = samples ? filterSources(samples.demoKnowledgeSources, filter) : [];
-  const actions = (describedBy?: string) => (
-    <>
-      <button type="button" className="btn" disabled={!demo} aria-describedby={describedBy} onClick={() => setDialog("drive")}>
+  // Outside demo the actions are switched off: focusable with their reason, and no handler attached.
+  const actions = demo ? (
+    <div className="row wrap">
+      <button type="button" className="btn" onClick={() => setDialog("drive")}>
         {t("connectDrive")}
       </button>
-      <button type="button" className="btn-p" disabled={!demo} aria-describedby={describedBy} onClick={() => setDialog("doc")}>
+      <button type="button" className="btn-p" onClick={() => setDialog("doc")}>
         {t("addDocument")}
       </button>
-    </>
+    </div>
+  ) : (
+    <ActionsOff reason={t("actionsOff")}>
+      {(describedBy) => (
+        <>
+          <OffButton describedBy={describedBy}>{t("connectDrive")}</OffButton>
+          <OffButton className="btn-p" describedBy={describedBy}>
+            {t("addDocument")}
+          </OffButton>
+        </>
+      )}
+    </ActionsOff>
   );
   return (
     <div className="ak-screen">
@@ -64,7 +76,7 @@ export default function KnowledgeScreen() {
               {t("titleB")}
             </h1>
           </div>
-          {demo ? <div className="row wrap">{actions()}</div> : <ActionsOff reason={t("actionsOff")}>{actions}</ActionsOff>}
+          {actions}
         </div>
         <div className="tile-band thin" aria-hidden="true" />
         {pending ? (

@@ -1,5 +1,5 @@
 import { Skeleton, StateNotice } from "@dewee/ui";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { useAgents } from "../../features/agents/hooks";
 import { LoadError } from "../../features/agents/ui";
 import { useT } from "../../runtime";
@@ -23,10 +23,20 @@ export default function AgentsScreen() {
           <Skeleton lines={5} />
         ) : agents.isError ? (
           <LoadError error={agents.error} onRetry={() => void agents.refetch()} />
-        ) : !selectedId ? (
-          <StateNotice title={t("emptyTitle")} body={t("emptyBody")} />
+        ) : selectedId ? (
+          <AgentProfileView key={selectedId} agentId={selectedId} rosterName={selected?.name} partnerOrg={selected?.partnerOrg} />
+        ) : list.length > 0 ? (
+          <StateNotice
+            title={t("partnerOnlyTitle")}
+            body={t("partnerOnlyBody")}
+            action={
+              <Link className="btn" to="/shared">
+                {t("openShared")}
+              </Link>
+            }
+          />
         ) : (
-          <AgentProfileView key={selectedId} agentId={selectedId} partnerOrg={selected?.partnerOrg} />
+          <StateNotice title={t("emptyTitle")} body={t("emptyBody")} />
         )}
       </main>
     </div>

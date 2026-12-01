@@ -1,8 +1,11 @@
 import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { demoHandlers } from "./demo";
-import { classifyError, formatMoney, parseAgentList, parseAgentProfile, parseSkills, relativeTime } from "./model";
+import { canRetry, classifyError, formatMoney, parseAgentList, parseAgentProfile, parseSkills, relativeTime } from "./model";
+import { PayloadShapeError } from "./payload";
 import { capStatus, monthName, parseQuota, parseUsageSummary, spendShares } from "./usage-model";
+
+const rpc = (code: string, retryable?: boolean) => new RpcError({ code, message: "", retryable });
 
 describe("parseAgentList", () => {
   it("maps names, statuses and partner agents, dropping unidentifiable or duplicate entries", () => {
@@ -21,20 +24,25 @@ describe("parseAgentList", () => {
     expect(agents).toEqual([
       { id: "a", name: "Quote Agent", status: "working", partnerOrg: undefined },
       { id: "b", name: "Super Agent", status: "idle", partnerOrg: undefined },
-      { id: "c", name: "c", status: "unknown", partnerOrg: undefined },
+      { id: "c", name: undefined, status: "unknown", partnerOrg: undefined },
       { id: "d", name: "Dispatch Bot", status: "unknown", partnerOrg: "Giao Vận Nhanh" },
     ]);
   });
 
-  it("accepts a bare array and returns nothing for non-list payloads", () => {
+  it("accepts a bare array or an empty list", () => {
     expect(parseAgentList([{ id: "x" }])).toHaveLength(1);
-    expect(parseAgentList("nope")).toEqual([]);
-    expect(parseAgentList(undefined)).toEqual([]);
+    expect(parseAgentList({ agents: [] })).toEqual([]);
+  });
+
+  it("throws a shape error for a payload it does not recognise instead of reporting no agents", () => {
+    for (const raw of [{ data: "x" }, null, { agents: "x" }, "nope", undefined]) {
+      expect(() => parseAgentList(raw)).toThrow(PayloadShapeError);
+    }
   });
 });
 
 describe("parseAgentProfile", () => {
-  it("reads known fields, keeps rooms as strings and ignores unknown reply rules", () => {
+  it("reads known fields, keeps rooms as strings, ignores unknown reply rules and never assumes a currency", () => {
     const p = parseAgentProfile(
       { identity: { name: "Code Agent", version: 3, rooms: ["web", 4, ""], replyRule: "sometimes", dailyBudget: 150000 } },
       "code",
@@ -48,21 +56,35 @@ describe("parseAgentProfile", () => {
       model: undefined,
       replyRule: undefined,
       rooms: ["web"],
-      dailyBudget: { amount: 150000, currency: "VND" },
+      dailyBudget: { amount: 150000, currency: undefined },
     });
   });
 
-  it("returns null for a payload that is not an object", () => {
-    expect(parseAgentProfile("x", "a")).toBeNull();
+  it("keeps a missing name missing rather than showing the id", () => {
+    expect(parseAgentProfile({ id: "code" }, "code")?.name).toBeUndefined();
+  });
+
+  it("treats a null payload or an identity without id or name as no such agent", () => {
+    expect(parseAgentProfile(null, "a")).toBeNull();
+    expect(parseAgentProfile({ description: "orphan" }, "a")).toBeNull();
+  });
+
+  it("throws a shape error for a payload that is not a record", () => {
+    expect(() => parseAgentProfile("x", "a")).toThrow(PayloadShapeError);
+    expect(() => parseAgentProfile([], "a")).toThrow(PayloadShapeError);
   });
 });
 
 describe("parseSkills", () => {
-  it("accepts strings and objects and keeps the enabled flag", () => {
-    expect(parseSkills({ skills: ["a", { name: "b", enabled: false }, { nope: 1 }, ""] })).toEqual([
+  it("accepts strings and objects, keeps the enabled flag and drops duplicate names", () => {
+    expect(parseSkills({ skills: ["a", { name: "b", enabled: false }, { nope: 1 }, "", "a", { name: "b" }] })).toEqual([
       { name: "a", enabled: true },
       { name: "b", enabled: false },
     ]);
+  });
+
+  it("throws a shape error for an unrecognised payload", () => {
+    expect(() => parseSkills({ skills: "x" })).toThrow(PayloadShapeError);
   });
 });
 
@@ -75,20 +97,39 @@ describe("usage and quota", () => {
         { id: "q", name: "Quote Agent", cost: 182000, kind: "agent" },
         { id: "neg", amount: -1 },
         { label: "no id", amount: 5 },
+        { id: "q", amount: 1000 },
+        { id: "z", amount: 7 },
       ],
     });
-    expect(s.currency).toBe("VND");
+    expect(s.currency).toBeUndefined();
     expect(s.period).toEqual({ year: 2026, month: 11 });
     expect(s.spent).toBe(512000);
     expect(s.cap).toBeUndefined();
-    expect(s.breakdown).toEqual([{ id: "q", label: "Quote Agent", kind: "agent", amount: 182000 }]);
+    expect(s.breakdown).toEqual([
+      { id: "q", label: "Quote Agent", kind: "agent", amount: 183000 },
+      { id: "z", label: undefined, kind: "other", amount: 7 },
+    ]);
     expect(monthName({ year: 2026, month: 11 }, "en")).toBe("November");
     expect(monthName({ year: 2026, month: 11 }, "vi")).toMatch(/11/);
   });
 
+  it("separates an unreported breakdown from an empty one", () => {
+    expect(parseUsageSummary({ spent: 0 }).breakdown).toBeUndefined();
+    expect(parseUsageSummary({ spent: 0, breakdown: [] }).breakdown).toEqual([]);
+  });
+
+  it("throws a shape error for an unrecognised summary or quota payload", () => {
+    for (const raw of [{ data: "x" }, null, [], "x", { spent: 1, breakdown: "x" }]) {
+      expect(() => parseUsageSummary(raw)).toThrow(PayloadShapeError);
+    }
+    for (const raw of [{ data: "x" }, null, []]) {
+      expect(() => parseQuota(raw)).toThrow(PayloadShapeError);
+    }
+  });
+
   it("maps quota limits and rejects unknown limit behaviour", () => {
     expect(parseQuota({ monthlyCap: 1000000, perAgentDaily: 200000, atLimit: "explode" })).toEqual({
-      currency: "VND",
+      currency: undefined,
       monthlyCap: 1000000,
       perAgentDaily: 200000,
       atLimit: undefined,
@@ -114,9 +155,10 @@ describe("usage and quota", () => {
     expect(capStatus(undefined, 10)).toBeUndefined();
   });
 
-  it("formats VND with Vietnamese grouping in any UI language", () => {
+  it("formats VND with Vietnamese grouping, and shows no symbol for an unknown currency", () => {
     expect(formatMoney(512000, "VND", "en")).toBe("512.000 ₫");
     expect(formatMoney(5, "USD", "en")).toBe("$5.00");
+    expect(formatMoney(512000, undefined, "en")).not.toMatch(/₫|\$/);
   });
 });
 
@@ -128,12 +170,26 @@ describe("relativeTime", () => {
   });
 });
 
-describe("classifyError", () => {
-  it("separates sign-in, missing, unavailable and retryable failures", () => {
-    expect(classifyError(new RpcError({ code: "UNAUTHENTICATED", message: "" }))).toBe("signed-out");
-    expect(classifyError(new RpcError({ code: "NOT_FOUND", message: "" }))).toBe("not-found");
-    expect(classifyError(new RpcError({ code: "UNAVAILABLE", message: "" }))).toBe("unavailable");
+describe("classifyError and canRetry", () => {
+  it("separates sign-in, access, missing, unavailable and other failures", () => {
+    expect(classifyError(rpc("UNAUTHENTICATED"))).toBe("signed-out");
+    expect(classifyError(rpc("PERMISSION_DENIED"))).toBe("denied");
+    expect(classifyError(rpc("FORBIDDEN"))).toBe("denied");
+    expect(classifyError(rpc("NOT_FOUND"))).toBe("not-found");
+    expect(classifyError(rpc("UNAVAILABLE"))).toBe("unavailable");
+    expect(classifyError(rpc("METHOD_NOT_FOUND"))).toBe("unavailable");
+    expect(classifyError(rpc("UNAVAILABLE", true))).toBe("error");
+    expect(classifyError(rpc("INTERNAL"))).toBe("error");
+    expect(classifyError(new PayloadShapeError("agents.list"))).toBe("error");
     expect(classifyError(new Error("boom"))).toBe("error");
+  });
+
+  it("offers retry only when the server marks it retryable or the request never reached it", () => {
+    expect(canRetry(rpc("UNAVAILABLE", true))).toBe(true);
+    expect(canRetry(rpc("INTERNAL"))).toBe(false);
+    expect(canRetry(rpc("PERMISSION_DENIED"))).toBe(false);
+    expect(canRetry(new PayloadShapeError("usage.summary"))).toBe(false);
+    expect(canRetry(new TypeError("Failed to fetch"))).toBe(true);
   });
 });
 
@@ -147,9 +203,14 @@ describe("demo fixtures", () => {
     const profile = parseAgentProfile(await call("agent.identity.get", { agentId: "quote" }), "quote");
     expect(profile?.replyRule).toBe("mentioned");
     expect(profile?.dailyBudget).toEqual({ amount: 200000, currency: "VND" });
-    expect(parseSkills(await call("skills.list", { agentId: "code" })).map((s) => s.name)).toEqual(["repo-read", "test-runner"]);
+    expect(parseSkills(await call("skills.list", { agentId: "code" }))).toEqual([
+      { name: "repo-read", enabled: true },
+      { name: "test-runner", enabled: true },
+      { name: "deploy-preview", enabled: false },
+    ]);
     const usage = parseUsageSummary(await call("usage.summary", { period: "this-month" }));
-    expect(usage.breakdown.reduce((s, l) => s + l.amount, 0)).toBe(usage.spent);
+    expect(usage.currency).toBe("VND");
+    expect(usage.breakdown?.reduce((s, l) => s + l.amount, 0)).toBe(usage.spent);
     expect(parseQuota(await call("quota.usage")).atLimit).toBe("pause-agents");
   });
 

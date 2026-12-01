@@ -1,9 +1,9 @@
 import { formatNumber } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { type UsagePeriod, useUsageSummary } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
-import { LaneDemoBadge, LoadError, StatCard } from "../../features/agents/ui";
+import { LaneDemoBadge, LoadError, NotReported, StatCard } from "../../features/agents/ui";
 import { capStatus, monthName, type UsageSummary } from "../../features/agents/usage-model";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { LimitsCard } from "./limits-card";
@@ -16,8 +16,8 @@ const capTone = { under: "ok", near: "warn", reached: "bad" } as const;
 function Stats({ s }: { s: UsageSummary }) {
   const t = useT(usageMessages);
   const locale = useLocale();
-  const n = (v: number | undefined) => (v === undefined ? t("notReported") : formatNumber(v, locale));
-  const money = (v: number | undefined) => (v === undefined ? t("notReported") : formatMoney(v, s.currency, locale));
+  const n = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatNumber(v, locale));
+  const money = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatMoney(v, s.currency, locale));
   const status = capStatus(s.spent, s.cap);
   const capLabel = { under: t("capUnder"), near: t("capNear"), reached: t("capReached") };
   return (
@@ -30,13 +30,50 @@ function Stats({ s }: { s: UsageSummary }) {
         note={
           s.cap !== undefined && (
             <span className="row wrap" style={{ gap: 6 }}>
-              {t("ofCap", { cap: money(s.cap) })}
+              {t("ofCap", { cap: formatMoney(s.cap, s.currency, locale) })}
               {status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>}
             </span>
           )
         }
       />
       <StatCard label={t("failed")} value={n(s.failedOrRetried)} />
+    </div>
+  );
+}
+
+/**
+ * Period choice. Only the demo fixtures accept a period today, so a real
+ * server shows the current period as text with the reason, not a dead control.
+ */
+function PeriodPicker({ period, month, onChange }: { period: UsagePeriod; month?: string; onChange: (p: UsagePeriod) => void }) {
+  const t = useT(usageMessages);
+  const { demo } = useRuntime();
+  const id = useId();
+  if (!demo)
+    return (
+      <div className="col" style={{ gap: 4 }}>
+        <span className="s13">
+          <span className="sub">{t("period")}: </span>
+          {month ?? t("currentPeriod")}
+        </span>
+        <span className="small muted">{t("periodOff")}</span>
+      </div>
+    );
+  return (
+    <div className="col" style={{ gap: 4 }}>
+      <label htmlFor={id} className="sr">
+        {t("period")}
+      </label>
+      <select
+        id={id}
+        className="input"
+        style={{ width: "auto" }}
+        value={period}
+        onChange={(e) => onChange(e.target.value === "last-month" ? "last-month" : "this-month")}
+      >
+        <option value="this-month">{t("thisMonth")}</option>
+        <option value="last-month">{t("lastMonth")}</option>
+      </select>
     </div>
   );
 }
@@ -48,8 +85,6 @@ export default function UsageScreen() {
   const { demo } = useRuntime();
   const [period, setPeriod] = useState<UsagePeriod>("this-month");
   const summary = useUsageSummary(period);
-  const periodId = useId();
-  const periodReason = useId();
   const month = summary.data?.period ? monthName(summary.data.period, locale) : undefined;
   return (
     <div className="ak-screen">
@@ -65,28 +100,7 @@ export default function UsageScreen() {
               {t("title")}
             </h1>
           </div>
-          <div className="col" style={{ gap: 4 }}>
-            <label htmlFor={periodId} className="sr">
-              {t("period")}
-            </label>
-            <select
-              id={periodId}
-              className="input"
-              style={{ width: "auto" }}
-              value={period}
-              disabled={!demo}
-              aria-describedby={demo ? undefined : periodReason}
-              onChange={(e) => setPeriod(e.target.value === "last-month" ? "last-month" : "this-month")}
-            >
-              <option value="this-month">{t("thisMonth")}</option>
-              <option value="last-month">{t("lastMonth")}</option>
-            </select>
-            {!demo && (
-              <span id={periodReason} className="small muted">
-                {t("periodOff")}
-              </span>
-            )}
-          </div>
+          <PeriodPicker period={period} month={month} onChange={setPeriod} />
         </div>
         <div className="tile-band thin" aria-hidden="true" />
         {summary.isPending ? (
@@ -97,9 +111,9 @@ export default function UsageScreen() {
           <>
             <Stats s={summary.data} />
             <SpendChart lines={summary.data.breakdown} currency={summary.data.currency} />
+            <LimitsCard />
           </>
         )}
-        <LimitsCard />
         {demo && <div className="small muted">{t("illustrative")}</div>}
       </main>
     </div>

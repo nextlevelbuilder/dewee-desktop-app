@@ -1,16 +1,18 @@
 import type { Locale } from "@dewee/core";
-import { isRec, list, num, str } from "./payload";
+import { isRec, num, optionalList, requireRecord, str } from "./payload";
 
 /**
  * Usage and budget view models mapped from `usage.summary` and `quota.usage`.
- * Shapes are unverified proposals: unknown fields are ignored and invalid
- * breakdown lines dropped. Budget enforcement stays on the server.
+ * Shapes are unverified proposals: a payload without any recognised field is a
+ * shape error, unknown fields are ignored and invalid breakdown lines dropped.
+ * The currency is never assumed. Budget enforcement stays on the server.
  */
 export type ConsumerKind = "agent" | "devbox" | "mini-apps" | "other";
 
 export interface SpendLine {
   id: string;
-  label: string;
+  /** Display label; undefined when the server sent none (the UI shows a placeholder, never the id). */
+  label?: string;
   kind: ConsumerKind;
   amount: number;
 }
@@ -22,14 +24,15 @@ export interface CalendarMonth {
 }
 
 export interface UsageSummary {
-  currency: string;
+  currency?: string;
   period?: CalendarMonth;
   spent?: number;
   cap?: number;
   acceptedTasks?: number;
   costPerAccepted?: number;
   failedOrRetried?: number;
-  breakdown: SpendLine[];
+  /** Undefined when the server reports no breakdown; an empty list means no spend. */
+  breakdown?: SpendLine[];
 }
 
 function toKind(v: string | undefined): ConsumerKind {
@@ -45,29 +48,44 @@ function toCalendarMonth(v: string | undefined): CalendarMonth | undefined {
   return month >= 1 && month <= 12 ? { year, month } : undefined;
 }
 
-export function parseUsageSummary(raw: unknown): UsageSummary {
-  const r = isRec(raw) ? raw : {};
-  const breakdown = list(r.breakdown ?? r.byConsumer ?? r.byAgent).flatMap((item): SpendLine[] => {
-    if (!isRec(item)) return [];
+const SPENT = ["spent", "totalCost", "cost"];
+const CAP = ["cap", "budget"];
+const ACCEPTED = ["acceptedTasks", "accepted"];
+const FAILED = ["failedOrRetried", "failed"];
+const BREAKDOWN = ["breakdown", "byConsumer", "byAgent"];
+
+/** Lines with the same id are one consumer: their amounts are added, the first label kept. */
+function parseBreakdown(items: unknown[]): SpendLine[] {
+  const byId = new Map<string, SpendLine>();
+  for (const item of items) {
+    if (!isRec(item)) continue;
     const id = str(item, "id", "agentId", "key");
     const amount = num(item, "amount", "cost", "spent");
-    if (!id || amount === undefined || amount < 0) return [];
-    return [{ id, label: str(item, "label", "name", "displayName") ?? id, kind: toKind(str(item, "kind", "type")), amount }];
-  });
+    if (!id || amount === undefined || amount < 0) continue;
+    const prev = byId.get(id);
+    if (prev) prev.amount += amount;
+    else byId.set(id, { id, label: str(item, "label", "name", "displayName"), kind: toKind(str(item, "kind", "type")), amount });
+  }
+  return [...byId.values()];
+}
+
+export function parseUsageSummary(raw: unknown): UsageSummary {
+  const r = requireRecord("usage.summary", raw, ...SPENT, ...CAP, ...ACCEPTED, ...FAILED, ...BREAKDOWN, "costPerAccepted");
+  const lines = optionalList("usage.summary", r, ...BREAKDOWN);
   return {
-    currency: str(r, "currency") ?? "VND",
+    currency: str(r, "currency"),
     period: toCalendarMonth(str(r, "periodStart", "period", "from")),
-    spent: num(r, "spent", "totalCost", "cost"),
-    cap: num(r, "cap", "budget"),
-    acceptedTasks: num(r, "acceptedTasks", "accepted"),
+    spent: num(r, ...SPENT),
+    cap: num(r, ...CAP),
+    acceptedTasks: num(r, ...ACCEPTED),
     costPerAccepted: num(r, "costPerAccepted"),
-    failedOrRetried: num(r, "failedOrRetried", "failed"),
-    breakdown,
+    failedOrRetried: num(r, ...FAILED),
+    breakdown: lines && parseBreakdown(lines),
   };
 }
 
 export interface QuotaLimits {
-  currency: string;
+  currency?: string;
   monthlyCap?: number;
   perAgentDaily?: number;
   /** What the server does at 100% of the monthly cap. */
@@ -75,10 +93,10 @@ export interface QuotaLimits {
 }
 
 export function parseQuota(raw: unknown): QuotaLimits {
-  const r = isRec(raw) ? raw : {};
+  const r = requireRecord("quota.usage", raw, "monthlyCap", "monthly", "perAgentDaily", "agentDaily", "atLimit", "onLimit");
   const at = str(r, "atLimit", "onLimit");
   return {
-    currency: str(r, "currency") ?? "VND",
+    currency: str(r, "currency"),
     monthlyCap: num(r, "monthlyCap", "monthly"),
     perAgentDaily: num(r, "perAgentDaily", "agentDaily"),
     atLimit: at === "pause-agents" || at === "notify" ? at : undefined,

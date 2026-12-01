@@ -1,24 +1,38 @@
 import { Skeleton } from "@dewee/ui";
+import type { ReactNode } from "react";
 import { useQuotaUsage } from "../../features/agents/hooks";
-import { formatMoney } from "../../features/agents/model";
-import { ActionsOff, LoadError } from "../../features/agents/ui";
+import { laneMessages } from "../../features/agents/messages";
+import { canRetry, formatMoney } from "../../features/agents/model";
+import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
 import { usageMessages } from "./messages";
 
-/** Budget caps from `quota.usage`. Editing is a policy write and stays off in this build. */
+/**
+ * Budget caps from `quota.usage`. Editing is a policy write and stays off in
+ * this build. A failure here is a quiet inline line: the page-level notice
+ * stays the screen's only primary action.
+ */
 export function LimitsCard() {
   const t = useT(usageMessages);
+  const tl = useT(laneMessages);
   const locale = useLocale();
   const quota = useQuotaUsage();
   const q = quota.data;
-  const money = (n: number | undefined) => (n === undefined ? t("notReported") : formatMoney(n, q?.currency ?? "VND", locale));
+  const money = (n: number | undefined): ReactNode => (n === undefined ? <NotReported /> : formatMoney(n, q?.currency, locale));
   return (
     <section className="card pad col" aria-labelledby="ak-limits">
       <b id="ak-limits">{t("limits")}</b>
       {quota.isPending ? (
         <Skeleton lines={3} />
       ) : quota.isError ? (
-        <LoadError error={quota.error} onRetry={() => void quota.refetch()} />
+        <div className="row wrap small muted">
+          <span className="grow">{t("limitsError")}</span>
+          {canRetry(quota.error) && (
+            <button type="button" className="btn btn-sm" onClick={() => void quota.refetch()}>
+              {tl("retry")}
+            </button>
+          )}
+        </div>
       ) : (
         <ActionsOff reason={t("editOff")}>
           {(describedBy) => (
@@ -29,28 +43,16 @@ export function LimitsCard() {
               <div className="row s13">
                 <span className="grow">{t("monthlyCap")}</span>
                 <span className="mono">{money(q?.monthlyCap)}</span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled
-                  aria-describedby={describedBy}
-                  aria-label={`${t("edit")}: ${t("monthlyCap")}`}
-                >
+                <OffButton className="btn btn-sm" describedBy={describedBy} label={`${t("edit")}: ${t("monthlyCap")}`}>
                   {t("edit")}
-                </button>
+                </OffButton>
               </div>
               <div className="row s13">
                 <span className="grow">{t("perAgentDay")}</span>
                 <span className="mono">{money(q?.perAgentDaily)}</span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled
-                  aria-describedby={describedBy}
-                  aria-label={`${t("edit")}: ${t("perAgentDay")}`}
-                >
+                <OffButton className="btn btn-sm" describedBy={describedBy} label={`${t("edit")}: ${t("perAgentDay")}`}>
                   {t("edit")}
-                </button>
+                </OffButton>
               </div>
               {q?.atLimit && (
                 <div className="row s13 wrap">

@@ -1,10 +1,11 @@
-import { formatNumber } from "@dewee/core";
+import { formatNumber, RpcError } from "@dewee/core";
 import { Skeleton } from "@dewee/ui";
 import { Link } from "react-router";
 import { useAgentProfile } from "../../features/agents/hooks";
+import { laneMessages } from "../../features/agents/messages";
 import { formatMoney } from "../../features/agents/model";
 import { useDemoSamples } from "../../features/agents/samples";
-import { ActionsOff, LaneDemoBadge, LoadError, StatCard } from "../../features/agents/ui";
+import { ActionsOff, LaneDemoBadge, LoadError, OffButton, StatCard } from "../../features/agents/ui";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { agentsMessages } from "./messages";
 import { CapabilitiesCard, RoomsCard } from "./profile-cards";
@@ -25,24 +26,29 @@ function OutcomeStats({ agentId }: { agentId: string }) {
   );
 }
 
-export function AgentProfileView({ agentId, partnerOrg }: { agentId: string; partnerOrg?: string }) {
+/** A null profile (no such agent) is explained with the same notice as a NOT_FOUND error. */
+const NOT_FOUND = new RpcError({ code: "NOT_FOUND", message: "Agent not found" });
+
+export function AgentProfileView({ agentId, rosterName, partnerOrg }: { agentId: string; rosterName?: string; partnerOrg?: string }) {
   const t = useT(agentsMessages);
+  const tl = useT(laneMessages);
   const { demo } = useRuntime();
   const query = useAgentProfile(agentId);
   if (query.isPending) return <Skeleton lines={5} />;
   if (query.isError || !query.data)
-    return <LoadError error={query.error} onRetry={() => void query.refetch()} notFoundBody={t("notFoundBody")} />;
+    return <LoadError error={query.error ?? NOT_FOUND} onRetry={() => void query.refetch()} notFoundBody={t("notFoundBody")} />;
   const profile = query.data;
+  const name = profile.name ?? rosterName;
   return (
     <>
       <div className="row wrap" style={{ gap: 16 }}>
         <span className="av av-a" style={{ width: 64, height: 64, fontSize: 26, borderRadius: 18 }} aria-hidden="true">
-          {profile.name.charAt(0).toUpperCase()}
+          {name ? name.charAt(0).toUpperCase() : "?"}
         </span>
         <div className="ak-title">
           <div className="row wrap" style={{ gap: 8 }}>
             <h1 className="h1" style={{ fontSize: 34 }}>
-              {profile.name}
+              {name ?? tl("unnamedAgent")}
             </h1>
             {partnerOrg && <span className="tag tag-b">{t("partnerOf", { org: partnerOrg })}</span>}
             {demo && <LaneDemoBadge />}
@@ -55,9 +61,9 @@ export function AgentProfileView({ agentId, partnerOrg }: { agentId: string; par
               <Link className="btn" to={`/dm/${encodeURIComponent(profile.id)}`}>
                 {t("message")}
               </Link>
-              <button type="button" className="btn-p" disabled aria-describedby={describedBy}>
+              <OffButton className="btn-p" describedBy={describedBy}>
                 {t("giveTask")}
-              </button>
+              </OffButton>
             </>
           )}
         </ActionsOff>

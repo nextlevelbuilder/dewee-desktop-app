@@ -1,7 +1,8 @@
 import { Chip, Icon, Skeleton } from "@dewee/ui";
 import { Link } from "react-router";
+import { laneMessages } from "../../features/agents/messages";
 import type { AgentSummary } from "../../features/agents/model";
-import { ActionsOff } from "../../features/agents/ui";
+import { ActionsOff, OffButton } from "../../features/agents/ui";
 import { useT } from "../../runtime";
 import { agentsMessages } from "./messages";
 
@@ -16,6 +17,7 @@ function StatusLabel({ agent }: { agent: AgentSummary }) {
 /** Workspace roster. Partner agents open the shared room where they act. */
 export function AgentList({ agents, selectedId, loading }: { agents: AgentSummary[]; selectedId?: string; loading: boolean }) {
   const t = useT(agentsMessages);
+  const tl = useT(laneMessages);
   return (
     <aside className="side ak-side ak-w280" aria-label={t("listLabel")}>
       <div className="eyebrow" style={{ padding: "0 10px 10px" }}>
@@ -41,9 +43,9 @@ export function AgentList({ agents, selectedId, loading }: { agents: AgentSummar
                     style={a.partnerOrg ? { borderRadius: 7 } : undefined}
                     aria-hidden="true"
                   >
-                    {a.name.charAt(0).toUpperCase()}
+                    {a.name ? a.name.charAt(0).toUpperCase() : "?"}
                   </span>
-                  <span className="grow">{a.name}</span>
+                  <span className={a.name ? "grow" : "grow muted"}>{a.name ?? tl("unnamedAgent")}</span>
                   <StatusLabel agent={a} />
                 </Link>
               </li>
@@ -54,10 +56,10 @@ export function AgentList({ agents, selectedId, loading }: { agents: AgentSummar
       <div style={{ margin: "12px 10px 0" }}>
         <ActionsOff reason={t("newAgentOff")}>
           {(describedBy) => (
-            <button type="button" className="btn btn-sm" disabled aria-describedby={describedBy}>
+            <OffButton className="btn btn-sm" describedBy={describedBy}>
               <Icon name="plus" size={12} />
               {t("newAgent")}
-            </button>
+            </OffButton>
           )}
         </ActionsOff>
       </div>

@@ -3,7 +3,7 @@ import { type RefObject, useId } from "react";
 import { Link } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import type { DemoSamples } from "../../features/agents/samples";
-import { LaneDemoBadge, shortcut } from "../../features/agents/ui";
+import { LaneDemoBadge, OffButton, shortcut } from "../../features/agents/ui";
 import { WorkbenchOffNotice } from "../../features/agents/workbench-surface";
 import { useT } from "../../runtime";
 import { workbenchMessages } from "./messages";
@@ -11,8 +11,9 @@ import { workbenchMessages } from "./messages";
 const tab = { borderRadius: "9px 9px 0 0", padding: "7px 14px" } as const;
 
 /**
- * DevBox sidebar, rendered read-only: no PTY is opened and every control that
- * would act on the box is disabled and described by the off notice.
+ * DevBox sidebar, rendered read-only: no PTY is opened, and every control that
+ * would act on the box is switched off (focusable, no handler) and described by
+ * the off notice.
  */
 export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logRef: RefObject<HTMLDivElement | null> }) {
   const t = useT(workbenchMessages);
@@ -34,16 +35,16 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
             <span className="tag tag-b">{t("devboxTag", { name: box.name, isolation: box.isolation, region: box.region })}</span>
             <span className="row small muted" style={{ gap: 6 }}>
               <span className="live" aria-hidden="true" />
-              {t("attached", { n: box.leaseGeneration })}
+              {t("attached")}
             </span>
           </>
         ) : (
           <span className="chip chip-n">{t("notConnected")}</span>
         )}
         <span className="row" style={{ marginLeft: "auto" }}>
-          <button type="button" className="btn btn-sm" disabled aria-describedby={offId}>
+          <OffButton className="btn btn-sm" describedBy={offId}>
             {t("detach")}
-          </button>
+          </OffButton>
           <Link className="btn-g" to="/chat" aria-label={t("close")}>
             <Icon name="close" size={16} />
           </Link>
@@ -75,14 +76,14 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
               </Link>
             );
           return (
-            <button key={s.id} type="button" className="mono small btn-g" disabled aria-describedby={offId}>
+            <OffButton key={s.id} className="mono small btn-g" describedBy={offId}>
               {s.runtime}
-            </button>
+            </OffButton>
           );
         })}
-        <button type="button" className="btn-g" aria-label={t("newSession")} disabled aria-describedby={offId}>
+        <OffButton className="btn-g" label={t("newSession")} describedBy={offId}>
           <Icon name="plus" size={14} />
-        </button>
+        </OffButton>
       </nav>
       <div
         ref={logRef}
@@ -94,7 +95,7 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
         style={{ flex: 1, padding: "16px 18px", position: "relative", overflow: "auto" }}
       >
         {samples?.demoTerminal.map((line) => (
-          <div key={line.text} className={line.kind === "prompt" ? "muted" : `ak-${line.kind}`}>
+          <div key={line.id} className={line.kind === "prompt" ? "muted" : `ak-${line.kind}`}>
             {line.text}
           </div>
         ))}
@@ -105,8 +106,9 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
           <span aria-hidden="true">›</span>
           <input
             id={inputId}
-            className="mono s13 grow"
-            disabled
+            className="mono s13 grow ak-off"
+            readOnly
+            aria-disabled="true"
             aria-describedby={offId}
             placeholder={tl("terminalOff")}
             style={{ background: "transparent", border: 0, color: "var(--ink-3)" }}
@@ -116,13 +118,19 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
       <div className="row wrap small muted" style={{ padding: "10px 14px", borderTop: "1px solid var(--rule)", position: "relative" }}>
         {box && <span>{t("size", { cols: box.cols, rows: box.rows })}</span>}
         <span>{t("credentials")}</span>
+        {box && (
+          <details>
+            <summary>{t("technical")}</summary>
+            <span className="mono">{t("lease", { n: box.leaseGeneration })}</span>
+          </details>
+        )}
         <span className="row" style={{ marginLeft: "auto" }}>
-          <button type="button" className="btn btn-sm" disabled aria-describedby={offId}>
+          <OffButton className="btn btn-sm" describedBy={offId}>
             {t("interrupt", { key: shortcut("⌃C", "Ctrl+C") })}
-          </button>
-          <button type="button" className="btn-p btn-sm" disabled aria-describedby={offId}>
+          </OffButton>
+          <OffButton className="btn-p btn-sm" describedBy={offId}>
             {t("share")}
-          </button>
+          </OffButton>
         </span>
       </div>
     </aside>

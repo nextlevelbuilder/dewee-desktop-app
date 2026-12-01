@@ -56,8 +56,9 @@ export default function WorkbenchChatScreen() {
             <textarea
               id={composerId}
               rows={1}
-              className="grow"
-              disabled
+              className="grow ak-off"
+              readOnly
+              aria-disabled="true"
               aria-describedby={offId}
               placeholder={
                 samples
