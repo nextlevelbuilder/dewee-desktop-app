@@ -39,8 +39,14 @@ export type Frame = RequestFrame | ResponseFrame | EventFrame;
 
 /**
  * Methods the client UI may call. Both credential-holding relays (desktop Rust host
- * and web BFF) enforce this same allowlist; anything else is refused before it
- * reaches the Gateway. Credential-bearing `connect` is never callable from the UI.
+ * and web BFF) are meant to enforce this same allowlist; anything else is refused
+ * before it reaches the Gateway. Credential-bearing `connect` is never callable from
+ * the UI.
+ *
+ * PROPOSAL: this list is the client's request, not a verified contract. It becomes
+ * authoritative only once the upstream first-party client contract (Dewee #3228)
+ * lands, and the relays do not exist yet; until then the Gateway's own scope and
+ * ACL checks are the only enforcement.
  */
 export const CLIENT_METHODS = [
   "agents.list",
