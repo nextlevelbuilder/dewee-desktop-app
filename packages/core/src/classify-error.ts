@@ -53,9 +53,13 @@ const RETRYABLE_BY_KIND: Readonly<Record<ErrorKind, boolean>> = {
 };
 
 /**
- * Gateway WebSocket RPC error codes as they appear on the wire today, plus the
- * client's own UNAUTHENTICATED. A Map, so a code such as "constructor" cannot
- * resolve through the object prototype.
+ * Gateway WebSocket RPC error codes, plus the client's own UNAUTHENTICATED. Rows
+ * without a note are sent on the RPC layer today. A Map, so a code such as
+ * "constructor" cannot resolve through the object prototype.
+ *
+ * PROPOSAL: rows marked "catalog only" are in the Gateway's shared error catalog but
+ * were not seen on the RPC layer; their kind follows the catalog's meaning until a
+ * published client error catalog confirms it (nextlevelbuilder/dewee#3361).
  */
 const KIND_BY_CODE = new Map<string, ErrorKind>([
   // Raised by this client's signed-out transport before any request leaves the app.
@@ -66,7 +70,7 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["IDENTITY_LINK_REQUIRED", "signed-out"],
   ["LINK_EXPIRED", "signed-out"],
   ["LINK_REVOKED", "signed-out"],
-  // Browser pairing that is missing or no longer active.
+  // Catalog only.
   ["NOT_PAIRED", "signed-out"],
 
   // On a request frame the Gateway sends UNAUTHORIZED for a role or resource denial.
@@ -79,9 +83,11 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["POLICY_DENIED", "denied"],
   // The account is linked to someone else; only an administrator can resolve it.
   ["IDENTITY_CONFLICT", "denied"],
+  // The workspace has not been granted the model provider an agent needs.
+  ["resource_grant_provider_not_granted", "denied"],
 
   // Sent when membership of the workspace is removed, and also when the connection's
-  // own key or session token expired, was revoked or was rotated away. Session-ambiguous.
+  // own credential is no longer valid. Session-ambiguous: see `SESSION_AMBIGUOUS`.
   // PROPOSAL: separate codes for a revoked membership and an expired session
   // (nextlevelbuilder/dewee#3361).
   ["TENANT_ACCESS_REVOKED", "not-member"],
@@ -90,6 +96,7 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["TENANT_NOT_FOUND", "not-found"],
 
   ["NOT_IMPLEMENTED", "unsupported"],
+  // Catalog only (an HTTP refusal of an outdated client contract).
   ["INCOMPATIBLE_VERSION", "unsupported"],
   // PROPOSAL: the Gateway answers an unknown method with INVALID_REQUEST today, the same
   // code as a malformed request. A distinct "method not supported" code is requested in
@@ -100,10 +107,12 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["INVALID_REQUEST", "invalid"],
   ["TENANT_SELECTION_REQUIRED", "invalid"],
   ["REQUEST_TOO_LARGE", "invalid"],
-  ["IDEMPOTENCY_KEY_INVALID", "invalid"],
   ["IDEMPOTENCY_KEY_REUSED", "invalid"],
+  // Catalog only.
+  ["IDEMPOTENCY_KEY_INVALID", "invalid"],
 
-  // Sent with retryAfterMs and retryable: true.
+  // RATE_LIMITED arrives with retryAfterMs and retryable: true; RESOURCE_EXHAUSTED may
+  // arrive with no flag, and the kind's default treats it as retryable.
   ["RATE_LIMITED", "rate-limited"],
   ["RESOURCE_EXHAUSTED", "rate-limited"],
 
@@ -113,18 +122,23 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   // treated as transient.
   ["UNAVAILABLE", "unavailable"],
   ["SOURCE_UNAVAILABLE", "unavailable"],
+  // Catalog only.
   ["AGENT_TIMEOUT", "unavailable"],
 
   // Deliberately unknown, with the code preserved for the screen that owns the operation:
   // INTERNAL (outcome of a side effect is unknown), the conflict codes ALREADY_EXISTS,
-  // VERSION_CONFLICT, SESSION_CONFLICT, FAILED_PRECONDITION and NOT_LINKED (the target's
-  // state blocks the call), IDEMPOTENCY_IN_PROGRESS (the first attempt has not settled) and
-  // CHALLENGE_REQUIRED (an admission challenge this client cannot solve).
+  // VERSION_CONFLICT, SESSION_CONFLICT, FAILED_PRECONDITION and NOT_LINKED (catalog only;
+  // the target's state blocks the call), IDEMPOTENCY_IN_PROGRESS (the first attempt has not
+  // settled) and CHALLENGE_REQUIRED (an admission challenge this client cannot solve).
 ]);
 
 /**
  * Codes whose meaning depends on whether the session still exists. When the transport
  * reports it is signed out, the next action is signing in, not asking an admin.
+ *
+ * PROPOSAL: this relies on the credential-holding relay reporting `signed-out` once it
+ * fails to reconnect. No relay does yet, so until then the first request that fails
+ * after an expiry still classifies as denied or not-member (nextlevelbuilder/dewee#3361).
  */
 const SESSION_AMBIGUOUS = new Set(["UNAUTHORIZED", "TENANT_ACCESS_REVOKED"]);
 

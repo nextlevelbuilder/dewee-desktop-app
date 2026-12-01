@@ -6,7 +6,10 @@ import { RpcError } from "./transport";
 
 const rpc = (code: string, extra: { retryable?: boolean; details?: unknown } = {}) => new RpcError({ code, message: code, ...extra });
 
-/** Every code the Gateway RPC layer sends today, the client's own code and the proposed ones. */
+/**
+ * Every code the Gateway RPC layer sends today, the rest of the Gateway's shared catalog,
+ * the client's own UNAUTHENTICATED and the proposed METHOD_NOT_FOUND.
+ */
 const EXPECTED: ReadonlyArray<readonly [code: string, kind: ErrorKind, retryable: boolean]> = [
   ["UNAUTHENTICATED", "signed-out", false],
   ["IDENTITY_REQUIRED", "signed-out", false],
@@ -18,6 +21,7 @@ const EXPECTED: ReadonlyArray<readonly [code: string, kind: ErrorKind, retryable
   ["PERMISSION_DENIED", "denied", false],
   ["POLICY_DENIED", "denied", false],
   ["IDENTITY_CONFLICT", "denied", false],
+  ["resource_grant_provider_not_granted", "denied", false],
   ["TENANT_ACCESS_REVOKED", "not-member", false],
   ["NOT_FOUND", "not-found", false],
   ["TENANT_NOT_FOUND", "not-found", false],
