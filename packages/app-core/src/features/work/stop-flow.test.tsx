@@ -1,0 +1,208 @@
+// @vitest-environment jsdom
+import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
+import { onlineManager } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import McpTaskScreen from "../../screens/mcp-task";
+import { STOP_REASON } from "../../screens/mcp-task/stop-dialog";
+import { expectBlocked, renderScreen } from "./test-utils";
+
+const TASK = {
+  task_id: "task-1",
+  subject: "Restock report",
+  status: "running",
+  parent_agent_key: "agent-key-9f2",
+  created_at: new Date(Date.now() - 60_000).toISOString(),
+};
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
+  return renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", handlers, capabilities: { tasks: "live" } });
+}
+
+async function confirmStop() {
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+  const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+  return dialog;
+}
+
+afterEach(() => {
+  cleanup();
+  onlineManager.setOnline(true);
+});
+
+describe("task stop flow", () => {
+  it("shows pending until the server confirms the task stopped", async () => {
+    let task = TASK;
+    const answer = deferred<unknown>();
+    const stop = vi.fn((params: unknown) => {
+      expect(params).toEqual({ taskId: "task-1", reason: STOP_REASON });
+      return answer.promise;
+    });
+    renderTask({ "native_task.get": () => task, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    expect(within(dialog).queryByText("The task is stopped.")).toBeNull();
+    task = { ...TASK, status: "cancelled" };
+    await act(async () => answer.resolve(task));
+    expect(await within(dialog).findByText("The task is stopped.")).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one stop when confirm is clicked twice before re-rendering", async () => {
+    const stop = vi.fn(() => deferred<unknown>().promise);
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+    const confirm = within(dialog).getByRole("button", { name: "Cancel task" });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await within(dialog).findByText("Waiting for Dewee to confirm…");
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not claim a stop when the task had already completed", async () => {
+    const done = { ...TASK, status: "completed" };
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": () => done });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/ended on its own before the cancel arrived/)).toBeTruthy();
+    expect(within(dialog).queryByText("The task is stopped.")).toBeNull();
+  });
+
+  it("re-checks when the server answers with an unknown outcome", async () => {
+    const get = vi.fn(() => TASK);
+    const stop = vi.fn(() => ({ ...TASK, display_state: "outcome_unknown" }));
+    renderTask({ "native_task.get": get, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(get.mock.calls.length).toBeGreaterThan(1);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-checks an unknown outcome without resending", async () => {
+    const get = vi.fn(() => TASK);
+    const stop = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    renderTask({ "native_task.get": get, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel again…" })).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the re-check fails and re-checks only on request", async () => {
+    let getFails = false;
+    const get = vi.fn(() => {
+      if (getFails) throw new Error("offline");
+      return TASK;
+    });
+    const stop = vi.fn(() => {
+      getFails = true;
+      throw new Error("socket closed");
+    });
+    renderTask({ "native_task.get": get, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/couldn't re-check yet/, undefined, { timeout: 4000 })).toBeTruthy();
+    getFails = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains a refusal without claiming who may stop the task", async () => {
+    renderTask({
+      "native_task.get": () => TASK,
+      "native_task.stop": () => {
+        throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
+      },
+    });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/Dewee refused to stop this task/)).toBeTruthy();
+  });
+
+  it("can try again after a refusal, also after reopening, never on its own", async () => {
+    const stop = vi.fn(() => {
+      throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    await within(dialog).findByText(/Dewee refused to stop this task/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    const reopened = await screen.findByRole("dialog", { name: "Cancel this task?" });
+    expect(within(reopened).getByText(/Dewee refused to stop this task/)).toBeTruthy();
+    fireEvent.click(within(reopened).getByRole("button", { name: "Cancel again…" }));
+    expect(within(reopened).getByRole("button", { name: "Keep running" })).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("never queues a stop while offline or replays it on reconnect", async () => {
+    const stop = vi.fn(() => {
+      throw new Error("network down");
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+    expect(await within(dialog).findByText(/You're offline/)).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+    act(() => onlineManager.setOnline(true));
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses neutral words when the task can no longer be found", async () => {
+    renderTask({
+      "native_task.get": () => TASK,
+      "native_task.stop": () => {
+        throw new RpcError({ code: "NOT_FOUND", message: "gone" });
+      },
+    });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/can't find this task for you any more/)).toBeTruthy();
+  });
+});
+
+describe("task view states", () => {
+  it("keeps cancel reachable with a reason when the task is not running", async () => {
+    const { request } = renderTask({ "native_task.get": () => ({ ...TASK, status: "completed" }) });
+    expectBlocked(await screen.findByRole("button", { name: "Cancel task" }), "Only a running task can be cancelled.", request);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a neutral agent label, keeping the key in technical details", async () => {
+    renderTask({ "native_task.get": () => TASK });
+    await screen.findByRole("heading", { name: "Restock report" });
+    expect(screen.getByText(/· Agent/)).toBeTruthy();
+    expect(screen.getByText("agent-key-9f2").closest("details")).toBeTruthy();
+  });
+
+  it("says the feature is off instead of 'not found'", () => {
+    renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", capabilities: {} });
+    expect(screen.getByText("Task details aren't available yet")).toBeTruthy();
+    expect(screen.queryByText("Task not found")).toBeNull();
+  });
+
+  it("offers no retry for a request Dewee rejects", async () => {
+    renderTask({
+      "native_task.get": () => {
+        throw new RpcError({ code: "INVALID_REQUEST", message: "bad" });
+      },
+    });
+    expect(await screen.findByText(/turned this request down/, undefined, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to Tasks" })).toBeTruthy();
+  });
+});

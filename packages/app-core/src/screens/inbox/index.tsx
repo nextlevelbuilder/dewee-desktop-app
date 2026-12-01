@@ -1,10 +1,220 @@
-import { StateNotice } from "@dewee/ui";
+import { Button, Dialog, Skeleton, StateNotice } from "@dewee/ui";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router";
+import { ApprovalDialog } from "../../features/work/approval-dialog";
+import { splitInboxTasks } from "../../features/work/board";
+import { canQuery, useApprovals, useNativeTasks } from "../../features/work/hooks";
+import type { Approval } from "../../features/work/parse";
+import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { useSamples } from "../../features/work/samples";
+import { useAvailability, useRuntime, useT } from "../../runtime";
+import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
+import { inboxMessages } from "./messages";
+import { PrefsPanel } from "./prefs-panel";
 
-/** Placeholder until the "inbox" screen from the design lands. */
-export default function Screen() {
+type Tab = "needs-me" | "waiting" | "done";
+const parseTab = (v: string | null): Tab => (v === "waiting" || v === "done" ? v : "needs-me");
+const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1" ? import("./demo") : null);
+export type InboxSamples = typeof import("./demo");
+
+export default function InboxScreen() {
+  const t = useT(inboxMessages);
+  const { demo } = useRuntime();
+  const samples = useSamples("inbox", loadSamples);
+  const approvalsOn = canQuery(useAvailability("approvals"));
+  const tasksOn = canQuery(useAvailability("tasks"));
+  const approvals = useApprovals(approvalsOn);
+  const tasks = useNativeTasks(tasksOn);
+  const [params, setParams] = useSearchParams();
+  const tab = parseTab(params.get("tab"));
+  const reviewId = params.get("review");
+  const [selected, setSelected] = useState<Approval | null>(null);
+
+  // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is known.
+  // The selected approval is a snapshot, so the dialog keeps its outcome after a refetch drops it.
+  useEffect(() => {
+    const found = reviewId ? approvals.data?.find((a) => a.id === reviewId) : undefined;
+    if (found) setSelected(found);
+  }, [reviewId, approvals.data]);
+
+  const setParam = useCallback(
+    (key: string, value: string | null) =>
+      setParams(
+        (p) => {
+          const next = new URLSearchParams(p);
+          if (value === null) next.delete(key);
+          else next.set(key, value);
+          return next;
+        },
+        { replace: key === "review" && value === null },
+      ),
+    [setParams],
+  );
+  const closeReview = useCallback(() => {
+    setSelected(null);
+    setParam("review", null);
+  }, [setParam]);
+
+  // A deep link to a request that is no longer in the list gets an explanation, not silence.
+  const missing = !!reviewId && !selected && approvals.isSuccess && !approvals.data.some((a) => a.id === reviewId);
+
+  const split = splitInboxTasks(tasks.data ?? []);
+  const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
+  const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
+  // A disabled query reports pending, so each source counts as loading only when it is on.
+  const approvalsLoading = approvalsOn && approvals.isPending;
+  const tasksLoading = tasksOn && tasks.isPending;
+  const anyOn = approvalsOn || tasksOn;
+  // The count is a claim about every enabled source; make it only when all of them answered.
+  const known = anyOn && !approvalsLoading && !tasksLoading && !(approvalsOn && approvals.isError) && !(tasksOn && tasks.isError);
+  const [headKey, emKey] = !known
+    ? (["headUnknown", "emUnknown"] as const)
+    : needsCount === 0
+      ? (["headZero", "emZero"] as const)
+      : needsCount === 1
+        ? (["headOne", "emOne"] as const)
+        : (["headOther", "emOther"] as const);
+  const waitingKnown = tasksOn && tasks.isSuccess;
+  const tabLabel = {
+    "needs-me": known ? t("needsMe", { n: needsCount }) : t("needsMeNoCount"),
+    waiting: waitingKnown ? t("waiting", { n: split.waiting.length }) : t("waitingNoCount"),
+    done: t("done"),
+  };
+
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="inbox" body="This screen is being implemented." />
+    <main className="main" style={{ display: "flex", flexWrap: "wrap", alignItems: "stretch" }}>
+      <section
+        aria-labelledby="inbox-title"
+        style={{
+          flex: "999 1 560px",
+          minWidth: 0,
+          padding: "28px clamp(16px, 4vw, 36px)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 16,
+        }}
+      >
+        <div className="row wrap" style={{ alignItems: "flex-end", gap: 16 }}>
+          <div className="grow">
+            <div className="row">
+              <div className="eyebrow">{t("eyebrow")}</div>
+              {demo && <WorkDemoBadge />}
+            </div>
+            <h1 id="inbox-title" className="h1" style={{ marginTop: 6 }}>
+              {t(headKey, { n: needsCount })} <span className="em">{t(emKey)}</span>
+            </h1>
+          </div>
+          <Segmented<Tab>
+            role="tablist"
+            label={t("tabs")}
+            value={tab}
+            onChange={(v) => setParam("tab", v === "needs-me" ? null : v)}
+            options={(["needs-me", "waiting", "done"] as const).map((value) => ({ value, label: tabLabel[value] }))}
+          />
+        </div>
+        <div className="tile-band thin" aria-hidden="true" />
+        <p className="sub" style={{ margin: "-4px 0 0" }}>
+          {t("note")}
+        </p>
+        <div role="tabpanel" aria-label={tabLabel[tab]} className="col" style={{ gap: 12 }}>
+          {tab === "needs-me" && (
+            <>
+              {!anyOn && (
+                <StateNotice
+                  title={t("offTitle")}
+                  body={t("offBody")}
+                  action={
+                    <Link className="btn" to="/chat">
+                      {t("openChat")}
+                    </Link>
+                  }
+                />
+              )}
+              {anyOn && !approvalsOn && <p className="small muted">{t("approvalsOff")}</p>}
+              {anyOn && !tasksOn && <p className="small muted">{t("tasksOff")}</p>}
+              {approvalsLoading ? (
+                <Skeleton lines={3} />
+              ) : approvalsOn && approvals.isError ? (
+                <LoadError error={approvals.error} onRetry={() => approvals.refetch()} next={<ChatLink />} />
+              ) : (
+                approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => setParam("review", a.id)} />)
+              )}
+              {tasksLoading ? (
+                <Skeleton lines={2} />
+              ) : tasksOn && tasks.isError ? (
+                <LoadError error={tasks.error} onRetry={() => tasks.refetch()} next={<ChatLink />} />
+              ) : (
+                split.needsMe.map((task) => <TaskItem key={task.id} task={task} />)
+              )}
+              {samples && <DemoExtraItems samples={samples} />}
+              {known && needsCount === 0 && (
+                <StateNotice
+                  tone="ok"
+                  title={t("emptyTitle")}
+                  body={t("emptyBody")}
+                  action={
+                    <Link className="btn" to="/tasks">
+                      {t("emptyAction")}
+                    </Link>
+                  }
+                />
+              )}
+              {samples && <DemoResolved samples={samples} />}
+            </>
+          )}
+          {tab !== "needs-me" && (
+            <TaskTab tab={tab} tasks={tab === "waiting" ? split.waiting : split.done} query={tasks} on={tasksOn} samples={samples} />
+          )}
+        </div>
+      </section>
+      <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />
+      <ApprovalDialog approval={selected} onClose={closeReview} />
+      <Dialog open={missing} onClose={closeReview} title={t("reviewMissingTitle")}>
+        <div className="col" style={{ gap: 12, padding: 20 }}>
+          <StateNotice title={t("reviewMissingTitle")} body={t("reviewMissingBody")} />
+          <div className="row">
+            <Button onClick={closeReview}>{t("close")}</Button>
+          </div>
+        </div>
+      </Dialog>
     </main>
+  );
+}
+
+/** Where to go when a retry cannot help: agents still reach people in rooms. */
+function ChatLink() {
+  const t = useT(inboxMessages);
+  return (
+    <Link className="btn" to="/chat">
+      {t("openChat")}
+    </Link>
+  );
+}
+
+function TaskTab({
+  tab,
+  tasks,
+  query,
+  on,
+  samples,
+}: {
+  tab: "waiting" | "done";
+  tasks: ReturnType<typeof splitInboxTasks>["done"];
+  query: ReturnType<typeof useNativeTasks>;
+  on: boolean;
+  samples: InboxSamples | null;
+}) {
+  const t = useT(inboxMessages);
+  if (!on) return <p className="small muted">{t("tasksOff")}</p>;
+  if (query.isPending) return <Skeleton lines={3} />;
+  if (query.isError) return <LoadError error={query.error} onRetry={() => query.refetch()} next={<ChatLink />} />;
+  return (
+    <>
+      {tasks.length === 0 && <p className="s13 muted">{tab === "waiting" ? t("waitingEmpty") : t("doneEmpty")}</p>}
+      {tasks.map((task) => (
+        <TaskItem key={task.id} task={task} />
+      ))}
+      {tab === "done" && samples && <DemoResolved samples={samples} />}
+    </>
   );
 }
