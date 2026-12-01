@@ -1,13 +1,25 @@
 // @vitest-environment jsdom
 
-import { type ConnectionState, RpcError } from "@dewee/core";
+import { type ConnectionState, RpcError, translate } from "@dewee/core";
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import ControlModes from "../../screens/control-modes";
+import { controlModesMessages } from "../../screens/control-modes/messages";
 import Devices from "../../screens/devices";
+import { devicesMessages } from "../../screens/devices/messages";
 import { description, isOff, registerScreenTestEnv, setup } from "./screen-test-utils";
 
 registerScreenTestEnv();
+
+describe("Consent copy", () => {
+  it("puts the requesting agent's real name into the consent copy", () => {
+    const vars = { agent: "Billing Bot" };
+    expect(translate(controlModesMessages, "en", "consentTitle", vars)).toBe("Billing Bot asks to control your mouse and keyboard");
+    expect(translate(controlModesMessages, "vi", "consentTitle", vars)).toBe("Billing Bot xin điều khiển chuột và bàn phím của bạn");
+    expect(translate(devicesMessages, "en", "consentBefore", vars)).toBe("Billing Bot wants to");
+    expect(translate(devicesMessages, "vi", "consentBefore", vars)).toBe("Billing Bot muốn");
+  });
+});
 
 describe("Devices", () => {
   it("lists demo devices read-only and shows the consent prompt only as a marked specimen", async () => {
@@ -197,6 +209,17 @@ describe("Devices", () => {
     const bar = screen.getByRole("region", { name: "Điều khiển Computer Use" });
     expect(within(bar).getByText("Điều khiển thiết bị đang tắt trong bản này")).toBeTruthy();
   });
+
+  it("names no agent in the static permission preview, in English and Vietnamese", () => {
+    setup(Devices, { demo: false });
+    const specimen = screen.getByRole("region", { name: "Permission request preview" });
+    expect(specimen.textContent).toContain("An agent wants to fill a form in Chrome");
+    expect(document.body.textContent).not.toContain("Super Agent");
+    cleanup();
+    setup(Devices, { demo: false, locale: "vi" });
+    const vi = screen.getByRole("region", { name: "Xem trước yêu cầu cấp quyền" });
+    expect(vi.textContent).toContain("Một agent muốn điền biểu mẫu trong Chrome");
+  });
 });
 
 describe("Control modes", () => {
@@ -215,6 +238,15 @@ describe("Control modes", () => {
         expect(isOff(b)).toBe(true);
       }
     }
+  });
+
+  it("names no agent in the static hand-over preview, in English and Vietnamese", () => {
+    setup(ControlModes, { demo: false });
+    expect(screen.getByText("An agent asks to control your mouse and keyboard")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Super Agent");
+    cleanup();
+    setup(ControlModes, { demo: false, locale: "vi" });
+    expect(screen.getByText("Một agent xin điều khiển chuột và bàn phím của bạn")).toBeTruthy();
   });
 
   it("shows one desktop-only explanation on web and no control indicator", () => {
