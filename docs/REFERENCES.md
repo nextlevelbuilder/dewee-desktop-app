@@ -8,7 +8,7 @@ The following public sources informed the proposed design. Source inspection is 
 - [OpenAgents](https://github.com/openagents-org/openagents) (746b78f5): launcher, local runtime adapters, daemon lifecycle, response outbox. Reuse concepts, not a second workspace platform.
 - [agentes.chat](https://github.com/agentes-chat/agentes-chat) (fd7f9cf3): pairing, native controls, approvals, runner and performance tests; AGPL/commercial terms require license review, no code copied.
 - [Mattermost](https://github.com/mattermost/mattermost) and [desktop](https://github.com/mattermost/desktop): unread, notifications, desktop operations and enterprise UX.
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/tree/4b399c39a6d1479cd84ca591b4d7c88e24d38a96): plugin lifecycle, typed services, reversible effects, profiles, bundles, conversation node registry, computer-use provider registration and ACP. MIT repository license; inspect package-level notices. Its host plugins may execute in-process; Emree deliberately does not expose that trust level to ordinary extensions.
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/tree/4b399c39a6d1479cd84ca591b4d7c88e24d38a96): plugin lifecycle, typed services, reversible effects, profiles, bundles, conversation node registry, computer-use provider registration and ACP. MIT repository license; inspect package-level notices. Its host plugins may execute in-process; Dewee client deliberately does not expose that trust level to ordinary extensions.
 
 ## Protocols and stack
 

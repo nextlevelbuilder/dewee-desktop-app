@@ -1,10 +1,10 @@
-# Emree UX/AX standards — complexity absorption
+# Dewee client UX/AX standards — complexity absorption
 
 Status: **proposed design standard for review**. 2026-11-27. Applies to desktop, first-party modules, third-party presentation, native onboarding, agent-mediated operations and future shared contexts. Complements [UX specification](UX.md), [decision brief](../DECISIONS.md), [security](SECURITY.md), [realtime](REALTIME.md), [MCP](MCP.md) and [MVP gates](../plans/MVP.md). No new milestone or implemented-feature claim. Numerical targets are acceptance hypotheses pending reference-device/user-test calibration.
 
 ## 1. Product intent
 
-**People should know what they want to accomplish, not how the system works.** Emree and Dewee absorb technical complexity. Calm, immediate and forgiving interaction is achieved through state consistency, predictable policy, resource-aware execution and excellent implementation, not by removing essential capabilities or hiding material consequences.
+**People should know what they want to accomplish, not how the system works.** Dewee client and Dewee absorb technical complexity. Calm, immediate and forgiving interaction is achieved through state consistency, predictable policy, resource-aware execution and excellent implementation, not by removing essential capabilities or hiding material consequences.
 
 - Familiar chat first; advanced workbench and governance reveal themselves when relevant.
 - Defaults ready to use; customization remains accessible in settings, command palette and authorized conversation.
@@ -85,7 +85,7 @@ Maintain shared semantic tokens and primitives; native platform keyboard shortcu
 
 ## 9. Proposed measurable acceptance budgets
 
-Measure p95 unless specified. Report reference hardware, OS/WebView, version, screen refresh, data size, network RTT/loss, cold/warm/cached condition and background workload. These are Emree targets, not measured Telegram statistics. Existing PRD SLOs preserved; adjust targets only with documented evidence. Dedicated benchmark runs, not flaky latency assertions in normal PR CI.
+Measure p95 unless specified. Report reference hardware, OS/WebView, version, screen refresh, data size, network RTT/loss, cold/warm/cached condition and background workload. These are Dewee client targets, not measured Telegram statistics. Existing PRD SLOs preserved; adjust targets only with documented evidence. Dedicated benchmark runs, not flaky latency assertions in normal PR CI.
 
 | Measure | Initial proposed target |
 | --- | --- |
@@ -114,7 +114,7 @@ Agent fixture matrix: pinned model/runtime and tools, representative permitted w
 
 For every change, answer:
 1. What human task and agent task does this complete? Is the obvious next action available and named in everyday language?
-2. Can Emree/Dewee handle any mechanical choice, repeated entry, routing, retry or setup automatically within existing authority?
+2. Can Dewee client/Dewee handle any mechanical choice, repeated entry, routing, retry or setup automatically within existing authority?
 3. What can be customized, reset or requested via typed capability? Is policy separate from preference?
 4. Does local feedback remain responsive while network, agents, media and terminal are busy? Preserve focus, draft, anchor and context?
 5. Are states truthful, recoverable and scoped, including denial/offline/unknown/revoke/concurrency?
@@ -145,4 +145,4 @@ Evidence in [ledger](../plans/EVIDENCE.md) includes measured scenario, platform/
 - [WCAG 2.2 understanding](https://www.w3.org/WAI/WCAG22/Understanding/) and [INP](https://web.dev/articles/inp).
 - [Slack notification preferences](https://slack.com/help/articles/201355156-Configure-your-Slack-notifications): attention policy and scoped notifications.
 
-Source review: Emree main 18788a9, public product/protocol/research documentation reviewed 2026-11-27. No source code from Telegram or other apps copied. This is proposed product criteria, not deployed implementation or empirical benchmark.
+Source review: Dewee client main 18788a9, public product/protocol/research documentation reviewed 2026-11-27. No source code from Telegram or other apps copied. This is proposed product criteria, not deployed implementation or empirical benchmark.

@@ -46,6 +46,10 @@ Pin upstream spec schemas and fixtures for each negotiated MCP version and exten
 
 Use separate control-plane routes for DevBox/device sessions (see specs). HTTP 401 unauthenticated, 403 denied, 404 for inaccessible resources as appropriate, 409 stale/idempotency conflict, 413 size limit, 429 rate limit with Retry-After, 503 unavailable. Error includes stable code, localized safe message, request_id, retry classification. Unknown outcome requires read/reconcile rather than automatic repeat of a side effect.
 
+## Cross-platform client boundary
+
+Shared typed TS/Rust fixtures and API contracts, same durable event IDs/cursors, feature negotiation and canonical authority across web/PWA and desktop. Web BFF is a typed same-origin session transport with HttpOnly/Secure cookies, CSRF/origin validation and server-held credentials; no generic proxy or JS token storage. Native uses separately audience-bound OS-secured credentials and trusted IPC. Reauthorize every request, stream attach, reconnect and effect; browser scoped short-lived tickets never in URLs/logs. Device authority stays in broker and Gateway. The draft client event namespace and extension engine name are pre-alpha proposals, not a shipped compatibility migration.
+
 ## Data model (PostgreSQL, migrations in Dewee)
 
 | Entity | Key / invariant |
@@ -68,7 +72,7 @@ Foreign keys include tenant scope where feasible; enforce invariants and negativ
 ## Event envelope (draft)
 
 ```json
-{"schema":"emree.event.v1","event_id":"evt_example","type":"message.created","room_id":"room_example","seq":"42","resource_version":1,"occurred_at":"2026-11-27T00:00:00Z","trace_id":"trace_example","payload":{"message_id":"msg_example","author":{"kind":"human","id":"user_example"},"text":"Hello"}}
+{"schema":"dewee.client.event.v1","event_id":"evt_example","type":"message.created","room_id":"room_example","seq":"42","resource_version":1,"occurred_at":"2026-11-27T00:00:00Z","trace_id":"trace_example","payload":{"message_id":"msg_example","author":{"kind":"human","id":"user_example"},"text":"Hello"}}
 ```
 
 Sequence is a decimal string to avoid JS integer precision. Tenant route is bound by connection, not trusted from payload. Separate delivery scopes for room public events, addressed/private events and operator evidence; emit only recipient-authorized projections. Durable: message created/edited/deleted, membership, task and approval transitions, run final. Ephemeral: typing, presence, run deltas. Device command and terminal streams are separate protocols; never broadcast raw tool payloads or secret prompts. Unknown safe event types ignored with telemetry; unknown security/command types rejected. Preserve event identity across retries and transport changes. Replay authorization is current, not historical.
@@ -79,4 +83,4 @@ Transaction commits message + event + outbox before ACK. Outbox at-least-once, c
 
 ## Compatibility
 
-Canonical JSON Schema/OpenAPI and fixtures live in contracts/ after joint review. Generate Rust and TS types in CI; round-trip golden fixtures. Additive changes within major version; unknown optional fields tolerated, invalid scopes/commands denied. Versioned extension and realtime contracts independent of app version. Dewee CI verifies Gateway/CCP/RGD/CLI/MCP coverage where applicable, and Emree CI verifies compatibility against supported Dewee versions. Privileged surfaces ship off by default.
+Canonical JSON Schema/OpenAPI and fixtures live in contracts/ after joint review. Generate Rust and TS types in CI; round-trip golden fixtures. Additive changes within major version; unknown optional fields tolerated, invalid scopes/commands denied. Versioned extension and realtime contracts independent of app version. Dewee CI verifies Gateway/CCP/RGD/CLI/MCP coverage where applicable, and Dewee client CI verifies compatibility against supported Dewee versions. Privileged surfaces ship off by default.

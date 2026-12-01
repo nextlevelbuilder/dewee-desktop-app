@@ -1,10 +1,10 @@
-# Emree
+# Dewee Desktop and Dewee Chat
 
-**An open-source, agent-native desktop workspace for humans and AI agents, powered by Dewee.**
+**An open-source, agent-native collaboration app for Dewee: desktop, web and mobile PWA.**
 
-Emree is designed to be the everyday collaboration surface for teams: chat, tasks, agent runs, approvals, knowledge, remote development environments and controlled Computer Use in one desktop application.
+Dewee client is designed to be the everyday collaboration surface for teams: chat, tasks, agent runs, approvals, knowledge, remote development environments and controlled Computer Use across Dewee Desktop (macOS, Windows, Linux) and Dewee Chat (chat.dewee.sh, including mobile PWA).
 
-> Status: design / pre-alpha. This repository currently contains the product and engineering specifications, not a working desktop application. API names, performance targets and integrations in the documents are proposals until implemented and tested.
+> Status: design / pre-alpha. This repository currently contains the product and engineering specifications, not a working application. API names, performance targets and integrations in the documents are proposals until implemented and tested.
 
 ## What we are building
 
@@ -17,15 +17,15 @@ Emree is designed to be the everyday collaboration surface for teams: chat, task
 - DevBox Workbench: a resizable right sidebar for remote terminal/TUI and structured coding-agent chat, with session-aware handoff and artifacts.
 - Planned collaborative, delegated and isolated Computer Use, capability-based macOS/Windows/Linux, scoped resources and explicit consent/revocation through a separate broker.
 - Plugin-first architecture: built-in modules and third-party declarative extensions share versioned contribution contracts.
-- macOS, Windows and Linux desktop clients, with Dewee Cloud, dedicated and self-hosted connections.
+- Simultaneous web/PWA and signed macOS, Windows and Linux desktop releases from the same application core; native iOS/Android later, subject to evidence. Hosted, dedicated and self-hosted connections.
 
-Emree is a new project, not a fork. Dewee is the authoritative service for identity, authorization, orchestration and shared data. The client does not embed a second agent gateway.
+This is a new project, not a fork. Dewee is the authoritative service for identity, authorization, orchestration and shared data. The client does not embed a second agent gateway.
 
 ## Start here
 
 **Experience criteria (proposed for review):** [UX/AX standards](docs/UX-AX-STANDARDS.md) captures Telegram-inspired responsiveness, smart defaults, intuitive permissions, agent-native actions and measurable milestone acceptance.
 
-**Execution priority:** [MVP roadmap](plans/MVP.md), [gap audit](docs/MVP-GAP-AUDIT.md) and [milestone evidence](plans/EVIDENCE.md). Track implementation in [Emree #1](https://github.com/nextlevelbuilder/emree/issues/1) and [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227).
+**Execution priority:** [MVP roadmap](plans/MVP.md), [gap audit](docs/MVP-GAP-AUDIT.md) and [milestone evidence](plans/EVIDENCE.md). Track implementation in [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227).
 
 | Document | Purpose |
 | --- | --- |
@@ -51,7 +51,7 @@ Emree is a new project, not a fork. Dewee is the authoritative service for ident
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE). This applies to original Emree material in this repository; it does not relicense Dewee or any upstream projects. Contributions must have compatible rights and retain applicable notices.
+Apache-2.0. See [LICENSE](LICENSE). This applies to original Dewee client material in this repository; it does not relicense Dewee or any upstream projects. Contributions must have compatible rights and retain applicable notices.
 
 ## Contributing
 

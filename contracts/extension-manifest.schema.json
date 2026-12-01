@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Emree declarative extension manifest (draft v1)",
+  "title": "Dewee client declarative extension manifest (draft v1)",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -37,11 +37,11 @@
     "engines": {
       "type": "object",
       "required": [
-        "emree"
+        "dewee-client"
       ],
       "additionalProperties": false,
       "properties": {
-        "emree": {
+        "dewee-client": {
           "type": "string",
           "minLength": 1,
           "maxLength": 100

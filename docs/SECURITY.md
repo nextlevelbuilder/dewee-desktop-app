@@ -24,6 +24,10 @@ Trusted: Dewee identity and authorization, authoritative storage, verified nativ
 | Supply chain | Pin dependencies, reviewed artifacts, SBOM, signed installers/updater/extension manifests, rollback and revoke |
 | Abuse/DoS | Edge and app limits, tenant fairness, bounded buffers/queues, agent chain budgets, independent control lane |
 
+## Web/PWA boundary
+
+Web BFF enforces same-origin secure HttpOnly sessions, CSRF/origin checks, scoped current authorization and no generic Gateway proxy, master token or persistent bearer/refresh secret in JS/storage. CSP and isolated MCP Apps origin/iframe, no privileged bridge. Service worker caches versioned public shell assets, not credentials, sensitive API history or attachments by default; scoped drafts only by policy, logout/revoke/account switch purges cached projections; offline approvals/device input denied. Push payloads minimal and privacy-safe; deep links reauthorize. Test session fixation, CSRF, XSS, cross-tab account switch, cache/push leak, revoke/reconnect, service-worker update/rollback and supported mobile browsers alongside native IPC and signing gates.
+
 ## Native onboarding and federation boundaries
 
 SSO token audience isolation is preserved: first-party native login requires separate scoped session issuance, validated redirect and linked revocation. No browser cookie scraping. See [ONBOARDING.md](ONBOARDING.md). Federation does not grant tenant membership; require verified issuer/workspace/actor, bilateral relationship and resource-owner policy at each share/send/read/execute, deny conflicts and unknown policy, audit both sides. On partition fail closed for new effects; cannot recall delivered copies. See [FEDERATION.md](FEDERATION.md).

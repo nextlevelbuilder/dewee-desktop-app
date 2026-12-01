@@ -4,7 +4,7 @@
 
 | ADR | Subject |
 | --- | --- |
-| [0001](0001-greenfield-desktop.md) | Greenfield native desktop |
+| [0001](0001-greenfield-desktop.md) | Universal Dewee application architecture |
 | [0002](0002-native-collaboration.md) | Native collaboration and home cells |
 | [0003](0003-realtime-outbox.md) | Realtime transport and durable delivery |
 | [0004](0004-plugin-kernel.md) | Plugin-first, trusted kernel |
