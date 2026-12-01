@@ -3,8 +3,27 @@ import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
 import type { ServerChoice, ServerInfo, SignedInAccount } from "./sign-in-flow";
 
+/**
+ * Something the person should know about how the last session ended.
+ * - `local-copy-pending`: signed out, but the device's secure store refused to delete
+ *   the saved sign-in. The app never restores it and deletes it the next time it can
+ *   use the store, at the latest at the next start.
+ * - `local-copy-kept`: signed out, but the app could neither delete the saved sign-in
+ *   nor record that it must; the device may still hold it after a restart.
+ * - `record-unreadable`: the app's record of signed-out accounts is damaged, so it
+ *   treated every account on the device as signed out to be safe.
+ * - `record-unavailable`: the app could not open that record just now, so it signed no
+ *   account back in; nothing was signed out.
+ * - `ended-for-safety`: the server ended the sign-in to protect the account (a refresh
+ *   answer was lost and the retry looked like a reused token).
+ */
+export type SignedOutNotice = "local-copy-pending" | "local-copy-kept" | "record-unreadable" | "record-unavailable" | "ended-for-safety";
+
+/** Which OS secure store keeps a native app's sign-in, so messages can name it. */
+export type SecureStoreKind = "keychain" | "credential-manager" | "secret-service";
+
 /** The host's view of the session. Display identity only, never a token. */
-export type SignInSession = { status: "signed-out" } | { status: "signed-in"; account: SignedInAccount };
+export type SignInSession = { status: "signed-out"; notice?: SignedOutNotice } | { status: "signed-in"; account: SignedInAccount };
 
 /**
  * One sign-in implementation. Desktop (loopback PKCE run by the native host) and web
@@ -13,6 +32,8 @@ export type SignInSession = { status: "signed-out" } | { status: "signed-in"; ac
  * display identity. Failures reject with `SignInFailure` so the UI can explain them.
  */
 export interface SignInAdapter {
+  /** Where this adapter keeps sign-ins on the device, when it uses an OS secure store. */
+  readonly secureStore?: SecureStoreKind;
   /** Check a server: reachable, version and the minimum this app needs, supported sign-in method. */
   discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
   /**
@@ -61,6 +82,9 @@ export interface SignInAdapter {
    * Sign `accountId` out on this device: end the session with the server, delete its
    * credentials from secure storage, purge the account's cached data and close its
    * connections. Resolve only when all of that is done; the UI promises exactly this.
+   * One exception: when the device's secure store refuses the deletion, the session still
+   * ends and this resolves, and the signed-out session carries the `local-copy-pending`
+   * (or, when even that could not be recorded, `local-copy-kept`) notice.
    */
   signOut(accountId: string, signal: AbortSignal): Promise<void>;
 }

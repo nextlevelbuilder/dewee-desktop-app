@@ -1,0 +1,1365 @@
+//! The session manager against the fake issuer: sign-in through the loopback, refresh
+//! rotation, sign-out, store failures, relay errors and the chat stream.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+
+use super::api::{Api, StreamFrame};
+use super::fake_server::FakeServer;
+use super::issuer::Issuer;
+use super::loopback::PageLocale;
+use super::secret::Secret;
+use super::session::{
+    AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot,
+    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, SECURE_STORE,
+};
+use super::store::memory::MemoryStore;
+use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
+use super::tombstones::{test_path, Tombstones};
+
+#[derive(Clone, Copy)]
+enum Browser {
+    Approve,
+    Deny,
+    /// A request with a guessed `state` reaches the loopback before the real callback.
+    ForgedThenApprove,
+    Ignore,
+}
+
+struct Harness {
+    server: FakeServer,
+    store: MemoryStore,
+    tombstones: PathBuf,
+    manager: Arc<SessionManager>,
+    events: Arc<Mutex<Vec<SessionView>>>,
+    opened: Arc<Mutex<Vec<String>>>,
+}
+
+impl Harness {
+    async fn new(browser: Browser) -> Self {
+        Self::build(
+            FakeServer::start().await,
+            MemoryStore::default(),
+            browser,
+            Duration::from_secs(10),
+        )
+    }
+
+    fn build(
+        server: FakeServer,
+        store: MemoryStore,
+        browser: Browser,
+        callback_timeout: Duration,
+    ) -> Self {
+        Self::build_with(server, store, browser, callback_timeout, test_path())
+    }
+
+    fn build_with(
+        server: FakeServer,
+        store: MemoryStore,
+        browser: Browser,
+        callback_timeout: Duration,
+        tombstones: PathBuf,
+    ) -> Self {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let port = server.port;
+        let (seen, browsed, fake) = (events.clone(), opened.clone(), server.clone());
+        let host = Host {
+            api: Api::new().unwrap(),
+            accounts: Accounts::new(Arc::new(store.clone())),
+            open_browser: Box::new(move |url: &str| {
+                browsed.lock().unwrap().push(url.to_string());
+                let (fake, url) = (fake.clone(), url.to_string());
+                tokio::spawn(async move { visit(&fake, &url, browser).await });
+                Ok(())
+            }),
+            notify: Box::new(move |snapshot: &SessionSnapshot| {
+                seen.lock().unwrap().push(snapshot.session.clone())
+            }),
+            resolve_issuer: Box::new(move |_, _| Ok(Issuer::local_for_tests(port))),
+            callback_timeout,
+            tombstones: Tombstones::new(Some(tombstones.clone())),
+        };
+        Self {
+            server,
+            store,
+            tombstones,
+            manager: Arc::new(SessionManager::new(host)),
+            events,
+            opened,
+        }
+    }
+
+    /// Another app start on the same device: same store, server and app data, fresh
+    /// process state.
+    fn restart(&self) -> Self {
+        self.restart_with(Browser::Ignore)
+    }
+
+    fn restart_with(&self, browser: Browser) -> Self {
+        Self::build_with(
+            self.server.clone(),
+            self.store.clone(),
+            browser,
+            Duration::from_secs(10),
+            self.tombstones.clone(),
+        )
+    }
+
+    async fn sign_in(&self) -> AccountView {
+        self.manager
+            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .await
+            .unwrap_or_else(|e| panic!("sign-in failed: {e:?}"))
+    }
+
+    fn last_event(&self) -> Option<SessionView> {
+        self.events.lock().unwrap().last().cloned()
+    }
+
+    fn stored_tokens(&self) -> usize {
+        self.store
+            .values
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with("refresh:"))
+            .count()
+    }
+}
+
+/// The person's browser: shows consent, then follows the redirect to the loopback.
+async fn visit(server: &FakeServer, url: &str, browser: Browser) {
+    let approve = match browser {
+        Browser::Ignore => return,
+        Browser::Deny => false,
+        Browser::Approve | Browser::ForgedThenApprove => true,
+    };
+    let Some(target) = server.authorize(url, approve) else {
+        return;
+    };
+    let redirect = url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| url::Url::parse(&v).unwrap())
+        .unwrap();
+    let port = redirect.port().unwrap();
+    if matches!(browser, Browser::ForgedThenApprove) {
+        let forged = target.replace("state=", "state=forged");
+        assert!(get(port, &forged).await.starts_with("HTTP/1.1 400"));
+    }
+    get(port, &target).await;
+}
+
+async fn get(port: u16, target: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut page = String::new();
+    let _ = stream.read_to_string(&mut page).await;
+    page
+}
+
+fn code(result: Result<Value, ClientError>) -> &'static str {
+    result.expect_err("expected an error").code
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signs_in_through_the_loopback_and_restores_on_the_next_start() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    assert_eq!(account.user.name, "lan");
+    // The first ready workspace, not merely the first.
+    assert_eq!(
+        account.workspace.as_ref().map(|w| w.id.as_str()),
+        Some("ws_acme")
+    );
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedIn {
+            account: account.clone()
+        }
+    );
+    assert_eq!(
+        h.last_event(),
+        Some(SessionView::SignedIn {
+            account: account.clone()
+        })
+    );
+    let authorize = h.opened.lock().unwrap()[0].clone();
+    assert!(
+        authorize.contains("code_challenge_method=S256")
+            && authorize.contains("client_id=dewee-desktop")
+    );
+
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(next.manager.session(), SessionView::SignedIn { account });
+    // The restored session has only its refresh token, so the first call rotates it.
+    assert!(next.manager.workspaces().await.is_ok());
+    assert_eq!(h.server.with(|s| s.refresh_calls), 1);
+    // The rotated token was stored: a third start still works without a replay.
+    let third = h.restart();
+    third.manager.restore().await;
+    assert!(third.manager.workspaces().await.is_ok());
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_callback_stores_nothing() {
+    let h = Harness::new(Browser::Deny).await;
+    let outcome = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {})
+        .await;
+    assert_eq!(outcome.unwrap_err(), AuthFailure::Denied);
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.manager.session(), SessionView::SIGNED_OUT);
+    assert!(h.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_callback_does_not_end_the_sign_in() {
+    // The forged request is answered and ignored; the real callback that follows completes.
+    let h = Harness::new(Browser::ForgedThenApprove).await;
+    let account = h.sign_in().await;
+    assert_eq!(h.manager.session(), SessionView::SignedIn { account });
+    assert_eq!(h.stored_tokens(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_sign_in_expires_or_is_cancelled() {
+    let server = FakeServer::start().await;
+    let h = Harness::build(
+        server,
+        MemoryStore::default(),
+        Browser::Ignore,
+        Duration::from_millis(100),
+    );
+    assert_eq!(
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .await
+            .unwrap_err(),
+        AuthFailure::Expired
+    );
+
+    let h = Harness::new(Browser::Ignore).await;
+    let waiting = Arc::new(Notify::new());
+    let (manager, signal) = (h.manager.clone(), waiting.clone());
+    let task = tokio::spawn(async move {
+        manager
+            .begin("", "self-hosted", PageLocale::En, move |_| {
+                signal.notify_one()
+            })
+            .await
+    });
+    waiting.notified().await;
+    h.manager.reopen().unwrap();
+    assert_eq!(h.opened.lock().unwrap().len(), 2);
+    h.manager.cancel();
+    assert_eq!(task.await.unwrap().unwrap_err(), AuthFailure::Cancelled);
+    assert_eq!(h.manager.reopen().unwrap_err(), AuthFailure::Failed);
+    assert_eq!(h.stored_tokens(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_tells_apart_available_switched_off_and_unreachable() {
+    let h = Harness::new(Browser::Ignore).await;
+    assert!(h.manager.discover("", "self-hosted").await.is_ok());
+    h.server.with(|s| s.enabled = false);
+    assert_eq!(
+        h.manager.discover("", "self-hosted").await.unwrap_err(),
+        AuthFailure::NotOffered
+    );
+
+    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let mut server = FakeServer::start().await;
+    server.port = port;
+    let gone = Harness::build(
+        server,
+        MemoryStore::default(),
+        Browser::Ignore,
+        Duration::from_secs(1),
+    );
+    assert_eq!(
+        gone.manager.discover("", "self-hosted").await.unwrap_err(),
+        AuthFailure::Unreachable
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refuses_to_start_without_the_secure_store() {
+    let h = Harness::new(Browser::Approve).await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    assert_eq!(
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .await
+            .unwrap_err(),
+        AuthFailure::SecureStore
+    );
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser must not open"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_calls_share_one_refresh() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.expire_access_tokens());
+    let m = &h.manager;
+    let sessions = SessionsRequest {
+        workspace_id: "ws_acme".into(),
+        agent_key: None,
+        limit: None,
+        offset: None,
+    };
+    let (a, b, c, d) = tokio::join!(
+        m.workspaces(),
+        m.agents("ws_acme"),
+        m.sessions(&sessions),
+        m.workspaces()
+    );
+    for result in [a, b, c, d] {
+        assert!(result.is_ok(), "{result:?}");
+    }
+    // A second refresh of the same token would have ended the sign-in.
+    assert_eq!(h.server.with(|s| s.refresh_calls), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_refresh_ends_the_session() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.revoke_all());
+    assert_eq!(code(h.manager.workspaces().await), "UNAUTHENTICATED");
+    assert_eq!(h.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(h.last_event(), Some(SessionView::SIGNED_OUT));
+    assert_eq!(h.stored_tokens(), 0);
+    assert!(h.manager.accounts().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unavailable_refresh_keeps_the_session() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.expire_access_tokens());
+    // A 503, and a 400 that is not the server's own refusal (a proxy in between).
+    for (status, expected) in [(503, "UNAVAILABLE"), (400, "INVALID_REQUEST")] {
+        h.server.with(|s| s.refresh_status = Some(status));
+        let error = h.manager.workspaces().await.unwrap_err();
+        // The server did not flag it retryable, so neither does the relay.
+        assert_eq!((error.code, error.retryable), (expected, None));
+        assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+        assert_eq!(h.stored_tokens(), 1);
+    }
+    h.server.with(|s| s.refresh_status = None);
+    assert!(h.manager.workspaces().await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_ended_while_the_app_was_closed_ends_at_start() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+
+    // Server unreachable at start: the stored session stays.
+    h.server.with(|s| s.refresh_status = Some(503));
+    let offline = h.restart();
+    offline.manager.restore().await;
+    offline.manager.confirm().await;
+    assert!(matches!(
+        offline.manager.session(),
+        SessionView::SignedIn { .. }
+    ));
+
+    // Signed out elsewhere: the next start ends it and tells the app.
+    h.server.with(|s| {
+        s.refresh_status = None;
+        s.revoke_all();
+    });
+    let next = h.restart();
+    next.manager.restore().await;
+    assert!(matches!(
+        next.manager.session(),
+        SessionView::SignedIn { .. }
+    ));
+    next.manager.confirm().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(next.last_event(), Some(SessionView::SIGNED_OUT));
+    assert_eq!(h.stored_tokens(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotated_token_that_cannot_be_stored_is_revoked_and_the_session_ends() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.expire_access_tokens());
+    h.store.broken.store(true, Ordering::SeqCst);
+    let error = h.manager.workspaces().await.unwrap_err();
+    assert_eq!(error.code, "UNAUTHENTICATED");
+    assert_eq!(
+        error.details,
+        Some(json!({ "relay_code": "secure_store_unavailable" }))
+    );
+    // The store refused, so the stored copy is deleted once it answers again.
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyPending)
+        }
+    );
+    assert_eq!(h.server.with(|s| s.revoked.len()), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    h.store.broken.store(false, Ordering::SeqCst);
+    assert!(h.manager.accounts().await.unwrap().is_empty());
+    assert_eq!(h.stored_tokens(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_revokes_and_deletes() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(h.server.with(|s| s.revoked.len()), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.last_event(), Some(SessionView::SIGNED_OUT));
+    assert_eq!(code(h.manager.workspaces().await), "UNAUTHENTICATED");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_deletes_locally_when_the_server_cannot_be_reached() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.server.with(|s| s.drop_revoke = true);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.manager.session(), SessionView::SIGNED_OUT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switches_between_stored_accounts() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    let minh = h.sign_in().await;
+    assert_ne!(lan.id, minh.id);
+    assert_eq!(h.manager.accounts().await.unwrap().len(), 2);
+
+    assert_eq!(h.manager.switch_to(&lan.id).await.unwrap(), lan);
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedIn {
+            account: lan.clone()
+        }
+    );
+    // A stored account whose sign-in ended is removed when chosen.
+    h.server.with(|s| s.revoke_all());
+    assert_eq!(
+        h.manager.switch_to(&minh.id).await.unwrap_err(),
+        AuthFailure::Expired
+    );
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedIn {
+            account: lan.clone()
+        }
+    );
+    assert_eq!(h.manager.accounts().await.unwrap(), vec![lan]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_errors_keep_the_client_error_codes() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    assert_eq!(code(h.manager.agents("../x").await), "INVALID_REQUEST");
+
+    h.server.with(|s| s.gateway_on = false);
+    assert_eq!(code(h.manager.agents("ws_acme").await), "NOT_IMPLEMENTED");
+    h.server.with(|s| s.suspended = true);
+    assert_eq!(code(h.manager.workspaces().await), "TENANT_ACCESS_REVOKED");
+    assert!(
+        matches!(h.manager.session(), SessionView::SignedIn { .. }),
+        "a refusal is not a sign-out"
+    );
+    h.server.with(|s| {
+        s.suspended = false;
+        s.rate_limited = true;
+    });
+    let limited = h.manager.workspaces().await.unwrap_err();
+    assert_eq!(
+        (limited.code, limited.retry_after_ms),
+        ("RATE_LIMITED", Some(7000))
+    );
+
+    h.server.with(|s| {
+        s.rate_limited = false;
+        s.gateway_on = true;
+        s.run_in_progress = true;
+    });
+    let mut frames = Vec::new();
+    let busy = h
+        .manager
+        .stream(&chat(), &mut |f| frames.push(f))
+        .await
+        .unwrap_err();
+    assert_eq!(busy.code, "SESSION_CONFLICT");
+}
+
+fn chat() -> StreamRequest {
+    StreamRequest {
+        workspace_id: "ws_acme".into(),
+        message: "hi".into(),
+        agent_key: Some("super-agent".into()),
+        session_key: None,
+    }
+}
+
+fn events(frames: &[StreamFrame]) -> Vec<&str> {
+    frames.iter().map(|f| f.event.as_str()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_a_chat_turn_and_retries_only_a_refused_token() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.expire_access_tokens());
+    let mut frames = Vec::new();
+    h.manager
+        .stream(&chat(), &mut |f| frames.push(f))
+        .await
+        .unwrap();
+    assert_eq!(
+        events(&frames),
+        ["chat.started", "message.delta", "message.completed"]
+    );
+    assert_eq!(frames[1].data, json!({ "text": "Xin chào" }));
+    // The 401 came before the turn was accepted, so it was sent once.
+    let bodies = h.server.with(|s| s.stream_bodies.clone());
+    assert_eq!(
+        bodies,
+        vec![json!({ "message": "hi", "agent_key": "super-agent" })]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_ends_when_the_gateway_switches_off() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.hold_stream = true);
+    let server = h.server.clone();
+    let mut frames = Vec::new();
+    h.manager
+        .stream(&chat(), &mut |f| {
+            if f.event == "chat.started" {
+                server.with(|s| s.gateway_on = false);
+            }
+            frames.push(f);
+        })
+        .await
+        .unwrap();
+    assert_eq!(events(&frames), ["chat.started", "chat.stopped"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_stops_forwarding_when_the_session_changes() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.server.with(|s| s.hold_stream = true);
+    let (manager, server) = (h.manager.clone(), h.server.clone());
+    let mut frames = Vec::new();
+    let error = h
+        .manager
+        .stream(&chat(), &mut |f| {
+            if f.event == "chat.started" {
+                let (manager, server, id) = (manager.clone(), server.clone(), account.id.clone());
+                tokio::spawn(async move {
+                    manager.sign_out(&id).await.unwrap();
+                    server.release.notify_one();
+                });
+            }
+            frames.push(f);
+        })
+        .await
+        .unwrap_err();
+    // Cut off, never reported as a turn that ended.
+    assert_eq!(error.code, "UNAUTHENTICATED");
+    assert_eq!(events(&frames), ["chat.started"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_cut_off_by_an_account_switch_fails() {
+    let (h, _, minh) = lan_then_minh().await;
+    h.server.with(|s| s.hold_stream = true);
+    let (manager, server) = (h.manager.clone(), h.server.clone());
+    let mut frames = Vec::new();
+    let error = h
+        .manager
+        .stream(&chat(), &mut |f| {
+            if f.event == "chat.started" {
+                let (manager, server, id) = (manager.clone(), server.clone(), minh.id.clone());
+                tokio::spawn(async move {
+                    manager.switch_to(&id).await.unwrap();
+                    server.release.notify_one();
+                });
+            }
+            frames.push(f);
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "ACCOUNT_CHANGED");
+    assert_eq!(events(&frames), ["chat.started"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_token_reaches_what_the_webview_sees() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    let mut seen = vec![serde_json::to_string(&account).unwrap()];
+    seen.push(serde_json::to_string(&h.manager.accounts().await.unwrap()).unwrap());
+    seen.push(
+        serde_json::to_string(&h.manager.discover("", "self-hosted").await.unwrap()).unwrap(),
+    );
+    h.server.with(|s| s.expire_access_tokens());
+    seen.push(h.manager.workspaces().await.unwrap().to_string());
+    let mut frames = Vec::new();
+    h.manager
+        .stream(&chat(), &mut |f| frames.push(f))
+        .await
+        .unwrap();
+    seen.push(serde_json::to_string(&frames).unwrap());
+    h.server.with(|s| s.revoke_all());
+    seen.push(serde_json::to_string(&h.manager.workspaces().await.unwrap_err()).unwrap());
+    for event in h.events.lock().unwrap().iter() {
+        seen.push(serde_json::to_string(event).unwrap());
+    }
+    seen.push(serde_json::to_string(&h.manager.snapshot()).unwrap());
+    for text in &seen {
+        for prefix in ["dfa_", "dfr_", "dfc_"] {
+            assert!(!text.contains(prefix), "{prefix} leaked into {text}");
+        }
+    }
+    // The device keeps refresh tokens only: never an access token or a code.
+    let stored = h.store.dump();
+    assert!(!stored.contains("dfa_") && !stored.contains("dfc_"));
+}
+
+/// Two stored accounts, lan active, with the server's request log cleared.
+async fn lan_then_minh() -> (Harness, AccountView, AccountView) {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    let minh = h.sign_in().await;
+    h.manager.switch_to(&lan.id).await.unwrap();
+    h.server.with(|s| s.calls.clear());
+    (h, lan, minh)
+}
+
+/// The people each request to `route` ran as.
+fn ran_as(h: &Harness, route: &str) -> Vec<String> {
+    h.server.with(|s| {
+        s.calls
+            .iter()
+            .filter(|(r, _)| r == route)
+            .map(|(_, user)| user.clone())
+            .collect()
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_retry_never_runs_as_the_account_switched_to() {
+    let (h, _, minh) = lan_then_minh().await;
+    // The first attempt is held, the person switches, then the server refuses the token.
+    h.server.with(|s| s.hold_once = Some(401));
+    let manager = h.manager.clone();
+    let call = tokio::spawn(async move { manager.workspaces().await });
+    h.server.arrived.notified().await;
+    h.manager.switch_to(&minh.id).await.unwrap();
+    h.server.proceed.notify_one();
+    let error = call.await.unwrap().unwrap_err();
+    assert_eq!(error.code, "ACCOUNT_CHANGED");
+    assert_eq!(
+        error.details,
+        Some(json!({ "relay_code": "account_changed" }))
+    );
+    assert_eq!(ran_as(&h, "/api/client/v1/workspaces"), ["lan"]);
+    assert!(matches!(h.manager.session(), SessionView::SignedIn { account } if account == minh));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_for_the_previous_account_is_not_handed_back() {
+    let (h, _, minh) = lan_then_minh().await;
+    h.server.with(|s| s.hold_once = Some(200));
+    let manager = h.manager.clone();
+    let call = tokio::spawn(async move { manager.agents("ws_acme").await });
+    h.server.arrived.notified().await;
+    h.manager.switch_to(&minh.id).await.unwrap();
+    h.server.proceed.notify_one();
+    assert_eq!(code(call.await.unwrap()), "ACCOUNT_CHANGED");
+    assert_eq!(
+        ran_as(&h, "/api/client/v1/workspaces/ws_acme/agents"),
+        ["lan"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_turn_is_never_resent_as_the_account_switched_to() {
+    let (h, _, minh) = lan_then_minh().await;
+    h.server.with(|s| s.hold_once = Some(401));
+    let manager = h.manager.clone();
+    let turn = tokio::spawn(async move {
+        let mut frames = Vec::new();
+        let outcome = manager.stream(&chat(), &mut |f| frames.push(f)).await;
+        (outcome, frames)
+    });
+    h.server.arrived.notified().await;
+    h.manager.switch_to(&minh.id).await.unwrap();
+    h.server.proceed.notify_one();
+    let (outcome, frames) = turn.await.unwrap();
+    assert_eq!(outcome.unwrap_err().code, "ACCOUNT_CHANGED");
+    assert!(frames.is_empty());
+    assert!(
+        h.server.with(|s| s.stream_bodies.is_empty()),
+        "the turn was sent"
+    );
+    assert_eq!(
+        ran_as(&h, "/api/client/v1/workspaces/ws_acme/chat/stream"),
+        ["lan"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_ends_the_session_while_the_secure_store_is_unavailable() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    let pending = SessionView::SignedOut {
+        notice: Some(SignedOutNotice::LocalCopyPending),
+    };
+    assert_eq!(h.manager.session(), pending);
+    assert_eq!(h.last_event(), Some(pending));
+    // Revoked with the token the app held in memory.
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert_eq!(code(h.manager.workspaces().await), "UNAUTHENTICATED");
+    assert_eq!(h.stored_tokens(), 1, "the store refused the deletion");
+
+    // The store answers again: the copy is deleted and the notice goes away.
+    h.store.broken.store(false, Ordering::SeqCst);
+    assert!(h.manager.accounts().await.unwrap().is_empty());
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.manager.session(), SessionView::SIGNED_OUT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_never_comes_back_after_a_restart() {
+    // Offline and the store locked at sign-out: neither the revoke nor the deletion
+    // happened, so only the tombstone stands between the stored copy and a restore.
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.server.with(|s| s.drop_revoke = true);
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyPending)
+        }
+    );
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    // The tombstone holds the account id, the random sign-in id and a time, nothing else.
+    let tombstone = std::fs::read_to_string(&h.tombstones).unwrap();
+    assert!(tombstone.contains(&account.id));
+    for private in ["dfr_", "dfa_", "lan", "acme"] {
+        assert!(!tombstone.contains(private), "{private} in {tombstone}");
+    }
+
+    // Restart with the store still locked and the server still unreachable.
+    let next = h.restart();
+    next.manager.restore().await;
+    next.manager.confirm().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert!(
+        h.tombstones.exists(),
+        "cleared before the deletion succeeded"
+    );
+
+    // Restart with the store readable, still offline: never restored; the copy is
+    // deleted and the tombstone cleared.
+    h.store.broken.store(false, Ordering::SeqCst);
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert!(
+        next.events.lock().unwrap().is_empty(),
+        "nothing was restored"
+    );
+    next.manager.confirm().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(h.stored_tokens(), 0);
+    assert!(!h.tombstones.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_start_revokes_and_deletes_a_marked_account() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.server.with(|s| s.drop_revoke = true);
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+
+    // The store and the server answer again at the next start.
+    h.store.broken.store(false, Ordering::SeqCst);
+    h.server.with(|s| s.drop_revoke = false);
+    let next = h.restart();
+    next.manager.restore().await;
+    next.manager.confirm().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    // The stored token was used only to revoke.
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert_eq!(h.server.with(|s| s.refresh_calls), 0);
+    assert_eq!(h.stored_tokens(), 0);
+    assert!(!h.tombstones.exists());
+    assert!(next.manager.accounts().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_says_so_when_the_device_may_still_hold_the_sign_in() {
+    let blocker = test_path();
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    std::fs::write(&blocker, "a file where the app data directory should be").unwrap();
+    let h = Harness::build_with(
+        FakeServer::start().await,
+        MemoryStore::default(),
+        Browser::Approve,
+        Duration::from_secs(10),
+        blocker.join("signed-out-accounts.json"),
+    );
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyKept)
+        }
+    );
+    // Still hidden and unusable in this run; revoked with the token held in memory.
+    assert_eq!(code(h.manager.workspaces().await), "UNAUTHENTICATED");
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    std::fs::remove_file(blocker).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_tombstone_file_is_explained_repaired_and_recovered_from() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    std::fs::create_dir_all(h.tombstones.parent().unwrap()).unwrap();
+    std::fs::write(&h.tombstones, "damaged").unwrap();
+
+    // Which accounts were signed out is unknown: none is restored, each is marked, the
+    // file is rewritten, and the person is told why.
+    let next = h.restart_with(Browser::Approve);
+    next.manager.restore().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnreadable)
+        }
+    );
+    let rewritten = std::fs::read_to_string(&h.tombstones).unwrap();
+    assert!(rewritten.contains(&account.id), "{rewritten}");
+    next.manager.confirm().await;
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert!(!h.tombstones.exists());
+
+    // Signing in again works, and the start after that restores it.
+    let again = next.sign_in().await;
+    let third = h.restart();
+    third.manager.restore().await;
+    third.manager.confirm().await;
+    assert_eq!(
+        third.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+}
+
+/// Set every tombstone's sign-out time, as a clock that moved would have written it.
+fn set_signed_out_at(path: &std::path::Path, since: u64) {
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for entry in file["accounts"].as_array_mut().unwrap() {
+        entry["since"] = json!(since);
+    }
+    std::fs::write(path, file.to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_holds_when_the_clock_read_earlier_than_at_sign_in() {
+    for revoke_fails in [true, false] {
+        for restart_first in [true, false] {
+            let h = Harness::new(Browser::Approve).await;
+            let account = h.sign_in().await;
+            h.server.with(|s| s.drop_revoke = revoke_fails);
+            h.store.broken.store(true, Ordering::SeqCst);
+            h.manager.sign_out(&account.id).await.unwrap();
+            // The clock was set back between the sign-in and the sign-out.
+            set_signed_out_at(&h.tombstones, 0);
+            h.store.broken.store(false, Ordering::SeqCst);
+
+            let case = format!("revoke fails: {revoke_fails}, restart: {restart_first}");
+            let manager = if restart_first {
+                let next = h.restart();
+                next.manager.restore().await;
+                assert_eq!(next.manager.session(), SessionView::SIGNED_OUT, "{case}");
+                next.manager
+            } else {
+                h.manager.clone()
+            };
+            assert!(manager.accounts().await.unwrap().is_empty(), "{case}");
+            assert_eq!(h.stored_tokens(), 0, "{case}");
+            assert!(!h.tombstones.exists(), "{case}");
+            let next = h.restart();
+            next.manager.restore().await;
+            assert_eq!(next.manager.session(), SessionView::SIGNED_OUT, "{case}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_sign_in_survives_a_clock_set_back_after_the_sign_out() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    // The sign-out reads later than any sign-in that follows.
+    set_signed_out_at(&h.tombstones, u64::MAX);
+    let stale = std::fs::read_to_string(&h.tombstones).unwrap();
+    h.store.broken.store(false, Ordering::SeqCst);
+
+    let again = h.sign_in().await;
+    // Suppose the file could not be rewritten at that sign-in (held open): it still
+    // names the account, with a sign-out time after the new sign-in.
+    std::fs::write(&h.tombstones, &stale).unwrap();
+    let next = h.restart();
+    next.manager.restore().await;
+    next.manager.confirm().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    assert!(!h.tombstones.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_record_that_cannot_be_rewritten_never_ends_a_fresh_sign_in() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    std::fs::create_dir_all(h.tombstones.parent().unwrap()).unwrap();
+    std::fs::write(&h.tombstones, "damaged").unwrap();
+    // No rewrite can land: the temporary file's place is taken.
+    let blocker = h.tombstones.with_extension("json.tmp");
+    std::fs::create_dir_all(&blocker).unwrap();
+
+    let next = h.restart_with(Browser::Approve);
+    next.manager.restore().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnreadable)
+        }
+    );
+    next.manager.confirm().await;
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+
+    // Signing in again holds, however often the store is used afterwards.
+    let again = next.sign_in().await;
+    next.manager.accounts().await.unwrap();
+    next.manager.confirm().await;
+    assert_eq!(
+        next.manager.accounts().await.unwrap(),
+        std::slice::from_ref(&again)
+    );
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn {
+            account: again.clone()
+        }
+    );
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    std::fs::remove_dir(&blocker).unwrap();
+    let third = h.restart();
+    third.manager.restore().await;
+    assert_eq!(
+        third.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+}
+
+/// Restart with the tombstone file impossible to open, check that nothing is signed out
+/// or offered, then make it readable with `release` and check everything is back.
+async fn check_a_record_that_cannot_be_opened(
+    h: &Harness,
+    lan: &AccountView,
+    minh: &AccountView,
+    release: impl FnOnce(),
+) {
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnavailable)
+        }
+    );
+    next.manager.confirm().await;
+    // Nothing revoked, nothing deleted, nothing offered or reachable meanwhile.
+    assert_eq!(h.stored_tokens(), 2);
+    assert_eq!(h.server.with(|s| s.live_families()), 2);
+    assert!(next.manager.accounts().await.unwrap().is_empty());
+    assert!(next.manager.switch_to(&lan.id).await.is_err());
+    assert_eq!(h.stored_tokens(), 2);
+
+    // Read again at the next store access: the accounts are back. The notice stays, as
+    // it still explains why nobody was signed back in.
+    release();
+    let listed = next.manager.accounts().await.unwrap();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnavailable)
+        }
+    );
+    assert_eq!(next.manager.switch_to(&lan.id).await.unwrap(), *lan);
+    let after = h.restart();
+    after.manager.restore().await;
+    assert_eq!(
+        after.manager.session(),
+        SessionView::SignedIn {
+            account: lan.clone()
+        }
+    );
+    assert_ne!(lan.id, minh.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_that_cannot_be_opened_signs_nothing_out() {
+    let (h, lan, minh) = lan_then_minh().await;
+    // A directory in its place: it cannot be opened as a file, on every platform.
+    std::fs::create_dir_all(&h.tombstones).unwrap();
+    let path = h.tombstones.clone();
+    check_a_record_that_cannot_be_opened(&h, &lan, &minh, || std::fs::remove_dir(&path).unwrap())
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_while_the_record_cannot_be_opened_is_used_normally() {
+    let (h, lan, minh) = lan_then_minh().await;
+    std::fs::create_dir_all(&h.tombstones).unwrap();
+    let next = h.restart_with(Browser::Approve);
+    next.manager.restore().await;
+
+    // Only the sign-in made in this run is offered; the earlier ones stay withheld.
+    let fresh = next.sign_in().await;
+    assert_eq!(fresh.id, minh.id);
+    assert_eq!(
+        next.manager.accounts().await.unwrap(),
+        std::slice::from_ref(&fresh)
+    );
+    assert!(next.manager.switch_to(&lan.id).await.is_err());
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn {
+            account: fresh.clone()
+        }
+    );
+    assert!(next.manager.workspaces().await.is_ok());
+
+    std::fs::remove_dir(&h.tombstones).unwrap();
+    assert_eq!(next.manager.accounts().await.unwrap().len(), 2);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_held_open_at_start_signs_nothing_out() {
+    use super::tombstones::Mark;
+    use std::collections::HashMap;
+    use std::os::windows::fs::OpenOptionsExt;
+    let (h, lan, minh) = lan_then_minh().await;
+    // A valid record naming an account this device no longer holds, held open by
+    // another program (a backup tool, an indexer) while the app starts.
+    let unrelated = Mark {
+        sign_in: "0".repeat(24),
+        since: 1,
+    };
+    Tombstones::new(Some(h.tombstones.clone()))
+        .save(&HashMap::from([("f".repeat(24), unrelated)]))
+        .unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&h.tombstones)
+        .unwrap();
+    check_a_record_that_cannot_be_opened(&h, &lan, &minh, move || drop(held)).await;
+    // The entry for the account no longer stored was dropped once read.
+    assert!(!h.tombstones.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_mark_never_ends_a_newer_sign_in() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    let stale = std::fs::read_to_string(&h.tombstones).unwrap();
+    h.store.broken.store(false, Ordering::SeqCst);
+
+    // Signed in again; the mark is cleared from the file...
+    let again = h.sign_in().await;
+    assert!(!h.tombstones.exists());
+    // ...but suppose that rewrite had failed (the file held open): the old mark stays.
+    std::fs::write(&h.tombstones, &stale).unwrap();
+
+    let next = h.restart();
+    next.manager.restore().await;
+    next.manager.confirm().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    // The stale mark is gone, so later starts do not trip over it either.
+    assert!(!h.tombstones.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_is_announced_before_the_store_answers() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.store.delay_ms.store(500, Ordering::SeqCst);
+    let manager = h.manager.clone();
+    let signing_out = tokio::spawn(async move { manager.sign_out(&account.id).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!signing_out.is_finished());
+    assert_eq!(h.last_event(), Some(SessionView::SIGNED_OUT));
+    signing_out.await.unwrap().unwrap();
+    assert_eq!(
+        h.last_event(),
+        Some(SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyPending)
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_refresh_answer_ends_the_sign_in_with_a_notice() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| {
+        s.expire_access_tokens();
+        s.lose_refresh_answer = true;
+    });
+    let error = h.manager.workspaces().await.unwrap_err();
+    assert_eq!(error.code, "UNAUTHENTICATED");
+    assert_eq!(
+        error.details,
+        Some(json!({ "relay_code": "signed_out_for_safety" }))
+    );
+    let ended = SessionView::SignedOut {
+        notice: Some(SignedOutNotice::EndedForSafety),
+    };
+    assert_eq!(h.manager.session(), ended);
+    assert_eq!(h.last_event(), Some(ended));
+    // The same token was sent once more and the server read it as reuse.
+    assert_eq!(h.server.with(|s| s.refresh_calls), 2);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert_eq!(h.stored_tokens(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_that_never_arrived_is_sent_again() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| {
+        s.expire_access_tokens();
+        s.drop_refresh = true;
+    });
+    assert!(h.manager.workspaces().await.is_ok());
+    assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+    assert_eq!(h.server.with(|s| s.refresh_calls), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_ends_the_replaced_sign_in() {
+    let h = Harness::new(Browser::Approve).await;
+    let first = h.sign_in().await;
+    let again = h.sign_in().await;
+    assert_eq!(first.id, again.id);
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    assert_eq!(h.server.with(|s| s.revoked.len()), 1);
+    assert!(h.manager.workspaces().await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_that_arrives_during_the_exchange_keeps_nothing() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    // Signing in to the same account again; the person cancels while the app reads who
+    // signed in. The new sign-in is revoked and the stored account stays as it was.
+    h.server.with(|s| s.hold_once = Some(200));
+    let manager = h.manager.clone();
+    let attempt = tokio::spawn(async move {
+        manager
+            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .await
+    });
+    h.server.arrived.notified().await;
+    h.manager.cancel();
+    h.server.proceed.notify_one();
+    assert_eq!(attempt.await.unwrap().unwrap_err(), AuthFailure::Cancelled);
+    assert_eq!(h.manager.session(), SessionView::SignedIn { account: lan });
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    assert!(h.manager.workspaces().await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_device_is_explained_before_the_browser_opens() {
+    let h = Harness::new(Browser::Approve).await;
+    let accounts = Accounts::new(Arc::new(h.store.clone()));
+    for n in 0..MAX_ACCOUNTS {
+        let record = AccountRecord::new("https://dewee.example", &format!("user_{n}"), "N", None);
+        accounts
+            .save_active(&record, &Secret::new(format!("stored-{n}")))
+            .unwrap();
+    }
+    assert_eq!(
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .await
+            .unwrap_err(),
+        AuthFailure::AccountLimit
+    );
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser must not open"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_slow_secure_store_does_not_block_the_app() {
+    let h = Harness::new(Browser::Approve).await;
+    h.store.delay_ms.store(300, Ordering::SeqCst);
+    let ticks = Arc::new(AtomicU32::new(0));
+    let counter = ticks.clone();
+    let ticker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    // One thread runs everything here: a store call made on it would stop the ticker.
+    assert!(h.manager.accounts().await.unwrap().is_empty());
+    ticker.abort();
+    assert!(ticks.load(Ordering::SeqCst) >= 5, "the runtime was blocked");
+
+    // The list is cached: listing again does not need the store.
+    h.store.delay_ms.store(0, Ordering::SeqCst);
+    h.store.broken.store(true, Ordering::SeqCst);
+    assert!(h.manager.accounts().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_after_a_pending_deletion_keeps_the_account() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    h.store.broken.store(false, Ordering::SeqCst);
+    let again = h.sign_in().await;
+    assert_eq!(again.id, account.id);
+    assert_eq!(h.manager.accounts().await.unwrap(), vec![again.clone()]);
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+}
+
+#[test]
+fn the_webview_sees_the_documented_shapes() {
+    let pending = SessionSnapshot {
+        generation: 7,
+        session: SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyPending),
+        },
+        secure_store: SECURE_STORE,
+    };
+    assert_eq!(
+        serde_json::to_value(&pending).unwrap(),
+        json!({
+            "generation": 7,
+            "session": { "status": "signed-out", "notice": "local-copy-pending" },
+            "secureStore": SECURE_STORE,
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(SessionSnapshot::signed_out()).unwrap(),
+        json!({ "generation": 0, "session": { "status": "signed-out" }, "secureStore": SECURE_STORE })
+    );
+    assert_eq!(
+        serde_json::to_value(SignedOutNotice::EndedForSafety).unwrap(),
+        json!("ended-for-safety")
+    );
+    assert_eq!(
+        serde_json::to_value(SignedOutNotice::RecordUnreadable).unwrap(),
+        json!("record-unreadable")
+    );
+    assert_eq!(
+        serde_json::to_value(SignedOutNotice::RecordUnavailable).unwrap(),
+        json!("record-unavailable")
+    );
+    assert_eq!(
+        serde_json::to_value(AuthError::from(AuthFailure::AccountLimit)).unwrap(),
+        json!({ "reason": "account-limit" })
+    );
+    assert_eq!(
+        serde_json::to_value(ClientError::account_changed()).unwrap()["code"],
+        json!("ACCOUNT_CHANGED")
+    );
+    let expected = if cfg!(target_os = "macos") {
+        "keychain"
+    } else if cfg!(windows) {
+        "credential-manager"
+    } else {
+        "secret-service"
+    };
+    assert_eq!(SECURE_STORE, expected);
+}

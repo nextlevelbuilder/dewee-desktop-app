@@ -1,8 +1,9 @@
-import { App, createRouter, createSignedOutParts, type Runtime } from "@dewee/app-core";
-import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
+import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
+import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { openUrl } from "./native";
+import { createDesktopSession, type DesktopSession } from "./desktop-session";
+import { hostBridge, openUrl } from "./native";
 import { onCloseRequested } from "./window-close";
 
 const storage: PreferenceStorage = {
@@ -10,26 +11,41 @@ const storage: PreferenceStorage = {
   set: (k, v) => window.localStorage.setItem(k, v),
 };
 
+/** The native session, loaded before the first render; without one nobody is signed in. */
+async function loadSession(locale: () => Locale): Promise<DesktopSession | null> {
+  try {
+    return await createDesktopSession(hostBridge, locale);
+  } catch (error) {
+    console.error("Dewee could not load the native session", error);
+    return null;
+  }
+}
+
 async function boot(): Promise<void> {
-  // Sign-in is not available yet (G1). Development and beta builds show labelled demo
-  // data; stable builds start signed out and explain what is unavailable.
-  // The condition is a build-time constant, so stable bundles contain no demo module.
+  // Development and beta builds show labelled demo data; stable builds sign in through
+  // the native host. The condition is a build-time constant, so stable bundles contain
+  // no demo module, and the host keeps its session off in the same builds.
   const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
-  const parts = demo ? (await import("@dewee/app-core/demo")).createDemoParts() : createSignedOutParts("desktop");
+  const preferences = createPreferences(storage, detectLocale(navigator.languages));
+  const session = demo ? null : await loadSession(() => preferences.getState().locale);
+  const parts = demo
+    ? (await import("@dewee/app-core/demo")).createDemoParts()
+    : session
+      ? { transport: session.transport, capabilities: session.capabilities }
+      : createSignedOutParts("desktop");
   const runtime: Runtime = {
     platform: "desktop",
     demo,
     ...parts,
-    preferences: createPreferences(storage, detectLocale(navigator.languages)),
+    preferences,
     openExternal: (url) => void openUrl(url),
     onCloseRequested,
     // No `pwa`: the desktop app is installed and updated natively, so install and
     // service-worker prompts stay hidden.
   };
+  const app = <App runtime={runtime} router={createRouter("hash")} />;
   createRoot(document.getElementById("root")!).render(
-    <StrictMode>
-      <App runtime={runtime} router={createRouter("hash")} />
-    </StrictMode>,
+    <StrictMode>{session ? <SignInAdapterProvider adapter={session.adapter}>{app}</SignInAdapterProvider> : app}</StrictMode>,
   );
 }
 

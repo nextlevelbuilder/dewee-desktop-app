@@ -1,9 +1,28 @@
+/// Every app command. Each is denied to a window unless its capability grants it.
+const COMMANDS: [&str; 15] = [
+    "open_external",
+    "auth_session",
+    "auth_discover",
+    "auth_begin",
+    "auth_cancel",
+    "auth_reopen",
+    "auth_accounts",
+    "auth_switch",
+    "auth_sign_out",
+    "client_workspaces",
+    "client_agents",
+    "client_sessions",
+    "client_history",
+    "client_abort",
+    "client_stream",
+];
+
 fn main() {
     // Declaring the app commands makes them permission-gated: a window can call
     // a command only when its capability file grants `allow-<command>`.
     tauri_build::try_build(
         tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(&["open_external"])),
+            .app_manifest(tauri_build::AppManifest::new().commands(&COMMANDS)),
     )
     .expect("failed to run tauri build script");
 }
