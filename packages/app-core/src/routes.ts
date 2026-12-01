@@ -78,9 +78,15 @@ export const ROUTES: ScreenRoute[] = [
   s("devices", "/devices", () => import("./screens/devices"), { feature: "devices" }),
   s("diff-review", "/review/:runId?", () => import("./screens/diff-review"), { feature: "workbench" }),
   s("settings", "/settings", () => import("./screens/settings")),
-  s("states", "/design/states", () => import("./screens/states")),
-  s("tokens", "/design/tokens", () => import("./screens/tokens")),
-  s("widgets", "/design/widgets", () => import("./screens/widgets")),
+  // Design reference pages exist only in development and beta builds. The condition is
+  // inline so stable builds drop these imports: no chunk is emitted or precached.
+  ...(import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1"
+    ? [
+        s("states", "/design/states", () => import("./screens/states")),
+        s("tokens", "/design/tokens", () => import("./screens/tokens")),
+        s("widgets", "/design/widgets", () => import("./screens/widgets")),
+      ]
+    : []),
   s("usage", "/usage", () => import("./screens/usage"), { feature: "usage" }),
   s("workbench", "/workbench", () => import("./screens/workbench"), { feature: "workbench" }),
   s("workbench-chat", "/workbench/chat", () => import("./screens/workbench-chat"), { feature: "workbench" }),
