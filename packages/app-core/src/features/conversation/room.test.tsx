@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage } from "@dewee/core";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Runtime, RuntimeProvider } from "../../runtime";
+import { useSession } from "../../shell/session";
+import { demoHandlers } from "./demo";
+import { DEMO_ME } from "./demo-data";
+import { ChatRoom } from "./room";
+
+function setup(path = "/chat/ops-don-hang") {
+  const runtime: Runtime = {
+    platform: "web",
+    demo: true,
+    transport: createFixtureTransport(demoHandlers),
+    capabilities: createCapabilities(DEMO_CAPABILITIES),
+    preferences: createPreferences(memoryStorage(), "en"),
+    openExternal: () => {},
+  };
+  useSession.getState().setSession({ id: DEMO_ME.id, name: DEMO_ME.name }, { id: "ws", name: "Demo" });
+  return render(
+    <RuntimeProvider runtime={runtime}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/chat/:roomId?" element={<ChatRoom />} />
+        </Routes>
+      </MemoryRouter>
+    </RuntimeProvider>,
+  );
+}
+
+const flush = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+describe("demo room", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("renders history with widgets and only lets the decider approve", async () => {
+    setup();
+    await flush(50);
+    expect(await screen.findByRole("heading", { name: "# ops-đơn-hàng" })).toBeTruthy();
+    const approval = await screen.findByRole("group", { name: /Approval request/ });
+    expect(within(approval).getByRole("button", { name: "Approve and send" })).toBeTruthy();
+    fireEvent.click(within(approval).getByRole("button", { name: "Approve and send" }));
+    expect(within(approval).getByRole("status").textContent).toMatch(/Approved \(demo\)/);
+    expect(screen.getByRole("button", { name: /Attach · off in pilot/ }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("sends with Enter, shows the pending state, streams and lands the answer", async () => {
+    setup();
+    await flush(50);
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    fireEvent.change(box, { target: { value: "@Super Agent kiểm tra tồn kho" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("Sending… · will retry if offline")).toBeTruthy();
+    expect((box as HTMLTextAreaElement).value).toBe("");
+    await flush(3_000);
+    expect(screen.getByRole("button", { name: "Stop the answer" })).toBeTruthy();
+    await flush(20_000);
+    expect(screen.queryByText("Sending… · will retry if offline")).toBeNull();
+    // Once in the log, once in the polite live region that announces the finished answer.
+    const hits = screen.getAllByText(/Tồn kho hiện tại/);
+    expect(hits).toHaveLength(2);
+    expect(hits.some((el) => el.getAttribute("aria-live") === "polite" && el.textContent?.startsWith("Super Agent:"))).toBe(true);
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+  });
+
+  it("keeps Shift+Enter as a new line and does not send", async () => {
+    setup();
+    await flush(50);
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    fireEvent.change(box, { target: { value: "dòng 1" } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(screen.queryByText("Sending… · will retry if offline")).toBeNull();
+  });
+
+  it("explains a room that no longer exists", async () => {
+    setup("/chat/khong-ton-tai");
+    await flush(50);
+    expect(await screen.findByText("This room isn't available")).toBeTruthy();
+  });
+});
