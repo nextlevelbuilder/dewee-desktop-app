@@ -5,7 +5,7 @@ import { formatWhen } from "../../features/work/format";
 import { StatusChip } from "../../features/work/parts";
 import { useLocale, useT } from "../../runtime";
 import { tasksMessages } from "./messages";
-import { cardHref, useCardContext } from "./task-card";
+import { useCardContext, useCardLink } from "./task-card";
 
 /** All cards as one table, in board column order. */
 export function ListView({ board, loading }: { board: Board; loading: boolean }) {
@@ -36,11 +36,14 @@ export function ListView({ board, loading }: { board: Board; loading: boolean })
 function ListRow({ card }: { card: BoardCard }) {
   const locale = useLocale();
   const ctx = useCardContext(card);
+  const link = useCardLink(card);
   return (
     <tr>
       <td>
         {ctx.ref && <span className="mono small muted">{ctx.ref} </span>}
-        <Link to={cardHref(card)}>{card.title}</Link>
+        <Link to={link.to} state={link.state}>
+          {card.title}
+        </Link>
       </td>
       <td>
         <StatusChip status={card.status} />
