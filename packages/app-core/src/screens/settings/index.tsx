@@ -1,10 +1,30 @@
-import { StateNotice } from "@dewee/ui";
+import { BUILD_VERSION } from "../../features/start/build-info";
+import { PageHeader } from "../../features/start/page-header";
+import { useT } from "../../runtime";
+import { SessionsSection, SignOutSection, UpdateSection } from "./account-sections";
+import { AppearanceSection } from "./appearance-section";
+import { DeviceSection } from "./device-section";
+import { settingsMessages } from "./messages";
+import { SettingsSideNav, SettingsTabs } from "./settings-nav";
 
-/** Placeholder until the "settings" screen from the design lands. */
-export default function Screen() {
+/** Settings · account and appearance (design board 29). */
+export default function SettingsScreen({ version = BUILD_VERSION }: { version?: string | null }) {
+  const t = useT(settingsMessages);
+  const shownVersion = version ?? t("devBuild");
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="settings" body="This screen is being implemented." />
-    </main>
+    <>
+      <SettingsSideNav />
+      <main className="main">
+        <div className="st-settings-main">
+          <SettingsTabs />
+          <PageHeader eyebrow={t("eyebrow")} title={t("title")} emphasis={t("titleEm")} />
+          <AppearanceSection />
+          <DeviceSection />
+          <SessionsSection version={shownVersion} />
+          <UpdateSection version={shownVersion} />
+          <SignOutSection />
+        </div>
+      </main>
+    </>
   );
 }
