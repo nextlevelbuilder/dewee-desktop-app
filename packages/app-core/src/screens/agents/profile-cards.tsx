@@ -2,7 +2,7 @@ import { Chip, Skeleton, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import type { PermissionTier } from "../../features/agents/demo-samples";
-import { useAgentSkills } from "../../features/agents/hooks";
+import { useWorkspaceSkills } from "../../features/agents/hooks";
 import { laneMessages } from "../../features/agents/messages";
 import { type AgentProfile, classifyError, formatMoney } from "../../features/agents/model";
 import { useDemoSamples } from "../../features/agents/samples";
@@ -21,16 +21,23 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Skills from `skills.list`; a skill the server reports as disabled is labelled off, not shown as active. */
-function SkillsRow({ agentId }: { agentId: string }) {
+/**
+ * Workspace skills from `skills.list`, which has no agent filter. They are
+ * labelled as the workspace's, never as this agent's. A skill the server
+ * reports as disabled is labelled off, not shown as active.
+ */
+function WorkspaceSkills() {
   const t = useT(agentsMessages);
-  const skills = useAgentSkills(agentId);
+  const skills = useWorkspaceSkills();
   if (skills.isPending) return <Skeleton lines={1} />;
   if (skills.isError)
     return <span className="small muted">{classifyError(skills.error) === "unavailable" ? t("skillsUnavailable") : t("skillsError")}</span>;
   return (
-    <div className="row wrap s13" style={{ gap: 6 }}>
-      <span className="sub">{t("skills")}</span>
+    <div className="row wrap s13" style={{ gap: 6, borderTop: "1px solid var(--rule)", paddingTop: 10 }}>
+      <span className="sub">{t("workspaceSkills")}</span>
+      <span className="small muted" style={{ flexBasis: "100%" }}>
+        {t("workspaceSkillsHint")}
+      </span>
       {skills.data.length === 0 && <span className="small muted">{t("skillsNone")}</span>}
       {skills.data.map((s) =>
         s.enabled ? (
@@ -67,7 +74,7 @@ export function CapabilitiesCard({ agentId }: { agentId: string }) {
       ) : (
         <span className="small muted">{t("tiersUnavailable")}</span>
       )}
-      <SkillsRow agentId={agentId} />
+      <WorkspaceSkills />
       <ActionsOff reason={t("changePermissionsOff")}>
         {(describedBy) => (
           <OffButton className="btn btn-sm" describedBy={describedBy}>

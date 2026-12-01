@@ -22,6 +22,7 @@ export const inboxMessages = defineMessages({
     reviewMissingTitle: "This request is no longer waiting",
     reviewMissingBody: "It may have been decided, expired, or it isn't yours to decide. The inbox shows what still needs you.",
     close: "Close",
+    backToConversation: "Back to conversation",
     done: "Done",
     note: "Decisions and questions only. Chat stays in rooms.",
     "kind.approval": "APPROVAL",
@@ -87,6 +88,7 @@ export const inboxMessages = defineMessages({
     reviewMissingBody:
       "Có thể yêu cầu đã được quyết định, đã hết hạn, hoặc không phải do bạn quyết định. Hộp việc hiển thị những gì vẫn cần bạn.",
     close: "Đóng",
+    backToConversation: "Quay lại cuộc trò chuyện",
     done: "Đã xong",
     note: "Chỉ có quyết định và câu hỏi. Trò chuyện vẫn ở trong phòng.",
     "kind.approval": "PHÊ DUYỆT",

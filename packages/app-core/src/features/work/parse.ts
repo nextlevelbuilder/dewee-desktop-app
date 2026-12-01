@@ -86,8 +86,8 @@ export interface NativeTask {
 }
 
 /**
- * `display_state` is a proposed field, not part of the known task contract. When a
- * server sends it, it wins; otherwise the raw `status` is mapped.
+ * `display_state` is the task contract's user-facing state and wins when present.
+ * The raw `status` is mapped only as a fallback for servers that omit it.
  */
 function nativeState(display: unknown, status: unknown): NativeState {
   const d = str(display);

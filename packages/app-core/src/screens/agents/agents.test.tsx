@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { Link } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import AgentsScreen from ".";
@@ -8,6 +9,8 @@ afterEach(cleanup);
 
 const READS = new Set(["agents.list", "agent.identity.get", "skills.list"]);
 const roster = { agents: [{ id: "a1", displayName: "Alpha", status: "idle" }] };
+const UNAVAILABLE_BODY =
+  "This agent isn't available in your workspace right now. It may be switched off, still being set up, removed, or not shared with you.";
 const show = (handlers: Handlers, path = "/agents") => renderScreen(<AgentsScreen />, { handlers, path, route: "/agents/:agentId?" });
 
 describe("Agents screen outside demo builds", () => {
@@ -86,10 +89,104 @@ describe("Agents screen outside demo builds", () => {
     expect(screen.queryByText(/org_01HX9/)).toBeNull();
   });
 
-  it("explains a profile that no longer exists", async () => {
+  it("checks a fresh roster before saying an agent is unavailable, and never claims why", async () => {
+    const { request } = show(
+      { "agents.list": () => roster, "agent.identity.get": () => ({ agentId: "bogus" }), "skills.list": () => [] },
+      "/agents/bogus",
+    );
+    await screen.findByText("Agent not available");
+    expect(screen.getByText(UNAVAILABLE_BODY)).toBeTruthy();
+    expect(screen.queryByText(/removed or you no longer have access/)).toBeNull();
+    expect(screen.getAllByRole("link", { name: "All agents" })).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: "Message" })).toBeNull();
+    expect(screen.queryByText("Unnamed agent")).toBeNull();
+    expect(request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(2);
+    expect(request.mock.calls.some(([method]) => method === "agent.identity.get")).toBe(false);
+  });
+
+  it("shows the profile when a link leads to an agent missing from a stale roster but present after the refetch", async () => {
+    let calls = 0;
+    const later = { agents: [...roster.agents, { id: "x", displayName: "Xavier", status: "active" }] };
+    const { request } = renderScreen(
+      <>
+        <Link to="/agents/x">open x</Link>
+        <AgentsScreen />
+      </>,
+      {
+        handlers: {
+          "agents.list": () => (++calls === 1 ? roster : later),
+          "agent.identity.get": (p) =>
+            typeof p === "object" && p !== null && "agentId" in p && p.agentId === "x"
+              ? { id: "x", name: "Xavier" }
+              : { id: "a1", name: "Alpha" },
+          "skills.list": () => [],
+        },
+        path: "/agents/a1",
+        route: "/agents/:agentId?",
+      },
+    );
+    await screen.findByRole("heading", { name: "Alpha" });
+    fireEvent.click(screen.getByRole("link", { name: "open x" }));
+    expect(await screen.findByRole("heading", { name: "Xavier" })).toBeTruthy();
+    expect(screen.queryByText("Agent not available")).toBeNull();
+    expect(request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(2);
+  });
+
+  it("shows the profile for a direct link once the refetched roster includes the agent", async () => {
+    let calls = 0;
+    show(
+      {
+        "agents.list": () => (++calls === 1 ? roster : { agents: [{ id: "x", displayName: "Xavier", status: "active" }] }),
+        "agent.identity.get": () => ({ id: "x", name: "Xavier" }),
+        "skills.list": () => [],
+      },
+      "/agents/x",
+    );
+    expect(await screen.findByRole("heading", { name: "Xavier" })).toBeTruthy();
+    expect(screen.queryByText("Agent not available")).toBeNull();
+  });
+
+  it("shows the working chip only for a running agent, not for every enabled one", async () => {
+    show({
+      "agents.list": () => [
+        { id: "a1", displayName: "Alpha", status: "active", isRunning: false },
+        { id: "a2", displayName: "Beta", status: "active", isRunning: true },
+      ],
+      "agent.identity.get": () => ({ id: "a1", name: "Alpha" }),
+      "skills.list": () => [],
+    });
+    const alpha = await screen.findByRole("link", { name: /Alpha/ });
+    expect(alpha.textContent).toContain("idle");
+    expect(alpha.textContent).not.toContain("working");
+    expect(screen.getByRole("link", { name: /Beta/ }).textContent).toContain("working");
+  });
+
+  it("labels skills as the workspace's and asks for them without an agent filter", async () => {
+    const { request } = show({
+      "agents.list": () => roster,
+      "agent.identity.get": () => ({ id: "a1", name: "Alpha" }),
+      "skills.list": () => ({ skills: [{ name: "lookup" }] }),
+    });
+    await screen.findByText("lookup");
+    expect(screen.getByText("Workspace skills")).toBeTruthy();
+    expect(screen.getByText("Skills available in this workspace. Your server doesn't yet say which of them this agent uses.")).toBeTruthy();
+    const skillsCall = request.mock.calls.find(([method]) => method === "skills.list");
+    expect(skillsCall).toEqual(["skills.list"]);
+  });
+
+  it("treats an agent with a top-level partner organisation as a partner, without showing the org id", async () => {
+    show({ "agents.list": () => [{ id: "p", displayName: "Courier", partnerOrg: "org_1" }] });
+    await screen.findByText("Only partner agents so far");
+    const link = screen.getByRole("link", { name: /Courier/ });
+    expect(link.getAttribute("href")).toBe("/shared");
+    expect(link.textContent).toContain("PARTNER");
+    expect(screen.queryByText(/org_1/)).toBeNull();
+  });
+
+  it("explains a NOT_FOUND identity read without claiming why", async () => {
     show({ "agents.list": () => roster, "agent.identity.get": rejectWith("NOT_FOUND"), "skills.list": () => [] });
     await screen.findByText("Not found");
-    expect(screen.getByText("This agent was removed or you no longer have access to it.")).toBeTruthy();
+    expect(screen.getByText(UNAVAILABLE_BODY)).toBeTruthy();
   });
 
   it("never shows a raw id as a name", async () => {

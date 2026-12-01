@@ -1,5 +1,5 @@
 import { formatNumber, formatVnd, type Locale, RpcError } from "@dewee/core";
-import { isRec, num, PayloadShapeError, readEntries, requireList, str } from "./payload";
+import { isRec, num, PayloadShapeError, type Rec, readEntries, requireList, str } from "./payload";
 
 /**
  * Agent view models mapped from `agents.list`, `agent.identity.get` and
@@ -24,15 +24,26 @@ export interface AgentSummary {
   partnerOrg?: string;
 }
 
-function toStatus(v: string | undefined): AgentStatus {
-  if (!v) return "unknown";
-  const s = v.toLowerCase();
-  if (s === "working" || s === "running" || s === "busy" || s === "active") return "working";
-  if (s === "idle" || s === "ready" || s === "online") return "idle";
+/**
+ * Whether the agent is working right now. In `agents.list`, `status: "active"`
+ * only means the agent is enabled; activity is the separate `isRunning` flag.
+ * The flag decides when present; otherwise only an explicit activity word
+ * does. "active" or "enabled" alone says nothing about activity.
+ */
+function toStatus(item: Rec): AgentStatus {
+  if (typeof item.isRunning === "boolean") return item.isRunning ? "working" : "idle";
+  const s = str(item, "status", "state")?.toLowerCase();
+  if (s === "working" || s === "running" || s === "busy") return "working";
+  if (s === "idle") return "idle";
   return "unknown";
 }
 
-/** Only display-name fields are read for the organisation; an org id is never shown. */
+/**
+ * PROPOSAL: the current `agents.list` contract carries no partner fields;
+ * these names are the client's proposal. Any of them marks a partner agent,
+ * but only display-name fields are ever shown, so an org id never reaches
+ * the screen.
+ */
 function toAgentSummary(item: unknown): AgentSummary | undefined {
   if (!isRec(item)) return undefined;
   const id = str(item, "id", "agentId", "key");
@@ -41,8 +52,8 @@ function toAgentSummary(item: unknown): AgentSummary | undefined {
   return {
     id,
     name: str(item, "displayName", "name"),
-    status: toStatus(str(item, "status", "state")),
-    partner: isRec(item.partner) || partnerOrg !== undefined,
+    status: toStatus(item),
+    partner: isRec(item.partner) || str(item, "partnerOrg", "partnerOrgId") !== undefined || partnerOrg !== undefined,
     partnerOrg,
   };
 }
@@ -93,9 +104,13 @@ function toRoomName(x: unknown): string | undefined {
 }
 
 /**
- * Null means "no such agent" and comes only from a null payload (a missing
- * agent normally arrives as an RPC NOT_FOUND). A record without an id or a
- * name, or any other value, is a shape error.
+ * Null comes only from a null payload. The current Gateway does not report a
+ * missing agent as an error: for an unknown id `agent.identity.get` succeeds
+ * with a minimal record carrying only the requested id. Until it reports an
+ * unknown id as NOT_FOUND, the agents screen checks a freshly fetched roster
+ * (`agents.list`, which lists only switched-on agents) before this read is
+ * made, and explains a miss without claiming a cause. A record without an id
+ * or a name, or any other value, is a shape error.
  */
 export function parseAgentProfile(raw: unknown, requestedId: string): AgentProfile | null {
   if (raw === null) return null;
