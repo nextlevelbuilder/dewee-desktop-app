@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import Members from "../../screens/members";
+import { RoleDialog } from "../../screens/members/member-dialogs";
 import PartnerInvite from "../../screens/partner-invite";
 import Shared from "../../screens/shared";
+import type { AssignableRole, Member } from "./members";
 import { description, isOff, nativeDisabled, registerScreenTestEnv, setup } from "./screen-test-utils";
 
 registerScreenTestEnv();
@@ -76,6 +78,31 @@ describe("Members", () => {
   it("explains members are unavailable outside demo", () => {
     setup(Members, { demo: false });
     expect(screen.getByText("Members aren’t available here yet")).toBeTruthy();
+  });
+});
+
+describe("Role dialog", () => {
+  it("says plainly when the role would not change", () => {
+    const members: Member[] = [
+      { id: "o", name: "Owner", email: "o@x.example", role: "owner", status: "active" },
+      { id: "m", name: "Mai", email: "m@x.example", role: "member", status: "active" },
+    ];
+    const target = members[1] as Member;
+    const newRole: AssignableRole = "member";
+    setup(() => (
+      <RoleDialog
+        workspace="W"
+        members={members}
+        actorRole="owner"
+        member={target}
+        role={newRole}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />
+    ));
+    expect(screen.getByText("They already have this role, so there is nothing to change.")).toBeTruthy();
+    expect(screen.queryByText(/no longer in the list/)).toBeNull();
+    expect(isOff(screen.getByRole("button", { name: "Make Member" }))).toBe(true);
   });
 });
 
@@ -162,15 +189,34 @@ describe("Partner invite", () => {
     expect(description(find)).toMatch(/Only workspace owners and admins/);
     const next = screen.getByRole("button", { name: "Next" });
     expect(isOff(next)).toBe(true);
-    // Neither a click nor submitting the form (Enter in the field) looks the partner up or moves on.
     const input = screen.getByRole("textbox", { name: "Partner workspace" });
     fireEvent.change(input, { target: { value: "giaonhanmau" } });
-    fireEvent.click(find);
     const form = input.closest("form");
-    if (form) fireEvent.submit(form);
+    if (!form) throw new Error("Find is not inside a form");
+    // Click guard: clicking Find must not even submit the form.
+    const submitted = vi.fn();
+    form.addEventListener("submit", submitted);
+    fireEvent.click(find);
+    expect(submitted).not.toHaveBeenCalled();
+    expect(screen.queryByText("verified domain giaonhanmau.example")).toBeNull();
+    // Submit guard: a submit that reaches the form anyway (Enter in the field) looks nothing up.
+    fireEvent.submit(form);
+    expect(submitted).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("verified domain giaonhanmau.example")).toBeNull();
     fireEvent.click(next);
     expect(screen.getByText("1 Partner").getAttribute("aria-current")).toBe("step");
+  });
+
+  it("submits the form from Find when lookup is allowed (control for the click guard)", async () => {
+    setup(PartnerInvite);
+    await screen.findByText(/In this demo, try/);
+    const input = screen.getByRole("textbox", { name: "Partner workspace" });
+    fireEvent.change(input, { target: { value: "giaonhanmau" } });
+    const submitted = vi.fn();
+    input.closest("form")?.addEventListener("submit", submitted);
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(submitted).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("verified domain giaonhanmau.example")).toBeTruthy();
   });
 
   it("gates lookup and sending outside demo", () => {

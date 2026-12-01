@@ -137,16 +137,35 @@ export function toDeviceList(payload: unknown): DeviceList {
 }
 
 /**
- * How a failed device read is explained. `denied` and `unreadable` are not retried:
- * the same request gives the same answer. The denial codes are a proposal until the
- * Gateway documents them for this method.
+ * How a failed device read is explained, and whether a retry can help:
+ * - `signed-out`: the session is missing or expired; the user signs in again.
+ * - `revoked`: the user is no longer a member of this workspace.
+ * - `denied`: signed in and a member, but not allowed to list devices.
+ * - `unreadable`: the response could not be read (DeviceListError).
+ * - `failed`: anything else; the only kind worth retrying.
+ *
+ * PROPOSAL: the Gateway contract in this repository does not document error codes for
+ * `browser.device.list`. Only `UNAUTHENTICATED` appears in this client today, raised by
+ * its own signed-out transport. Every code below is an assumption to confirm with the
+ * Gateway before this feature goes live; an unknown code falls back to `failed`.
  */
-export type DeviceErrorKind = "denied" | "unreadable" | "failed";
-const DENIED_CODES = new Set(["PERMISSION_DENIED", "FORBIDDEN", "UNAUTHORIZED", "ACCESS_DENIED"]);
+export type DeviceErrorKind = "signed-out" | "revoked" | "denied" | "unreadable" | "failed";
+
+/** PROPOSAL: code sets pending the Gateway error contract (see above). */
+export const PROPOSED_DEVICE_ERROR_CODES: Readonly<Record<"signed-out" | "revoked" | "denied", ReadonlySet<string>>> = {
+  // HTTP-style UNAUTHORIZED means "not authenticated", so it is read as an expired session.
+  "signed-out": new Set(["UNAUTHENTICATED", "UNAUTHORIZED", "SESSION_EXPIRED", "TOKEN_EXPIRED"]),
+  revoked: new Set(["MEMBERSHIP_REVOKED", "NOT_A_MEMBER", "WORKSPACE_ACCESS_REVOKED"]),
+  denied: new Set(["PERMISSION_DENIED", "FORBIDDEN", "ACCESS_DENIED"]),
+};
 
 export function classifyDeviceError(error: unknown): DeviceErrorKind {
   if (error instanceof DeviceListError) return "unreadable";
-  if (error instanceof RpcError && DENIED_CODES.has(error.code)) return "denied";
+  if (error instanceof RpcError) {
+    for (const kind of ["signed-out", "revoked", "denied"] as const) {
+      if (PROPOSED_DEVICE_ERROR_CODES[kind].has(error.code)) return kind;
+    }
+  }
   return "failed";
 }
 

@@ -84,6 +84,39 @@ describe("Devices", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it("sends an expired session to sign in again instead of showing a denial", async () => {
+    const { request } = setup(Devices, {
+      demo: false,
+      devices: "live",
+      url: "/devices",
+      handlers: {
+        "browser.device.list": () => {
+          throw new RpcError({ code: "UNAUTHORIZED", message: "expired" });
+        },
+      },
+    });
+    expect(await screen.findByText("Your session has expired")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sign in again" }).getAttribute("href")).toBe("/login");
+    expect(screen.queryByText("You don’t have access to devices here")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a revoked membership its own message", async () => {
+    setup(Devices, {
+      demo: false,
+      devices: "live",
+      handlers: {
+        "browser.device.list": () => {
+          throw new RpcError({ code: "MEMBERSHIP_REVOKED", message: "revoked" });
+        },
+      },
+    });
+    expect(await screen.findByText("You’re no longer a member of this workspace")).toBeTruthy();
+    expect(screen.queryByText("You don’t have access to devices here")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("shows an access-denied state without a retry", async () => {
     setup(Devices, {
       demo: false,

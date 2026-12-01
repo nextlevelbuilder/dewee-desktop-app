@@ -48,8 +48,7 @@ function MembersTable({ initial, agentCount }: { initial: Member[]; agentCount: 
   const apply = (action: MembersAction, success: string) => {
     const refusal = refusalOf(members, action);
     if (refusal !== null) {
-      const reason =
-        refusal === "invalid" || refusal === "duplicate" ? t(`err_${refusal}`) : t(`reason_${refusal === "no-op" ? "unknown" : refusal}`);
+      const reason = refusal === "invalid" || refusal === "duplicate" ? t(`err_${refusal}`) : t(`reason_${refusal}`);
       setNotice(t("refused", { reason }));
     } else {
       setMembers(membersReducer(members, action));

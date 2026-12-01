@@ -113,11 +113,27 @@ describe("device list envelope", () => {
 });
 
 describe("device error kinds", () => {
-  it("separates denials and unreadable responses from plain failures", () => {
+  const rpc = (code: string) => new RpcError({ code, message: code });
+
+  it("reads an expired or missing session as signed out, never as a denial", () => {
+    for (const code of ["UNAUTHENTICATED", "UNAUTHORIZED", "SESSION_EXPIRED", "TOKEN_EXPIRED"]) {
+      expect(classifyDeviceError(rpc(code))).toBe("signed-out");
+    }
+  });
+
+  it("separates a revoked membership from a denial", () => {
+    for (const code of ["MEMBERSHIP_REVOKED", "NOT_A_MEMBER", "WORKSPACE_ACCESS_REVOKED"]) {
+      expect(classifyDeviceError(rpc(code))).toBe("revoked");
+    }
+    for (const code of ["PERMISSION_DENIED", "FORBIDDEN", "ACCESS_DENIED"]) {
+      expect(classifyDeviceError(rpc(code))).toBe("denied");
+    }
+  });
+
+  it("treats unreadable responses, unknown codes and non-RPC errors apart", () => {
     expect(classifyDeviceError(new DeviceListError("x"))).toBe("unreadable");
-    expect(classifyDeviceError(new RpcError({ code: "PERMISSION_DENIED", message: "no" }))).toBe("denied");
-    expect(classifyDeviceError(new RpcError({ code: "FORBIDDEN", message: "no" }))).toBe("denied");
-    expect(classifyDeviceError(new RpcError({ code: "UNAVAILABLE", message: "down" }))).toBe("failed");
+    expect(classifyDeviceError(rpc("UNAVAILABLE"))).toBe("failed");
+    expect(classifyDeviceError(rpc("SOMETHING_NEW"))).toBe("failed");
     expect(classifyDeviceError(new Error("network"))).toBe("failed");
   });
 });

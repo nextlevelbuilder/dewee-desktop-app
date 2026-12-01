@@ -1,5 +1,6 @@
 import type { Locale, Vars } from "@dewee/core";
 import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
+import { Link, useLocation } from "react-router";
 import { classifyDeviceError, type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
 import { formatRelative } from "../../features/sharing/format";
 import { sharingMessages } from "../../features/sharing/messages";
@@ -56,6 +57,7 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
   const t = useT(devicesMessages);
   const common = useT(sharingMessages);
   const { allowed, enabled, data, error, isPending, isError, refetch } = useDevices();
+  const location = useLocation();
   if (!allowed) return <StateNotice title={t("hiddenTitle")} body={t("hiddenBody")} />;
   if (!enabled) return <StateNotice title={t("noSessionTitle")} body={t("noSessionBody")} />;
   if (isPending)
@@ -69,6 +71,21 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
     const kind = classifyDeviceError(error);
     // Retrying cannot change a denial or an unreadable response, so only a plain
     // failure offers Try again.
+    if (kind === "signed-out")
+      return (
+        <StateNotice
+          title={t("expiredTitle")}
+          body={t("expiredBody")}
+          action={
+            // Re-authenticate rather than show a denial; the sign-in screen gets this page as
+            // `state.from` so it can return here once the session is current again.
+            <Link className="btn-p btn-sm" to="/login" state={{ from: location.pathname }}>
+              {t("signInAgain")}
+            </Link>
+          }
+        />
+      );
+    if (kind === "revoked") return <StateNotice tone="bad" title={t("revokedTitle")} body={t("revokedBody")} />;
     if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
     if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
     return (

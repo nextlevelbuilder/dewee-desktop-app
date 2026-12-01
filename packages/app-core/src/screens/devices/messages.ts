@@ -38,6 +38,12 @@ export const devicesMessages = defineMessages({
     emptyBody: "Enrol a computer from Dewee Desktop on that computer. Enrolling grants nothing by itself.",
     errorTitle: "Couldn’t load your devices",
     errorBody: "Check your connection and try again. Nothing changed on any device.",
+    expiredTitle: "Your session has expired",
+    expiredBody: "Sign in again to see your devices. You come back to this page afterwards, and nothing changed on any device.",
+    signInAgain: "Sign in again",
+    revokedTitle: "You’re no longer a member of this workspace",
+    revokedBody:
+      "Your access to this workspace was removed, so its devices aren’t shown. Ask a workspace owner or admin to invite you again if you still need it.",
     deniedTitle: "You don’t have access to devices here",
     deniedBody: "Your account can’t list devices in this workspace. Ask a workspace owner or admin if you need it.",
     unreadableTitle: "This app can’t read your device list",
@@ -106,6 +112,12 @@ export const devicesMessages = defineMessages({
     emptyBody: "Đăng ký máy tính từ Dewee Desktop trên chính máy đó. Việc đăng ký tự nó không cấp quyền gì.",
     errorTitle: "Không tải được danh sách thiết bị",
     errorBody: "Kiểm tra kết nối rồi thử lại. Không có thay đổi nào trên thiết bị.",
+    expiredTitle: "Phiên đăng nhập đã hết hạn",
+    expiredBody: "Hãy đăng nhập lại để xem thiết bị. Sau đó bạn sẽ quay lại trang này, và không có thay đổi nào trên thiết bị.",
+    signInAgain: "Đăng nhập lại",
+    revokedTitle: "Bạn không còn là thành viên của không gian làm việc này",
+    revokedBody:
+      "Quyền truy cập của bạn vào không gian làm việc này đã bị gỡ, nên thiết bị của nó không được hiển thị. Hãy nhờ chủ sở hữu hoặc quản trị viên mời lại nếu bạn vẫn cần.",
     deniedTitle: "Bạn không có quyền xem thiết bị ở đây",
     deniedBody:
       "Tài khoản của bạn không xem được danh sách thiết bị trong không gian làm việc này. Hãy hỏi chủ sở hữu hoặc quản trị viên nếu bạn cần.",
