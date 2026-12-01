@@ -236,8 +236,9 @@ async function tellOtherWindows(tag: string): Promise<void> {
 /**
  * Accounts another window said it signed out that this window's adapter has not confirmed
  * yet, with when the claim lapses. They are checked again on every session change here
- * until then; a claim that was never confirmed (a forged message, say) cannot turn a later
- * expiry in this window into a discard.
+ * until then. Within that time, any end of the session here confirms the claim (no session
+ * counts as signed out), even an expiry; after it, a claim that was never confirmed (a
+ * forged message, say) discards nothing.
  */
 const heard = new Map<string, number>();
 /** How long a heard sign-out waits for this window's adapter to confirm it. */
