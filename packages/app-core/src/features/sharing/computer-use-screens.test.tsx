@@ -125,6 +125,10 @@ describe("Devices", () => {
   const rpc = (code: string, retryable?: boolean, retryAfterMs?: number) => new RpcError({ code, message: code, retryable, retryAfterMs });
   // TanStack Query's first automatic retry waits about a second.
   const AFTER_RETRY = { timeout: 4000 };
+  /** Only for a read that got no server answer. */
+  const CONNECTION = "Check your connection and try again. Nothing changed on any device.";
+  /** For a server that answered and said asking again may help. */
+  const ANSWERED = "Dewee couldn’t list your devices just now. Nothing changed on any device; try again in a moment.";
   const reasonOf = (el: HTMLElement) => document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent;
 
   it("sends a missing session to sign in again instead of showing a denial", async () => {
@@ -202,6 +206,9 @@ describe("Devices", () => {
     const { request } = failWith(rpc("INTERNAL"));
     expect(await screen.findByText("Couldn’t load your devices", {}, AFTER_RETRY)).toBeTruthy();
     expect(screen.queryByText(/trying again won’t change that/)).toBeNull();
+    // The server answered, so the words do not blame the connection.
+    expect(screen.getByText(ANSWERED)).toBeTruthy();
+    expect(screen.queryByText(CONNECTION)).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -216,7 +223,8 @@ describe("Devices", () => {
   it("retries a rate-limited read once, then offers Try again", async () => {
     const { request } = failWith(rpc("RATE_LIMITED", true));
     expect(await screen.findByText("Couldn’t load your devices", {}, AFTER_RETRY)).toBeTruthy();
-    expect(screen.getByText("Check your connection and try again. Nothing changed on any device.")).toBeTruthy();
+    expect(screen.getByText(ANSWERED)).toBeTruthy();
+    expect(screen.queryByText(CONNECTION)).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -234,7 +242,8 @@ describe("Devices", () => {
   it("retries an unavailable server once, then offers Try again", async () => {
     const { request } = failWith(rpc("UNAVAILABLE"));
     expect(await screen.findByText("Couldn’t load your devices", {}, AFTER_RETRY)).toBeTruthy();
-    expect(screen.getByText("Check your connection and try again. Nothing changed on any device.")).toBeTruthy();
+    expect(screen.getByText(ANSWERED)).toBeTruthy();
+    expect(screen.queryByText(CONNECTION)).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -307,7 +316,8 @@ describe("Devices", () => {
   it("points at the connection when no server answer arrived", async () => {
     failWith(new Error("network"));
     expect(await screen.findByText("Couldn’t load your devices", {}, AFTER_RETRY)).toBeTruthy();
-    expect(screen.getByText("Check your connection and try again. Nothing changed on any device.")).toBeTruthy();
+    expect(screen.getByText(CONNECTION)).toBeTruthy();
+    expect(screen.queryByText(ANSWERED)).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
