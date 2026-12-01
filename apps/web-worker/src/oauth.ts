@@ -50,6 +50,17 @@ export type TokenResult =
       unrecognised?: true;
     };
 
+/** An upstream error code fit for a log line: short, plain characters (`http_<status>` included). */
+const LOGGABLE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * The upstream error code as it may appear in a log line: the code itself when it is a short
+ * plain word, else `unreadable`. Upstream text never reaches the logs unfiltered.
+ */
+export function loggableCode(code: string): string {
+  return LOGGABLE_CODE.test(code) ? code : "unreadable";
+}
+
 /** Error codes that refuse the grant (the sign-in is over), as the upstream sends them on 400 or 401. */
 const GRANT_REFUSED = new Set(["invalid_grant", "unauthenticated", "token_expired", "token_revoked"]);
 /** Error codes that refuse the client's own authentication (unknown client 400, wrong secret 401). */

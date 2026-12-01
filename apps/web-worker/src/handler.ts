@@ -26,7 +26,7 @@ import {
   sessionCookie,
   withCookies,
 } from "./http";
-import { authorizeUrl, createTokenClient, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
+import { authorizeUrl, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
 import { type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
 import type { SessionApi } from "./session-store";
@@ -265,7 +265,7 @@ async function callback(request: Request, url: URL, config: BffConfig, deps: Dep
     return fail("unavailable");
   }
   if (!exchanged.ok) {
-    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "exchange_failed", code: exchanged.code }));
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "exchange_failed", code: loggableCode(exchanged.code) }));
     return fail("failed");
   }
   const user = await tokens.me(exchanged.tokens.accessToken);

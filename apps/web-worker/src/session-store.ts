@@ -13,7 +13,7 @@
  * directly; `session-object.ts` only binds it to Durable Object storage.
  */
 import { safeEqual } from "./http";
-import type { TokenClient, TokenSet, UserIdentity } from "./oauth";
+import { loggableCode, type TokenClient, type TokenSet, type UserIdentity } from "./oauth";
 
 /** The subset of Durable Object storage this store uses. */
 export interface SessionStorage {
@@ -86,8 +86,6 @@ export interface SessionApi {
   forgetWorkspaces(): Promise<void>;
 }
 
-/** An upstream error code fit for a log line: short, plain characters. */
-const LOGGABLE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
 const LOGIN_KEY = "login";
 const SESSION_KEY = "session";
 const EMPTY_WORKSPACES_KEY = "empty_workspaces";
@@ -239,10 +237,7 @@ export class SessionStore implements SessionApi {
     // A refusal this client cannot classify keeps the session (it answers unavailable every time
     // until the refresh lifetime ends), so it is logged to make an upstream code change visible.
     // Only the code, and only when it looks like one: never the body, never a token.
-    if (result.unrecognised)
-      console.warn(
-        JSON.stringify({ event: "bff.refresh_unknown_code", code: LOGGABLE_CODE.test(result.code) ? result.code : "unreadable" }),
-      );
+    if (result.unrecognised) console.warn(JSON.stringify({ event: "bff.refresh_unknown_code", code: loggableCode(result.code) }));
     return { ok: false, reason: "unavailable" };
   }
 
