@@ -56,3 +56,10 @@ mod tests {
         assert!(validate_external_url("https://:pass@dewee.sh/").is_err());
     }
 }
+
+// Throwaway probe: fails only the Windows build and the arm64 macOS check.
+#[cfg(windows)]
+compile_error!("probe: windows leg");
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+compile_error!("probe: arm64 macOS leg");
