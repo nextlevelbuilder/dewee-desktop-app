@@ -2,7 +2,8 @@ name: CI
 
 # Fast PR gate: only the blast radius of a change is checked. Changed workspace
 # packages and their dependents are typechecked and tested; the Rust host is
-# compiled only when it changes. The full suite runs in the stable release.
+# compiled on Linux, macOS and Windows only when it or a workflow changes. The
+# full suite runs in the stable release.
 # The PR title check lives in pr-title.yml so it re-runs when a title is edited.
 on:
   pull_request:
@@ -87,28 +88,53 @@ jobs:
       - name: Build web
         run: pnpm --filter @dewee/web build
 
+  # The host is compiled on every desktop release OS, so code behind
+  # cfg(target_os = "macos") or cfg(windows) is checked before it is merged.
+  # Workflow edits also run it, so a change to this job is validated by its own PR.
   rust:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            timeout: 30
+          # Same runner images as the release build.
+          - os: macos-15-intel
+            timeout: 45
+          - os: windows-latest
+            timeout: 45
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
     defaults:
       run:
+        shell: bash
         working-directory: apps/desktop/src-tauri
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Linux WebView dependencies
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
+          # The macOS release is universal; the Intel runner tests x86_64 natively
+          # and lints the arm64 half as a cross target.
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-      - run: mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
-      - run: cargo fmt --check
+          key: ${{ matrix.os }}
+      - name: Frontend placeholder for tauri::generate_context
+        run: mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
+      - if: runner.os == 'Linux'
+        run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - name: cargo clippy (aarch64-apple-darwin)
+        if: runner.os == 'macOS'
+        run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo test
 
   ci-ok:
