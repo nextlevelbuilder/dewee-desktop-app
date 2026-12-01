@@ -1,5 +1,5 @@
 import type { Locale } from "@dewee/core";
-import { isRec, num, optionalList, requireRecord, str } from "./payload";
+import { isRec, num, optionalList, readEntries, requireRecord, str } from "./payload";
 
 /**
  * Usage and budget view models mapped from `usage.summary` and `quota.usage`.
@@ -54,17 +54,24 @@ const ACCEPTED = ["acceptedTasks", "accepted"];
 const FAILED = ["failedOrRetried", "failed"];
 const BREAKDOWN = ["breakdown", "byConsumer", "byAgent"];
 
-/** Lines with the same id are one consumer: their amounts are added, the first label kept. */
+function toSpendLine(item: unknown): SpendLine | undefined {
+  if (!isRec(item)) return undefined;
+  const id = str(item, "id", "agentId", "key");
+  const amount = num(item, "amount", "cost", "spent");
+  if (!id || amount === undefined || amount < 0) return undefined;
+  return { id, label: str(item, "label", "name", "displayName"), kind: toKind(str(item, "kind", "type")), amount };
+}
+
+/**
+ * Lines with the same id are one consumer: their amounts are added, the first
+ * label kept. A non-empty breakdown with no readable line is a shape error.
+ */
 function parseBreakdown(items: unknown[]): SpendLine[] {
   const byId = new Map<string, SpendLine>();
-  for (const item of items) {
-    if (!isRec(item)) continue;
-    const id = str(item, "id", "agentId", "key");
-    const amount = num(item, "amount", "cost", "spent");
-    if (!id || amount === undefined || amount < 0) continue;
-    const prev = byId.get(id);
-    if (prev) prev.amount += amount;
-    else byId.set(id, { id, label: str(item, "label", "name", "displayName"), kind: toKind(str(item, "kind", "type")), amount });
+  for (const line of readEntries("usage.summary", items, toSpendLine)) {
+    const prev = byId.get(line.id);
+    if (prev) prev.amount += line.amount;
+    else byId.set(line.id, line);
   }
   return [...byId.values()];
 }
@@ -72,15 +79,18 @@ function parseBreakdown(items: unknown[]): SpendLine[] {
 export function parseUsageSummary(raw: unknown): UsageSummary {
   const r = requireRecord("usage.summary", raw, ...SPENT, ...CAP, ...ACCEPTED, ...FAILED, ...BREAKDOWN, "costPerAccepted");
   const lines = optionalList("usage.summary", r, ...BREAKDOWN);
+  const spent = num(r, ...SPENT);
+  const breakdown = lines && parseBreakdown(lines);
   return {
     currency: str(r, "currency"),
     period: toCalendarMonth(str(r, "periodStart", "period", "from")),
-    spent: num(r, ...SPENT),
+    spent,
     cap: num(r, ...CAP),
     acceptedTasks: num(r, ...ACCEPTED),
     costPerAccepted: num(r, "costPerAccepted"),
     failedOrRetried: num(r, ...FAILED),
-    breakdown: lines && parseBreakdown(lines),
+    // An empty breakdown beside a non-zero total does not mean "no spend": treat it as not reported.
+    breakdown: breakdown && breakdown.length === 0 && spent !== undefined && spent > 0 ? undefined : breakdown,
   };
 }
 

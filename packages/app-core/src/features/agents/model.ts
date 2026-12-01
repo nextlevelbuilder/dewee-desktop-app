@@ -1,13 +1,14 @@
 import { formatNumber, formatVnd, type Locale, RpcError } from "@dewee/core";
-import { isRec, num, PayloadShapeError, requireList, str } from "./payload";
+import { isRec, num, PayloadShapeError, readEntries, requireList, str } from "./payload";
 
 /**
  * Agent view models mapped from `agents.list`, `agent.identity.get` and
  * `skills.list`, plus shared formatting and error classification. Payload
  * shapes are not yet pinned by a published contract: every mapper accepts
- * `unknown`, drops entries it cannot identify, and throws `PayloadShapeError`
- * for a top level it does not recognise. Names are never filled in from raw
- * ids; the UI shows a localised placeholder instead. Nothing here grants
+ * `unknown` and drops individual entries it cannot identify, but throws
+ * `PayloadShapeError` for a top level it does not recognise or a non-empty
+ * list with no readable entry. Names are never filled in from raw ids; the UI
+ * shows a localised placeholder instead. Nothing here grants
  * authority: the Gateway re-checks every request.
  */
 export type AgentStatus = "working" | "idle" | "unknown";
@@ -17,7 +18,9 @@ export interface AgentSummary {
   /** Display name; undefined when the server sent none. */
   name?: string;
   status: AgentStatus;
-  /** Partner organisation for a federated agent; undefined for workspace agents. */
+  /** A federated agent from a partner organisation. */
+  partner: boolean;
+  /** The partner organisation's display name, when the server sent one. */
   partnerOrg?: string;
 }
 
@@ -29,18 +32,29 @@ function toStatus(v: string | undefined): AgentStatus {
   return "unknown";
 }
 
+/** Only display-name fields are read for the organisation; an org id is never shown. */
+function toAgentSummary(item: unknown): AgentSummary | undefined {
+  if (!isRec(item)) return undefined;
+  const id = str(item, "id", "agentId", "key");
+  if (!id) return undefined;
+  const partnerOrg = isRec(item.partner) ? str(item.partner, "displayName", "name", "orgName") : str(item, "partnerOrgName");
+  return {
+    id,
+    name: str(item, "displayName", "name"),
+    status: toStatus(str(item, "status", "state")),
+    partner: isRec(item.partner) || partnerOrg !== undefined,
+    partnerOrg,
+  };
+}
+
+/** Agents by id, first occurrence wins. */
 export function parseAgentList(raw: unknown): AgentSummary[] {
-  const out: AgentSummary[] = [];
   const seen = new Set<string>();
-  for (const item of requireList("agents.list", raw, "agents", "items")) {
-    if (!isRec(item)) continue;
-    const id = str(item, "id", "agentId", "key");
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const partner = isRec(item.partner) ? str(item.partner, "org", "name") : str(item, "partnerOrg");
-    out.push({ id, name: str(item, "displayName", "name"), status: toStatus(str(item, "status", "state")), partnerOrg: partner });
-  }
-  return out;
+  return readEntries("agents.list", requireList("agents.list", raw, "agents", "items"), toAgentSummary).filter((a) => {
+    if (seen.has(a.id)) return false;
+    seen.add(a.id);
+    return true;
+  });
 }
 
 export type ReplyRule = "mentioned" | "coordinator" | "always";
@@ -70,8 +84,18 @@ function toReplyRule(v: string | undefined): ReplyRule | undefined {
 }
 
 /**
- * Null means "no such agent": a null payload, or an identity carrying neither
- * id nor name. Any other non-record payload is a shape error.
+ * Room display names. Bare strings are assumed to be names (unconfirmed by a
+ * contract); room records contribute only a display name, never their id.
+ */
+function toRoomName(x: unknown): string | undefined {
+  if (typeof x === "string") return x.trim() || undefined;
+  return isRec(x) ? str(x, "displayName", "name") : undefined;
+}
+
+/**
+ * Null means "no such agent" and comes only from a null payload (a missing
+ * agent normally arrives as an RPC NOT_FOUND). A record without an id or a
+ * name, or any other value, is a shape error.
  */
 export function parseAgentProfile(raw: unknown, requestedId: string): AgentProfile | null {
   if (raw === null) return null;
@@ -79,9 +103,9 @@ export function parseAgentProfile(raw: unknown, requestedId: string): AgentProfi
   if (!isRec(r)) throw new PayloadShapeError("agent.identity.get");
   const id = str(r, "id", "agentId");
   const name = str(r, "displayName", "name");
-  if (!id && !name) return null;
+  if (!id && !name) throw new PayloadShapeError("agent.identity.get");
   const budget = num(r, "dailyBudget");
-  const rooms = Array.isArray(r.rooms) ? r.rooms.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
+  const rooms = Array.isArray(r.rooms) ? r.rooms.flatMap((x) => toRoomName(x) ?? []) : [];
   return {
     id: id ?? requestedId,
     name,
@@ -96,25 +120,30 @@ export function parseAgentProfile(raw: unknown, requestedId: string): AgentProfi
 }
 
 export interface Skill {
-  name: string;
+  /** Stable list key; never displayed. */
+  key: string;
+  /** Display name; undefined when the server sent only an id (the UI shows a placeholder). */
+  name?: string;
   enabled: boolean;
 }
 
+/** Bare strings are assumed to be display names (unconfirmed by a contract); ids are never used as names. */
 function toSkill(item: unknown): Skill | undefined {
-  if (typeof item === "string") return item.trim() ? { name: item.trim(), enabled: true } : undefined;
+  if (typeof item === "string") return item.trim() ? { key: `n:${item.trim()}`, name: item.trim(), enabled: true } : undefined;
   if (!isRec(item)) return undefined;
-  const name = str(item, "displayName", "name", "id");
-  return name ? { name, enabled: item.enabled !== false } : undefined;
+  const name = str(item, "displayName", "name");
+  const id = str(item, "id", "key");
+  if (name) return { key: `n:${name}`, name, enabled: item.enabled !== false };
+  return id ? { key: `i:${id}`, enabled: item.enabled !== false } : undefined;
 }
 
-/** Skills by name, first occurrence wins; `enabled: false` is kept so the UI can mark it off. */
+/** Skills by name (or id when unnamed), first occurrence wins; `enabled: false` is kept so the UI can mark it off. */
 export function parseSkills(raw: unknown): Skill[] {
   const seen = new Set<string>();
-  return requireList("skills.list", raw, "skills", "items").flatMap((item): Skill[] => {
-    const skill = toSkill(item);
-    if (!skill || seen.has(skill.name)) return [];
-    seen.add(skill.name);
-    return [skill];
+  return readEntries("skills.list", requireList("skills.list", raw, "skills", "items"), toSkill).filter((s) => {
+    if (seen.has(s.key)) return false;
+    seen.add(s.key);
+    return true;
   });
 }
 

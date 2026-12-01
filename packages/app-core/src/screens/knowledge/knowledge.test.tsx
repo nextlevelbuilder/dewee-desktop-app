@@ -31,4 +31,13 @@ describe("Knowledge screen outside demo builds", () => {
     if (submit) expectSwitchedOff(submit, request);
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("explains the Drive browser hand-off in demo, with the hand-off itself switched off", async () => {
+    const { request } = renderScreen(<KnowledgeScreen />, { demo: true, path: "/knowledge" });
+    await screen.findByText("Chính sách đổi trả 2026.pdf");
+    screen.getByRole("button", { name: "Connect Drive" }).click();
+    await screen.findByRole("dialog");
+    expectSwitchedOff(screen.getByRole("button", { name: "Continue in browser" }), request);
+    expect(request).not.toHaveBeenCalled();
+  });
 });

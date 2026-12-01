@@ -59,7 +59,9 @@ export function renderScreen(
  */
 export function expectSwitchedOff(control: HTMLElement, request: { mock: { calls: unknown[][] } }) {
   expect(control.getAttribute("aria-disabled")).toBe("true");
-  expect(control.getAttribute("aria-describedby")).toBeTruthy();
+  const reasonIds = (control.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+  expect(reasonIds.length).toBeGreaterThan(0);
+  for (const id of reasonIds) expect(document.getElementById(id)?.textContent?.trim()).toBeTruthy();
   control.focus();
   expect(document.activeElement).toBe(control);
   const before = request.mock.calls.length;

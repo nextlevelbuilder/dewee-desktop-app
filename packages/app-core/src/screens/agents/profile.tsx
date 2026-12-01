@@ -29,7 +29,17 @@ function OutcomeStats({ agentId }: { agentId: string }) {
 /** A null profile (no such agent) is explained with the same notice as a NOT_FOUND error. */
 const NOT_FOUND = new RpcError({ code: "NOT_FOUND", message: "Agent not found" });
 
-export function AgentProfileView({ agentId, rosterName, partnerOrg }: { agentId: string; rosterName?: string; partnerOrg?: string }) {
+export function AgentProfileView({
+  agentId,
+  rosterName,
+  partner,
+  partnerOrg,
+}: {
+  agentId: string;
+  rosterName?: string;
+  partner: boolean;
+  partnerOrg?: string;
+}) {
   const t = useT(agentsMessages);
   const tl = useT(laneMessages);
   const { demo } = useRuntime();
@@ -50,7 +60,7 @@ export function AgentProfileView({ agentId, rosterName, partnerOrg }: { agentId:
             <h1 className="h1" style={{ fontSize: 34 }}>
               {name ?? tl("unnamedAgent")}
             </h1>
-            {partnerOrg && <span className="tag tag-b">{t("partnerOf", { org: partnerOrg })}</span>}
+            {partner && <span className="tag tag-b">{partnerOrg ? t("partnerOf", { org: partnerOrg }) : t("partnerAgent")}</span>}
             {demo && <LaneDemoBadge />}
           </div>
           {profile.description && <div className="sub">{profile.description}</div>}

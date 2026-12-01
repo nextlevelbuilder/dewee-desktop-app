@@ -14,7 +14,8 @@ describe("parseAgentList", () => {
         { id: "a", displayName: "Quote Agent", status: "running" },
         { agentId: "b", name: "Super Agent", status: "idle" },
         { key: "c", status: "weird" },
-        { id: "d", displayName: "Dispatch Bot", partner: { org: "Giao Vận Nhanh" } },
+        { id: "d", displayName: "Dispatch Bot", partner: { name: "Giao Vận Nhanh" } },
+        { id: "e", displayName: "Courier", partner: { org: "org_01HX9" } },
         { id: "a", displayName: "Duplicate" },
         { displayName: "No id" },
         "garbage",
@@ -22,10 +23,11 @@ describe("parseAgentList", () => {
       ],
     });
     expect(agents).toEqual([
-      { id: "a", name: "Quote Agent", status: "working", partnerOrg: undefined },
-      { id: "b", name: "Super Agent", status: "idle", partnerOrg: undefined },
-      { id: "c", name: undefined, status: "unknown", partnerOrg: undefined },
-      { id: "d", name: "Dispatch Bot", status: "unknown", partnerOrg: "Giao Vận Nhanh" },
+      { id: "a", name: "Quote Agent", status: "working", partner: false, partnerOrg: undefined },
+      { id: "b", name: "Super Agent", status: "idle", partner: false, partnerOrg: undefined },
+      { id: "c", name: undefined, status: "unknown", partner: false, partnerOrg: undefined },
+      { id: "d", name: "Dispatch Bot", status: "unknown", partner: true, partnerOrg: "Giao Vận Nhanh" },
+      { id: "e", name: "Courier", status: "unknown", partner: true, partnerOrg: undefined },
     ]);
   });
 
@@ -35,7 +37,7 @@ describe("parseAgentList", () => {
   });
 
   it("throws a shape error for a payload it does not recognise instead of reporting no agents", () => {
-    for (const raw of [{ data: "x" }, null, { agents: "x" }, "nope", undefined]) {
+    for (const raw of [{ data: "x" }, null, { agents: "x" }, "nope", undefined, { agents: [{ uuid: "u1", title: "Alpha" }] }]) {
       expect(() => parseAgentList(raw)).toThrow(PayloadShapeError);
     }
   });
@@ -64,27 +66,37 @@ describe("parseAgentProfile", () => {
     expect(parseAgentProfile({ id: "code" }, "code")?.name).toBeUndefined();
   });
 
-  it("treats a null payload or an identity without id or name as no such agent", () => {
-    expect(parseAgentProfile(null, "a")).toBeNull();
-    expect(parseAgentProfile({ description: "orphan" }, "a")).toBeNull();
+  it("keeps room display names and never shows a room id", () => {
+    const p = parseAgentProfile({ id: "a", rooms: ["chung", { id: "room_01HX9" }, { id: "r2", name: "ops" }] }, "a");
+    expect(p?.rooms).toEqual(["chung", "ops"]);
   });
 
-  it("throws a shape error for a payload that is not a record", () => {
-    expect(() => parseAgentProfile("x", "a")).toThrow(PayloadShapeError);
-    expect(() => parseAgentProfile([], "a")).toThrow(PayloadShapeError);
+  it("treats only a null payload as no such agent", () => {
+    expect(parseAgentProfile(null, "a")).toBeNull();
+  });
+
+  it("throws a shape error for any record or value it cannot read", () => {
+    for (const raw of ["x", [], {}, { description: "orphan" }, { agent: { id: "a", name: "Alpha" } }]) {
+      expect(() => parseAgentProfile(raw, "a")).toThrow(PayloadShapeError);
+    }
   });
 });
 
 describe("parseSkills", () => {
   it("accepts strings and objects, keeps the enabled flag and drops duplicate names", () => {
     expect(parseSkills({ skills: ["a", { name: "b", enabled: false }, { nope: 1 }, "", "a", { name: "b" }] })).toEqual([
-      { name: "a", enabled: true },
-      { name: "b", enabled: false },
+      { key: "n:a", name: "a", enabled: true },
+      { key: "n:b", name: "b", enabled: false },
     ]);
   });
 
-  it("throws a shape error for an unrecognised payload", () => {
+  it("never uses a skill id as its name", () => {
+    expect(parseSkills({ skills: [{ id: "sk_01HX9" }] })).toEqual([{ key: "i:sk_01HX9", name: undefined, enabled: true }]);
+  });
+
+  it("throws a shape error for an unrecognised payload or a list with no readable skill", () => {
     expect(() => parseSkills({ skills: "x" })).toThrow(PayloadShapeError);
+    expect(() => parseSkills({ skills: [{ foo: 1 }] })).toThrow(PayloadShapeError);
   });
 });
 
@@ -116,10 +128,18 @@ describe("usage and quota", () => {
   it("separates an unreported breakdown from an empty one", () => {
     expect(parseUsageSummary({ spent: 0 }).breakdown).toBeUndefined();
     expect(parseUsageSummary({ spent: 0, breakdown: [] }).breakdown).toEqual([]);
+    expect(parseUsageSummary({ spent: 5, breakdown: [] }).breakdown).toBeUndefined();
   });
 
   it("throws a shape error for an unrecognised summary or quota payload", () => {
-    for (const raw of [{ data: "x" }, null, [], "x", { spent: 1, breakdown: "x" }]) {
+    for (const raw of [
+      { data: "x" },
+      null,
+      [],
+      "x",
+      { spent: 1, breakdown: "x" },
+      { spent: 5, breakdown: [{ consumer: "q", total: 5 }] },
+    ]) {
       expect(() => parseUsageSummary(raw)).toThrow(PayloadShapeError);
     }
     for (const raw of [{ data: "x" }, null, []]) {
@@ -203,10 +223,10 @@ describe("demo fixtures", () => {
     const profile = parseAgentProfile(await call("agent.identity.get", { agentId: "quote" }), "quote");
     expect(profile?.replyRule).toBe("mentioned");
     expect(profile?.dailyBudget).toEqual({ amount: 200000, currency: "VND" });
-    expect(parseSkills(await call("skills.list", { agentId: "code" }))).toEqual([
-      { name: "repo-read", enabled: true },
-      { name: "test-runner", enabled: true },
-      { name: "deploy-preview", enabled: false },
+    expect(parseSkills(await call("skills.list", { agentId: "code" })).map((s) => [s.name, s.enabled])).toEqual([
+      ["repo-read", true],
+      ["test-runner", true],
+      ["deploy-preview", false],
     ]);
     const usage = parseUsageSummary(await call("usage.summary", { period: "this-month" }));
     expect(usage.currency).toBe("VND");

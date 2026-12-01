@@ -10,7 +10,7 @@ const AGENTS = [
   { id: "quote", displayName: "Quote Agent", status: "working" },
   { id: "super", displayName: "Super Agent", status: "idle" },
   { id: "code", displayName: "Code Agent", status: "idle" },
-  { id: "dispatch", displayName: "Dispatch Bot", status: "idle", partner: { org: "Giao Vận Nhanh" } },
+  { id: "dispatch", displayName: "Dispatch Bot", status: "idle", partner: { name: "Giao Vận Nhanh" } },
 ];
 
 const IDENTITIES: Record<string, Record<string, unknown>> = {

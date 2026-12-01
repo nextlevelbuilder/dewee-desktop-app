@@ -65,6 +65,18 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
   });
 
+  it("reports a breakdown it cannot read beside a non-zero total as an error, never as no spend", async () => {
+    show({ "usage.summary": () => ({ spent: 5, breakdown: [{ consumer: "q", total: 5 }] }), "quota.usage": quota });
+    await screen.findByText("Couldn't load this");
+    expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
+  });
+
+  it("does not claim no spend when an empty breakdown sits beside a non-zero total", async () => {
+    show({ "usage.summary": () => ({ spent: 5, breakdown: [] }), "quota.usage": quota });
+    await screen.findByText("Your server doesn't report spend by agent and service yet.");
+    expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
+  });
+
   it("keeps budget edits switched off", async () => {
     const { request } = show({ "usage.summary": () => ({ spent: 10, currency: "VND" }), "quota.usage": quota });
     const edit = await screen.findByRole("button", { name: "Edit: Monthly cap" });

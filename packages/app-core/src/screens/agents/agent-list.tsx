@@ -8,7 +8,7 @@ import { agentsMessages } from "./messages";
 
 function StatusLabel({ agent }: { agent: AgentSummary }) {
   const t = useT(agentsMessages);
-  if (agent.partnerOrg) return <span className="tag tag-b">{t("partner")}</span>;
+  if (agent.partner) return <span className="tag tag-b">{t("partner")}</span>;
   if (agent.status === "working") return <Chip>{t("working")}</Chip>;
   if (agent.status === "idle") return <span className="small muted">{t("idle")}</span>;
   return null;
@@ -35,12 +35,12 @@ export function AgentList({ agents, selectedId, loading }: { agents: AgentSummar
               <li key={a.id}>
                 <Link
                   className={on ? "list-i on" : "list-i"}
-                  to={a.partnerOrg ? "/shared" : `/agents/${encodeURIComponent(a.id)}`}
+                  to={a.partner ? "/shared" : `/agents/${encodeURIComponent(a.id)}`}
                   aria-current={on ? "page" : undefined}
                 >
                   <span
-                    className={a.partnerOrg ? "av av-sm av-g" : "av av-sm av-a"}
-                    style={a.partnerOrg ? { borderRadius: 7 } : undefined}
+                    className={a.partner ? "av av-sm av-g" : "av av-sm av-a"}
+                    style={a.partner ? { borderRadius: 7 } : undefined}
                     aria-hidden="true"
                   >
                     {a.name ? a.name.charAt(0).toUpperCase() : "?"}

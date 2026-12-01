@@ -28,6 +28,9 @@ describe("Workbench (dark in this build)", () => {
     expect(screen.getByText("Not connected")).toBeTruthy();
     expect(screen.queryByText("DEMO DATA")).toBeNull();
     expectSwitchedOff(screen.getByRole("textbox", { name: "Terminal input" }), request);
+    for (const name of ["Detach", "New session", "Interrupt Ctrl+C", "Share result to room"]) {
+      expectSwitchedOff(screen.getByRole("button", { name }), request);
+    }
     expect(request).not.toHaveBeenCalled();
   });
 

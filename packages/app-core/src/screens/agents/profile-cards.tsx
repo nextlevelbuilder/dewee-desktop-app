@@ -34,10 +34,10 @@ function SkillsRow({ agentId }: { agentId: string }) {
       {skills.data.length === 0 && <span className="small muted">{t("skillsNone")}</span>}
       {skills.data.map((s) =>
         s.enabled ? (
-          <Tag key={s.name}>{s.name}</Tag>
+          <Tag key={s.key}>{s.name ?? t("unnamedSkill")}</Tag>
         ) : (
-          <span key={s.name} className="tag muted" style={{ textDecoration: "line-through" }}>
-            {t("skillOff", { name: s.name })}
+          <span key={s.key} className="tag muted" style={{ textDecoration: "line-through" }}>
+            {t("skillOff", { name: s.name ?? t("unnamedSkill") })}
           </span>
         ),
       )}

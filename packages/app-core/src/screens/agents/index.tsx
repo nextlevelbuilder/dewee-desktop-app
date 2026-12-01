@@ -13,7 +13,7 @@ export default function AgentsScreen() {
   const { agentId } = useParams();
   const agents = useAgents();
   const list = agents.data ?? [];
-  const selected = agentId ? list.find((a) => a.id === agentId) : list.find((a) => !a.partnerOrg);
+  const selected = agentId ? list.find((a) => a.id === agentId) : list.find((a) => !a.partner);
   const selectedId = agentId ?? selected?.id;
   return (
     <div className="ak-screen">
@@ -24,7 +24,13 @@ export default function AgentsScreen() {
         ) : agents.isError ? (
           <LoadError error={agents.error} onRetry={() => void agents.refetch()} />
         ) : selectedId ? (
-          <AgentProfileView key={selectedId} agentId={selectedId} rosterName={selected?.name} partnerOrg={selected?.partnerOrg} />
+          <AgentProfileView
+            key={selectedId}
+            agentId={selectedId}
+            rosterName={selected?.name}
+            partner={selected?.partner ?? false}
+            partnerOrg={selected?.partnerOrg}
+          />
         ) : list.length > 0 ? (
           <StateNotice
             title={t("partnerOnlyTitle")}

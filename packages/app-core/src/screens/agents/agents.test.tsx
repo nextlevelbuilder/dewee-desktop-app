@@ -47,6 +47,45 @@ describe("Agents screen outside demo builds", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("reports a roster whose entries it cannot read as an error, not as no agents", async () => {
+    show({ "agents.list": () => ({ agents: [{ uuid: "u1", title: "Alpha" }] }) });
+    await screen.findByText("Couldn't load this");
+    expect(screen.queryByText("No agents yet")).toBeNull();
+  });
+
+  it("reports an unreadable identity record as an error, not as not found", async () => {
+    for (const identity of [{ agent: { id: "a1", name: "Alpha" } }, {}]) {
+      show({ "agents.list": () => roster, "agent.identity.get": () => identity, "skills.list": () => [] });
+      await screen.findByText("Couldn't load this");
+      expect(screen.queryByText("Not found")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("reports skills it cannot read as a failure, and never shows a skill id as its name", async () => {
+    const profile = { "agents.list": () => roster, "agent.identity.get": () => ({ id: "a1", name: "Alpha" }) };
+    show({ ...profile, "skills.list": () => ({ skills: [{ foo: 1 }] }) });
+    await screen.findByText("Skills couldn't load right now.");
+    expect(screen.queryByText("No skills added")).toBeNull();
+    cleanup();
+    show({ ...profile, "skills.list": () => ({ skills: [{ id: "sk_01HX9" }] }) });
+    await screen.findByText("Unnamed skill");
+    expect(screen.queryByText("sk_01HX9")).toBeNull();
+  });
+
+  it("never shows a partner organisation id", async () => {
+    show(
+      {
+        "agents.list": () => [{ id: "p", displayName: "Courier", partner: { org: "org_01HX9" } }],
+        "agent.identity.get": () => ({ id: "p" }),
+        "skills.list": () => [],
+      },
+      "/agents/p",
+    );
+    await screen.findByText("Partner agent");
+    expect(screen.queryByText(/org_01HX9/)).toBeNull();
+  });
+
   it("explains a profile that no longer exists", async () => {
     show({ "agents.list": () => roster, "agent.identity.get": rejectWith("NOT_FOUND"), "skills.list": () => [] });
     await screen.findByText("Not found");
@@ -65,7 +104,7 @@ describe("Agents screen outside demo builds", () => {
   });
 
   it("points a partner-only roster to the shared rooms instead of claiming there are no agents", async () => {
-    show({ "agents.list": () => [{ id: "p", displayName: "Dispatch", partner: { org: "Partner Co" } }] });
+    show({ "agents.list": () => [{ id: "p", displayName: "Dispatch", partner: { name: "Partner Co" } }] });
     await screen.findByText("Only partner agents so far");
     expect(screen.queryByText("No agents yet")).toBeNull();
   });

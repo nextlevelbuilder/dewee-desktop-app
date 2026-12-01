@@ -48,6 +48,20 @@ export function requireList(method: string, raw: unknown, ...keys: string[]): un
   throw new PayloadShapeError(method);
 }
 
+/**
+ * Reads each entry of a list, dropping the ones it cannot read. A non-empty
+ * list with no readable entry is a shape error, never an empty result.
+ */
+export function readEntries<T>(method: string, items: unknown[], read: (item: unknown) => T | undefined): T[] {
+  const out: T[] = [];
+  for (const item of items) {
+    const v = read(item);
+    if (v !== undefined) out.push(v);
+  }
+  if (items.length > 0 && out.length === 0) throw new PayloadShapeError(method);
+  return out;
+}
+
 /** A record carrying at least one of the given keys; anything else is a shape error. */
 export function requireRecord(method: string, raw: unknown, ...keys: string[]): Rec {
   if (isRec(raw) && keys.some((k) => raw[k] !== undefined)) return raw;
