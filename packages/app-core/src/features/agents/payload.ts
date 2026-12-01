@@ -1,3 +1,5 @@
+import { UnreadableReplyError } from "../../shared/read-failure";
+
 /**
  * Readers for RPC payloads whose shapes are not yet pinned by a published
  * contract. Entries inside a recognised payload are read tolerantly, but a
@@ -9,7 +11,7 @@
 export type Rec = Record<string, unknown>;
 
 /** The server answered, but not in a shape this client understands. */
-export class PayloadShapeError extends Error {
+export class PayloadShapeError extends UnreadableReplyError {
   constructor(method: string) {
     super(`Unrecognised ${method} response`);
     this.name = "PayloadShapeError";

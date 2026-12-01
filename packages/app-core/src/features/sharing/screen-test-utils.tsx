@@ -1,6 +1,7 @@
 import {
   type Availability,
   type ClientMethod,
+  type ConnectionState,
   createCapabilities,
   createFixtureTransport,
   createPreferences,
@@ -31,12 +32,16 @@ export interface SetupOptions {
   url?: string;
   /** Transport handlers; defaults to the demo fixtures in a demo runtime and none otherwise. */
   handlers?: Partial<Record<ClientMethod, FixtureHandler>>;
+  /** What the transport reports as its state; the fixture transport alone is always connected. */
+  connection?: ConnectionState;
 }
 
 export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
   const { demo = true, platform = "desktop", locale = "en", devices = "dark", user = "demo-duy", path = "*", url = "/" } = opts;
   useSession.getState().setSession({ id: user, name: user }, { id: "demo-ws", name: "Nhà Sách Mây" });
-  const transport: Transport = createFixtureTransport(opts.handlers ?? (demo ? demoHandlers : {}));
+  const fixture = createFixtureTransport(opts.handlers ?? (demo ? demoHandlers : {}));
+  const { connection } = opts;
+  const transport: Transport = connection ? { ...fixture, state: () => connection } : fixture;
   const request = vi.spyOn(transport, "request");
   const runtime: Runtime = {
     platform,

@@ -48,7 +48,8 @@ function ConsentPreview() {
   return (
     <TrustedPreview label={t("consentLabel")} noteId={noteId}>
       <div className="h2">
-        {t("consentBefore")} <span className="em">{t("consentEm")}</span> {t("consentAfter")}
+        {/* A static preview with no real request, so no agent is named. */}
+        {t("consentBefore", { agent: t("previewAgent") })} <span className="em">{t("consentEm")}</span> {t("consentAfter")}
       </div>
       <dl className="sh-kv s13" style={{ margin: 0 }}>
         {rows.map(([k, v]) => (

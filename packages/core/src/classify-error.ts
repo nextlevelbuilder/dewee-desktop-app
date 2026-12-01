@@ -29,8 +29,9 @@ export interface ClassifiedError {
   /**
    * Whether sending the same request again can help: the server's flag when it sent
    * one, otherwise the kind's default. Use it for reads, where a needless retry costs
-   * nothing. CHALLENGE_REQUIRED is never retryable, whatever its flag: the flag means
-   * "resend with the solved challenge", and this client cannot solve it.
+   * nothing. On a read, an unflagged INTERNAL also counts as retryable (see
+   * `TRANSIENT_ON_READ`). CHALLENGE_REQUIRED is never retryable, whatever its flag: the
+   * flag means "resend with the solved challenge", and this client cannot solve it.
    */
   retryable: boolean;
   /**
@@ -45,10 +46,22 @@ export interface ClassifiedError {
   code?: string;
 }
 
-/** What the caller knows about the connection that produced the error. */
+/**
+ * What the request that failed did: `read` has no side effect, so asking again is
+ * harmless; `effect` changes something, so a retry may repeat it.
+ */
+export type RequestOperation = "read" | "effect";
+
+/** What the caller knows about the request and the connection that produced the error. */
 export interface ClassifyContext {
   /** The transport's state when the error is handled, from `Transport.state()`. */
   connection?: ConnectionState;
+  /**
+   * What the failed request did; defaults to `read`. It changes only `retryable`, for
+   * codes in `TRANSIENT_ON_READ`. A side effect's retry gates on `serverRetryable`, which
+   * this never changes.
+   */
+  operation?: RequestOperation;
 }
 
 /** Used only when the error carries no retryable flag of its own. */
@@ -152,7 +165,8 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["WORKSPACE_UNCONFIRMED", "unavailable"],
 
   // Deliberately unknown, with the code preserved for the screen that owns the operation:
-  // INTERNAL (outcome of a side effect is unknown), the conflict codes ALREADY_EXISTS,
+  // INTERNAL (a server-side failure: the outcome of a side effect is unknown, while a read
+  // may be asked again, see `TRANSIENT_ON_READ`), the conflict codes ALREADY_EXISTS,
   // VERSION_CONFLICT, SESSION_CONFLICT, FAILED_PRECONDITION and NOT_LINKED (catalog only;
   // the target's state blocks the call), IDEMPOTENCY_IN_PROGRESS (the first attempt has not
   // settled) and CHALLENGE_REQUIRED (an admission challenge this client cannot solve).
@@ -164,6 +178,15 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
  * challenge"; the client cannot solve it, so a plain retry would loop on the challenge.
  */
 const NEVER_RETRYABLE = new Set(["CHALLENGE_REQUIRED"]);
+
+/**
+ * Codes that stay `unknown` but are treated as transient on a read when the server sent
+ * no retryable flag. INTERNAL is how the Gateway answers a server-side failure, such as
+ * a storage error behind a list; reading again repeats nothing, so it is worth one more
+ * try. An explicit `retryable: false` still wins, and a side effect is never retried on
+ * this rule: its outcome is unknown and must be reconciled first.
+ */
+const TRANSIENT_ON_READ = new Set(["INTERNAL"]);
 
 /**
  * Codes whose meaning depends on whether the session still exists. When the transport
@@ -211,16 +234,19 @@ function asksToReauthenticate(details: unknown): boolean {
  * Turns whatever a transport request rejected with into one client error kind. It
  * accepts an `RpcError`, a plain `{ code, retryable?, details? }` object, or anything
  * else, which is `unknown`. `retryable` is the error's own flag when it carried one,
- * otherwise the kind's default; an unknown code is retryable only when the server said so.
- * `serverRetryable` is the server's flag alone, for retries that repeat a side effect.
+ * otherwise the kind's default; an unknown code is retryable only when the server said so,
+ * except a `TRANSIENT_ON_READ` code on a read. `serverRetryable` is the server's flag
+ * alone, for retries that repeat a side effect.
  */
 export function classifyError(error: unknown, context: ClassifyContext = {}): ClassifiedError {
   const { code, retryableFlag, details } = readFields(error);
+  const { connection, operation = "read" } = context;
   let kind: ErrorKind = (code !== undefined && KIND_BY_CODE.get(code)) || "unknown";
-  if (code !== undefined && SESSION_AMBIGUOUS.has(code) && context.connection === "signed-out") kind = "signed-out";
+  if (code !== undefined && SESSION_AMBIGUOUS.has(code) && connection === "signed-out") kind = "signed-out";
   if (asksToReauthenticate(details)) kind = "signed-out";
   const neverRetryable = code !== undefined && NEVER_RETRYABLE.has(code);
-  const retryable = !neverRetryable && (retryableFlag ?? RETRYABLE_BY_KIND[kind]);
+  const transientRead = operation === "read" && kind === "unknown" && code !== undefined && TRANSIENT_ON_READ.has(code);
+  const retryable = !neverRetryable && (retryableFlag ?? (RETRYABLE_BY_KIND[kind] || transientRead));
   const serverRetryable = !neverRetryable && retryableFlag === true;
   return code === undefined ? { kind, retryable, serverRetryable } : { kind, retryable, serverRetryable, code };
 }

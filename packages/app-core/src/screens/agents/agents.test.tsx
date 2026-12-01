@@ -251,6 +251,7 @@ describe("Agents screen outside demo builds", () => {
     expect(request.mock.calls.every(([method]) => READS.has(method))).toBe(true);
     cleanup();
     show({ "agents.list": () => roster, "agent.identity.get": () => ({ id: "a1", name: "Alpha" }), "skills.list": rejectWith("INTERNAL") });
-    await screen.findByText("Skills couldn't load right now.");
+    // An unflagged INTERNAL is retried once first, so allow for the backoff.
+    await screen.findByText("Skills couldn't load right now.", undefined, { timeout: 4000 });
   });
 });

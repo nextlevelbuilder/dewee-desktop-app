@@ -82,7 +82,7 @@ export function RoleDialog({
       <p className="s13 sub" style={{ margin: 0 }}>
         {t(`roleDesc_${role}`)}
       </p>
-      {!check.ok && <Refused id={refusedId} reason={t(`reason_${check.reason === "no-op" ? "unknown" : check.reason}`)} />}
+      {!check.ok && <Refused id={refusedId} reason={t(`reason_${check.reason}`)} />}
     </Frame>
   );
 }
@@ -134,7 +134,7 @@ export function RemoveDialog({ member, workspace, members, actorRole, onCancel, 
           <input id={inputId} className="input" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
         </label>
       ) : (
-        <Refused id={refusedId} reason={t(`reason_${check.reason === "no-op" ? "unknown" : check.reason}`)} />
+        <Refused id={refusedId} reason={t(`reason_${check.reason}`)} />
       )}
     </Frame>
   );

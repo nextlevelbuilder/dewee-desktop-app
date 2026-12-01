@@ -1,11 +1,14 @@
 import type { Locale, Vars } from "@dewee/core";
-import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
-import { classifyDeviceError, type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
+import { Chip, Skeleton, StateNotice } from "@dewee/ui";
+import { Link, useLocation } from "react-router";
+import { type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
 import { formatRelative } from "../../features/sharing/format";
-import { sharingMessages } from "../../features/sharing/messages";
 import { ReasonButton } from "../../features/sharing/parts";
 import { useDevices } from "../../features/sharing/use-devices";
+import { safeReturnPath } from "../../features/work/return-path";
 import { useLocale, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
 import { devicesMessages } from "./messages";
 
 type T = (key: keyof typeof devicesMessages.en, vars?: Vars) => string;
@@ -54,36 +57,55 @@ function DeviceRow({ device, reasonId }: { device: DeviceView; reasonId: string 
 
 export function DeviceList({ reasonId }: { reasonId: string }) {
   const t = useT(devicesMessages);
-  const common = useT(sharingMessages);
-  const { allowed, enabled, data, error, isPending, isError, refetch } = useDevices();
+  const { allowed, enabled, data, error, isError, isFetching, errorUpdateCount, refetch } = useDevices();
+  const location = useLocation();
+  // A person's Try again keeps this notice (and the focused button) in place while it runs.
+  const shown = useRetryInPlace({ error, isError, isFetching, errorUpdateCount, refetch });
+  // Read against the connection on every render, so a sign-out while the notice is shown
+  // turns an ambiguous denial into "sign in again", as the query's retry rule does.
+  const failure = useReadFailure(shown.error);
   if (!allowed) return <StateNotice title={t("hiddenTitle")} body={t("hiddenBody")} />;
   if (!enabled) return <StateNotice title={t("noSessionTitle")} body={t("noSessionBody")} />;
-  if (isPending)
+  if (shown.failed) {
+    const { kind, retryable } = failure;
+    if (kind === "signed-out") {
+      // Sign in again, then come back to this exact page (path, query and hash), as long
+      // as it is a safe app path; otherwise sign-in falls back to its own default.
+      const from = safeReturnPath(`${location.pathname}${location.search}${location.hash}`);
+      return (
+        <StateNotice
+          title={t("expiredTitle")}
+          body={t("expiredBody")}
+          action={
+            <Link className="btn-p btn-sm" to="/login" state={from ? { from } : undefined}>
+              {t("signInAgain")}
+            </Link>
+          }
+        />
+      );
+    }
+    if (kind === "not-member") return <StateNotice tone="bad" title={t("revokedTitle")} body={t("revokedBody")} />;
+    if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
+    if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
+    // Everything else (not found, rate limited, unavailable, unknown): Try again only
+    // when asking again can help, after any wait the server asked for.
+    if (!retryable) return <StateNotice tone="bad" title={t("errorTitle")} body={t("errorFinalBody")} />;
+    return (
+      <StateNotice
+        tone="bad"
+        title={t("errorTitle")}
+        body={t("errorBody")}
+        action={<RetryAction failure={failure} error={shown.error} onRetry={shown.retry} busy={shown.busy} className="btn btn-sm" />}
+      />
+    );
+  }
+  if (!data)
     return (
       <div className="card pad">
         <span className="sr">{t("loading")}</span>
         <Skeleton lines={3} />
       </div>
     );
-  if (isError) {
-    const kind = classifyDeviceError(error);
-    // Retrying cannot change a denial or an unreadable response, so only a plain
-    // failure offers Try again.
-    if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
-    if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
-    return (
-      <StateNotice
-        tone="bad"
-        title={t("errorTitle")}
-        body={t("errorBody")}
-        action={
-          <Button onClick={() => void refetch()} small>
-            {common("retry")}
-          </Button>
-        }
-      />
-    );
-  }
   if (data.devices.length === 0)
     return (
       <StateNotice
