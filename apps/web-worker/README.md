@@ -20,7 +20,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 | `GET /bff/auth/login?return_to=/path` | Starts Authorization Code + PKCE (S256) with a fresh `state`, bound to this browser by a short-lived `__Host-dewee_login` cookie. |
 | `GET /bff/auth/callback` | The exact registered redirect URI. Checks the login cookie and `state`, exchanges the code with the client secret and opens a session. |
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
-| `GET /bff/api/me`, `GET /bff/api/workspaces` | Relay. |
+| `GET /bff/api/me`, `GET /bff/api/workspaces[?fresh=1]` | Relay. A workspace list with no open workspace is reused for 45 seconds per session; `fresh=1` (explicit retry) reads the upstream again. |
 | `GET /bff/api/workspaces/{id}/agents`, `GET …/sessions?agent_key=&limit=&offset=` | Relay. |
 | `POST /bff/api/workspaces/{id}/chat/history`, `…/chat/stream` (SSE), `…/chat/abort` | Relay. |
 
@@ -64,6 +64,11 @@ browser's `Origin`, cookies or headers.
   redirect to `/login?sign_in=rate_limited` and `Retry-After: 60`. The limits are per Cloudflare
   location and approximate, a guard against floods rather than an exact quota. Each environment
   has its own `namespace_id`; they must not be reused by another Worker in the account.
+- **Workspace list cache.** A list that names no open workspace is kept in the session's Durable
+  Object for 45 seconds, so a member without one does not send every app request upstream. It is
+  dropped at sign-in, on every token refresh and on `?fresh=1`, and never outlives the session.
+- **Sign-in failure reasons** live in `src/sign-in-reasons.ts`, which the web app imports
+  (`@dewee/web-worker/sign-in-reasons`), so the redirect and the app's copy share one list.
 - **Errors.** A refused access token triggers one compare-and-swap refresh and one retry. If the
   refresh is refused, the session ends with `401 session_ended` and the cookies are cleared.
   Upstream error envelopes, including `membership_suspended` and `client_unavailable`, pass
@@ -72,7 +77,8 @@ browser's `Origin`, cookies or headers.
 - **Logs.** Logs carry only event names, operation names, status and error codes. They never
   contain a token, a code, a cookie or a request body.
 - **Headers.** Every response carries:
-  - a CSP with `frame-ancestors 'none'`;
+  - a CSP with `frame-ancestors 'none'`, `style-src 'self'` and `font-src 'self'`: no inline styles
+    and no third-party origin (the fonts are self-hosted by `@dewee/ui`);
   - HSTS;
   - `X-Content-Type-Options`, `Referrer-Policy`, COOP and a `Permissions-Policy`.
 
@@ -151,15 +157,14 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 - **Session ended.** When a request finds the session gone without the user signing out (for
   example after a lost refresh answer, which the upstream treats as a replay), the app asks to sign
   in again and returns to the same page afterwards.
-- **Workspaces.** The adapter lists every workspace the member can open, opens the one chosen last
-  time on this browser (per server and person) when it is still open, and can switch after reading
-  membership again. A slow workspace list does not hold up the first screen; the first workspace
-  request reads it again.
+- **Workspaces.** The shell's workspace menu lists every workspace the member can open and switches
+  through the adapter, which reads membership again first (`?fresh=1`). A refusal keeps the current
+  workspace; any other failure keeps the shell's hold on side effects until the adapter has read the
+  list again and confirmed the active workspace (retried with backoff). The last choice is
+  remembered per server and person. A slow workspace list does not hold up the first screen.
 
 ## Known limits
 
-- Switching workspaces is implemented in the sign-in adapter but has no control on screen until
-  the shell's workspace menu lands; the app opens the remembered or first open workspace.
 - Several things wait on upstream follow-ups:
   - starting a brand-new conversation: the relay has no route to create an empty conversation
     (nextlevelbuilder/dewee#3376). The web app shows it as not available yet;

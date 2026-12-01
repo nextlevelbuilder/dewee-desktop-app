@@ -29,6 +29,7 @@ import {
 import { authorizeUrl, createTokenClient, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
 import { type RelayOperation, resolveOperation } from "./relay";
 import type { SessionApi } from "./session-store";
+import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
 
 /** The Workers rate limiting binding's shape (`RateLimit`): one call counts one request against `key`. */
 export interface RateLimiter {
@@ -53,9 +54,6 @@ const LOGIN_TTL_MS = 10 * 60_000;
 const CLIENT_API = "/api/client/v1";
 const RELAY_TIMEOUT_MS = 30_000;
 
-/** The one-time reasons `/login?sign_in=` may carry; the web app maps each to human copy. */
-type SignInFailure = "denied" | "failed" | "expired" | "unavailable" | "rate_limited";
-
 /** Where sign-in may return to: a same-origin app path, never `//host`, a backslash path or the BFF itself. */
 export function safeReturnPath(raw: string | null): string {
   if (!raw || raw.length > 512 || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
@@ -70,7 +68,7 @@ export function safeReturnPath(raw: string | null): string {
   }
 }
 
-const loginFailure = (reason: SignInFailure) => redirect(`/login?sign_in=${reason}`, 303);
+const loginFailure = (reason: SignInFailure) => redirect(`/login?${SIGN_IN_QUERY}=${reason}`, 303);
 
 /** Fetch metadata: true when the browser says the request came from another site. */
 function fromAnotherSite(request: Request, allowNone: boolean): boolean {
@@ -320,6 +318,38 @@ function relayResponse(upstream: Response): Response {
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
+/** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
+const MAX_WORKSPACES_BYTES = 256 * 1024;
+
+/** True when the list names no workspace the member can open now (active or ready). */
+function noOpenWorkspace(body: unknown): boolean {
+  const list = typeof body === "object" && body !== null ? (body as { workspaces?: unknown }).workspaces : undefined;
+  if (!Array.isArray(list)) return false;
+  return !list.some((w) => {
+    const status = typeof w === "object" && w !== null ? (w as { status?: unknown }).status : undefined;
+    return status === "active" || status === "ready";
+  });
+}
+
+/**
+ * Relays the workspace list. A list with no open workspace is remembered for a short
+ * while, so a member without one does not send every request of the app to the upstream.
+ */
+async function workspacesResponse(upstream: Response, session: SessionApi): Promise<Response> {
+  const type = upstream.headers.get("content-type") ?? "";
+  const declared = Number(upstream.headers.get("content-length") ?? "0");
+  if (upstream.status !== 200 || !/^application\/json\b/i.test(type) || declared > MAX_WORKSPACES_BYTES) return relayResponse(upstream);
+  const text = await upstream.text();
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Passed through as the upstream sent it; never cached.
+  }
+  if (text.length <= MAX_WORKSPACES_BYTES && noOpenWorkspace(body)) await session.cacheEmptyWorkspaces(text);
+  return new Response(text, { status: 200, headers: { "content-type": type, "cache-control": "no-store" } });
+}
+
 async function relay(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
   if (!config.signIn.available) return unavailable();
   const id = sessionId(request);
@@ -340,6 +370,14 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   let access = await session.accessToken();
   if (!access.ok)
     return access.reason === "ended" ? sessionEnded() : errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
+  if (op.name === "workspaces") {
+    // An explicit retry reads the upstream again; otherwise a recent "no open workspace" answer is reused.
+    if (op.fresh) await session.forgetWorkspaces();
+    else {
+      const cached = await session.cachedEmptyWorkspaces();
+      if (cached !== null) return new Response(cached, { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    }
+  }
   let upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
   if (upstream?.status === 401) {
     // The access token was refused before anything ran: refresh once (unless another request did) and retry.
@@ -356,5 +394,5 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   }
   if (!upstream) return errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
   if (upstream.status >= 500) console.warn(JSON.stringify({ event: "bff.relay", op: op.name, status: upstream.status }));
-  return relayResponse(upstream);
+  return op.name === "workspaces" ? workspacesResponse(upstream, session) : relayResponse(upstream);
 }

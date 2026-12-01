@@ -18,6 +18,7 @@ import type { TokenClient, TokenSet, UserIdentity } from "./oauth";
 export interface SessionStorage {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
+  delete(key: string): Promise<boolean>;
   deleteAll(): Promise<void>;
 }
 
@@ -57,10 +58,19 @@ export interface SessionApi {
   signOut(): Promise<{ revoked: boolean }>;
   /** Deletes everything once its lifetime is over; returns the next expiry to wake up at, if any. */
   expire(): Promise<number | null>;
+  /** A recent workspace list with no open workspace (JSON text), or null when none is cached or it expired. */
+  cachedEmptyWorkspaces(): Promise<string | null>;
+  /** Remembers a workspace list with no open workspace for `EMPTY_WORKSPACES_TTL_MS`. */
+  cacheEmptyWorkspaces(body: string): Promise<void>;
+  /** Drops the cached list (explicit retry). Sign-in and every refresh drop it as well. */
+  forgetWorkspaces(): Promise<void>;
 }
 
 const LOGIN_KEY = "login";
 const SESSION_KEY = "session";
+const EMPTY_WORKSPACES_KEY = "empty_workspaces";
+/** How long "no open workspace" is reused before the upstream is asked again. */
+export const EMPTY_WORKSPACES_TTL_MS = 45_000;
 /** Refresh this long before the access token expires, so a request never races its expiry. */
 export const REFRESH_SKEW_MS = 60_000;
 
@@ -87,7 +97,28 @@ export class SessionStore implements SessionApi {
 
   async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
     const session: StoredSession = { ...input, createdAt: this.now() };
+    await this.storage.delete(EMPTY_WORKSPACES_KEY);
     await this.storage.put(SESSION_KEY, session);
+  }
+
+  async cachedEmptyWorkspaces(): Promise<string | null> {
+    const cached = await this.storage.get<{ body: string; until: number }>(EMPTY_WORKSPACES_KEY);
+    if (!cached) return null;
+    if (cached.until <= this.now() || !(await this.load())) {
+      await this.storage.delete(EMPTY_WORKSPACES_KEY);
+      return null;
+    }
+    return cached.body;
+  }
+
+  async cacheEmptyWorkspaces(body: string): Promise<void> {
+    // Never outlives the session: nothing is written once it ended.
+    if (!(await this.load())) return;
+    await this.storage.put(EMPTY_WORKSPACES_KEY, { body, until: this.now() + EMPTY_WORKSPACES_TTL_MS });
+  }
+
+  async forgetWorkspaces(): Promise<void> {
+    await this.storage.delete(EMPTY_WORKSPACES_KEY);
   }
 
   private async load(): Promise<StoredSession | null> {
@@ -148,6 +179,8 @@ export class SessionStore implements SessionApi {
       }
       // Persist the rotated pair before anyone can use it, so the old refresh token is never sent again.
       await this.storage.put(SESSION_KEY, { ...s, tokens: result.tokens });
+      // A refresh is a fresh look at the member's access: read the workspace list again next time.
+      await this.storage.delete(EMPTY_WORKSPACES_KEY);
       return { ok: true, token: result.tokens.accessToken };
     }
     if (result.kind === "rejected") {

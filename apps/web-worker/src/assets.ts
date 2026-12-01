@@ -12,9 +12,11 @@ export function securityHeaders(): Record<string, string> {
     "content-security-policy": [
       "default-src 'self'",
       "script-src 'self'",
-      // React sets style attributes; the app shell still loads Google Fonts until local fonts land.
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "font-src 'self' https://fonts.gstatic.com",
+      // No inline styles: React applies `style` props through the CSSOM, which CSP does not
+      // restrict, and the build ships no <style> element or style attribute markup. Fonts
+      // are self-hosted (`@dewee/ui` fonts), so no font CDN is allowed.
+      "style-src 'self'",
+      "font-src 'self'",
       "img-src 'self' data: blob:",
       "connect-src 'self'",
       "worker-src 'self'",

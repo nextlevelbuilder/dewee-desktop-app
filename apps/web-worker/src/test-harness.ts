@@ -26,6 +26,9 @@ export class MemoryStorage implements SessionStorage {
   async put<T>(key: string, value: T): Promise<void> {
     this.data.set(key, structuredClone(value));
   }
+  async delete(key: string): Promise<boolean> {
+    return this.data.delete(key);
+  }
   async deleteAll(): Promise<void> {
     this.data.clear();
   }

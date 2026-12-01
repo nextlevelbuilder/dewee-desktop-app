@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { handle, safeReturnPath } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
 import { pkceChallenge } from "./oauth";
+import { EMPTY_WORKSPACES_TTL_MS } from "./session-store";
+import { SIGN_IN_FAILURES, SIGN_IN_QUERY } from "./sign-in-reasons";
 import { APP, cookieValue, createHarness, type Harness, ISSUER, SECRET, setCookies, VARS } from "./test-harness";
 
 const req = (path: string, init: RequestInit & { cookies?: Record<string, string> } = {}) => {
@@ -53,7 +55,12 @@ describe("static assets", () => {
       const res = await handle(req(path), h.deps);
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("no-cache");
-      expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      const csp = res.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("frame-ancestors 'none'");
+      // Self-hosted fonts and no inline styles: nothing outside this origin, nothing inline.
+      expect(csp).toContain("style-src 'self';");
+      expect(csp).toContain("font-src 'self';");
+      expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|https:\/\//);
       expect(res.headers.get("strict-transport-security")).toMatch(/^max-age=\d+/);
       expect(res.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
@@ -432,6 +439,108 @@ describe("relay allowlist", () => {
     h.deps.vars = { ...VARS, DEWEE_CHAT_WEB_CLIENT_SECRET: undefined };
     const res = await handle(req("/bff/api/workspaces", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
     expect(res.status).toBe(503);
+  });
+});
+
+describe("workspace list cache", () => {
+  const noneOpen = () => Response.json({ workspaces: [{ id: "ws_9", name: "Old", role: "member", status: "suspended" }] });
+  const listCalls = (h: Harness) => h.upstream.callsTo("/api/client/v1/workspaces").length;
+  const getList = (h: Harness, c: { session: string }, query = "") =>
+    handle(req(`/bff/api/workspaces${query}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+
+  it("reuses a list with no open workspace for a short while, then asks the upstream again", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", noneOpen);
+    const c = await signIn(h);
+    const first = await getList(h, c);
+    const second = await getList(h, c);
+    expect(listCalls(h)).toBe(1);
+    expect(await second.json()).toEqual(await first.json());
+    expect(second.headers.get("cache-control")).toBe("no-store");
+    h.clock.now += EMPTY_WORKSPACES_TTL_MS + 1;
+    await getList(h, c);
+    expect(listCalls(h)).toBe(2);
+  });
+
+  it("never caches a list with an open workspace", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    await getList(h, c);
+    await getList(h, c);
+    expect(listCalls(h)).toBe(2);
+  });
+
+  it("reads the upstream again on an explicit retry, and keeps the new answer", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", noneOpen);
+    const c = await signIn(h);
+    await getList(h, c);
+    // The member was just added to a workspace: the explicit retry sees it at once.
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () =>
+      Response.json({ workspaces: [{ id: "ws_1", name: "Acme", role: "member", status: "active" }] }),
+    );
+    const fresh = await getList(h, c, "?fresh=1");
+    expect(((await fresh.json()) as { workspaces: unknown[] }).workspaces).toHaveLength(1);
+    expect(listCalls(h)).toBe(2);
+    expect(h.upstream.callsTo("/api/client/v1/workspaces").every((call) => call.path === "/api/client/v1/workspaces")).toBe(true);
+    await getList(h, c);
+    expect(listCalls(h)).toBe(3);
+  });
+
+  it("drops the cached list on every token refresh", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", noneOpen);
+    const c = await signIn(h);
+    await getList(h, c);
+    h.clock.now += 15 * 60_000; // past the access token's lifetime: the next request refreshes first
+    await getList(h, c);
+    expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+    expect(listCalls(h)).toBe(2);
+  });
+
+  it("starts every sign-in without a cached list", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", noneOpen);
+    const c = await signIn(h);
+    await getList(h, c);
+    const again = await signIn(h);
+    await getList(h, again);
+    expect(listCalls(h)).toBe(2);
+  });
+
+  it("serves nothing from the cache once the session ended", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", noneOpen);
+    const c = await signIn(h);
+    await getList(h, c);
+    await handle(postJson("/bff/auth/logout", {}, c), h.deps);
+    const res = await getList(h, c);
+    expect(res.status).toBe(401);
+  });
+
+  it.each(["?fresh=2", "?fresh=1&fresh=1", "?fresh=1&x=1", "?x=1"])("refuses other list queries (%s)", async (query) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    expect((await getList(h, c, query)).status).toBe(400);
+    expect((await handle(req("/bff/api/me?fresh=1", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps)).status).toBe(400);
+  });
+});
+
+describe("shared sign-in failure reasons", () => {
+  it("redirects only with reasons from the shared list", async () => {
+    const h = createHarness();
+    const seen = new Set<string>();
+    const reason = (res: Response) => {
+      const value = new URL(res.headers.get("location") ?? "", APP).searchParams.get(SIGN_IN_QUERY);
+      if (value) seen.add(value);
+    };
+    reason(await handle(req("/bff/auth/callback?code=c&state=s"), h.deps));
+    const start = await handle(req("/bff/auth/login"), h.deps);
+    const login = cookieValue(start, LOGIN_COOKIE)!;
+    reason(await handle(req("/bff/auth/callback?error=access_denied&state=s", { cookies: { [LOGIN_COOKIE]: login } }), h.deps));
+    reason(await handle(req("/bff/auth/login"), createHarness({ ...VARS, DEWEE_CHAT_SIGN_IN_ENABLED: "0" }).deps));
+    expect(seen.size).toBeGreaterThan(1);
+    for (const value of seen) expect(SIGN_IN_FAILURES).toContain(value);
   });
 });
 

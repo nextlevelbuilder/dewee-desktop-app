@@ -80,6 +80,18 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
     return this.store.expire();
   }
 
+  cachedEmptyWorkspaces(): Promise<string | null> {
+    return this.store.cachedEmptyWorkspaces();
+  }
+
+  cacheEmptyWorkspaces(body: string): Promise<void> {
+    return this.store.cacheEmptyWorkspaces(body);
+  }
+
+  forgetWorkspaces(): Promise<void> {
+    return this.store.forgetWorkspaces();
+  }
+
   override async alarm(): Promise<void> {
     await this.schedule();
   }

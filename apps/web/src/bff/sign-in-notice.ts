@@ -6,11 +6,13 @@
  * ignored. A session that ends on its own (not through Sign out) adds `session_ended`.
  */
 import { type Catalog, classifyError, type Locale, RpcError, translate } from "@dewee/core";
+import { SIGN_IN_FAILURES, SIGN_IN_QUERY } from "@dewee/web-worker/sign-in-reasons";
 
-export const NOTICE_REASONS = ["denied", "failed", "expired", "unavailable", "rate_limited", "session_ended"] as const;
+/** The BFF's sign-in failure reasons (one shared list), plus the app's own `session_ended`. */
+export const NOTICE_REASONS = [...SIGN_IN_FAILURES, "session_ended"] as const;
 export type NoticeReason = (typeof NOTICE_REASONS)[number];
 
-const QUERY = "sign_in";
+const QUERY = SIGN_IN_QUERY;
 
 const isReason = (v: string | null): v is NoticeReason => v !== null && (NOTICE_REASONS as readonly string[]).includes(v);
 

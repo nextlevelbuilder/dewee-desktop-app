@@ -16,6 +16,8 @@ export type RelayOperation = {
   /** Validated JSON body for POST operations. */
   body?: Record<string, unknown>;
   stream: boolean;
+  /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
+  fresh?: boolean;
 };
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -139,8 +141,11 @@ export async function resolveOperation(request: Request, path: string, search: U
 
   if (parts.length === 1 && (parts[0] === "me" || parts[0] === "workspaces")) {
     if (method !== "GET") return wrongMethod();
-    if ([...search.keys()].length) return badRequest();
-    return { name: parts[0], method: "GET", upstreamPath: `/${parts[0]}`, stream: false };
+    const keys = [...search.keys()];
+    // Only the workspace list takes `fresh=1`, and it is never forwarded.
+    const fresh = parts[0] === "workspaces" && keys.length === 1 && keys[0] === "fresh" && search.get("fresh") === "1";
+    if (keys.length && !fresh) return badRequest();
+    return { name: parts[0], method: "GET", upstreamPath: `/${parts[0]}`, stream: false, ...(fresh ? { fresh } : {}) };
   }
 
   if (parts[0] !== "workspaces" || parts.length < 3) return notFound();

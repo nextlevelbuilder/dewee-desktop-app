@@ -26,6 +26,9 @@ function sessionFor(env: Env, id: string): SessionApi {
     refreshAfterReject: (rejected) => stub.refreshAfterReject(rejected),
     signOut: () => stub.signOut(),
     expire: () => stub.expire(),
+    cachedEmptyWorkspaces: () => stub.cachedEmptyWorkspaces(),
+    cacheEmptyWorkspaces: (body) => stub.cacheEmptyWorkspaces(body),
+    forgetWorkspaces: () => stub.forgetWorkspaces(),
   };
 }
 
