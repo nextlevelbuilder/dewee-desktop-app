@@ -368,9 +368,12 @@ pub struct SessionManager {
     /// They are hidden, never restored, and revoked and deleted at the next store access
     /// that succeeds. Mirrored in `Host::tombstones`.
     doomed: SyncMutex<HashMap<String, u64>>,
-    /// The tombstone file could not be read: which accounts were signed out is unknown
-    /// until every stored account has been marked and the file rewritten.
-    tombstones_unknown: AtomicBool,
+    /// When the tombstone file was found unreadable, until every account stored then
+    /// has been marked. Which accounts were signed out is unknown meanwhile.
+    unknown_since: SyncMutex<Option<u64>>,
+    /// The tombstone file does not hold `doomed` (a rewrite failed); the next store
+    /// access retries it.
+    tombstones_stale: AtomicBool,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -390,7 +393,8 @@ impl SessionManager {
             attempts: AtomicU64::new(0),
             listed: SyncMutex::new(Listed::default()),
             doomed: SyncMutex::new(HashMap::new()),
-            tombstones_unknown: AtomicBool::new(false),
+            unknown_since: SyncMutex::new(None),
+            tombstones_stale: AtomicBool::new(false),
         }
     }
 
@@ -418,32 +422,38 @@ impl SessionManager {
         lock(&self.doomed).contains_key(id)
     }
 
-    /// Write the marked accounts to the tombstone file.
+    /// Write the marked accounts to the tombstone file. An unreadable file is replaced
+    /// only once every account stored when it was found has been marked, so a rewrite
+    /// never drops what the damaged file may have held.
     fn save_tombstones(&self) -> bool {
+        if lock(&self.unknown_since).is_some() {
+            return false;
+        }
         let marked = lock(&self.doomed).clone();
-        self.host.tombstones.save(&marked).is_ok()
+        let saved = self.host.tombstones.save(&marked).is_ok();
+        self.tombstones_stale.store(!saved, Ordering::SeqCst);
+        saved
     }
 
     /// After an unreadable tombstone file: once the store can list the accounts, mark
-    /// every stored account signed out and rewrite the file, so the damage is repaired
-    /// and no account that may have been signed out comes back. A later sign-in
-    /// outranks these marks. Returns how many accounts it marked, or `None` while the
+    /// every stored account signed out as of when the file was found unreadable, then
+    /// rewrite the file. No account that may have been signed out comes back, and a
+    /// sign-in made after that moment outranks its mark, even while the file cannot be
+    /// rewritten. Runs once; returns how many accounts it marked, or `None` while the
     /// store cannot list them. The caller holds the session lock.
     async fn recover_tombstones(&self) -> Option<usize> {
-        if !self.tombstones_unknown.load(Ordering::SeqCst) {
+        let Some(since) = *lock(&self.unknown_since) else {
             return Some(0);
-        }
+        };
         let index = self.store(|a| a.index()).await.ok()?;
-        let now = now_ms();
         {
             let mut doomed = lock(&self.doomed);
             for account in &index.accounts {
-                doomed.entry(account.id.clone()).or_insert(now);
+                doomed.entry(account.id.clone()).or_insert(since);
             }
         }
-        if self.save_tombstones() {
-            self.tombstones_unknown.store(false, Ordering::SeqCst);
-        }
+        *lock(&self.unknown_since) = None;
+        self.save_tombstones();
         Some(index.accounts.len())
     }
 
@@ -459,9 +469,6 @@ impl SessionManager {
             .iter()
             .map(|(id, since)| (id.clone(), *since))
             .collect();
-        if marked.is_empty() {
-            return;
-        }
         let mut changed = false;
         for (id, since) in marked {
             let target = id.clone();
@@ -476,7 +483,9 @@ impl SessionManager {
                         self.revoke(&issuer, &token).await;
                     }
                 }
-                _ => {}
+                Ok(None) => {}
+                // Whether the mark is stale is unknown: keep it for the next access.
+                Err(_) => continue,
             }
             let target = id.clone();
             if self.store(move |a| a.remove(&target)).await.is_ok() {
@@ -484,14 +493,16 @@ impl SessionManager {
                 changed = true;
             }
         }
+        // When this rewrite fails, the file keeps marks that no longer apply. They stay
+        // harmless: an account deleted already has nothing left to delete, and one that
+        // signed in again carries a newer sign-in time than its mark.
+        if changed || self.tombstones_stale.load(Ordering::SeqCst) {
+            self.save_tombstones();
+        }
         if !changed {
             return;
         }
         self.forget_list();
-        // When this rewrite fails, the file keeps marks that no longer apply. They stay
-        // harmless: an account deleted already has nothing left to delete, and one that
-        // signed in again carries a newer sign-in time than its mark.
-        self.save_tombstones();
         let notice_shown = matches!(
             self.snapshot().session,
             SessionView::SignedOut {
@@ -513,7 +524,7 @@ impl SessionManager {
         match self.host.tombstones.load() {
             Ok(marked) => *lock(&self.doomed) = marked,
             Err(_) => {
-                self.tombstones_unknown.store(true, Ordering::SeqCst);
+                *lock(&self.unknown_since) = Some(now_ms());
                 // Worth explaining only when an account may have been kept from the person.
                 if self.recover_tombstones().await != Some(0) {
                     self.publish(&active, Some(SignedOutNotice::RecordUnreadable));

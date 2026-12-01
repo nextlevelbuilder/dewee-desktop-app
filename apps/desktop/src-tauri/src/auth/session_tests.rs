@@ -904,6 +904,49 @@ async fn a_damaged_tombstone_file_is_explained_repaired_and_recovered_from() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_record_that_cannot_be_rewritten_never_ends_a_fresh_sign_in() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A directory where the file should be: it reads as damaged and every rewrite fails,
+    // like a file another program holds open.
+    std::fs::create_dir_all(&h.tombstones).unwrap();
+
+    let next = h.restart_with(Browser::Approve);
+    next.manager.restore().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnreadable)
+        }
+    );
+    next.manager.confirm().await;
+    assert_eq!(h.stored_tokens(), 0);
+
+    // Signing in again holds, however often the store is used afterwards.
+    let again = next.sign_in().await;
+    next.manager.accounts().await.unwrap();
+    next.manager.confirm().await;
+    next.manager.accounts().await.unwrap();
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+
+    // Known limit: while the record stays unreadable, each start signs out again.
+    let third = h.restart();
+    third.manager.restore().await;
+    assert_eq!(
+        third.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnreadable)
+        }
+    );
+    std::fs::remove_dir_all(&h.tombstones).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stale_mark_never_ends_a_newer_sign_in() {
     let h = Harness::new(Browser::Approve).await;
     let account = h.sign_in().await;

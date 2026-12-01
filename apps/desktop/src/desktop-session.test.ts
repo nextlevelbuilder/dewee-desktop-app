@@ -280,6 +280,42 @@ describe("desktop session", () => {
     expect(host.calls.at(-1)?.args).toMatchObject({ request: { workspaceId: "ws_acme", message: "hi" } });
   });
 
+  it.each([
+    ["ACCOUNT_CHANGED", "unknown"],
+    ["UNAUTHENTICATED", "signed-out"],
+  ])("fails a chat turn the host cut off with %s, and leaves the session to the host", async (code, kind) => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_stream: (args) => {
+        channelArg<unknown>(args, "onEvent").send({ event: "chat.started", data: { run_id: "r1" } });
+        return Promise.reject({ code, message: "cut off", details: {} });
+      },
+    });
+    const { relay, adapter } = await createDesktopSession(host.bridge);
+    const frames: unknown[] = [];
+    const error = await relay.stream({ workspaceId: "ws_acme", message: "hi" }, (f) => frames.push(f)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpcError);
+    expect(error).toMatchObject({ code });
+    expect(classifyError(error).kind).toBe(kind);
+    expect(frames).toEqual([{ event: "chat.started", data: { run_id: "r1" } }]);
+    expect(host.calls.map((c) => c.command)).not.toContain("auth_sign_out");
+    expect(adapter.getSession().status).toBe("signed-in");
+  });
+
+  it("takes a sign-out and the notice that follows it as one session end", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1) });
+    const { adapter, transport } = await createDesktopSession(host.bridge);
+    const states: string[] = [];
+    transport.onState((state) => states.push(state));
+    const listener = vi.fn();
+    adapter.subscribe(listener);
+    host.emit(signedOut(2));
+    host.emit({ generation: 3, session: { status: "signed-out", notice: "local-copy-pending" } });
+    expect(adapter.getSession()).toEqual({ status: "signed-out", notice: "local-copy-pending" });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(states.every((state) => state === "signed-out")).toBe(true);
+  });
+
   it("keeps Gateway requests unavailable while signed in", async () => {
     const host = fakeHost({ auth_session: () => signedIn(1) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);

@@ -117,7 +117,14 @@ refused, and revokes the sign-in on the server with the token it held in memory 
   host restores no account and treats every stored account as signed out: once the store can list
   them, it tombstones each one, rewrites the file cleanly, and then revokes and deletes them as
   above. The signed-out session carries `record-unreadable`, and the sign-in screen explains why
-  the person was signed out. The next sign-in works as usual.
+  the person was signed out. The next sign-in works as usual. These marks carry the time the file
+  was found unreadable, so a sign-in made after that outranks them even when the file cannot be
+  rewritten. A damaged file is replaced only once every stored account is marked, and the host
+  retries the rewrite at each later store access.
+- Known limit: when the file stays both unreadable and impossible to replace (for example,
+  another program holds it open) across restarts, each start signs the device out again with the
+  same notice. The app cannot tell signed-out accounts apart without the file, so it keeps the
+  safe outcome.
 - When the tombstone cannot be written either, the session still ends, and the signed-out
   session carries `local-copy-kept`. The sign-in screen says plainly that this device may still
   hold the sign-in, that a restart may restore it, and how to remove it: sign out again once the
