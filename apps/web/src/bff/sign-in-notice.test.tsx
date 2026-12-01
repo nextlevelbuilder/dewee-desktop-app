@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { App, createRouter, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { probeBff } from "./bff-runtime";
+import { browserNavigator, probeBff } from "./bff-runtime";
 import { BootScreen, SignInNoticeBanner } from "./boot-screen";
-import { describeNotice, NOTICE_REASONS, NoticeStore, takeSignInReason } from "./sign-in-notice";
+import { describeNotice, NOTICE_REASONS, type NoticeReason, NoticeStore, takeSignInReason } from "./sign-in-notice";
 
 beforeAll(() => {
   // jsdom has no matchMedia; the shell reads it for the theme and narrow layouts.
@@ -84,36 +84,58 @@ describe("boot screen", () => {
   });
 });
 
+/** The real app on the BFF parts, signed in, at `path`; `answer` serves the relay. */
+async function mountSignedIn(path: string, answer: (path: string) => Response, notify?: (r: NoticeReason) => void) {
+  const fetch: typeof globalThis.fetch = async (input) => {
+    const p = String(input);
+    if (p === "/bff/session")
+      return Response.json({
+        signIn: "available",
+        issuer: "https://issuer.example",
+        session: { user: { id: "u_1", email: "an@example.com", displayName: "An" }, expiresAt: "" },
+        csrfToken: "c".repeat(43),
+      });
+    if (p === "/bff/api/workspaces") return Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
+    return answer(p);
+  };
+  const probe = await probeBff({ fetch, nav: browserNavigator(), timeoutMs: 1_000, notify });
+  if (probe.status !== "ready") throw new Error("probe");
+  const runtime: Runtime = {
+    platform: "web",
+    demo: false,
+    ...probe.bff.parts,
+    preferences: createPreferences(memoryStorage(), "en"),
+    openExternal: () => {},
+  };
+  window.history.pushState(null, "", path);
+  render(
+    <SignInAdapterProvider adapter={probe.bff.adapter}>
+      <App runtime={runtime} router={createRouter("browser")} />
+    </SignInAdapterProvider>,
+  );
+  return probe.bff;
+}
+
 describe("new conversation on the web", () => {
   it("shows an honest unavailable state instead of a form that cannot work", async () => {
-    const fetch: typeof globalThis.fetch = async (input) => {
-      const path = String(input);
-      if (path === "/bff/session")
-        return Response.json({
-          signIn: "available",
-          issuer: "https://issuer.example",
-          session: { user: { id: "u_1", email: "an@example.com", displayName: "An" }, expiresAt: "" },
-          csrfToken: "c".repeat(43),
-        });
-      if (path === "/bff/api/workspaces") return Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
-      return Response.json({ agents: [], sessions: [] });
-    };
-    const probe = await probeBff({ fetch, nav: { assign: () => {}, returnPath: () => "/" }, timeoutMs: 1_000 });
-    if (probe.status !== "ready") throw new Error("probe");
-    const runtime: Runtime = {
-      platform: "web",
-      demo: false,
-      ...probe.bff.parts,
-      preferences: createPreferences(memoryStorage(), "en"),
-      openExternal: () => {},
-    };
-    window.history.pushState(null, "", "/rooms/new");
-    render(
-      <SignInAdapterProvider adapter={probe.bff.adapter}>
-        <App runtime={runtime} router={createRouter("browser")} />
-      </SignInAdapterProvider>,
-    );
+    await mountSignedIn("/rooms/new", () => Response.json({ agents: [], sessions: [] }));
     expect(await screen.findByText("Not available on this server")).toBeTruthy();
     expect(window.location.pathname).toBe("/rooms/new");
+  });
+});
+
+describe("session ended in the real app", () => {
+  it("asks to sign in again and signs in back to the page the user was on", async () => {
+    const notify = vi.fn<(r: NoticeReason) => void>();
+    const bff = await mountSignedIn(
+      "/agents?tab=all",
+      () => Response.json({ error: { code: "session_ended", message: "" } }, { status: 401 }),
+      notify,
+    );
+    await waitFor(() => expect(window.location.pathname).toBe("/login"));
+    expect(notify).toHaveBeenCalledWith("session_ended");
+    expect(bff.adapter.getSession().status).toBe("signed-out");
+    // The navigator the adapter uses reads the page the session observer recorded.
+    expect(browserNavigator().returnPath()).toBe("/agents?tab=all");
   });
 });

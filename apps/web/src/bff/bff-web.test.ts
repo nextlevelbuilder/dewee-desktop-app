@@ -68,7 +68,7 @@ describe("capability gating", () => {
     }
   });
 
-  it("tells an unreachable BFF (offline, timeout, server error) apart from a missing one", async () => {
+  it("tells an unreachable BFF (offline, timeout, server error, edge refusal) apart from a missing one", async () => {
     const offline = (async () => {
       throw new TypeError("offline");
     }) as typeof globalThis.fetch;
@@ -76,8 +76,8 @@ describe("capability gating", () => {
       new Promise<Response>((_resolve, reject) =>
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
       )) as typeof globalThis.fetch;
-    const failing = fakeBff({ "GET /bff/session": () => Response.json({ error: { code: "internal" } }, { status: 503 }) }).fetch;
-    for (const fetch of [offline, hanging, failing]) {
+    const status = (code: number) => fakeBff({ "GET /bff/session": () => Response.json({ error: { code: "x" } }, { status: code }) }).fetch;
+    for (const fetch of [offline, hanging, status(503), status(500), status(403), status(429)]) {
       expect(await probeBff({ fetch, nav: nav(), timeoutMs: 20 })).toEqual({ status: "unreachable" });
     }
   });

@@ -2,7 +2,7 @@
  * Start-up probe for the Worker BFF. Sign-in is offered only when the BFF reports it
  * available. A BFF that is missing or has sign-in switched off is `unavailable`: the app
  * keeps its signed-out or demo parts and the sign-in screen explains it. A BFF that does
- * not answer (offline, timeout, server error) is `unreachable`, which the boot sequence
+ * not answer usefully (offline, timeout, server error, edge refusal) is `unreachable`, which the boot sequence
  * retries instead of guessing a signed-out state.
  */
 import type { SignInAdapter } from "@dewee/app-core";
@@ -28,9 +28,13 @@ export interface BffBootOptions extends BffAdapterOptions {
   timeoutMs: number;
 }
 
-/** True when the failure says nothing about whether the BFF exists: no answer, or a server error. */
+/**
+ * Only a 404 says the BFF is missing. Anything else (no answer, timeout, a server error,
+ * or an edge refusal or throttle such as 403 or 429) says nothing about the session, so
+ * it is retried rather than read as signed out.
+ */
 function unreachable(error: unknown): boolean {
-  return !(error instanceof RpcError) || error.code === "UNAVAILABLE";
+  return !(error instanceof RpcError) || error.code !== "NOT_FOUND";
 }
 
 export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
