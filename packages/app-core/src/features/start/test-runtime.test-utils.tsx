@@ -44,11 +44,10 @@ export function renderScreen(
   const probe: { queryClient: QueryClient | null } = { queryClient: null };
   // Same shape as the app: every route renders under the session observer.
   const root = (
-    <>
-      <SessionObserver />
+    <SessionObserver>
       <QueryClientProbe into={probe} />
       <Outlet />
-    </>
+    </SessionObserver>
   );
   const children = [{ path, element }, ...(opts.routes ?? []), { path: "*", element: <output data-testid="navigated" /> }];
   const router = createMemoryRouter([{ element: root, children }], { initialEntries: [{ pathname: path, state: opts.state }] });

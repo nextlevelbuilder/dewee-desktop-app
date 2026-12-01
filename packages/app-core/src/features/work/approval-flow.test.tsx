@@ -177,6 +177,23 @@ describe("approval decision flow", () => {
     expect(await screen.findByText(/Dewee refused this decision/)).toBeTruthy();
   });
 
+  it("says an approval held while the workspace is being confirmed was paused and never sent", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      // What the app's transport wrapper throws while the active workspace is unconfirmed.
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "", retryable: true });
+      },
+    });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Changes are paused while Dewee confirms which workspace is active/)).toBeTruthy();
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.queryByText("Outcome unknown")).toBeNull();
+    // Still waiting, so it can be decided again once the workspace is confirmed.
+    expect(await screen.findByRole("button", { name: "Review again" })).toBeTruthy();
+  });
+
   it("lets the person still deny after a refused approval, and a reopened review starts fresh", async () => {
     const approve = vi.fn(() => {
       throw new RpcError({ code: "UNAUTHORIZED", message: "no" });

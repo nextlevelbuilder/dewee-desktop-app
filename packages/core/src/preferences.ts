@@ -2,13 +2,24 @@ import { create } from "zustand";
 
 export type Locale = "en" | "vi";
 export type ThemePref = "light" | "dark" | "system";
+export type Density = "comfortable" | "compact";
 
 export interface PreferencesState {
   locale: Locale;
   theme: ThemePref;
+  density: Density;
+  /** Decorative drum ornament in empty states. */
+  ornaments: boolean;
+  /** Turn off animation even when the system does not ask for reduced motion. */
+  reduceMotion: boolean;
   setLocale(locale: Locale): void;
   setTheme(theme: ThemePref): void;
+  setDensity(density: Density): void;
+  setOrnaments(on: boolean): void;
+  setReduceMotion(on: boolean): void;
 }
+
+type Saved = Pick<PreferencesState, "locale" | "theme" | "density" | "ornaments" | "reduceMotion">;
 
 /** Key-value store for local-only, non-secret UI preferences. */
 export interface PreferenceStorage {
@@ -28,31 +39,41 @@ export function detectLocale(languages: readonly string[] | undefined): Locale {
 }
 
 export function createPreferences(storage: PreferenceStorage, defaultLocale: Locale) {
-  let saved: Partial<Pick<PreferencesState, "locale" | "theme">> = {};
+  let saved: Partial<Record<keyof Saved, unknown>> = {};
   try {
-    saved = JSON.parse(storage.get(KEY) ?? "{}");
+    const parsed: unknown = JSON.parse(storage.get(KEY) ?? "{}");
+    if (parsed && typeof parsed === "object") saved = parsed as typeof saved;
   } catch {
     saved = {};
   }
-  const persist = (s: Pick<PreferencesState, "locale" | "theme">) => {
+  const persist = (s: Saved) => {
     try {
-      storage.set(KEY, JSON.stringify({ locale: s.locale, theme: s.theme }));
+      storage.set(
+        KEY,
+        JSON.stringify({ locale: s.locale, theme: s.theme, density: s.density, ornaments: s.ornaments, reduceMotion: s.reduceMotion }),
+      );
     } catch {
       /* storage unavailable: preferences stay in memory */
     }
   };
-  return create<PreferencesState>((set, get) => ({
-    locale: saved.locale === "vi" || saved.locale === "en" ? saved.locale : defaultLocale,
-    theme: saved.theme === "light" || saved.theme === "dark" || saved.theme === "system" ? saved.theme : "system",
-    setLocale(locale) {
-      set({ locale });
+  return create<PreferencesState>((set, get) => {
+    const update = (patch: Partial<Saved>) => {
+      set(patch);
       persist(get());
-    },
-    setTheme(theme) {
-      set({ theme });
-      persist(get());
-    },
-  }));
+    };
+    return {
+      locale: saved.locale === "vi" || saved.locale === "en" ? saved.locale : defaultLocale,
+      theme: saved.theme === "light" || saved.theme === "dark" || saved.theme === "system" ? saved.theme : "system",
+      density: saved.density === "compact" ? "compact" : "comfortable",
+      ornaments: typeof saved.ornaments === "boolean" ? saved.ornaments : true,
+      reduceMotion: typeof saved.reduceMotion === "boolean" ? saved.reduceMotion : false,
+      setLocale: (locale) => update({ locale }),
+      setTheme: (theme) => update({ theme }),
+      setDensity: (density) => update({ density }),
+      setOrnaments: (ornaments) => update({ ornaments }),
+      setReduceMotion: (reduceMotion) => update({ reduceMotion }),
+    };
+  });
 }
 
 export function resolveTheme(pref: ThemePref, prefersDark: boolean): "light" | "dark" {

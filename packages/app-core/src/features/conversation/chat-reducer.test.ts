@@ -212,4 +212,10 @@ describe("sendFailure", () => {
     expect(sendFailure(new Error("socket closed"), true).delivery).toBe("unknown");
     expect(sendFailure(new RpcError({ code: "BUSY", message: "busy", retryable: true }), true)).toMatchObject({ retryable: true });
   });
+
+  it("is failed and can be sent again when the client held it while the workspace was unconfirmed", () => {
+    const held = new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "", retryable: true });
+    expect(sendFailure(held, true)).toEqual({ delivery: "failed", retryable: true });
+    expect(sendFailure(held, false)).toEqual({ delivery: "failed", retryable: true });
+  });
 });
