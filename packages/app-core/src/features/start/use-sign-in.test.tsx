@@ -99,13 +99,16 @@ describe("sign-in adapter seam", () => {
       expect(router.state.location.pathname).toBe("/");
     });
 
-    it.each(["//evil.example/steal", "/login?again=1"])("goes Home instead of returning to %s", async (from) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const { router } = renderWithAdapter(completingAdapter(), { from });
-      fireEvent.click(screen.getByText("Continue with Dewee"));
-      await settle();
-      expect(router.state.location.pathname).toBe("/");
-    });
+    it.each<unknown>(["//evil.example/steal", "/login?again=1", { pathname: "/devices" }])(
+      "goes Home instead of returning to %j",
+      async (from) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const { router } = renderWithAdapter(completingAdapter(), { from });
+        fireEvent.click(screen.getByText("Continue with Dewee"));
+        await settle();
+        expect(router.state.location.pathname).toBe("/");
+      },
+    );
   });
 
   it("reports a failed account list with retry instead of claiming there are none", async () => {

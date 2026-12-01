@@ -5,8 +5,8 @@ import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
 import { useSignIn } from "../../features/start/use-sign-in";
+import { safeReturnPath } from "../../features/work/return-path";
 import { useRuntime, useT } from "../../runtime";
-import { safeReturnPath } from "../../shell/return-path";
 import { loginMessages } from "./messages";
 import { ServerPanel } from "./server-panel";
 import { AccountsCard, HandoffCard, HelpCard } from "./status-panel";
@@ -42,7 +42,8 @@ export default function LoginScreen() {
   // back to the page that sent the user here when that is a safe in-app path. The
   // destination route checks availability and authority again as it renders.
   // Sign-in never returns to sign-in.
-  const from = safeReturnPath((location.state as { from?: unknown } | null)?.from);
+  const rawFrom = (location.state as { from?: unknown } | null)?.from;
+  const from = typeof rawFrom === "string" ? safeReturnPath(rawFrom) : null;
   const returnTo = from && from.split(/[?#]/)[0] !== "/login" ? from : "/";
   useEffect(() => {
     if (status === "done" && account) navigate(returnTo, { replace: true });
