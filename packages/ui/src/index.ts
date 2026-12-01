@@ -1,3 +1,4 @@
+import "./fonts/fonts.css";
 import "./tokens.css";
 
 export { default as appAgentBrainUrl } from "./assets/app-agentbrain.svg";

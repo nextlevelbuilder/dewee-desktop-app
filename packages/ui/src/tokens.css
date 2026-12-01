@@ -1,6 +1,6 @@
 /* Dewee design system tokens and primitives.
    Ported from the owner-approved Dewee UI design canvas. Light is the default;
-   [data-theme="dark"] on <html> switches tokens. Fonts load from Google Fonts in index.html. */
+   [data-theme="dark"] on <html> switches tokens. Fonts are self-hosted (fonts/fonts.css). */
 :root {
   --paper: oklch(0.986 0.005 290);
   --paper-2: oklch(0.967 0.01 288);
