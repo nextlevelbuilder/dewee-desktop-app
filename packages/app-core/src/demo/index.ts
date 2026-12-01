@@ -1,4 +1,11 @@
-import { type ClientMethod, createCapabilities, createFixtureTransport, DEMO_CAPABILITIES, type FixtureHandler } from "@dewee/core";
+import {
+  type ClientMethod,
+  createCapabilities,
+  createFixtureTransport,
+  DEMO_CAPABILITIES,
+  type FixtureHandler,
+  type Transport,
+} from "@dewee/core";
 import { appAgentBrainUrl, appAgentWikiUrl } from "@dewee/ui";
 import { useDock } from "../shell/mini-app-dock";
 import { useSession } from "../shell/session";
@@ -15,7 +22,22 @@ export function registerDemoHandlers(handlers: Partial<Record<ClientMethod, Fixt
   Object.assign(demoHandlers, handlers);
 }
 
+type DemoModule = { demoHandlers?: Partial<Record<ClientMethod, FixtureHandler>> };
+
+/**
+ * Each feature or screen folder may colocate a `demo.ts` exporting `demoHandlers`.
+ * They are collected here so feature work never edits this shared file, and they are
+ * only loaded once a demo runtime is actually created.
+ */
+const demoModules = import.meta.glob<DemoModule>(["../features/*/demo.ts", "../screens/*/demo.ts"]);
+
+export async function loadDemoModules(): Promise<void> {
+  const mods = await Promise.all(Object.values(demoModules).map((load) => load()));
+  for (const mod of mods) if (mod.demoHandlers) registerDemoHandlers(mod.demoHandlers);
+}
+
 export function createDemoParts() {
+  const ready = loadDemoModules();
   useSession.getState().setSession({ id: "demo-duy", name: "Duy" }, { id: "demo-ws", name: "Nhà Sách Mây", region: "sg-1" });
   useSession.getState().setInboxCount(4);
   useDock.getState().setApps([
@@ -26,8 +48,17 @@ export function createDemoParts() {
     { id: "agentbrain", name: "AgentBrain", mono: "AB", iconUrl: appAgentBrainUrl, trust: "community", href: "/apps/agentbrain" },
     { id: "agentwiki", name: "AgentWiki", mono: "AW", iconUrl: appAgentWikiUrl, trust: "community", href: "/apps/agentwiki/install" },
   ]);
+  const fixture = createFixtureTransport(demoHandlers);
+  const transport: Transport = {
+    ...fixture,
+    // Wait for colocated fixtures so the first query never races module loading.
+    request: async (method, params) => {
+      await ready;
+      return fixture.request(method, params);
+    },
+  };
   return {
-    transport: createFixtureTransport(demoHandlers),
+    transport,
     capabilities: createCapabilities(DEMO_CAPABILITIES),
   };
 }
