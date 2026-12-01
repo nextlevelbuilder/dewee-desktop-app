@@ -147,6 +147,9 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["SOURCE_UNAVAILABLE", "unavailable"],
   // Catalog only.
   ["AGENT_TIMEOUT", "unavailable"],
+  // Raised by this client, never sent: a request with side effects held back while the
+  // active workspace is being confirmed. Flagged retryable, since it never left the app.
+  ["WORKSPACE_UNCONFIRMED", "unavailable"],
 
   // Deliberately unknown, with the code preserved for the screen that owns the operation:
   // INTERNAL (outcome of a side effect is unknown), the conflict codes ALREADY_EXISTS,

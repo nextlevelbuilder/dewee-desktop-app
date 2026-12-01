@@ -9,6 +9,7 @@ export const workMessages = defineMessages({
     "status.failed": "Failed",
     "status.stale": "Stale",
     "status.outcome-unknown": "Outcome unknown",
+    "status.paused": "Paused",
     "status.unknown": "Unknown status",
     "status.queued": "Queued",
     "status.running": "Running",
@@ -73,6 +74,8 @@ export const workMessages = defineMessages({
     "outcome.prior-unknown":
       "Dewee reports that an earlier attempt of this request may not have finished. Check what happened before approving it again.",
     "outcome.unknown": "Dewee didn't confirm the outcome. We checked again:",
+    "outcome.paused":
+      "Not sent. Changes are paused while Dewee confirms which workspace is active, so nothing was approved. Review it again once that is confirmed.",
     "outcome.stillPending": "it is still waiting for a decision. Nothing was resent.",
     "outcome.notPending": "it is no longer waiting. Check the task before doing anything else.",
     expiredNote: "This request expired. Ask the agent to try again.",
@@ -97,6 +100,7 @@ export const workMessages = defineMessages({
     "status.failed": "Thất bại",
     "status.stale": "Quá hạn xử lý",
     "status.outcome-unknown": "Chưa rõ kết quả",
+    "status.paused": "Tạm dừng",
     "status.unknown": "Trạng thái lạ",
     "status.queued": "Đang chờ",
     "status.running": "Đang chạy",
@@ -159,6 +163,8 @@ export const workMessages = defineMessages({
     "outcome.refused": "Dewee từ chối quyết định này. Có thể bạn không phải người được quyết định, hoặc yêu cầu đã thay đổi.",
     "outcome.prior-unknown": "Dewee báo rằng một lần thử trước của yêu cầu này có thể chưa hoàn tất. Hãy kiểm tra trước khi duyệt lại.",
     "outcome.unknown": "Dewee chưa xác nhận kết quả. Chúng tôi đã kiểm tra lại:",
+    "outcome.paused":
+      "Chưa gửi. Các thay đổi đang tạm dừng trong khi Dewee xác nhận không gian làm việc nào đang hoạt động, nên chưa có gì được duyệt. Hãy xem xét lại sau khi xác nhận xong.",
     "outcome.stillPending": "yêu cầu vẫn đang chờ quyết định. Không có gì được gửi lại.",
     "outcome.notPending": "yêu cầu không còn chờ nữa. Hãy kiểm tra công việc trước khi làm gì thêm.",
     expiredNote: "Yêu cầu này đã hết hạn. Hãy nhờ agent thử lại.",
