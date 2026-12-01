@@ -78,6 +78,20 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 
 /** Simulated session: the demo runtime starts signed in as the sample account. */
 let session: SignInSession = { status: "signed-in", account: DEMO_ACCOUNTS[0] as SignedInAccount };
+
+/**
+ * Accounts stored on this device, as the adapter contract has them: `begin` adds the account
+ * it signs in and `signOut` removes it (the demo has no expiry or revocation). The list lives
+ * in this tab's memory, like the demo session, so demo tabs do not share it: a sign-out in
+ * another demo tab is never confirmed here, and this tab keeps what it holds for that account,
+ * hidden, until the account signs out here. That is the safe outcome; real adapters keep one
+ * list per device. Standing in for signing in again, `switchTo` also takes a sample account
+ * that was signed out, and stores it again.
+ */
+let stored: readonly SignedInAccount[] = DEMO_ACCOUNTS;
+function store(account: SignedInAccount): void {
+  if (!stored.some((a) => a.id === account.id)) stored = [...stored, account];
+}
 const listeners = new Set<() => void>();
 function setSession(next: SignInSession): void {
   session = next;
@@ -148,16 +162,18 @@ registerStartDemo({
         server: server.kind,
         where: server.host,
       };
+      store(account);
       setSession({ status: "signed-in", account });
       return account;
     },
     async listAccounts() {
-      return DEMO_ACCOUNTS;
+      return stored;
     },
     async switchTo(id, signal) {
       await wait(400, signal);
-      const account = DEMO_ACCOUNTS.find((a) => a.id === id);
+      const account = stored.find((a) => a.id === id) ?? DEMO_ACCOUNTS.find((a) => a.id === id);
       if (!account) throw new SignInFailure("failed");
+      store(account);
       setSession({ status: "signed-in", account });
       return account;
     },
@@ -168,6 +184,7 @@ registerStartDemo({
     },
     async signOut(accountId, signal) {
       await wait(300, signal);
+      stored = stored.filter((a) => a.id !== accountId);
       if (session.status === "signed-in" && session.account.id === accountId) setSession({ status: "signed-out" });
     },
   },
