@@ -6,7 +6,7 @@ import { formatRelative } from "../../features/sharing/format";
 import { sharingMessages } from "../../features/sharing/messages";
 import { ReasonButton } from "../../features/sharing/parts";
 import { useDevices } from "../../features/sharing/use-devices";
-import { useLocale, useT } from "../../runtime";
+import { useConnectionState, useLocale, useT } from "../../runtime";
 import { devicesMessages } from "./messages";
 
 type T = (key: keyof typeof devicesMessages.en, vars?: Vars) => string;
@@ -58,6 +58,9 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
   const common = useT(sharingMessages);
   const { allowed, enabled, data, error, isPending, isError, refetch } = useDevices();
   const location = useLocation();
+  // Read on every render, so a sign-out while the notice is shown turns an ambiguous
+  // denial into "sign in again", as the query's retry rule does.
+  const connection = useConnectionState();
   if (!allowed) return <StateNotice title={t("hiddenTitle")} body={t("hiddenBody")} />;
   if (!enabled) return <StateNotice title={t("noSessionTitle")} body={t("noSessionBody")} />;
   if (isPending)
@@ -68,9 +71,7 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
       </div>
     );
   if (isError) {
-    const kind = classifyDeviceError(error);
-    // Retrying cannot change a denial or an unreadable response, so only a plain
-    // failure offers Try again.
+    const { kind, retryable } = classifyDeviceError(error, connection);
     if (kind === "signed-out")
       return (
         <StateNotice
@@ -85,9 +86,12 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
           }
         />
       );
-    if (kind === "revoked") return <StateNotice tone="bad" title={t("revokedTitle")} body={t("revokedBody")} />;
+    if (kind === "not-member") return <StateNotice tone="bad" title={t("revokedTitle")} body={t("revokedBody")} />;
     if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
     if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
+    // Everything else (not found, rate limited, unavailable, unknown): Try again only
+    // when asking again can help.
+    if (!retryable) return <StateNotice tone="bad" title={t("errorTitle")} body={t("errorFinalBody")} />;
     return (
       <StateNotice
         tone="bad"

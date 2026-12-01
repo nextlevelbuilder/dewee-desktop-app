@@ -19,9 +19,10 @@ export function useDevices() {
     queryKey: ["browser.device.list", transport.kind, workspaceId, principalId],
     queryFn: async () => toDeviceList(await transport.request("browser.device.list")),
     enabled,
-    // Only a plain failure may succeed on a second try; an expired session, a revoked
-    // membership, a denial or an unreadable response would come back the same.
-    retry: (count, error) => classifyDeviceError(error) === "failed" && count < 1,
+    // One automatic retry, only when the shared classifier says a read can succeed on a
+    // second try (or no server answer arrived); an expired session, a lost membership, a
+    // denial or an unreadable response would come back the same.
+    retry: (count, error) => count < 1 && classifyDeviceError(error, transport.state()).retryable,
   });
   return { ...query, enabled, allowed: shouldLoadDevices(availability, demo) };
 }

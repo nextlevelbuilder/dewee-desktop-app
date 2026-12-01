@@ -1,4 +1,4 @@
-import { type Availability, RpcError } from "@dewee/core";
+import { type Availability, type ConnectionState, classifyError, type ErrorKind, RpcError } from "@dewee/core";
 
 /**
  * Device list as read by the Devices screen. The `browser.device.list` payload shape
@@ -137,36 +137,35 @@ export function toDeviceList(payload: unknown): DeviceList {
 }
 
 /**
- * How a failed device read is explained, and whether a retry can help:
- * - `signed-out`: the session is missing or expired; the user signs in again.
- * - `revoked`: the user is no longer a member of this workspace.
- * - `denied`: signed in and a member, but not allowed to list devices.
- * - `unreadable`: the response could not be read (DeviceListError).
- * - `failed`: anything else; the only kind worth retrying.
- *
- * PROPOSAL: the Gateway contract in this repository does not document error codes for
- * `browser.device.list`. Only `UNAUTHENTICATED` appears in this client today, raised by
- * its own signed-out transport. Every code below is an assumption to confirm with the
- * Gateway before this feature goes live; an unknown code falls back to `failed`.
+ * A failed device read as the Devices screen explains it: one of the shared error kinds
+ * from `classifyError` in @dewee/core, or `unreadable` when the reply could not be read
+ * (DeviceListError). Error codes are mapped only in that shared classifier, including its
+ * PROPOSAL notes on codes the Gateway has not confirmed; `browser.device.list` adds none.
  */
-export type DeviceErrorKind = "signed-out" | "revoked" | "denied" | "unreadable" | "failed";
+export type DeviceErrorKind = ErrorKind | "unreadable";
 
-/** PROPOSAL: code sets pending the Gateway error contract (see above). */
-export const PROPOSED_DEVICE_ERROR_CODES: Readonly<Record<"signed-out" | "revoked" | "denied", ReadonlySet<string>>> = {
-  // HTTP-style UNAUTHORIZED means "not authenticated", so it is read as an expired session.
-  "signed-out": new Set(["UNAUTHENTICATED", "UNAUTHORIZED", "SESSION_EXPIRED", "TOKEN_EXPIRED"]),
-  revoked: new Set(["MEMBERSHIP_REVOKED", "NOT_A_MEMBER", "WORKSPACE_ACCESS_REVOKED"]),
-  denied: new Set(["PERMISSION_DENIED", "FORBIDDEN", "ACCESS_DENIED"]),
-};
+export interface DeviceFailure {
+  kind: DeviceErrorKind;
+  /**
+   * Whether reading the list again can help. Listing devices is a read, so this follows
+   * the shared `retryable`, and a failure that got no server answer at all (lost
+   * connection, timeout) may be read again too. Nothing here has a side effect; a device
+   * side effect added later (such as revoking a grant) must gate its retry on the shared
+   * `serverRetryable` instead.
+   */
+  retryable: boolean;
+}
 
-export function classifyDeviceError(error: unknown): DeviceErrorKind {
-  if (error instanceof DeviceListError) return "unreadable";
-  if (error instanceof RpcError) {
-    for (const kind of ["signed-out", "revoked", "denied"] as const) {
-      if (PROPOSED_DEVICE_ERROR_CODES[kind].has(error.code)) return kind;
-    }
-  }
-  return "failed";
+/**
+ * `connection` is the transport's state when the failure is handled or shown, so a
+ * session-ambiguous code such as UNAUTHORIZED reads as signed out once the transport is
+ * signed out, and as a denial while it is connected.
+ */
+export function classifyDeviceError(error: unknown, connection: ConnectionState): DeviceFailure {
+  if (error instanceof DeviceListError) return { kind: "unreadable", retryable: false };
+  const classified = classifyError(error, { connection });
+  const noServerAnswer = classified.code === undefined && !(error instanceof RpcError);
+  return { kind: classified.kind, retryable: classified.retryable || noServerAnswer };
 }
 
 /** Only known OS permissions are named; prototype keys and unknown values are ignored. */

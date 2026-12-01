@@ -38,6 +38,7 @@ export const devicesMessages = defineMessages({
     emptyBody: "Enrol a computer from Dewee Desktop on that computer. Enrolling grants nothing by itself.",
     errorTitle: "Couldn’t load your devices",
     errorBody: "Check your connection and try again. Nothing changed on any device.",
+    errorFinalBody: "Dewee couldn’t list your devices here, and trying again won’t change that. Nothing changed on any device.",
     expiredTitle: "Your session has expired",
     expiredBody: "Sign in again to see your devices. You come back to this page afterwards, and nothing changed on any device.",
     signInAgain: "Sign in again",
@@ -112,6 +113,8 @@ export const devicesMessages = defineMessages({
     emptyBody: "Đăng ký máy tính từ Dewee Desktop trên chính máy đó. Việc đăng ký tự nó không cấp quyền gì.",
     errorTitle: "Không tải được danh sách thiết bị",
     errorBody: "Kiểm tra kết nối rồi thử lại. Không có thay đổi nào trên thiết bị.",
+    errorFinalBody:
+      "Dewee không liệt kê được thiết bị của bạn ở đây, và thử lại cũng không thay đổi được. Không có thay đổi nào trên thiết bị.",
     expiredTitle: "Phiên đăng nhập đã hết hạn",
     expiredBody: "Hãy đăng nhập lại để xem thiết bị. Sau đó bạn sẽ quay lại trang này, và không có thay đổi nào trên thiết bị.",
     signInAgain: "Đăng nhập lại",

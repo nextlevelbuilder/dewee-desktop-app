@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { RpcError } from "@dewee/core";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { type ConnectionState, RpcError } from "@dewee/core";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import ControlModes from "../../screens/control-modes";
 import Devices from "../../screens/devices";
@@ -84,17 +84,26 @@ describe("Devices", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it("sends an expired session to sign in again instead of showing a denial", async () => {
-    const { request } = setup(Devices, {
+  /** Opens a live Devices screen whose list request always fails with `error`. */
+  const failWith = (error: Error, connection?: ConnectionState) =>
+    setup(Devices, {
       demo: false,
       devices: "live",
       url: "/devices",
+      ...(connection ? { connection } : {}),
       handlers: {
         "browser.device.list": () => {
-          throw new RpcError({ code: "UNAUTHORIZED", message: "expired" });
+          throw error;
         },
       },
     });
+  const rpc = (code: string, retryable?: boolean) =>
+    new RpcError({ code, message: code, ...(retryable === undefined ? {} : { retryable }) });
+  // TanStack Query's first automatic retry waits about a second.
+  const AFTER_RETRY = { timeout: 4000 };
+
+  it("sends a missing session to sign in again instead of showing a denial", async () => {
+    const { request } = failWith(rpc("UNAUTHENTICATED"));
     expect(await screen.findByText("Your session has expired")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Sign in again" }).getAttribute("href")).toBe("/login");
     expect(screen.queryByText("You don’t have access to devices here")).toBeNull();
@@ -102,46 +111,68 @@ describe("Devices", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it("gives a revoked membership its own message", async () => {
-    setup(Devices, {
-      demo: false,
-      devices: "live",
-      handlers: {
-        "browser.device.list": () => {
-          throw new RpcError({ code: "MEMBERSHIP_REVOKED", message: "revoked" });
-        },
-      },
-    });
+  it("reads an ambiguous refusal on a signed-out transport as an expired session", async () => {
+    const { request } = failWith(rpc("UNAUTHORIZED"), "signed-out");
+    expect(await screen.findByText("Your session has expired")).toBeTruthy();
+    expect(screen.queryByText("You don’t have access to devices here")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a lost membership its own message", async () => {
+    const { request } = failWith(rpc("TENANT_ACCESS_REVOKED"));
     expect(await screen.findByText("You’re no longer a member of this workspace")).toBeTruthy();
     expect(screen.queryByText("You don’t have access to devices here")).toBeNull();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it("shows an access-denied state without a retry", async () => {
-    setup(Devices, {
-      demo: false,
-      devices: "live",
-      handlers: {
-        "browser.device.list": () => {
-          throw new RpcError({ code: "PERMISSION_DENIED", message: "denied" });
-        },
-      },
-    });
-    expect(await screen.findByText("You don’t have access to devices here")).toBeTruthy();
+  it("shows an access-denied state without a retry, including an ambiguous refusal on a live connection", async () => {
+    for (const code of ["PERMISSION_DENIED", "UNAUTHORIZED"]) {
+      const { request } = failWith(rpc(code));
+      expect(await screen.findByText("You don’t have access to devices here")).toBeTruthy();
+      expect(screen.queryByText("Your session has expired")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(request).toHaveBeenCalledTimes(1);
+      cleanup();
+    }
+  });
+
+  it("does not offer a retry when the device list is not found", async () => {
+    const { request } = failWith(rpc("NOT_FOUND"));
+    expect(await screen.findByText("Couldn’t load your devices")).toBeTruthy();
+    expect(screen.getByText(/trying again won’t change that/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it("offers a retry for a plain failure", async () => {
-    setup(Devices, {
-      demo: false,
-      devices: "live",
-      handlers: {
-        "browser.device.list": () => {
-          throw new RpcError({ code: "UNAVAILABLE", message: "down" });
-        },
-      },
-    });
-    expect(await screen.findByText("Couldn’t load your devices", {}, { timeout: 4000 })).toBeTruthy();
+  it("retries a rate-limited read once, then offers Try again", async () => {
+    const { request } = failWith(rpc("RATE_LIMITED", true));
+    expect(await screen.findByText("Couldn’t load your devices", {}, AFTER_RETRY)).toBeTruthy();
+    expect(screen.getByText("Check your connection and try again. Nothing changed on any device.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries an unavailable server once, then offers Try again", async () => {
+    const { request } = failWith(rpc("UNAVAILABLE"));
+    expect(await screen.findByText("Couldn’t load your devices", {}, AFTER_RETRY)).toBeTruthy();
+    expect(screen.getByText("Check your connection and try again. Nothing changed on any device.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry an unavailable server that says retrying will not help", async () => {
+    const { request } = failWith(rpc("UNAVAILABLE", false));
+    expect(await screen.findByText("Couldn’t load your devices")).toBeTruthy();
+    expect(screen.getByText(/trying again won’t change that/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("points at the connection when no server answer arrived", async () => {
+    failWith(new Error("network"));
+    expect(await screen.findByText("Couldn’t load your devices", {}, AFTER_RETRY)).toBeTruthy();
+    expect(screen.getByText("Check your connection and try again. Nothing changed on any device.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
