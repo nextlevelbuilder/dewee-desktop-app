@@ -61,8 +61,8 @@ WebView input becomes a path segment only after validation.
   already used. The host sends that refresh once more with the same token: if the first request
   never arrived, this one works; if it did, the server reads the second as reuse and ends the
   sign-in. The session then ends at once with the `ended-for-safety` notice, instead of at the
-  next call. If the retry gets no answer either, the session is kept and the next refresh
-  settles it the same way. The client cannot avoid this on its own; a refresh grace window or an
+  next call. If the retry gets no answer either, the session is kept; when the next refresh is
+  then refused as reuse, the session ends as an ordinary refusal, without the notice. The client cannot avoid this on its own; a refresh grace window or an
   idempotent refresh on the server would (requested upstream in
   [nextlevelbuilder/dewee#3377](https://github.com/nextlevelbuilder/dewee/issues/3377), shared
   with the web client).
@@ -92,7 +92,8 @@ Sign-out of the active account always ends the session, whatever the secure stor
 clears the session and tells the WebView, deletes the refresh token and the account entry, then
 revokes the sign-in on the server with the token it held in memory (bounded wait).
 - When the store refuses the deletion (a locked keychain, a stopped Secret Service), the account
-  is hidden from the list and deleted at the next store access that succeeds while the app runs.
+  is hidden from the list and deleted the next time the app uses the store successfully while it
+  runs: listing accounts, starting a sign-in, switching or signing out. Nothing polls the store.
   The signed-out session carries `local-copy-pending` until then.
 - Known limit: this mark lives in memory. If the app quits before the store answers, the next
   start restores the stored copy. When the revoke reached the server, the start's refresh is

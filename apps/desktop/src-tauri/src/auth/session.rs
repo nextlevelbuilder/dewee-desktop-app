@@ -58,7 +58,7 @@ pub const SECURE_STORE: &str = if cfg!(target_os = "macos") {
 #[serde(rename_all = "kebab-case")]
 pub enum SignedOutNotice {
     /// Signed out, but the secure store refused to delete the saved sign-in. It is
-    /// deleted the next time the store answers while the app runs.
+    /// deleted the next time the app uses the store successfully while it runs.
     LocalCopyPending,
     /// A refresh answer was lost and the server then read the retry as token reuse,
     /// which ends the sign-in to protect the account.
@@ -507,6 +507,11 @@ impl SessionManager {
                 StoreError::Full => AuthFailure::AccountLimit,
                 StoreError::Unavailable => AuthFailure::SecureStore,
             })?;
+        // The store answers: finish any deletion it refused earlier.
+        if !lock(&self.doomed).is_empty() {
+            let active = self.active.lock().await;
+            self.flush_removals(&active).await;
+        }
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
         let loopback = Loopback::bind().await.map_err(|_| AuthFailure::Failed)?;
@@ -615,6 +620,8 @@ impl SessionManager {
                 });
             }
         };
+        // Signed in again: an earlier deletion this store refused no longer applies.
+        lock(&self.doomed).remove(&record.id);
         *active = Some(Active {
             record: record.clone(),
             issuer: issuer.clone(),

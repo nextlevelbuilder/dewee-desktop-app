@@ -6,7 +6,7 @@ import type { ServerChoice, ServerInfo, SignedInAccount } from "./sign-in-flow";
 /**
  * Something the person should know about how the last session ended.
  * - `local-copy-pending`: signed out, but the device's secure store refused to delete
- *   the saved sign-in; the app deletes it once the store answers again while it runs.
+ *   the saved sign-in; the app deletes it the next time it can use the store while it runs.
  * - `ended-for-safety`: the server ended the sign-in to protect the account (a refresh
  *   answer was lost and the retry looked like a reused token).
  */
@@ -63,6 +63,9 @@ export interface SignInAdapter {
    * Sign `accountId` out on this device: end the session with the server, delete its
    * credentials from secure storage, purge the account's cached data and close its
    * connections. Resolve only when all of that is done; the UI promises exactly this.
+   * One exception: when the device's secure store refuses the deletion, the session still
+   * ends and this resolves, and the signed-out session carries the `local-copy-pending`
+   * notice until the deletion goes through.
    */
   signOut(accountId: string, signal: AbortSignal): Promise<void>;
 }

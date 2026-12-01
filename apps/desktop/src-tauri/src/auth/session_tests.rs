@@ -16,8 +16,8 @@ use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::secret::Secret;
 use super::session::{
-    AccountView, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot, SessionView,
-    SessionsRequest, SignedOutNotice, StreamRequest,
+    AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot,
+    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, SECURE_STORE,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -852,7 +852,7 @@ async fn a_full_device_is_explained_before_the_browser_opens() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_slow_secure_store_does_not_block_the_app() {
     let h = Harness::new(Browser::Approve).await;
-    h.store.delay_ms.store(100, Ordering::SeqCst);
+    h.store.delay_ms.store(300, Ordering::SeqCst);
     let ticks = Arc::new(AtomicU32::new(0));
     let counter = ticks.clone();
     let ticker = tokio::spawn(async move {
@@ -870,4 +870,64 @@ async fn a_slow_secure_store_does_not_block_the_app() {
     h.store.delay_ms.store(0, Ordering::SeqCst);
     h.store.broken.store(true, Ordering::SeqCst);
     assert!(h.manager.accounts().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_after_a_pending_deletion_keeps_the_account() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    h.store.broken.store(false, Ordering::SeqCst);
+    let again = h.sign_in().await;
+    assert_eq!(again.id, account.id);
+    assert_eq!(h.manager.accounts().await.unwrap(), vec![again.clone()]);
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+}
+
+#[test]
+fn the_webview_sees_the_documented_shapes() {
+    let pending = SessionSnapshot {
+        generation: 7,
+        session: SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyPending),
+        },
+        secure_store: SECURE_STORE,
+    };
+    assert_eq!(
+        serde_json::to_value(&pending).unwrap(),
+        json!({
+            "generation": 7,
+            "session": { "status": "signed-out", "notice": "local-copy-pending" },
+            "secureStore": SECURE_STORE,
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(SessionSnapshot::signed_out()).unwrap(),
+        json!({ "generation": 0, "session": { "status": "signed-out" }, "secureStore": SECURE_STORE })
+    );
+    assert_eq!(
+        serde_json::to_value(SignedOutNotice::EndedForSafety).unwrap(),
+        json!("ended-for-safety")
+    );
+    assert_eq!(
+        serde_json::to_value(AuthError::from(AuthFailure::AccountLimit)).unwrap(),
+        json!({ "reason": "account-limit" })
+    );
+    assert_eq!(
+        serde_json::to_value(ClientError::account_changed()).unwrap()["code"],
+        json!("ACCOUNT_CHANGED")
+    );
+    let expected = if cfg!(target_os = "macos") {
+        "keychain"
+    } else if cfg!(windows) {
+        "credential-manager"
+    } else {
+        "secret-service"
+    };
+    assert_eq!(SECURE_STORE, expected);
 }

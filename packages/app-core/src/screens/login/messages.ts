@@ -61,7 +61,7 @@ export const loginMessages = defineMessages({
     storeGeneric: "this device's secure storage",
     noticeTitle: "Signed out",
     noticeLocalCopyPending:
-      "You're signed out. Dewee couldn't delete the saved sign-in from {store} yet; it deletes it as soon as {store} answers again while Dewee is open.",
+      "You're signed out. Dewee couldn't delete the saved sign-in from {store} yet; it deletes it the next time it can use {store} while Dewee is open.",
     noticeEndedForSafety:
       "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed. Sign in again to continue.",
     errFailed: "Sign-in didn't finish. Nothing was saved.",
@@ -139,7 +139,7 @@ export const loginMessages = defineMessages({
     storeGeneric: "kho bảo mật của thiết bị",
     noticeTitle: "Đã đăng xuất",
     noticeLocalCopyPending:
-      "Bạn đã đăng xuất. Dewee chưa xóa được thông tin đăng nhập đã lưu trong {store}; Dewee sẽ xóa ngay khi {store} phản hồi trở lại trong lúc ứng dụng đang mở.",
+      "Bạn đã đăng xuất. Dewee chưa xóa được thông tin đăng nhập đã lưu trong {store}; Dewee sẽ xóa vào lần tới dùng được {store} trong lúc ứng dụng đang mở.",
     noticeEndedForSafety:
       "Dewee đã đăng xuất bạn để bảo vệ tài khoản: kết nối bị ngắt trong lúc gia hạn đăng nhập. Hãy đăng nhập lại để tiếp tục.",
     errFailed: "Đăng nhập chưa hoàn tất. Không có gì được lưu.",
