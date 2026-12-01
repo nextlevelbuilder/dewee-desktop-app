@@ -50,15 +50,40 @@ export type TokenResult =
       unrecognised?: true;
     };
 
-/** An upstream error code fit for a log line: short, plain characters (`http_<status>` included). */
-const LOGGABLE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+/** Error codes known to the client contract, which may appear in a log line as they are. */
+const KNOWN_CODES = new Set([
+  // OAuth 2.0 token and revocation errors (RFC 6749 section 5.2, RFC 7009).
+  "invalid_request",
+  "invalid_client",
+  "invalid_grant",
+  "unauthorized_client",
+  "unsupported_grant_type",
+  "invalid_scope",
+  "access_denied",
+  "unsupported_token_type",
+  // Client relay codes of the proposed upstream contract.
+  "unauthenticated",
+  "token_expired",
+  "token_revoked",
+  "membership_suspended",
+  "forbidden",
+  "scope_required",
+  "not_found",
+  "client_unavailable",
+  "rate_limited",
+  "run_in_progress",
+  // This Worker's own.
+  "upstream_unreachable",
+  "upstream_invalid",
+  "not_configured",
+]);
 
 /**
- * The upstream error code as it may appear in a log line: the code itself when it is a short
- * plain word, else `unreadable`. Upstream text never reaches the logs unfiltered.
+ * The upstream error code as it may appear in a log line: a known contract code or
+ * `http_<status>` as it is, anything else as `other`. Upstream text never reaches the logs.
  */
 export function loggableCode(code: string): string {
-  return LOGGABLE_CODE.test(code) ? code : "unreadable";
+  return KNOWN_CODES.has(code) || /^http_\d{3}$/.test(code) ? code : "other";
 }
 
 /** Error codes that refuse the grant (the sign-in is over), as the upstream sends them on 400 or 401. */

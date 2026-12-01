@@ -288,6 +288,11 @@ describe("transport", () => {
       "rate-limited",
     );
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 3 } }).retryAfterMs).toBe(3000);
+    // A server-requested wait is kept between 1 second and 5 minutes, from the header as from the body.
+    expect(toRpcError(429, null, "999999").retryAfterMs).toBe(300_000);
+    expect(toRpcError(429, null, "0").retryAfterMs).toBe(1_000);
+    expect(toRpcError(429, null, "30").retryAfterMs).toBe(30_000);
+    expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
   });
 
   it("sends no CSRF header on reads and never a credential of its own", async () => {

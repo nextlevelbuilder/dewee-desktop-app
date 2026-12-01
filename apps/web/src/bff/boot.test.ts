@@ -5,6 +5,7 @@ import {
   type BootDeps,
   type BootView,
   MAX_BUSY_WAIT_MS,
+  MIN_BUSY_WAIT_MS,
   PROBE_TIMEOUT_MS,
   QUICK_RETRY_MS,
   retryDelay,
@@ -144,8 +145,10 @@ describe("boot", () => {
   });
 
   it("keeps the busy wait within bounds", () => {
-    expect(retryDelay({ status: "busy", retryAfterMs: 0 })).toBe(QUICK_RETRY_MS);
-    expect(retryDelay({ status: "busy", retryAfterMs: 3_000 })).toBe(3_000);
+    expect(MIN_BUSY_WAIT_MS).toBe(5_000);
+    expect(retryDelay({ status: "busy", retryAfterMs: 0 })).toBe(MIN_BUSY_WAIT_MS);
+    expect(retryDelay({ status: "busy", retryAfterMs: 1_000 })).toBe(MIN_BUSY_WAIT_MS);
+    expect(retryDelay({ status: "busy", retryAfterMs: 30_000 })).toBe(30_000);
     expect(retryDelay({ status: "busy", retryAfterMs: 86_400_000 })).toBe(MAX_BUSY_WAIT_MS);
     expect(retryDelay({ status: "busy" })).toBe(BACKGROUND_RETRY_MS);
     expect(retryDelay({ status: "unreachable" })).toBe(BACKGROUND_RETRY_MS);

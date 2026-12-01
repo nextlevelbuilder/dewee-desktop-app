@@ -66,9 +66,16 @@ const CODE_MAP: Record<string, string> = {
 /** Feature switched off for this server or workspace: retrying will not help until an admin turns it on. */
 const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable"]);
 
+/** Bounds for a server-requested wait, so a bad value never leaves Retry idle for long. */
+export const MIN_RETRY_AFTER_MS = 1_000;
+export const MAX_RETRY_AFTER_MS = 300_000;
+
+const boundedWait = (ms: number) => Math.min(Math.max(ms, MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);
+
 /**
  * `retryAfterHeader` is the answer's `Retry-After` value, read only when the body gives no
  * wait (an edge throttle answers without the BFF's JSON body); only whole seconds are used.
+ * Either wait is kept between 1 second and 5 minutes.
  */
 export function toRpcError(status: number, body: unknown, retryAfterHeader?: string | null): RpcError {
   const e = isRec(body) && isRec(body.error) ? body.error : {};
@@ -76,9 +83,9 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const message = str(e.message) ?? "";
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
-      ? e.retry_after_seconds * 1000
+      ? boundedWait(e.retry_after_seconds * 1000)
       : retryAfterHeader && /^\d{1,6}$/.test(retryAfterHeader)
-        ? Number(retryAfterHeader) * 1000
+        ? boundedWait(Number(retryAfterHeader) * 1000)
         : undefined;
   let code = CODE_MAP[relayCode];
   if (!code) {

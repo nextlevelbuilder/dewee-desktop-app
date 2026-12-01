@@ -12,7 +12,8 @@ import type { BffParts, BffProbe } from "./bff-runtime";
 export const PROBE_TIMEOUT_MS = 2_500;
 export const QUICK_RETRY_MS = 1_000;
 export const BACKGROUND_RETRY_MS = 15_000;
-/** Longest wait honoured from a busy answer's `Retry-After`. */
+/** Shortest and longest wait honoured from a busy answer's `Retry-After`. */
+export const MIN_BUSY_WAIT_MS = 5_000;
 export const MAX_BUSY_WAIT_MS = 300_000;
 
 export type BootView =
@@ -34,7 +35,7 @@ export interface BootDeps {
 /** When to try again: after the wait a busy BFF asked for (within bounds), else the background interval. */
 export function retryDelay(result: BffProbe): number {
   if (result.status !== "busy" || result.retryAfterMs === undefined) return BACKGROUND_RETRY_MS;
-  return Math.min(Math.max(result.retryAfterMs, QUICK_RETRY_MS), MAX_BUSY_WAIT_MS);
+  return Math.min(Math.max(result.retryAfterMs, MIN_BUSY_WAIT_MS), MAX_BUSY_WAIT_MS);
 }
 
 /** Runs the boot sequence; the returned function stops any pending retry. */

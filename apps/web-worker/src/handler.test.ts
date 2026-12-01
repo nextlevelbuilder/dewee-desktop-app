@@ -630,14 +630,17 @@ describe("relay allowlist", () => {
     }
   });
 
-  it("logs a refused code exchange by a plain code only, never upstream text", async () => {
+  it("logs a refused code exchange by a known code only, never upstream text", async () => {
     const warns = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const cases: Array<[() => Response, string]> = [
         [() => Response.json({ error: { code: "invalid_grant", message: "dfc_code_in_message" } }, { status: 400 }), "invalid_grant"],
-        [() => Response.json({ error: { code: "x".repeat(65) } }, { status: 400 }), "unreadable"],
-        [() => Response.json({ error: { code: 'bad\n{"event":"forged"} dfr_secret' } }, { status: 400 }), "unreadable"],
-        [() => Response.json({ error: "line one\nline two" }, { status: 401 }), "unreadable"],
+        [() => Response.json({ error: { code: "x".repeat(65) } }, { status: 400 }), "other"],
+        [() => Response.json({ error: { code: 'bad\n{"event":"forged"} dfr_secret' } }, { status: 400 }), "other"],
+        [() => Response.json({ error: "line one\nline two" }, { status: 401 }), "other"],
+        // Credential-shaped codes are plain words, but not contract codes.
+        [() => Response.json({ error: { code: "dfr_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } }, { status: 400 }), "other"],
+        [() => Response.json({ error: { code: "dcs_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } }, { status: 401 }), "other"],
         [() => new Response(null, { status: 400 }), "http_400"],
       ];
       for (const [answer, logged] of cases) {
@@ -653,7 +656,7 @@ describe("relay allowlist", () => {
         expect(back.headers.get("location")).toBe("/login?sign_in=failed");
         const lines = warns.mock.calls.map(([line]) => String(line));
         expect(lines).toContain(JSON.stringify({ event: "bff.sign_in", outcome: "exchange_failed", code: logged }));
-        expect(lines.join("\n")).not.toMatch(/forged|dfr_secret|dfc_code_in_message|line two/);
+        expect(lines.join("\n")).not.toMatch(/forged|dfr_|dcs_|dfc_code_in_message|line two/);
       }
     } finally {
       warns.mockRestore();

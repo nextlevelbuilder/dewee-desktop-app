@@ -120,12 +120,15 @@ describe("session store refresh", () => {
     }
   });
 
-  it("logs a refusal with an unknown code, by its code only, and keeps the session", async () => {
+  it("logs a refusal with an unknown code, by a known code only, and keeps the session", async () => {
     const warns = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const cases: Array<[() => Response, string]> = [
-        [() => Response.json({ error: { code: "grant_paused", message: "dfr_secret_in_message" } }, { status: 401 }), "grant_paused"],
-        [() => Response.json({ error: "weird code with spaces dfr_x" }, { status: 400 }), "unreadable"],
+        [() => Response.json({ error: { code: "invalid_scope", message: "dfr_secret_in_message" } }, { status: 400 }), "invalid_scope"],
+        [() => Response.json({ error: { code: "grant_paused" } }, { status: 401 }), "other"],
+        [() => Response.json({ error: "weird code with spaces dfr_x" }, { status: 400 }), "other"],
+        [() => Response.json({ error: { code: "dfr_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } }, { status: 401 }), "other"],
+        [() => Response.json({ error: { code: "dcs_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } }, { status: 400 }), "other"],
         [() => new Response(null, { status: 401 }), "http_401"],
       ];
       for (const [answer, logged] of cases) {

@@ -97,7 +97,8 @@ browser's `Origin`, cookies or headers.
     sessions continue. At sign-in it shows `sign_in=unavailable`.
   - A refusal (400 or 401) whose code is neither of these keeps the session, answers `503
     upstream_unavailable` and logs `bff.refresh_unknown_code` with the code only (never a token
-    or message; a code that is not a short plain word is logged as `unreadable`), so a new
+    or message; a code outside the known contract codes and `http_<status>` is logged as
+    `other`), so a new
     upstream code shows up in the logs instead of passing as an outage.
   - A lost refresh answer ends the sign-in (upstream nextlevelbuilder/dewee#3377). If the
     upstream rotated the pair but the answer never arrived (network loss, the 15 s refresh
@@ -200,7 +201,7 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   says Dewee Chat cannot be reached and retries every 15 seconds, when the browser comes back
   online, and on Try again. When the BFF answers `429`, the page says Dewee Chat is busy, skips
   the quick retry and tries again after the answer's `Retry-After` (its JSON
-  `retry_after_seconds`, else the header; between 1 second and 5 minutes, 15 seconds when none
+  `retry_after_seconds`, else the header; between 5 seconds and 5 minutes, 15 seconds when none
   is given), or on Try again.
 - **Sign-in outcome.** A failed browser step returns to `/login?sign_in=<reason>` with one of
   `denied`, `failed`, `expired`, `unavailable`, `rate_limited` or `superseded`. The app reads the value once,
