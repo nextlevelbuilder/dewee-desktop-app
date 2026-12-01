@@ -2,7 +2,7 @@
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import NewRoomScreen from "../../screens/new-room";
@@ -25,11 +25,8 @@ function renderLive(path: string, route: string, element: ReactNode) {
         openExternal: () => {},
       }}
     >
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path={route} element={element} />
-        </Routes>
-      </MemoryRouter>
+      {/* A data router, as the app uses: conversation screens guard leaving with `useBlocker`. */}
+      <RouterProvider router={createMemoryRouter([{ path: route, element }], { initialEntries: [path] })} />
     </RuntimeProvider>,
   );
 }

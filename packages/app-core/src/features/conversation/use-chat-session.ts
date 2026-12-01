@@ -7,7 +7,16 @@ import { retryOnce, sendFailure } from "./errors";
 import { parseAgentEvent, parseHistory } from "./parse";
 import { useConversationScope } from "./scope";
 import type { ChatMessage } from "./types";
-import { forgetUnkept, keptUnsettled, onSendSettled, recordUnsettled, sendsInFlight, settleSend, useUnsettledKey } from "./unsettled";
+import {
+  forgetUnkept,
+  isUnsettled,
+  keptUnsettled,
+  onSendSettled,
+  recordUnsettled,
+  sendsInFlight,
+  settleSend,
+  useUnsettledKey,
+} from "./unsettled";
 
 export interface ChatTarget {
   agentId: string;
@@ -92,16 +101,21 @@ export function useChatSession(target: ChatTarget | null) {
   // A new conversation or identity starts clean, apart from its own kept unsettled messages.
   // When only verification changed (the sign-in adapter finished loading, say), the same
   // conversation under the same account keeps what it shows and moves to the new owner.
+  // Without a conversation (its entry is gone from the list, say) the state is held, not
+  // shown, so nothing unverified is dropped without the leave prompt.
   useEffect(() => {
+    if (!owner) return;
     const keep = !!keepKey && keepKey === owner;
-    const local = keep && owner ? keptUnsettled(owner) : [];
+    const local = keep ? keptUnsettled(owner) : [];
     const prev = stateRef.current;
-    if (base && base === lastBase.current) {
-      if (prev.owner && prev.owner !== owner) {
-        aliases.current.add(prev.owner);
-        // The state now lives under the new owner; the old kept entry would count twice.
-        if (prev.keep) recordUnsettled(prev.owner, [], true);
-      }
+    if (prev.owner && prev.owner !== owner) {
+      // Without a verified key nothing is kept: leaving the conversation ends its messages
+      // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
+      if (!prev.keep) forgetUnkept(prev.owner);
+      else if (base === lastBase.current) recordUnsettled(prev.owner, [], true);
+    }
+    if (base === lastBase.current) {
+      if (prev.owner && prev.owner !== owner) aliases.current.add(prev.owner);
       dispatch({ type: "retag", owner, keep, local });
     } else {
       aliases.current.clear();
@@ -110,11 +124,16 @@ export function useChatSession(target: ChatTarget | null) {
       lastAsk.current = null;
     }
     lastBase.current = base;
-    return () => {
-      // Without a verified key nothing is kept: closing the conversation ends its messages.
-      if (owner && !keep) forgetUnkept(owner);
-    };
   }, [owner, keepKey, base]);
+
+  // Closing the screen ends a conversation without a verified key; a kept one stays.
+  useEffect(
+    () => () => {
+      const s = stateRef.current;
+      if (s.owner && !s.keep) forgetUnkept(s.owner);
+    },
+    [],
+  );
 
   // Keep the store in step with this conversation, under the owner the state belongs to.
   useEffect(() => {
@@ -272,6 +291,14 @@ export function useChatSession(target: ChatTarget | null) {
   }, [send, agentId]);
 
   const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
+  /** Unsettled messages that leaving this conversation would discard: none once a verified key keeps them. */
+  const unkept = useMemo(() => (state.keep ? 0 : state.local.filter(isUnsettled).length), [state.keep, state.local]);
+  /** The user chose to leave without them ("Discard and leave"): the only path that drops them. */
+  const discardUnkept = useCallback(() => {
+    const s = stateRef.current;
+    if (s.keep) return;
+    for (const m of s.local) if (isUnsettled(m)) dispatch({ type: "remove", id: m.id });
+  }, []);
   const discard = useCallback((id: string) => dispatch({ type: "remove", id }), []);
   const dismissRun = useCallback(() => dispatch({ type: "dismissRun" }), []);
 
@@ -283,6 +310,8 @@ export function useChatSession(target: ChatTarget | null) {
     historyError: history.error,
     reloadHistory: history.refetch,
     stopError,
+    unkept,
+    discardUnkept,
     send,
     retry,
     discard,

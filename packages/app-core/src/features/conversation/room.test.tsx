@@ -9,7 +9,7 @@ import {
   RpcError,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -51,13 +51,15 @@ function setup(path = "/chat/ops-don-hang", handlers: Record<string, FixtureHand
     openExternal: () => {},
   };
   useSession.getState().setSession({ id: DEMO_ME.id, name: DEMO_ME.name }, { id: "ws", name: "Demo" });
+  return renderRoom(runtime, path);
+}
+
+/** The room in a data router, as the app uses it (leaving is guarded with `useBlocker`). */
+function renderRoom(runtime: Runtime, path: string) {
+  const router = createMemoryRouter([{ path: "/chat/:roomId?", element: <ChatRoom /> }], { initialEntries: [path] });
   return render(
     <RuntimeProvider runtime={runtime}>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/chat/:roomId?" element={<ChatRoom />} />
-        </Routes>
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </RuntimeProvider>,
   );
 }
@@ -186,15 +188,7 @@ function setupLive(path: string, handlers: Record<string, FixtureHandler>) {
     openExternal: () => {},
   };
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
-  return render(
-    <RuntimeProvider runtime={runtime}>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/chat/:roomId?" element={<ChatRoom />} />
-        </Routes>
-      </MemoryRouter>
-    </RuntimeProvider>,
-  );
+  return renderRoom(runtime, path);
 }
 
 const liveSessions: FixtureHandler = () => ({ sessions: [{ key: "s-1", agentId: "quote", label: "Supplier quotes" }] });

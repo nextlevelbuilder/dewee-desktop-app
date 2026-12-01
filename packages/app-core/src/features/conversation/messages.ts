@@ -78,6 +78,11 @@ export const convMessages = defineMessages({
     samplesFailed: "Sample data didn't load",
     samplesFailedBody: "Reload the page to try again. Nothing was sent.",
     reload: "Reload",
+    leaveTitle: "Leave with unsent messages?",
+    leaveBody:
+      "Unsent messages in this conversation: {n}. This device can't keep them after you leave, so leaving discards them and they can't be recovered.",
+    leaveStay: "Stay",
+    leaveDiscard: "Discard and leave",
   },
   vi: {
     messages: "Tin nhắn",
@@ -155,6 +160,11 @@ export const convMessages = defineMessages({
     samplesFailed: "Không tải được dữ liệu mẫu",
     samplesFailedBody: "Tải lại trang để thử lại. Chưa có gì được gửi.",
     reload: "Tải lại",
+    leaveTitle: "Rời đi khi còn tin chưa gửi xong?",
+    leaveBody:
+      "Tin nhắn chưa gửi xong trong cuộc trò chuyện này: {n}. Máy này không giữ được các tin này sau khi bạn rời đi, nên rời đi sẽ bỏ chúng và không khôi phục được.",
+    leaveStay: "Ở lại",
+    leaveDiscard: "Bỏ tin và rời đi",
   },
 });
 

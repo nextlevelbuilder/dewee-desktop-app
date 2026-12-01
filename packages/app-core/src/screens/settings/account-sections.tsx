@@ -2,7 +2,7 @@ import { Button, Chip, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { discardUnsettled, useUnsettledCount } from "../../features/conversation/unsettled";
+import { useUnsettledCount } from "../../features/conversation/unsettled";
 import { formatDaysAgo, RELEASE_NOTES_URL } from "../../features/start/build-info";
 import { ConfirmDialog } from "../../features/start/confirm-dialog";
 import { startDemo } from "../../features/start/demo-registry";
@@ -123,8 +123,6 @@ export function SignOutSection() {
     }
     // Clear identity first so no screen renders the previous account's data, then drop caches.
     setSession(null, null);
-    // Nothing typed under the signed-out account outlives it (the dialog warned).
-    discardUnsettled();
     setInboxCount(0);
     queryClient.clear();
     if (mounted.current) navigate("/login", { replace: true });

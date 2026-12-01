@@ -10,7 +10,7 @@ import {
   type Transport,
 } from "@dewee/core";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -47,6 +47,8 @@ function setup(
   };
   const fake = createFakeAdapter({}, opts.adapterSignedIn === false ? { status: "signed-out" } : { status: "signed-in", account: ACC_A });
   useSession.getState().setSession(ACC_A.user, ACC_A.workspace);
+  // Stands in for the shell's session-scoped remount: a new key remounts everything inside.
+  let epoch = 0;
   const wrapper = ({ children }: { children: ReactNode }) => {
     const inner = (
       <RuntimeProvider
@@ -59,7 +61,7 @@ function setup(
           openExternal: () => {},
         }}
       >
-        {children}
+        <Fragment key={epoch}>{children}</Fragment>
       </RuntimeProvider>
     );
     return opts.verified === false ? inner : <SignInAdapterProvider adapter={fake.adapter}>{inner}</SignInAdapterProvider>;
@@ -73,7 +75,12 @@ function setup(
     });
   /** The adapter alone changes, the shell session stays (the adapter finished loading). */
   const verify = (account: SignedInAccount) => act(() => fake.setSession({ status: "signed-in", account }));
-  return { ...hook, setConnection, switchTo, verify };
+  /** Remounts the conversation the way a session-scoped route does on an identity change. */
+  const remount = (target: ChatTarget) => {
+    epoch += 1;
+    hook.rerender(target);
+  };
+  return { ...hook, setConnection, switchTo, verify, remount };
 }
 
 const lastText = (messages: { text: string; delivery?: string }[]) => messages.at(-1);
@@ -226,15 +233,41 @@ describe("unsettled messages for the app session", () => {
     expect(unsettledCount()).toBe(1);
   });
 
-  it("outlive a cleared session that is not a sign-out", async () => {
+  it("survive a session-scoped remount for the same identity", async () => {
+    const { result, remount } = setup({}, { initial: "offline" });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("sau khi gắn lại"));
+    remount(ROOM_1);
+    await waitFor(() => expect(lastText(result.current.messages)).toMatchObject({ text: "sau khi gắn lại", delivery: "queued" }));
+    expect(unsettledCount()).toBe(1);
+  });
+
+  it("are neither shown nor sent after a remount for a different identity, and return with their own", async () => {
+    const send = vi.fn(() => ({ runId: "r1" }));
+    const { result, remount, switchTo, setConnection } = setup({ "chat.send": send }, { initial: "offline" });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("của Duy"));
+
+    switchTo(ACC_OTHER_USER);
+    remount(ROOM_1);
+    act(() => setConnection("connected"));
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    expect(result.current.messages).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+
+    switchTo(ACC_A);
+    remount(ROOM_1);
+    await waitFor(() => expect(lastText(result.current.messages)?.text).toBe("của Duy"));
+    // Back under its own identity and connected, it goes out once.
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  });
+
+  it("are discarded when the session ends", async () => {
     const { result } = setup({}, { initial: "offline" });
     await waitFor(() => expect(result.current.historyStatus).toBe("success"));
-    act(() => result.current.send("vẫn còn"));
+    act(() => result.current.send("trước khi đăng xuất"));
     await waitFor(() => expect(unsettledCount()).toBe(1));
     act(() => useSession.getState().setSession(null, null));
-    await waitFor(() => expect(result.current.messages).toEqual([]));
-    expect(unsettledCount()).toBe(1);
-    act(() => useSession.getState().setSession(ACC_A.user, ACC_A.workspace));
-    await waitFor(() => expect(lastText(result.current.messages)?.text).toBe("vẫn còn"));
+    expect(unsettledCount()).toBe(0);
   });
 });
