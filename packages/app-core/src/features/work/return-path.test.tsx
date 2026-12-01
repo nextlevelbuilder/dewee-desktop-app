@@ -84,6 +84,9 @@ describe("conversationReturnPath", () => {
       "/shared/room-9",
       "/workbench/chat",
       "/workbench/chat/s-1",
+      "/compact",
+      "/compact?app=kho",
+      "/compact/room-2",
     ]) {
       expect(conversationReturnPath(value)).toBe(value);
     }
@@ -97,6 +100,7 @@ describe("conversationReturnPath", () => {
       "/chatty",
       "/dmx/peer",
       "/shared-files",
+      "/compactor",
       "/",
       "/apps?next=/chat",
       "/chat/../apps/x/install",
@@ -120,6 +124,12 @@ describe("inbox return to conversation", () => {
     renderReview("/dm/peer-1");
     await closeDialog();
     expect(screen.getByRole("link", { name: "Back to conversation" }).getAttribute("href")).toBe("/dm/peer-1");
+  });
+
+  it("offers a way back to the compact room view", async () => {
+    renderReview("/compact?app=kho");
+    await closeDialog();
+    expect(screen.getByRole("link", { name: "Back to conversation" }).getAttribute("href")).toBe("/compact?app=kho");
   });
 
   it("falls back to the plain inbox for an internal route that is not a conversation", async () => {

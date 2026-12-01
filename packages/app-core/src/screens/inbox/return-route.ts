@@ -1,7 +1,10 @@
 import { safeReturnPath } from "../../features/work/return-path";
 
-/** Conversation routes the trusted approval dialog may send someone back to, with their sub-paths. */
-const CONVERSATION_ROUTES = ["/chat", "/dm", "/shared", "/workbench/chat"] as const;
+/**
+ * Conversation routes the trusted approval dialog may send someone back to, with their
+ * sub-paths. `/compact` is the narrow room view, which renders the same approval card.
+ */
+const CONVERSATION_ROUTES = ["/chat", "/dm", "/shared", "/workbench/chat", "/compact"] as const;
 
 // Browsers resolve "." and ".." segments, including their percent-encoded forms, when the
 // router pushes the URL, so "/chat/%2e%2e/apps/x" would land on "/apps/x". Refuse them outright.
