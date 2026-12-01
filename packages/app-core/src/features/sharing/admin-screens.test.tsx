@@ -203,6 +203,11 @@ describe("Partner invite", () => {
     fireEvent.submit(form);
     expect(submitted).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("verified domain giaonhanmau.example")).toBeNull();
+    // It stops before validation too: an invalid handle submitted here is not even checked,
+    // so the field is never marked invalid. Without the guard, validation runs and marks it.
+    fireEvent.change(input, { target: { value: "bad handle" } });
+    fireEvent.submit(form);
+    expect(input.getAttribute("aria-invalid")).toBe("false");
     fireEvent.click(next);
     expect(screen.getByText("1 Partner").getAttribute("aria-current")).toBe("step");
   });
