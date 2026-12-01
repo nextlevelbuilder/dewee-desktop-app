@@ -43,6 +43,14 @@ function RoomsScreen() {
   return <output>{rooms.data ? rooms.data.join(", ") : "Loading rooms"}</output>;
 }
 
+/** Counts how often its root's scoped screen mounted. */
+function MountProbe({ label, mounts }: { label: string; mounts: Record<string, number> }) {
+  useEffect(() => {
+    mounts[label] = (mounts[label] ?? 0) + 1;
+  }, [label, mounts]);
+  return <output>{label}</output>;
+}
+
 /** Account A's state as the app would hold it: identity, inbox count, dock and a cached query. */
 function seedAccountA(queryClient: ReturnType<ReturnType<typeof renderScreen>["queryClient"]>) {
   act(() => {
@@ -257,14 +265,6 @@ describe("session observer", () => {
   });
 
   describe("two app roots in one JS context", () => {
-    /** Counts how often its root's scoped screen mounted. */
-    function MountProbe({ label, mounts }: { label: string; mounts: Record<string, number> }) {
-      useEffect(() => {
-        mounts[label] = (mounts[label] ?? 0) + 1;
-      }, [label, mounts]);
-      return <output>{label}</output>;
-    }
-
     function renderRoot(label: string, mounts: Record<string, number>) {
       const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
       const { runtime } = createTestRuntime({ demo: false });
