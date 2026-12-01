@@ -1,5 +1,4 @@
 import { Button, Chip, DemoBadge, Eyebrow, Icon } from "@dewee/ui";
-import { useState } from "react";
 import { AppIcon, ContributionList, OffButton, OffNotice, TrustLabel, useLocalized } from "../../features/apps/components";
 import { appsMessages } from "../../features/apps/messages";
 import type { CatalogEntry, InstallReview } from "../../features/apps/types";
@@ -7,6 +6,8 @@ import { useT } from "../../runtime";
 import { installMessages } from "./messages";
 
 const OFF_ID = "app-install-off";
+/** Marks the review card so Escape inside it closes the review. */
+export const REVIEW_CARD_ATTR = "data-install-review";
 const WORKSPACE = "__workspace__";
 const COLUMN = { padding: "20px 24px", gap: 12, background: "var(--surface)" } as const;
 
@@ -23,22 +24,19 @@ function Provenance({ entry, review }: { entry: CatalogEntry; review: InstallRev
   );
 }
 
-/** Requested permissions. Required ones are fixed; the installer may leave optional ones off. */
+/**
+ * Requested permissions, read-only: granting them ships dark. Required ones show as
+ * requested; optional ones show as not granted, which is what an install would default to.
+ */
 function Permissions({ review }: { review: InstallReview }) {
   const t = useT(installMessages);
   const pick = useLocalized();
-  const [optionalOn, setOptionalOn] = useState<Record<string, boolean>>({});
   return (
-    <fieldset className="col" style={{ border: 0, margin: 0, padding: 0, gap: 10 }}>
+    <fieldset className="col" style={{ border: 0, margin: 0, padding: 0, gap: 10 }} disabled aria-describedby={OFF_ID}>
       <legend className="sr">{t("willBeAbleTo")}</legend>
       {review.permissions.map((p) => (
         <label key={p.id} className="row s13">
-          <input
-            type="checkbox"
-            checked={p.optional ? Boolean(optionalOn[p.id]) : true}
-            disabled={!p.optional}
-            onChange={(e) => setOptionalOn((s) => ({ ...s, [p.id]: e.target.checked }))}
-          />
+          <input type="checkbox" checked={!p.optional} readOnly disabled />
           <span className="grow">{pick(p.label)}</span>
           <Chip tone={p.optional ? "warn" : "neutral"}>{p.optional ? t("optional") : t("required")}</Chip>
         </label>
@@ -51,10 +49,12 @@ export function ReviewCard({ entry, review, onClose }: { entry: CatalogEntry; re
   const t = useT(installMessages);
   const ta = useT(appsMessages);
   const pick = useLocalized();
-  const [scope, setScope] = useState(review.rooms[0] ?? WORKSPACE);
+  // Choosing a scope ships dark, so the review shows the narrowest default: the first room.
+  const scope = review.rooms[0] ?? WORKSPACE;
   const scopeLabel = scope === WORKSPACE ? t("wholeWorkspace") : `# ${scope}`;
   return (
     <section
+      {...{ [REVIEW_CARD_ATTR]: "" }}
       className="card float"
       aria-labelledby="install-title"
       style={{ width: "100%", maxWidth: 820, overflow: "hidden", flex: "none" }}
@@ -109,7 +109,8 @@ export function ReviewCard({ entry, review, onClose }: { entry: CatalogEntry; re
               id="install-scope"
               className="input"
               value={scope}
-              onChange={(e) => setScope(e.target.value)}
+              disabled
+              aria-describedby={OFF_ID}
               style={{ width: "auto", padding: "5px 10px" }}
             >
               {review.rooms.map((r) => (

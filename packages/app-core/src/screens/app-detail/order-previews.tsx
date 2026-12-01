@@ -2,25 +2,22 @@ import { formatVnd } from "@dewee/core";
 import { Chip, TrustBadge, Widget } from "@dewee/ui";
 import { OffButton } from "../../features/apps/components";
 import { appsMessages } from "../../features/apps/messages";
+import type { OrdersPreview } from "../../features/apps/types";
 import { useT } from "../../runtime";
 import { detailMessages } from "./messages";
 
-type OrderState = "needsReply" | "shipped" | "refundAsked";
-const ORDERS: { id: string; channel: string; items: number; state: OrderState }[] = [
-  { id: "#SP-8812", channel: "Shopee", items: 3, state: "needsReply" },
-  { id: "#TK-2031", channel: "Tiki", items: 1, state: "shipped" },
-  { id: "#WEB-118", channel: "Web", items: 2, state: "refundAsked" },
-];
-const TONE = { needsReply: "warn", shipped: "ok", refundAsked: "bad" } as const;
+const TONE = { "needs-reply": "warn", shipped: "ok", "refund-asked": "bad" } as const;
 
 /**
- * Static previews of what the orders app renders in the dock and in messages. They are
- * sample content inside the DEMO DATA page; nothing here reads or moves real orders.
+ * Previews of what the orders app renders in the dock and in messages. All content comes
+ * from the catalog profile (sample data inside the DEMO DATA page); nothing here reads or
+ * moves real orders.
  */
-export function OrderPreviews() {
+export function OrderPreviews({ preview }: { preview: OrdersPreview }) {
   const t = useT(detailMessages);
   const ta = useT(appsMessages);
   const items = (n: number) => (n === 1 ? t("itemOne") : t("itemMany", { count: n }));
+  const { refund } = preview;
   return (
     <section
       aria-label={t("previewsTitle")}
@@ -32,14 +29,14 @@ export function OrderPreviews() {
         meta={<span className="tag">{t("previewTag")}</span>}
       >
         <ul className="col" style={{ padding: 12, gap: 8, margin: 0, listStyle: "none" }}>
-          {ORDERS.map((o) => (
+          {preview.orders.map((o) => (
             <li key={o.id} className="row s13 wrap">
               <span className="mono">{o.id}</span>
               <span className="muted">
                 {o.channel} · {items(o.items)}
               </span>
               <span style={{ marginLeft: "auto" }}>
-                <Chip tone={TONE[o.state]}>{t(o.state)}</Chip>
+                <Chip tone={TONE[o.state]}>{t(`order_${o.state}`)}</Chip>
               </span>
             </li>
           ))}
@@ -47,13 +44,13 @@ export function OrderPreviews() {
       </Widget>
       <Widget
         kind={<TrustBadge trust="official">{t("messageWidget")}</TrustBadge>}
-        title={t("refundTitle", { order: "#WEB-118" })}
+        title={t("refundTitle", { order: refund.order })}
         meta={<span className="tag">{t("previewTag")}</span>}
       >
         <div className="col" style={{ padding: 12, gap: 8 }}>
-          <div className="s13">{t("customer", { items: items(2), amount: formatVnd(486000) })}</div>
+          <div className="s13">{t("customer", { items: items(refund.items), amount: formatVnd(refund.amountVnd) })}</div>
           <div className="s13 sub">
-            {t("agentDraft")} <q lang="vi">Shop đã nhận yêu cầu, hoàn tiền trong 3 ngày.</q>
+            {t("agentDraft")} <q lang={refund.draftLang}>{refund.draft}</q>
           </div>
           <div className="row wrap">
             <OffButton small label={t("editReply")} reasonId="order-preview-note" reason={t("previewOnly")} />

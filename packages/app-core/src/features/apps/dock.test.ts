@@ -21,11 +21,15 @@ const DOCK: DockApp[] = [
 ];
 
 describe("findDockApp", () => {
-  it("matches by id, by app link, then by name", () => {
+  it("matches by id, then by a link to the app's pages", () => {
     expect(findDockApp(DOCK, entry({ id: "agentwiki", name: "Other" }))?.id).toBe("agentwiki");
     expect(findDockApp(DOCK, entry({ id: "don-hang", name: "Orders" }))?.id).toBe("don");
-    expect(findDockApp(DOCK, entry({ id: "kho-hang", name: "Kho hàng" }))?.id).toBe("kho");
     expect(findDockApp(DOCK, entry({ id: "lich", name: "Lịch" }))).toBeUndefined();
+  });
+
+  it("never matches by display name, so a same-named app from another publisher is left alone", () => {
+    expect(findDockApp(DOCK, entry({ id: "other-kho", name: "Kho hàng" }))).toBeUndefined();
+    expect(unpinApp(DOCK, entry({ id: "other-kho", name: "Kho hàng" }))).toEqual(DOCK);
   });
 
   it("does not treat a longer id with the same prefix as a match", () => {

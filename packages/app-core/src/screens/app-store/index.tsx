@@ -121,7 +121,7 @@ export default function AppStoreScreen() {
           </Link>
         }
       />
-      <AppsDataGate>{(data) => <Catalog data={data} />}</AppsDataGate>
+      <AppsDataGate feature="apps">{(data) => <Catalog data={data} />}</AppsDataGate>
     </main>
   );
 }

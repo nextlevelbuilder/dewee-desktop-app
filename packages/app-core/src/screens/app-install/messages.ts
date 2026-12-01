@@ -17,7 +17,6 @@ export const installMessages = defineMessages({
     network: "Network",
     noNetwork: "No network access",
     whoCanUse: "Who can use it",
-    scope: "Scope",
     wholeWorkspace: "Whole workspace",
     roomOnly: "# {room} only",
     footer:
@@ -50,7 +49,6 @@ export const installMessages = defineMessages({
     network: "Mạng",
     noNetwork: "Không truy cập mạng",
     whoCanUse: "Ai được dùng",
-    scope: "Phạm vi",
     wholeWorkspace: "Toàn bộ không gian làm việc",
     roomOnly: "Chỉ # {room}",
     footer:

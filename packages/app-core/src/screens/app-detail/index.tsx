@@ -1,5 +1,5 @@
 import { Button, Card, Chip, DemoBadge, Icon } from "@dewee/ui";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import {
   AppIcon,
   AppsDataGate,
@@ -20,30 +20,26 @@ import { detailMessages } from "./messages";
 import { OrderPreviews } from "./order-previews";
 
 const OFF_ID = "app-detail-off";
+const OPEN_OFF_ID = "app-detail-open-off";
 const STATE_TONE = { connected: "ok", "always-ask": "warn", reconnect: "bad" } as const;
 
-/** Pin and Open only touch the local dock preference; nothing is sent to a server. */
+/**
+ * Pin only changes the local dock preference; nothing is sent to a server. The label says
+ * what the next click does, so it carries no pressed state. No panel host exists yet, so
+ * Open panel stays a dark control with its reason instead of pretending to open something.
+ */
 function DockActions({ entry }: { entry: CatalogEntry }) {
   const t = useT(detailMessages);
-  const navigate = useNavigate();
-  const { apps, setApps, setActive } = useDock();
+  const { apps, setApps } = useDock();
   if (!canPin(entry)) return null;
   const pinned = findDockApp(apps, entry);
-  const open = () => {
-    setActive(pinned?.id ?? entry.id);
-    navigate("/chat");
-  };
   return (
     <>
-      <Button
-        aria-pressed={Boolean(pinned)}
-        title={t("pinHint")}
-        onClick={() => setApps(pinned ? unpinApp(apps, entry) : pinApp(apps, entry))}
-      >
+      <Button title={t("pinHint")} onClick={() => setApps(pinned ? unpinApp(apps, entry) : pinApp(apps, entry))}>
         <Icon name="pin" size={16} />
         {pinned ? t("unpin") : t("pin")}
       </Button>
-      <Button onClick={open}>{t("open")}</Button>
+      <OffButton label={t("openPanel")} reasonId={OPEN_OFF_ID} reason={t("openPanelOff")} />
     </>
   );
 }
@@ -147,8 +143,13 @@ function Detail({ data, appId }: { data: AppsData; appId: string }) {
     <>
       <Header entry={entry} profile={profile} />
       {entry.trust !== "mcp" && <OffNotice id={OFF_ID} reason={entry.installed ? t("privilegedOff") : ta("installOff")} />}
+      {canPin(entry) && (
+        <div id={OPEN_OFF_ID} className="small muted">
+          {t("openPanelOff")}
+        </div>
+      )}
       <div className="tile-band thin" aria-hidden="true" />
-      {profile?.preview === "orders" && <OrderPreviews />}
+      {profile?.preview && <OrderPreviews preview={profile.preview} />}
       {profile ? (
         <ProfileCards profile={profile} />
       ) : (
@@ -169,7 +170,7 @@ export default function AppDetailScreen() {
         <Icon name="back" size={14} />
         {ta("backToApps")}
       </Link>
-      <AppsDataGate>{(data) => <Detail data={data} appId={appId} />}</AppsDataGate>
+      <AppsDataGate feature="apps">{(data) => <Detail data={data} appId={appId} />}</AppsDataGate>
     </main>
   );
 }

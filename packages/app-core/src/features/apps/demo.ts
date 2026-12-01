@@ -6,13 +6,15 @@ import { type AppProfile, type AppsData, type CatalogEntry, type InstallReview, 
  * DEMO ONLY. No Gateway method serves the mini-app catalog, MCP connector inventory or
  * package reviews yet, so this UI-only sample data has no transport handler. Screens load
  * this module lazily and only when the runtime is a demo runtime, always under a DEMO DATA
- * marker. Install counts, versions and publishers are illustrative.
+ * marker. Install counts, versions and publishers are illustrative. Import it only through
+ * the build-time gate in use-apps-data.ts so stable bundles never contain it. Catalog ids
+ * match the demo dock ids so dock matching needs only an id or an app link.
  */
 const L = localized;
 
 const catalog: CatalogEntry[] = [
   {
-    id: "kho-hang",
+    id: "kho",
     name: "Kho hàng",
     mono: "KHO",
     color: "var(--accent-ink)",
@@ -157,11 +159,11 @@ const catalog: CatalogEntry[] = [
     color: "var(--success-ink)",
     trust: "mcp",
     category: "widgets",
-    publisher: "sheets-mcp",
+    publisher: "Google Sheets",
     summary: L("Interactive views from the Google Sheets MCP server.", "Giao diện tương tác từ máy chủ MCP Google Sheets."),
     version: "2.3.0",
     installed: true,
-    mcpServer: { name: "sheets-mcp", version: "2.3" },
+    mcpServer: { name: "Google Sheets", version: "2.3" },
   },
 ];
 
@@ -191,9 +193,17 @@ const profiles: Record<string, AppProfile> = {
       { label: L("Refunds", "Hoàn tiền"), state: "always-ask" },
     ],
     rooms: ["ops-đơn-hàng"],
-    preview: "orders",
+    preview: {
+      orders: [
+        { id: "#SP-8812", channel: "Shopee", items: 3, state: "needs-reply" },
+        { id: "#TK-2031", channel: "Tiki", items: 1, state: "shipped" },
+        { id: "#WEB-118", channel: "Web", items: 2, state: "refund-asked" },
+      ],
+      // The draft is the reply the agent would send the customer, so it stays in Vietnamese.
+      refund: { order: "#WEB-118", items: 2, amountVnd: 486000, draft: "Shop đã nhận yêu cầu, hoàn tiền trong 3 ngày.", draftLang: "vi" },
+    },
   },
-  "kho-hang": officialProfile(
+  kho: officialProfile(
     [
       { kind: "dock", detail: L("Stock panel", "Bảng tồn kho") },
       { kind: "inbox", detail: L("Transfer requests", "Yêu cầu chuyển kho") },

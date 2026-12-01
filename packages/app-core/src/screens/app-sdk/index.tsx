@@ -1,4 +1,4 @@
-import { Button, Chip, TrustBadge } from "@dewee/ui";
+import { Button, Chip } from "@dewee/ui";
 import { OffButton, OffNotice, PAGE_STYLE, PageHeader } from "../../features/apps/components";
 import { useRuntime, useT } from "../../runtime";
 import { sdkMessages } from "./messages";
@@ -10,23 +10,27 @@ const LINKS = {
   linkAgentPlugins: "https://agent-plugins.org/",
 } as const;
 
-/** Static example. The shape is a proposal; it is never parsed or validated here. */
+/**
+ * Static documentation example with placeholder names (not sample business data). The
+ * shape is a proposal; it is never parsed or validated here.
+ */
 const MANIFEST = `{
-  "id": "agentwiki.docs",
-  "version": "1.4.0",
+  "id": "com.example.notes",
+  "version": "1.0.0",
   "renderer": "catalog",
   "contributes": {
-    "dock":       { "title": "AgentWiki", "width": 340 },
-    "widgets":    ["wiki.page-card"],
-    "commands":   ["/wiki"],
-    "agentTools": ["wiki_search", "wiki_save"]
+    "dock":       { "title": "Notes", "width": 340 },
+    "widgets":    ["notes.page-card"],
+    "commands":   ["/notes"],
+    "agentTools": ["notes_search", "notes_save"]
   },
   "permissions": {
     "room":    ["messages:on-command"],
-    "network": ["agentwiki.cc"]
+    "network": ["notes.example.com"]
   },
-  "fallbackText": "Wiki page {{title}}"
+  "fallbackText": "Note {{title}}"
 }`;
+const UI_MODES = ["catalog", "isolated", "mcp"] as const;
 
 const SURFACES = ["dock", "message.widget", "room.pin", "composer.command", "inbox.card", "settings.section"] as const;
 const STEPS = ["validate", "sign", "submit", "review"] as const;
@@ -92,19 +96,14 @@ export default function AppSdkScreen() {
           </section>
           <section className="card pad col" aria-labelledby="sdk-ui">
             <b id="sdk-ui">{t("uiTitle")}</b>
-            <div className="row s13 wrap">
-              <TrustBadge trust="official">CATALOG</TrustBadge>
-              <span className="grow">{t("ui_catalog")}</span>
-            </div>
-            <div className="row s13 wrap">
-              <TrustBadge trust="community">ISOLATED APP</TrustBadge>
-              <span className="grow">{t("ui_isolated")}</span>
-              <Chip tone="warn">{t("isolatedOff")}</Chip>
-            </div>
-            <div className="row s13 wrap">
-              <TrustBadge trust="mcp">MCP APP</TrustBadge>
-              <span className="grow">{t("ui_mcp")}</span>
-            </div>
+            {/* UI modes are not trust tiers, so they use neutral tags rather than trust badges. */}
+            {UI_MODES.map((mode) => (
+              <div key={mode} className="row s13 wrap">
+                <span className="tag">{t(`mode_${mode}`)}</span>
+                <span className="grow">{t(`ui_${mode}`)}</span>
+                {mode === "isolated" && <Chip tone="warn">{t("isolatedOff")}</Chip>}
+              </div>
+            ))}
           </section>
         </div>
       </div>

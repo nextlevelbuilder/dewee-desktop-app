@@ -53,7 +53,7 @@ function Connectors({ data }: { data: AppsData }) {
           <h2 className="divider eyebrow" style={{ margin: 0 }}>
             {t("conformance")}
           </h2>
-          <ConformanceTable rows={data.conformance} />
+          <ConformanceTable rows={data.conformance} connectors={data.connectors} />
         </>
       )}
     </>
@@ -78,7 +78,7 @@ export default function PluginsScreen() {
         }
       />
       <OffNotice id={OFF_ID} reason={t("privilegedOff")} />
-      <AppsDataGate unavailable={{ title: t("unavailableTitle"), body: t("unavailableBody") }}>
+      <AppsDataGate feature="plugins" unavailable={{ title: t("unavailableTitle"), body: t("unavailableBody") }}>
         {(data) => <Connectors data={data} />}
       </AppsDataGate>
       <section className="card pad row wrap" aria-labelledby="plugins-import">

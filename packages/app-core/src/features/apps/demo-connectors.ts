@@ -24,7 +24,7 @@ export const connectors: Connector[] = [
   },
   {
     id: "legacy-erp",
-    name: "legacy-erp",
+    name: "Legacy ERP",
     kind: "mcp-legacy",
     mono: "ERP",
     color: "var(--bronze-ink)",
@@ -34,6 +34,6 @@ export const connectors: Connector[] = [
 ];
 
 export const conformance: ConformanceRow[] = [
-  { server: "sheets-mcp", protocol: "modern", tools: "verified", forms: "verified", apps: "verified", tasks: "verified" },
-  { server: "legacy-erp", protocol: "legacy", tools: "verified", forms: "not-offered", apps: "not-offered", tasks: "not-offered" },
+  { connectorId: "google-sheets", protocol: "modern", tools: "verified", forms: "verified", apps: "verified", tasks: "verified" },
+  { connectorId: "legacy-erp", protocol: "legacy", tools: "verified", forms: "not-offered", apps: "not-offered", tasks: "not-offered" },
 ];

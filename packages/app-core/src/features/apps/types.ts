@@ -61,8 +61,15 @@ export interface AppProfile {
   rooms: string[];
   /** Newest first; the first entry is the active version. */
   versions: string[];
-  /** Designed previews exist only for the orders app. */
-  preview?: "orders";
+  /** Sample of what the app renders in the dock and in messages (orders app only). */
+  preview?: OrdersPreview;
+}
+
+export type OrderState = "needs-reply" | "shipped" | "refund-asked";
+
+export interface OrdersPreview {
+  orders: { id: string; channel: string; items: number; state: OrderState }[];
+  refund: { order: string; items: number; amountVnd: number; draft: string; draftLang: string };
 }
 
 /** Pre-install review of a signed package. */
@@ -95,7 +102,8 @@ export interface Connector {
 }
 
 export interface ConformanceRow {
-  server: string;
+  /** Connector this row describes; the table shows that connector's display name. */
+  connectorId: string;
   protocol: "modern" | "legacy";
   tools: ConformanceResult;
   forms: ConformanceResult;

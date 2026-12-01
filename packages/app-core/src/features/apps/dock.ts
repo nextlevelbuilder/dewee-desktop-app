@@ -4,15 +4,12 @@ import type { CatalogEntry } from "./types";
 export const detailHref = (id: string) => `/apps/${id}`;
 
 /**
- * The dock entry for a catalog app, if pinned. Dock entries may predate catalog ids, so a
- * link to the app page or the same display name in this workspace also counts as a match.
+ * The dock entry for a catalog app, if pinned: same id, or a link to that app's own pages.
+ * Display names are never used, because two publishers may ship apps with the same name.
  */
 export function findDockApp(apps: readonly DockApp[], entry: CatalogEntry): DockApp | undefined {
-  return (
-    apps.find((a) => a.id === entry.id) ??
-    apps.find((a) => a.href === detailHref(entry.id) || a.href.startsWith(`${detailHref(entry.id)}/`)) ??
-    apps.find((a) => a.name === entry.name)
-  );
+  const href = detailHref(entry.id);
+  return apps.find((a) => a.id === entry.id) ?? apps.find((a) => a.href === href || a.href.startsWith(`${href}/`));
 }
 
 /** MCP Apps are managed per connector, so only official and community apps can be pinned. */

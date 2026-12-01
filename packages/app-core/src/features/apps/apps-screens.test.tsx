@@ -6,22 +6,25 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
 import AppDetailScreen from "../../screens/app-detail";
 import AppInstallScreen from "../../screens/app-install";
+import AppSdkScreen from "../../screens/app-sdk";
 import AppStoreScreen from "../../screens/app-store";
 import PluginsScreen from "../../screens/plugins";
 import { useDock } from "../../shell/mini-app-dock";
 
 function renderAt(path: string, demo: boolean) {
+  const openExternal = vi.fn();
   const runtime: Runtime = {
     platform: "web",
     demo,
     transport: createFixtureTransport({}),
     capabilities: createCapabilities(demo ? DEMO_CAPABILITIES : {}),
     preferences: createPreferences(memoryStorage(), "en"),
-    openExternal: vi.fn(),
+    openExternal,
   };
   const router = createMemoryRouter(
     [
       { path: "/apps", element: <AppStoreScreen /> },
+      { path: "/apps/sdk", element: <AppSdkScreen /> },
       { path: "/apps/:appId", element: <AppDetailScreen /> },
       { path: "/apps/:appId/install", element: <AppInstallScreen /> },
       { path: "/plugins", element: <PluginsScreen /> },
@@ -34,7 +37,14 @@ function renderAt(path: string, demo: boolean) {
       <RouterProvider router={router} />
     </RuntimeProvider>,
   );
-  return router;
+  return { router, openExternal };
+}
+
+/** A dark control: reachable (not natively disabled), marked aria-disabled, and describing its reason. */
+function expectOff(el: HTMLElement, reason: string) {
+  expect(el.getAttribute("aria-disabled")).toBe("true");
+  expect((el as HTMLButtonElement).disabled).toBe(false);
+  expect(document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent).toContain(reason);
 }
 
 afterEach(() => {
@@ -54,6 +64,17 @@ describe("without a demo runtime", () => {
     renderAt("/plugins", false);
     expect(await screen.findByText("Connector list not available yet")).toBeTruthy();
     expect(screen.queryByText("Google Sheets")).toBeNull();
+  });
+
+  it("shows no sample app on the app page or the install review", async () => {
+    renderAt("/apps/don-hang", false);
+    expect(await screen.findByText("Mini-app catalog not available yet")).toBeTruthy();
+    expect(screen.queryByText("Đơn hàng")).toBeNull();
+    cleanup();
+    renderAt("/apps/agentwiki/install", false);
+    expect(await screen.findByText("Mini-app catalog not available yet")).toBeTruthy();
+    expect(screen.queryByText("AgentWiki")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Install for/ })).toBeNull();
   });
 });
 
@@ -75,37 +96,55 @@ describe("with a demo runtime", () => {
     expect(screen.getByRole("tab", { name: "Official" }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("renders the install review but keeps Install disabled with an announced reason", async () => {
+  it("renders the install review read-only with Install dark and its reason announced", async () => {
     renderAt("/apps/agentwiki/install", true);
-    const install = await screen.findByRole("button", { name: /Install for/ });
-    expect((install as HTMLButtonElement).disabled).toBe(true);
-    const reason = document.getElementById(install.getAttribute("aria-describedby") ?? "");
-    expect(reason?.textContent).toContain("Installing extensions is off in this build");
-    const optional = screen.getByRole("checkbox", { name: /Read all room messages/ }) as HTMLInputElement;
-    expect(optional.checked).toBe(false);
-    expect((screen.getByRole("checkbox", { name: /Read messages where/ }) as HTMLInputElement).disabled).toBe(true);
+    expectOff(await screen.findByRole("button", { name: /Install for/ }), "Installing extensions is off in this build");
+    for (const name of [/Read all room messages/, /Read messages where/]) {
+      expect((screen.getByRole("checkbox", { name }) as HTMLInputElement).disabled).toBe(true);
+    }
+    expect((screen.getByRole("checkbox", { name: /Read all room messages/ }) as HTMLInputElement).checked).toBe(false);
+    const scope = screen.getByRole("combobox", { name: "Who can use it" }) as HTMLSelectElement;
+    expect(scope.disabled).toBe(true);
+    expect(document.getElementById(scope.getAttribute("aria-describedby") ?? "")?.textContent).toContain("off in this build");
+  });
+
+  it("marks install-route notices about sample apps as demo data", async () => {
+    renderAt("/apps/kho/install", true);
+    expect(await screen.findByText("Already installed")).toBeTruthy();
+    expect(screen.getByText("DEMO DATA")).toBeTruthy();
   });
 
   it("closes the install review with Escape", async () => {
-    const router = renderAt("/apps/agentwiki/install", true);
+    const { router } = renderAt("/apps/agentwiki/install", true);
     await screen.findByRole("button", { name: /Install for/ });
     fireEvent.keyDown(window, { key: "Escape" });
     expect(router.state.location.pathname).toBe("/apps");
   });
 
-  it("keeps money-moving and privileged actions disabled on the app page", async () => {
+  it("leaves Escape to an unrelated text field instead of closing the review", async () => {
+    const { router } = renderAt("/apps/agentwiki/install", true);
+    await screen.findByRole("button", { name: /Install for/ });
+    const field = document.createElement("input");
+    document.body.appendChild(field);
+    fireEvent.keyDown(field, { key: "Escape" });
+    field.remove();
+    expect(router.state.location.pathname).toBe("/apps/agentwiki/install");
+  });
+
+  it("keeps money-moving and privileged actions dark on the app page", async () => {
     renderAt("/apps/don-hang", true);
-    const approve = await screen.findByRole("button", { name: "Approve refund" });
-    expect((approve as HTMLButtonElement).disabled).toBe(true);
-    expect(document.getElementById(approve.getAttribute("aria-describedby") ?? "")?.textContent).toContain("Requires approval in Dewee");
+    expectOff(await screen.findByRole("button", { name: "Approve refund" }), "Requires approval in Dewee");
     for (const name of ["Add to rooms", "Settings", "Roll back"]) {
-      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+      expectOff(screen.getByRole("button", { name }), "off in this build");
     }
+    expectOff(screen.getByRole("button", { name: "Open panel" }), "not available in this build");
   });
 
   it("pins and unpins an installed app in the local dock", async () => {
     renderAt("/apps/lich", true);
-    fireEvent.click(await screen.findByRole("button", { name: "Pin to dock" }));
+    const pin = await screen.findByRole("button", { name: "Pin to dock" });
+    expect(pin.hasAttribute("aria-pressed")).toBe(false);
+    fireEvent.click(pin);
     expect(useDock.getState().apps.map((a) => a.id)).toEqual(["lich"]);
     fireEvent.click(screen.getByRole("button", { name: "Unpin from dock" }));
     expect(useDock.getState().apps).toEqual([]);
@@ -114,5 +153,28 @@ describe("with a demo runtime", () => {
   it("shows a not-found state for an unknown app", async () => {
     renderAt("/apps/nope", true);
     expect(await screen.findByText("Mini-app not found")).toBeTruthy();
+  });
+
+  it("keeps connector actions dark and names conformance rows like their cards", async () => {
+    renderAt("/plugins", true);
+    expect(await screen.findByRole("rowheader", { name: "Google Sheets" })).toBeTruthy();
+    expect(screen.getByRole("rowheader", { name: "Legacy ERP" })).toBeTruthy();
+    for (const name of ["Add MCP server", "Import package…", "Choose file", "Reconnect"]) {
+      expectOff(screen.getByRole("button", { name }), "off in this build");
+    }
+  });
+});
+
+describe("build a mini-app page", () => {
+  it("opens documentation only through runtime.openExternal and keeps publishing dark", async () => {
+    const { openExternal } = renderAt("/apps/sdk", false);
+    fireEvent.click(await screen.findByRole("button", { name: /^Docs/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Agent Plugins 1\.0\.0/ }));
+    expect(openExternal.mock.calls.map((c) => c[0])).toEqual([
+      "https://github.com/nextlevelbuilder/dewee-desktop-app/blob/main/docs/PLUGIN-COMPATIBILITY.md",
+      "https://agent-plugins.org/",
+    ]);
+    expectOff(screen.getByRole("button", { name: "New mini-app" }), "not available in this build");
+    expectOff(screen.getByRole("button", { name: "Submit to community" }), "public marketplace");
   });
 });

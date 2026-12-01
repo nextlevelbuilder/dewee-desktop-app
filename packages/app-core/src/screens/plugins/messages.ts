@@ -16,7 +16,6 @@ export const pluginsMessages = defineMessages({
     status_reconnect: "reconnect needed",
     status_off: "off",
     reconnect: "Reconnect",
-    reconnectName: "Reconnect {name}",
     unavailableTitle: "Connector list not available yet",
     unavailableBody:
       "This Dewee server does not share its MCP servers and channels with this app yet. Agents can still use what your admin connected.",
@@ -25,6 +24,7 @@ export const pluginsMessages = defineMessages({
     conformance: "Conformance",
     conformanceCaption: "Protocol features each server offers and whether Dewee verified them.",
     server: "Server",
+    unknownServer: "Unknown server",
     protocol: "Protocol",
     tools: "Tools",
     forms: "Forms",
@@ -56,7 +56,6 @@ export const pluginsMessages = defineMessages({
     status_reconnect: "cần kết nối lại",
     status_off: "đang tắt",
     reconnect: "Kết nối lại",
-    reconnectName: "Kết nối lại {name}",
     unavailableTitle: "Chưa xem được danh sách kết nối",
     unavailableBody:
       "Máy chủ Dewee này chưa chia sẻ danh sách máy chủ MCP và kênh với ứng dụng này. Agent vẫn dùng được những gì quản trị viên đã kết nối.",
@@ -65,6 +64,7 @@ export const pluginsMessages = defineMessages({
     conformance: "Mức tương thích",
     conformanceCaption: "Các tính năng giao thức mỗi máy chủ cung cấp và việc Dewee đã xác minh hay chưa.",
     server: "Máy chủ",
+    unknownServer: "Máy chủ không xác định",
     protocol: "Giao thức",
     tools: "Công cụ",
     forms: "Biểu mẫu",

@@ -1,5 +1,5 @@
 import { Icon } from "@dewee/ui";
-import type { ConformanceResult, ConformanceRow } from "../../features/apps/types";
+import type { ConformanceResult, ConformanceRow, Connector } from "../../features/apps/types";
 import { useT } from "../../runtime";
 import { pluginsMessages } from "./messages";
 
@@ -32,8 +32,10 @@ function Result({ value }: { value: ConformanceResult }) {
   );
 }
 
-export function ConformanceTable({ rows }: { rows: ConformanceRow[] }) {
+export function ConformanceTable({ rows, connectors }: { rows: ConformanceRow[]; connectors: Connector[] }) {
   const t = useT(pluginsMessages);
+  // Rows reference connectors by id; show the same display name as the connector card.
+  const nameOf = (id: string) => connectors.find((c) => c.id === id)?.name ?? t("unknownServer");
   return (
     <div className="card" style={{ overflowX: "auto" }}>
       <table className="tbl" style={{ minWidth: 620 }}>
@@ -51,9 +53,9 @@ export function ConformanceTable({ rows }: { rows: ConformanceRow[] }) {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.server}>
+            <tr key={row.connectorId}>
               <th scope="row" style={{ background: "transparent", borderTop: "1px solid var(--rule)", fontWeight: 500 }}>
-                {row.server}
+                {nameOf(row.connectorId)}
               </th>
               <td className="mono">{t(`protocol_${row.protocol}`)}</td>
               {COLUMNS.map((c) => (

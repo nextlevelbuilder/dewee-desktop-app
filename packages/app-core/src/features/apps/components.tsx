@@ -1,7 +1,8 @@
+import type { FeatureId } from "@dewee/core";
 import { Button, Chip, DemoBadge, Eyebrow, Skeleton, StateNotice, TrustBadge } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { useLocale, useRuntime, useT } from "../../runtime";
+import { useLocale, useT } from "../../runtime";
 import { appsMessages } from "./messages";
 import type { AppsData, AppTrust, Contribution, Localized } from "./types";
 import { useAppsData } from "./use-apps-data";
@@ -96,7 +97,14 @@ export function OffNotice({ id, reason, children }: { id: string; reason: string
   );
 }
 
-/** A designed control whose action is not available here. Never executes anything. */
+/** Look of a dark control; mirrors the `:disabled` button style for `aria-disabled`. */
+export const OFF_STYLE = { opacity: 0.55, cursor: "not-allowed" } as const;
+
+/**
+ * A designed control whose action is not available here. It has no click handler and
+ * never executes anything. It uses aria-disabled rather than `disabled` so keyboard and
+ * screen-reader users can still reach it and hear the reason it points at.
+ */
 export function OffButton({
   label,
   reasonId,
@@ -111,7 +119,7 @@ export function OffButton({
   small?: boolean;
 }) {
   return (
-    <Button variant={variant} small={small} disabled aria-describedby={reasonId} title={reason}>
+    <Button variant={variant} small={small} aria-disabled="true" aria-describedby={reasonId} title={reason} style={OFF_STYLE}>
       {label}
     </Button>
   );
@@ -172,19 +180,32 @@ export function NotFoundNotice() {
   );
 }
 
+/** A state notice about a sample app, so it carries the DEMO DATA marker too. */
+export function DemoStateNotice(props: Parameters<typeof StateNotice>[0]) {
+  const t = useT(appsMessages);
+  return (
+    <div className="col" style={{ gap: 8, alignItems: "flex-start" }}>
+      <DemoBadge label={t("demo")} title={t("demoTitle")} />
+      <StateNotice {...props} />
+    </div>
+  );
+}
+
 /** Loading, error and not-available states around the demo-only apps data. */
 export function AppsDataGate({
+  feature,
   children,
   unavailable,
 }: {
+  /** Negotiated feature whose availability decides whether data may load. */
+  feature: FeatureId;
   children: (data: AppsData) => ReactNode;
   /** Screen-specific wording for a server that offers no data source yet. */
   unavailable?: { title: string; body: string };
 }) {
   const t = useT(appsMessages);
-  const { demo } = useRuntime();
-  const query = useAppsData();
-  if (!demo) {
+  const { enabled, query } = useAppsData(feature);
+  if (!enabled) {
     return (
       <StateNotice
         title={unavailable?.title ?? t("unavailableTitle")}
