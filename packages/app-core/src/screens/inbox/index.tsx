@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
-import { canQuery, useApprovals, useNativeTasks } from "../../features/work/hooks";
+import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope } from "../../features/work/hooks";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { useSamples } from "../../features/work/samples";
@@ -37,14 +37,17 @@ export default function InboxScreen() {
       {t("backToConversation")}
     </Link>
   ) : undefined;
-  const [selected, setSelected] = useState<Approval | null>(null);
+  const scope = useWorkScope();
+  const [picked, setPicked] = useState<{ scope: WorkScope; approval: Approval } | null>(null);
+  // The snapshot belongs to the session it was taken in; a workspace or account switch drops it.
+  const selected = picked?.scope === scope ? picked.approval : null;
 
   // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is known.
   // The selected approval is a snapshot, so the dialog keeps its outcome after a refetch drops it.
   useEffect(() => {
     const found = reviewId ? approvals.data?.find((a) => a.id === reviewId) : undefined;
-    if (found) setSelected(found);
-  }, [reviewId, approvals.data]);
+    if (found) setPicked({ scope, approval: found });
+  }, [reviewId, approvals.data, scope]);
 
   const setParam = useCallback(
     (key: string, value: string | null) =>
@@ -60,7 +63,7 @@ export default function InboxScreen() {
     [setParams],
   );
   const closeReview = useCallback(() => {
-    setSelected(null);
+    setPicked(null);
     setParam("review", null);
   }, [setParam]);
 

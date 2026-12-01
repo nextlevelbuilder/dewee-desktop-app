@@ -1,21 +1,65 @@
 import type { Availability } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
 import { useRuntime } from "../../runtime";
+import { useSession } from "../../shell/session";
 import { classifyError, type SideEffectOutcome } from "./outcome";
 import { isResolved, type NativeState, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
 import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
 
+/** Whose work-lane data a key holds: the signed-in workspace and principal, or null when unknown. */
+export interface WorkScope {
+  ws: string | null;
+  principal: string | null;
+}
+
+const WORK = "work";
+const base = (s: WorkScope) => [s.ws, s.principal, WORK] as const;
+
+/**
+ * Every work-lane key starts with the workspace and principal, like the other lanes'
+ * workspace-first keys, so a workspace or account switch never reads the previous
+ * session's approvals, tasks or side-effect outcomes.
+ */
 export const workKeys = {
-  approvals: ["work", "approvals"] as const,
-  native: ["work", "native"] as const,
-  nativeOne: (id: string) => ["work", "native", id] as const,
-  teams: ["work", "teams"] as const,
-  teamTasks: (teamId: string) => ["work", "team-tasks", teamId] as const,
-  teamTask: (teamId: string, taskId: string) => ["work", "team-tasks", teamId, taskId] as const,
-  timeline: (runId: string) => ["work", "timeline", runId] as const,
-  decide: ["work", "decide"] as const,
-  stop: ["work", "stop"] as const,
+  approvals: (s: WorkScope) => [...base(s), "approvals"] as const,
+  native: (s: WorkScope) => [...base(s), "native"] as const,
+  nativeOne: (s: WorkScope, id: string) => [...base(s), "native", id] as const,
+  teams: (s: WorkScope) => [...base(s), "teams"] as const,
+  teamTasks: (s: WorkScope, teamId: string) => [...base(s), "team-tasks", teamId] as const,
+  teamTask: (s: WorkScope, teamId: string, taskId: string) => [...base(s), "team-tasks", teamId, taskId] as const,
+  timeline: (s: WorkScope, runId: string) => [...base(s), "timeline", runId] as const,
+  decide: (s: WorkScope) => [...base(s), "decide"] as const,
+  stop: (s: WorkScope) => [...base(s), "stop"] as const,
 };
+
+const fromOtherScope = (key: readonly unknown[] | undefined, s: WorkScope) =>
+  key?.[2] === WORK && (key[0] !== s.ws || key[1] !== s.principal);
+
+/**
+ * Drop work-lane data that belongs to another session: cached reads, and answered
+ * side effects with their reasons. A side effect still in flight is left to finish;
+ * its key keeps it out of the new session's pending and outcome state.
+ */
+export function clearOtherWorkScopes(qc: QueryClient, s: WorkScope) {
+  const predicate = (q: { queryKey: readonly unknown[] }) => fromOtherScope(q.queryKey, s);
+  void qc.cancelQueries({ predicate });
+  qc.removeQueries({ predicate });
+  const mutations = qc.getMutationCache();
+  for (const m of mutations.findAll({ predicate: (m) => fromOtherScope(m.options.mutationKey, s) })) {
+    if (m.state.status !== "pending") mutations.remove(m);
+  }
+}
+
+/** The current session's scope. Clears other sessions' work-lane data whenever it changes. */
+export function useWorkScope(): WorkScope {
+  const ws = useSession((s) => s.workspace?.id ?? null);
+  const principal = useSession((s) => s.user?.id ?? null);
+  const scope = useMemo(() => ({ ws, principal }), [ws, principal]);
+  const qc = useQueryClient();
+  useEffect(() => clearOtherWorkScopes(qc, scope), [qc, scope]);
+  return scope;
+}
 
 export type Decision = { id: string; kind: "approve"; reason?: string } | { id: string; kind: "deny"; reason: string };
 
@@ -34,7 +78,7 @@ const stopId = (v: unknown) => (v as StopRequest | undefined)?.taskId;
  * Ids with a side effect still waiting for the server. Survives the dialog closing,
  * so a second decision or stop for the same item cannot be sent meanwhile.
  */
-function usePendingIds(mutationKey: readonly string[], pick: (vars: unknown) => string | undefined): Set<string> {
+function usePendingIds(mutationKey: readonly unknown[], pick: (vars: unknown) => string | undefined): Set<string> {
   const ids = useMutationState({
     filters: { mutationKey, status: "pending" },
     select: (m) => pick(m.state.variables),
@@ -42,8 +86,8 @@ function usePendingIds(mutationKey: readonly string[], pick: (vars: unknown) => 
   return new Set(ids.filter((id): id is string => typeof id === "string"));
 }
 
-export const usePendingDecisions = () => usePendingIds(workKeys.decide, decisionId);
-export const usePendingStops = () => usePendingIds(workKeys.stop, stopId);
+export const usePendingDecisions = () => usePendingIds(workKeys.decide(useWorkScope()), decisionId);
+export const usePendingStops = () => usePendingIds(workKeys.stop(useWorkScope()), stopId);
 
 export interface Settled<V, O> {
   variables: V;
@@ -56,7 +100,7 @@ export interface Settled<V, O> {
  * The latest answered side effect for one item, from any dialog instance, so a
  * dialog closed while its request was in flight shows the answer when reopened.
  */
-function useLastSettled<V, O>(mutationKey: readonly string[], pick: (vars: unknown) => string | undefined, id: string) {
+function useLastSettled<V, O>(mutationKey: readonly unknown[], pick: (vars: unknown) => string | undefined, id: string) {
   const all = useMutationState({
     filters: { mutationKey, status: "success" },
     select: (m) => ({
@@ -71,8 +115,8 @@ function useLastSettled<V, O>(mutationKey: readonly string[], pick: (vars: unkno
   return last;
 }
 
-export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>(workKeys.decide, decisionId, id);
-export const useLastStop = (taskId: string) => useLastSettled<StopRequest, StopOutcome>(workKeys.stop, stopId, taskId);
+export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>(workKeys.decide(useWorkScope()), decisionId, id);
+export const useLastStop = (taskId: string) => useLastSettled<StopRequest, StopOutcome>(workKeys.stop(useWorkScope()), stopId, taskId);
 
 /**
  * Re-read server state after a side effect. Online, the mutation waits for it so the
@@ -89,8 +133,9 @@ export const canQuery = (a: Availability) => a === "live" || a === "demo";
 
 export function useApprovals(enabled: boolean) {
   const { transport } = useRuntime();
+  const scope = useWorkScope();
   return useQuery({
-    queryKey: workKeys.approvals,
+    queryKey: workKeys.approvals(scope),
     enabled,
     queryFn: async () => parseApprovalList(await transport.request("exec.approval.list", {})),
   });
@@ -105,8 +150,9 @@ export function useApprovals(enabled: boolean) {
 export function useDecision() {
   const { transport } = useRuntime();
   const qc = useQueryClient();
+  const scope = useWorkScope();
   return useMutation({
-    mutationKey: workKeys.decide,
+    mutationKey: workKeys.decide(scope),
     retry: false,
     // Send now or fail now: a paused mutation would be replayed on reconnect without the person.
     networkMode: "always",
@@ -121,14 +167,15 @@ export function useDecision() {
         return classifyError(err);
       }
     },
-    onSettled: () => reconcile(qc, { queryKey: workKeys.approvals }),
+    onSettled: () => reconcile(qc, { queryKey: workKeys.approvals(scope) }),
   });
 }
 
 export function useNativeTasks(enabled: boolean) {
   const { transport } = useRuntime();
+  const scope = useWorkScope();
   return useQuery({
-    queryKey: workKeys.native,
+    queryKey: workKeys.native(scope),
     enabled,
     queryFn: async () => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 })),
   });
@@ -136,8 +183,9 @@ export function useNativeTasks(enabled: boolean) {
 
 export function useNativeTask(taskId: string, enabled: boolean) {
   const { transport } = useRuntime();
+  const scope = useWorkScope();
   return useQuery({
-    queryKey: workKeys.nativeOne(taskId),
+    queryKey: workKeys.nativeOne(scope, taskId),
     enabled: enabled && taskId !== "",
     queryFn: async () => parseNativeTaskOne(await transport.request("native_task.get", { taskId })),
   });
@@ -158,8 +206,9 @@ export function stopOutcome(res: unknown): StopOutcome {
 export function useStopTask() {
   const { transport } = useRuntime();
   const qc = useQueryClient();
+  const scope = useWorkScope();
   return useMutation({
-    mutationKey: workKeys.stop,
+    mutationKey: workKeys.stop(scope),
     retry: false,
     networkMode: "always",
     mutationFn: async ({ taskId, reason }: StopRequest): Promise<StopOutcome> => {
@@ -170,14 +219,15 @@ export function useStopTask() {
       }
     },
     onSettled: (_data, _err, { taskId }) =>
-      reconcile(qc, { queryKey: workKeys.nativeOne(taskId) }, { queryKey: workKeys.native, exact: true }),
+      reconcile(qc, { queryKey: workKeys.nativeOne(scope, taskId) }, { queryKey: workKeys.native(scope), exact: true }),
   });
 }
 
 export function useTeams(enabled: boolean) {
   const { transport } = useRuntime();
+  const scope = useWorkScope();
   return useQuery({
-    queryKey: workKeys.teams,
+    queryKey: workKeys.teams(scope),
     enabled,
     queryFn: async () => parseTeamList(await transport.request("teams.list", {})),
   });
@@ -185,8 +235,9 @@ export function useTeams(enabled: boolean) {
 
 export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
+  const scope = useWorkScope();
   return useQuery({
-    queryKey: workKeys.teamTasks(teamId ?? ""),
+    queryKey: workKeys.teamTasks(scope, teamId ?? ""),
     enabled: enabled && !!teamId,
     queryFn: async () => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId })),
   });
@@ -194,8 +245,9 @@ export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
 
 export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
   const { transport } = useRuntime();
+  const scope = useWorkScope();
   return useQuery({
-    queryKey: workKeys.teamTask(teamId, taskId),
+    queryKey: workKeys.teamTask(scope, teamId, taskId),
     enabled: enabled && teamId !== "" && taskId !== "",
     queryFn: async () => parseTeamTaskOne(await transport.request("teams.tasks.get", { teamId, taskId })),
   });
@@ -207,8 +259,9 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
  */
 export function useRunTimeline(runId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
+  const scope = useWorkScope();
   return useQuery({
-    queryKey: workKeys.timeline(runId ?? ""),
+    queryKey: workKeys.timeline(scope, runId ?? ""),
     enabled: enabled && !!runId,
     queryFn: async () => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 })),
   });
