@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 /** The real app on BFF parts with the bridge connected; `list(n)` answers the n-th fresh workspace read. */
-async function mount(list: (n: number) => Response) {
+async function mount(list: (n: number) => Response | Promise<Response>) {
   const calls: string[] = [];
   let fresh = 0;
   const fetch: typeof globalThis.fetch = async (input) => {
@@ -120,6 +120,45 @@ describe("workspace menu on the web", () => {
     expect(held).toContain(true);
     expect(bff.adapter.workspaceId()).toBe("ws_1");
     expect(useSession.getState().workspace?.id).toBe("ws_1");
+  });
+});
+
+describe("workspace menu timeout", () => {
+  /** The shell's switch time limit (`LOAD_TIMEOUT_MS` in the app-core shell). */
+  const SHELL_SWITCH_TIMEOUT_MS = 15_000;
+
+  it("keeps the confirmed workspace when a switch the shell gave up on answers late", async () => {
+    let answerSwitch: () => void = () => {};
+    const { bff } = await mount((n) => {
+      if (n !== 2) return Response.json({ workspaces: [ACME, BETA] });
+      // The switch's membership read stalls until the test answers it.
+      return new Promise<Response>((resolve) => {
+        answerSwitch = () => resolve(Response.json({ workspaces: [ACME, BETA] }));
+      });
+    });
+    const held: boolean[] = [];
+    const unsubscribe = useSession.subscribe((s) => held.push(s.workspaceUnconfirmed));
+    fireEvent.click(await screen.findByRole("button", { name: /Switch workspace/ }));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Beta/ }));
+      await act(() => vi.advanceTimersByTimeAsync(SHELL_SWITCH_TIMEOUT_MS));
+    } finally {
+      vi.useRealTimers();
+    }
+    // The bridge re-read the list and confirmed Acme: side effects are released.
+    await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
+    expect(useSession.getState().workspace?.id).toBe("ws_1");
+    unsubscribe();
+    expect(held).toContain(true);
+    // The stalled switch answers now; it was overtaken and changes nothing.
+    await act(async () => {
+      answerSwitch();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(bff.adapter.workspaceId()).toBe("ws_1");
+    expect(useSession.getState().workspace?.id).toBe("ws_1");
+    expect(useSession.getState().lateSwitch).toBeNull();
   });
 });
 

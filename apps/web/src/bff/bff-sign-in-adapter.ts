@@ -63,6 +63,8 @@ export class BffSignInAdapter implements SignInAdapter {
   private readonly issuer: URL;
   private signingOut = false;
   private loadingWorkspace: Promise<string | null> | null = null;
+  /** Bumped by every switch and confirmation: only the latest may change the workspace. */
+  private switchSeq = 0;
 
   constructor(
     private readonly client: BffClient,
@@ -177,12 +179,16 @@ export class BffSignInAdapter implements SignInAdapter {
    * (`WorkspaceSwitchRefused`) and the current one stays. Any other failure (list
    * unreadable, session changed meanwhile) throws without changing the workspace; the
    * shell then holds side effects until `confirmWorkspace` settles which one is active.
+   * A switch overtaken by a later switch or confirmation (for example one the shell gave
+   * up on after its timeout) throws instead of changing the workspace afterwards.
    */
   readonly switchWorkspace = async (id: string): Promise<SessionWorkspace> => {
     const before = this.session;
+    const seq = ++this.switchSeq;
     if (before.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
     const listed = openWorkspaces(await this.client.json("GET", FRESH_WORKSPACES));
     if (this.session !== before) throw new Error("The session changed during the workspace switch");
+    if (seq !== this.switchSeq) throw new Error("A later switch or confirmation took over");
     this.setList(listed);
     const target = listed.find((w) => w.id === id);
     if (!target) throw new WorkspaceSwitchRefused();
@@ -199,9 +205,12 @@ export class BffSignInAdapter implements SignInAdapter {
    */
   async confirmWorkspace(): Promise<SessionWorkspace | null> {
     const before = this.session;
+    // Any switch still waiting for its answer no longer applies: this answer settles it.
+    const seq = ++this.switchSeq;
     if (before.status !== "signed-in") return null;
     const listed = openWorkspaces(await this.client.json("GET", FRESH_WORKSPACES, undefined, AbortSignal.timeout(WORKSPACE_READ_MS)));
     if (this.session !== before) throw new Error("The session changed while confirming the workspace");
+    if (seq !== this.switchSeq) throw new Error("A later switch or confirmation took over");
     this.setList(listed);
     const current = listed.find((w) => w.id === before.account.workspace?.id);
     if (current) return current;
