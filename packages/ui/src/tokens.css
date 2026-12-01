@@ -1098,8 +1098,23 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.topbar .menu-wrap {
+/*
+ * The bar never grows past the viewport: every item keeps its size except the workspace
+ * switcher, whose name truncates. Above 767px search only takes the space left over, so
+ * the switcher is capped to leave search room.
+ */
+.topbar > * {
+  flex-shrink: 0;
+}
+.topbar > .topbar-ws {
+  display: flex;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: min(320px, 40%);
+}
+.topbar-ws .menu-wrap {
+  min-width: 0;
+  max-width: 100%;
 }
 .topbar .ws {
   min-width: 0;

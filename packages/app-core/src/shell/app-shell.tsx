@@ -3,10 +3,10 @@ import { DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNo
 import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import type { ScreenId } from "../routes";
-import { useAvailability, useConnectionState, useRuntime, useT } from "../runtime";
+import { useAvailability, useRuntime, useT } from "../runtime";
 import { AccountMenu } from "./account-menu";
-import { useAppStatus } from "./app-status";
 import { CommandPalette } from "./command-palette";
+import { ConnectionDot, useConnectionStatus } from "./connection-status";
 import { StopBarSlot } from "./device-control";
 import { useDockPersistence } from "./dock-persistence";
 import { shellMessages } from "./messages";
@@ -30,32 +30,15 @@ import { WorkspaceMenu } from "./workspace-menu";
 
 export { PageFallback } from "./system-states";
 
-type Tone = "ok" | "warn" | "bad" | "neutral";
-
+/**
+ * Connection status in the top bar. Below 1024px only the dot shows here; the account
+ * menu repeats the label, so the status never relies on colour alone.
+ */
 function ConnectionIndicator() {
-  const t = useT(shellMessages);
-  const { transport } = useRuntime();
-  const state = useConnectionState();
-  const degraded = useAppStatus((s) => Object.keys(s.degraded).length > 0);
-  // The fixture transport never connects to anything; it must not look connected.
-  const [label, tone]: [string, Tone] =
-    transport.kind === "fixture"
-      ? [t("demoConnection"), "neutral"]
-      : state === "connected"
-        ? degraded
-          ? [t("degradedIndicator"), "warn"]
-          : [t("connected"), "ok"]
-        : state === "connecting"
-          ? [t("connecting"), "warn"]
-          : state === "reconnecting"
-            ? [t("reconnecting"), "warn"]
-            : state === "offline"
-              ? [t("offline"), "bad"]
-              : [t("signedOut"), "neutral"];
-  const dot = { ok: undefined, warn: "var(--warning)", bad: "var(--danger)", neutral: "var(--ink-3)" }[tone];
+  const { label, tone } = useConnectionStatus();
   return (
     <span className="row small muted" style={{ gap: 6 }} role="status" title={label}>
-      <span className="live" aria-hidden="true" style={dot ? { background: dot } : undefined} />
+      <ConnectionDot tone={tone} />
       <span className="conn-label">{label}</span>
     </span>
   );
@@ -104,7 +87,10 @@ function Topbar({ onOpenPalette, onShowShortcuts, onInstall }: { onOpenPalette()
         <img src={logoUrl} alt="" />
         <b>dewee</b>
       </Link>
-      <WorkspaceMenu />
+      {/* The only part of the top bar that shrinks: a long workspace name truncates. */}
+      <div className="topbar-ws">
+        <WorkspaceMenu />
+      </div>
       {demo && <DemoBadge label={t("demo")} title={t("demoTitle")} />}
       <button type="button" className="searchbox" onClick={onOpenPalette} style={{ cursor: "text" }}>
         <Icon name="search" size={14} strokeWidth={2} />
