@@ -33,7 +33,10 @@ const ACC_OTHER_USER: SignedInAccount = { ...ACC_A, id: "acc-c", user: { id: "u-
 const ROOM_1: ChatTarget = { agentId: "a1", sessionKey: "s1", agentName: "Agent" };
 const ROOM_2: ChatTarget = { agentId: "a1", sessionKey: "s2", agentName: "Agent" };
 
-function setup(handlers: Record<string, FixtureHandler>, opts: { initial?: ConnectionState; verified?: boolean } = {}) {
+function setup(
+  handlers: Record<string, FixtureHandler>,
+  opts: { initial?: ConnectionState; verified?: boolean; adapterSignedIn?: boolean } = {},
+) {
   const base = createFixtureTransport({ "chat.history": () => ({ messages: [] }), ...handlers });
   const states = new Emitter<ConnectionState>();
   let state = opts.initial ?? "connected";
@@ -42,7 +45,7 @@ function setup(handlers: Record<string, FixtureHandler>, opts: { initial?: Conne
     state = s;
     states.emit(s);
   };
-  const fake = createFakeAdapter({}, { status: "signed-in", account: ACC_A });
+  const fake = createFakeAdapter({}, opts.adapterSignedIn === false ? { status: "signed-out" } : { status: "signed-in", account: ACC_A });
   useSession.getState().setSession(ACC_A.user, ACC_A.workspace);
   const wrapper = ({ children }: { children: ReactNode }) => {
     const inner = (
@@ -68,7 +71,9 @@ function setup(handlers: Record<string, FixtureHandler>, opts: { initial?: Conne
       fake.setSession({ status: "signed-in", account });
       useSession.getState().setSession(account.user, account.workspace);
     });
-  return { ...hook, setConnection, switchTo };
+  /** The adapter alone changes, the shell session stays (the adapter finished loading). */
+  const verify = (account: SignedInAccount) => act(() => fake.setSession({ status: "signed-in", account }));
+  return { ...hook, setConnection, switchTo, verify };
 }
 
 const lastText = (messages: { text: string; delivery?: string }[]) => messages.at(-1);
@@ -203,12 +208,33 @@ describe("unsettled messages for the app session", () => {
     expect(unload()).toBe(false);
   });
 
-  it("are discarded when the account signs out", async () => {
+  it("keep history and what is on screen when the identity becomes verified", async () => {
+    const history = { messages: [{ role: "assistant", content: "Chào bạn", agentId: "a1" }] };
+    const { result, verify, rerender } = setup({ "chat.history": () => history }, { initial: "offline", adapterSignedIn: false });
+    await waitFor(() => expect(result.current.messages.map((m) => m.text)).toEqual(["Chào bạn"]));
+    act(() => result.current.send("trước khi xác minh"));
+    await waitFor(() => expect(unsettledCount()).toBe(1));
+
+    verify(ACC_A);
+    await waitFor(() => expect(result.current.messages.map((m) => m.text)).toEqual(["Chào bạn", "trước khi xác minh"]));
+    expect(unsettledCount()).toBe(1);
+    // Now kept under the verified key: it survives a switch.
+    rerender(ROOM_2);
+    await waitFor(() => expect(result.current.messages).toEqual([]));
+    rerender(ROOM_1);
+    await waitFor(() => expect(lastText(result.current.messages)).toMatchObject({ text: "trước khi xác minh", delivery: "queued" }));
+    expect(unsettledCount()).toBe(1);
+  });
+
+  it("outlive a cleared session that is not a sign-out", async () => {
     const { result } = setup({}, { initial: "offline" });
     await waitFor(() => expect(result.current.historyStatus).toBe("success"));
-    act(() => result.current.send("trước khi đăng xuất"));
+    act(() => result.current.send("vẫn còn"));
     await waitFor(() => expect(unsettledCount()).toBe(1));
     act(() => useSession.getState().setSession(null, null));
-    expect(unsettledCount()).toBe(0);
+    await waitFor(() => expect(result.current.messages).toEqual([]));
+    expect(unsettledCount()).toBe(1);
+    act(() => useSession.getState().setSession(ACC_A.user, ACC_A.workspace));
+    await waitFor(() => expect(lastText(result.current.messages)?.text).toBe("vẫn còn"));
   });
 });

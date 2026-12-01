@@ -111,17 +111,15 @@ export function unsettledCount(): number {
   return total();
 }
 
-/** Drops everything, after a completed sign-out. */
+/**
+ * Drops everything. Called by the sign-out flow once sign-out completed, not on every
+ * cleared session, so a switch that passes through no identity loses nothing.
+ */
 export function discardUnsettled(): void {
   kept.clear();
   unkept.clear();
   changed();
 }
-
-// Signed out, by the user or the server: nothing typed under that account outlives it.
-useSession.subscribe((s, prev) => {
-  if (prev.user && !s.user) discardUnsettled();
-});
 
 function subscribe(listener: Listener): () => void {
   listeners.add(listener);

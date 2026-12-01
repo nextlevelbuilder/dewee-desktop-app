@@ -41,6 +41,11 @@ export interface ChatState {
 export type ChatAction =
   /** A new conversation or identity: start clean, with any unsettled messages kept for it. */
   | { type: "reset"; owner?: string; keep?: boolean; local?: ChatMessage[] }
+  /**
+   * Same conversation and account, but whether it has a verified key changed (the sign-in
+   * adapter finished loading, say): keep everything and adopt any kept messages for the key.
+   */
+  | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[] }
   | { type: "history"; messages: ChatMessage[] }
   /** The server reports a run already in flight when the conversation opens (reload, second device). */
   | { type: "resume"; runId?: string }
@@ -142,6 +147,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "reset":
       return { ...initialChatState, owner: action.owner, keep: action.keep, local: action.local ?? [] };
+    case "retag": {
+      const extra = (action.local ?? []).filter((k) => !state.local.some((m) => m.id === k.id));
+      return { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
+    }
     case "resume":
       return state.run ? state : { ...state, run: emptyRun(action.runId) };
     case "history":
@@ -218,6 +227,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
  * A history match is evidence, not proof: it is counted (see `hasLanded`), and a message
  * from someone else with the same words can look the same.
  * - `sent`: the server acknowledged it. Retired once history holds it, shown until then.
+ *   If the server stored the words in a different form, it stays shown until the
+ *   conversation is left (acknowledged messages are not kept).
  * - `sending`: hidden while history appears to hold it (no duplicate on screen); its own
  *   reply still decides, so it can reappear.
  * - `unknown`: always shown and never resent on its own. Marked "Couldn't confirm" while

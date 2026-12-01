@@ -72,6 +72,11 @@ export function useChatSession(target: ChatTarget | null) {
   // Unsettled messages are kept across switches only under a verified identity key.
   const keepKey = useUnsettledKey(conversation);
   const owner = keepKey ?? (conversation ? JSON.stringify(["unverified", scope, conversation]) : undefined);
+  /** The conversation under the shell's account and workspace; the owner may change within it as verification does. */
+  const base = conversation ? JSON.stringify([scope, conversation]) : undefined;
+  const lastBase = useRef<string | undefined>(undefined);
+  /** Earlier owners of the conversation on screen, so a send outcome under one still reaches it. */
+  const aliases = useRef(new Set<string>());
   /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
   const current = state.owner === owner;
 
@@ -85,16 +90,31 @@ export function useChatSession(target: ChatTarget | null) {
   });
 
   // A new conversation or identity starts clean, apart from its own kept unsettled messages.
+  // When only verification changed (the sign-in adapter finished loading, say), the same
+  // conversation under the same account keeps what it shows and moves to the new owner.
   useEffect(() => {
     const keep = !!keepKey && keepKey === owner;
-    dispatch({ type: "reset", owner, keep, local: keep && owner ? keptUnsettled(owner) : [] });
-    setStopError(false);
-    lastAsk.current = null;
+    const local = keep && owner ? keptUnsettled(owner) : [];
+    const prev = stateRef.current;
+    if (base && base === lastBase.current) {
+      if (prev.owner && prev.owner !== owner) {
+        aliases.current.add(prev.owner);
+        // The state now lives under the new owner; the old kept entry would count twice.
+        if (prev.keep) recordUnsettled(prev.owner, [], true);
+      }
+      dispatch({ type: "retag", owner, keep, local });
+    } else {
+      aliases.current.clear();
+      dispatch({ type: "reset", owner, keep, local });
+      setStopError(false);
+      lastAsk.current = null;
+    }
+    lastBase.current = base;
     return () => {
       // Without a verified key nothing is kept: closing the conversation ends its messages.
       if (owner && !keep) forgetUnkept(owner);
     };
-  }, [owner, keepKey]);
+  }, [owner, keepKey, base]);
 
   // Keep the store in step with this conversation, under the owner the state belongs to.
   useEffect(() => {
@@ -105,14 +125,15 @@ export function useChatSession(target: ChatTarget | null) {
   useEffect(
     () =>
       onSendSettled((from, id, patch) => {
-        if (from === stateRef.current.owner) dispatch({ type: "delivery", id, ...patch });
+        if (from === stateRef.current.owner || aliases.current.has(from)) dispatch({ type: "delivery", id, ...patch });
       }),
     [],
   );
 
+  // Re-applied after every reset too: the query key may not change when the owner does.
   useEffect(() => {
-    if (history.data) dispatch({ type: "history", messages: history.data });
-  }, [history.data]);
+    if (history.data && state.owner) dispatch({ type: "history", messages: history.data });
+  }, [history.data, state.owner]);
 
   /** Asks the server whether a run is in flight: resume it, or clear one that lost its end event. */
   const checkRun = useCallback(async () => {
@@ -129,9 +150,10 @@ export function useChatSession(target: ChatTarget | null) {
     }
   }, [transport, agentId, sessionKey, history.refetch]);
 
+  // Also after every reset, which clears the run.
   useEffect(() => {
-    void checkRun();
-  }, [checkRun]);
+    if (state.owner) void checkRun();
+  }, [checkRun, state.owner]);
 
   const nameFor = useRef<(id?: string) => string>(() => "");
   nameFor.current = (id?: string) => {
