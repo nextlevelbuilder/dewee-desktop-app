@@ -261,7 +261,9 @@ jobs:
           - platform: macos-latest
             args: --target universal-apple-darwin
           - platform: ubuntu-22.04
-            args: ""
+            # AppImage bundling downloads a GStreamer plugin whose hash check fails
+            # upstream; Linux ships deb and rpm until that is resolved.
+            args: --bundles deb,rpm
           - platform: windows-latest
             args: ""
     runs-on: ${{ matrix.platform }}
