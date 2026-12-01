@@ -68,9 +68,7 @@ describe("demo shell per account", () => {
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     // The router's state moves before React commits the new page, so wait for the shell itself.
-    await waitFor(() =>
-      expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)", "AgentWiki (community)"]),
-    );
+    await waitFor(() => expect(dockApps()).toEqual(["Kho hàng", "Lịch", "Đơn hàng", "Ghi chú", "AgentBrain (community)"]));
     expect(inboxBadge()).toBe("4");
   });
 
