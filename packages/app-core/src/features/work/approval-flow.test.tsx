@@ -1,0 +1,284 @@
+// @vitest-environment jsdom
+import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
+import { onlineManager } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import InboxScreen from "../../screens/inbox";
+import { expectBlocked, renderScreen } from "./test-utils";
+
+const APPROVAL = {
+  id: "apv-1",
+  commandSummary: "Send restock quote",
+  command: "python send_quote.py --quote 142",
+  approveAllowed: true,
+  agentId: "agent-1",
+  riskClass: "external_send",
+  status: "pending",
+  createdAt: Date.now() - 60_000,
+  expiresAt: Date.now() + 3_600_000,
+  workingDirectory: "workspace/quotes",
+  durable: true,
+};
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function renderInbox(handlers: Partial<Record<ClientMethod, FixtureHandler>>, path = "/inbox") {
+  return renderScreen(InboxScreen, { path, handlers: { "native_task.list": () => ({ tasks: [], count: 0 }), ...handlers } });
+}
+
+async function openApproval() {
+  fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+  return screen.findByRole("dialog", { name: "Dewee approval" });
+}
+
+function approveOnce() {
+  fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
+}
+
+afterEach(() => {
+  cleanup();
+  onlineManager.setOnline(true);
+});
+
+describe("approval decision flow", () => {
+  it("shows pending until the server confirms, never optimistically", async () => {
+    let pending = [APPROVAL];
+    const answer = deferred<unknown>();
+    const approve = vi.fn((params: unknown) => {
+      expect(params).toEqual({ id: "apv-1", always: false });
+      return answer.promise;
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending }), "exec.approval.approve": approve });
+    await openApproval();
+    expect(screen.getByText(APPROVAL.command)).toBeTruthy();
+    expect(screen.getByText("Sends outside the workspace")).toBeTruthy();
+    approveOnce();
+    // Pending shows in the trusted dialog and on the inbox card behind it.
+    expect(await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    expect(screen.getAllByText("Waiting for Dewee to confirm…")).toHaveLength(2);
+    expect(screen.queryByText("Approved · runs once")).toBeNull();
+    pending = [];
+    await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
+    expect(await screen.findByText("Approved · runs once")).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one request when confirm is clicked twice before re-rendering", async () => {
+    const approve = vi.fn(() => deferred<unknown>().promise);
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    const confirm = screen.getByRole("button", { name: "Approve and run once" });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await screen.findAllByText("Waiting for Dewee to confirm…");
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps deny reachable with an 'add a reason' hint until a reason is given", async () => {
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.deny": deny });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    const confirm = screen.getByRole("button", { name: "Deny request" });
+    expectBlocked(confirm, "Add a reason to deny this request.", request);
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "   " } });
+    expectBlocked(confirm, "Add a reason to deny this request.", request);
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "  Use the other supplier  " } });
+    expect(confirm.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryByText("Add a reason to deny this request.")).toBeNull();
+    fireEvent.click(confirm);
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(deny).toHaveBeenCalledWith({ id: "apv-1", reason: "Use the other supplier" }, expect.any(Function));
+  });
+
+  it("reconciles an unknown outcome by refetching, without resending", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    const approve = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
+    await openApproval();
+    const listCalls = list.mock.calls.length;
+    approveOnce();
+    expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(list.mock.calls.length).toBeGreaterThan(listCalls);
+  });
+
+  it("says so when the re-check also fails, and only re-checks on request", async () => {
+    let listFails = false;
+    const list = vi.fn(() => {
+      if (listFails) throw new Error("offline");
+      return { pending: [APPROVAL] };
+    });
+    const approve = vi.fn(() => {
+      listFails = true;
+      throw new Error("socket closed");
+    });
+    renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/couldn't re-check yet/, undefined, { timeout: 4000 })).toBeTruthy();
+    const calls = list.mock.calls.length;
+    listFails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
+    expect(list.mock.calls.length).toBeGreaterThan(calls);
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers to review again only after a busy server is re-checked", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "UNAVAILABLE", message: "busy", retryable: true });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Dewee was busy and didn't apply it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review again" }));
+    expect(screen.getByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("never queues a decision while offline or replays it on reconnect", async () => {
+    const approve = vi.fn(() => {
+      throw new Error("network down");
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    act(() => onlineManager.setOnline(false));
+    approveOnce();
+    expect(await screen.findByText(/You're offline/)).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains a server refusal", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
+      },
+    });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Dewee refused this decision/)).toBeTruthy();
+  });
+
+  it("says an approval held while the workspace is being confirmed was paused and never sent", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      // What the app's transport wrapper throws while the active workspace is unconfirmed.
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "", retryable: true });
+      },
+    });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Changes are paused while Dewee confirms which workspace is active/)).toBeTruthy();
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.queryByText("Outcome unknown")).toBeNull();
+    // Still waiting, so it can be decided again once the workspace is confirmed.
+    expect(await screen.findByRole("button", { name: "Review again" })).toBeTruthy();
+  });
+
+  it("lets the person still deny after a refused approval, also after reopening", async () => {
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
+      },
+      "exec.approval.deny": deny,
+    });
+    await openApproval();
+    approveOnce();
+    await screen.findByText(/Dewee refused this decision/);
+    fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    await openApproval();
+    expect(screen.getByText(/Dewee refused this decision/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "Not this supplier" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(deny).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains a request that was already decided or expired", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "NOT_FOUND", message: "gone" });
+      },
+    });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/can't find this request for you any more/)).toBeTruthy();
+  });
+
+  it("keeps approve focusable with the reason when the full command is hidden", async () => {
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, command: "", approveAllowed: false }] }) });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /can't show the full command/, request);
+    expect(screen.queryByRole("button", { name: "Approve and run once" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Deny…" }) as HTMLButtonElement).getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("gives a reason when the server does not allow approving here", async () => {
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, approveAllowed: false }] }) });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /doesn't allow approving this request/, request);
+  });
+
+  it("switches to the expired state when the request expires during the confirm step", async () => {
+    const approve = vi.fn(() => ({ resolved: true, decision: "allow-once" }));
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expiresAt: Date.now() + 1500 }] }),
+      "exec.approval.approve": approve,
+    });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    expect(screen.getByRole("button", { name: "Approve and run once" })).toBeTruthy();
+    expect(await screen.findByText("This request expired. Ask the agent to try again.", undefined, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve and run once" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), "Expired requests can't be approved.");
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it("blocks approving an expired request, with the reason", async () => {
+    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expiresAt: Date.now() - 1000 }] }) });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), "Expired requests can't be approved.");
+  });
+
+  it("shows the answer to a decision sent before the dialog was closed and reopened", async () => {
+    let pending = [APPROVAL];
+    const answer = deferred<unknown>();
+    const { router, request } = renderInbox({ "exec.approval.list": () => ({ pending }), "exec.approval.approve": () => answer.promise });
+    await openApproval();
+    approveOnce();
+    await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    // The card's Review stays reachable but inert while the decision is in flight.
+    expectBlocked(await screen.findByRole("button", { name: "Review" }), "Waiting for Dewee to confirm…", request);
+    await act(async () => router.navigate("/inbox?review=apv-1"));
+    expect(await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    pending = [];
+    await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
+    expect(await screen.findByText("Approved · runs once")).toBeTruthy();
+  });
+});

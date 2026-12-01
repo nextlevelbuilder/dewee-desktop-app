@@ -1,10 +1,104 @@
-import { StateNotice } from "@dewee/ui";
+import { logoUrl, mascotUrl } from "@dewee/ui";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
+import { startDemo } from "../../features/start/demo-registry";
+import { SampleBadge } from "../../features/start/page-header";
+import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
+import { useSignIn } from "../../features/start/use-sign-in";
+import { safeReturnPath } from "../../features/work/return-path";
+import { useRuntime, useT } from "../../runtime";
+import { loginMessages } from "./messages";
+import { ServerPanel } from "./server-panel";
+import { AccountsCard, HandoffCard, HelpCard } from "./status-panel";
 
-/** Placeholder until the "login" screen from the design lands. */
-export default function Screen() {
+/** Sign in (design board 01). */
+export default function LoginScreen() {
+  const t = useT(loginMessages);
+  const { demo } = useRuntime();
+  const signIn = useSignIn();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const noticeBodyId = useId();
+  const [kind, setKind] = useState<ServerChoice["kind"]>(demo ? "self-hosted" : "cloud");
+  const [address, setAddress] = useState("");
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const target = resolveServer(kind === "cloud" ? { kind } : { kind, address });
+  const { status, account, reset } = signIn;
+
+  // Demo builds prefill a sample self-hosted address; stable bundles never contain it.
+  useEffect(() => {
+    if (!demo) return;
+    let cancelled = false;
+    void startDemo().then((d) => {
+      if (!cancelled) setAddress((current) => current || d.sampleServer);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [demo]);
+
+  // The adapter already reports the new session (the session observer resets the
+  // previous account's state and shows the new identity); this only leaves sign-in,
+  // back to the page that sent the user here when that is a safe in-app path. The
+  // destination route checks availability and authority again as it renders.
+  // Sign-in never returns to sign-in.
+  const rawFrom = (location.state as { from?: unknown } | null)?.from;
+  const from = typeof rawFrom === "string" ? safeReturnPath(rawFrom) : null;
+  const returnTo = from && from.split(/[?#]/)[0] !== "/login" ? from : "/";
+  useEffect(() => {
+    if (status === "done" && account) navigate(returnTo, { replace: true });
+  }, [status, account, navigate, returnTo]);
+
+  const changeServer = (next: () => void) => {
+    next();
+    reset();
+  };
+
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="login" body="This screen is being implemented." />
-    </main>
+    <div className="st-bare">
+      <span className="drum-face strong" aria-hidden="true" style={{ width: 1100, left: -420, top: -200 }} />
+      <main className="st-bare-left">
+        <div className="row" style={{ gap: 14 }}>
+          <Link className="brand" to="/" aria-label={t("brandHome")}>
+            <img src={logoUrl} alt="" style={{ width: 40, height: 34 }} />
+            <b style={{ fontSize: 28 }}>dewee</b>
+          </Link>
+          <SampleBadge />
+          <span className="grow" />
+          <img className="mascot" src={mascotUrl} alt="" aria-hidden="true" style={{ width: 84 }} />
+        </div>
+        <h1 className="h1 st-hero">
+          {t("title")} <span className="em">{t("titleEm")}</span>
+        </h1>
+        <p className="sub" style={{ margin: 0, fontSize: 16, maxWidth: "46ch" }}>
+          {t("lead")}
+        </p>
+        <ServerPanel
+          kind={kind}
+          address={address}
+          host={target.ok ? target.host : null}
+          signIn={signIn}
+          onKind={(k) => changeServer(() => setKind(k))}
+          onAddress={(a) => changeServer(() => setAddress(a))}
+          onUnavailable={() => {
+            noticeRef.current?.focus();
+          }}
+          noticeBodyId={noticeBodyId}
+        />
+      </main>
+      <aside className="st-bare-right st-tinted">
+        <div className="col" style={{ width: "100%", maxWidth: 440, gap: 14 }}>
+          <HandoffCard
+            signIn={signIn}
+            host={target.ok ? target.host : null}
+            origin={target.ok ? target.origin : null}
+            noticeRef={noticeRef}
+            noticeBodyId={noticeBodyId}
+          />
+          <AccountsCard signIn={signIn} />
+          <HelpCard />
+        </div>
+      </aside>
+    </div>
   );
 }

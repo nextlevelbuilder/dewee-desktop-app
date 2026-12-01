@@ -15,6 +15,12 @@ export interface ErrorShape {
   code: string;
   message: string;
   details?: unknown;
+  /**
+   * Present only when the Gateway sent it; the Gateway omits it unless it is true.
+   * Relays pass it through only when the Gateway sent it, and never fill in a default
+   * false: an explicit false overrides the retryable default of kinds such as
+   * `unavailable` and `rate-limited` (see `RpcError` and `classifyError`).
+   */
   retryable?: boolean;
   retryAfterMs?: number;
 }

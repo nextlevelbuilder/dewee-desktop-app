@@ -1,0 +1,222 @@
+/* Conversation layout. Design classes come from @dewee/ui tokens.css; this file only adds
+   layout and responsive rules for the room, DM/thread and compact boards. Tokens only. */
+
+/* tokens.css styles .chip for spans; chips used as buttons here need the native border removed.
+   Scoped to this lane's containers until the shared token gains the reset. */
+.cv-main button.chip,
+.apppanel button.chip,
+.cv-sheet button.chip,
+.cv-search button.chip {
+  border: 0;
+}
+
+/* Unavailable controls stay focusable (aria-disabled) but look and act inert. */
+.cv-off,
+.cv-off:hover,
+label.cv-off {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.cv-off:focus-visible {
+  opacity: 0.8;
+}
+
+.cv-room {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+.cv-side {
+  width: 250px;
+  flex: none;
+  padding: 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow: auto;
+}
+.cv-main {
+  flex: 999 1 420px;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cv-head {
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--rule);
+}
+.cv-list-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.cv-list {
+  flex: 1;
+  overflow: auto;
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.cv-jump {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.cv-composer {
+  padding: 10px 22px 16px;
+}
+.cv-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  min-width: 220px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px;
+  z-index: 20;
+  border-radius: 14px;
+}
+.cv-panel {
+  flex: 1 1 380px;
+  max-width: 430px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cv-banner {
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+  font-size: 13px;
+}
+.cv-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.cv-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  animation: cv-blink 1.2s infinite ease-in-out;
+}
+.cv-dots i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.cv-dots i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+@keyframes cv-blink {
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+.cv-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 72vh;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-top: 1px solid var(--rule);
+  border-radius: 18px 18px 0 0;
+  box-shadow: var(--shadow-3);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.cv-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  background: var(--overlay);
+  border: 0;
+}
+/* The 390 px preview frame on wide windows reuses the narrow-window spacing. */
+.cv-frame .cv-sheet,
+.cv-frame .cv-sheet-scrim {
+  position: absolute;
+}
+.cv-frame .cv-head,
+.cv-frame .cv-banner {
+  padding: 10px 14px;
+}
+.cv-frame .cv-list {
+  padding: 14px;
+}
+.cv-frame .cv-composer {
+  padding: 8px 10px 10px;
+}
+.cv-frame .cv-hint {
+  display: none;
+}
+.cv-frame .cv-side.cv-alone {
+  width: 100%;
+  border-right: 0;
+}
+
+/* Wide windows keep side list, room and panel; mid widths drop the side list when a panel is open. */
+@media (max-width: 1279px) {
+  .cv-room.has-panel .cv-side {
+    display: none;
+  }
+}
+@media (max-width: 1023px) {
+  .cv-side {
+    width: 220px;
+  }
+  .cv-room .apppanel,
+  .cv-room .cv-panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    box-shadow: var(--shadow-3);
+  }
+  .cv-room .cv-panel {
+    width: min(430px, 100%);
+    max-width: none;
+  }
+}
+/* Narrow window (390): the list and the room are separate views; panels become sheets. */
+@media (max-width: 767px) {
+  .cv-side {
+    display: none;
+  }
+  .cv-side.cv-alone {
+    display: flex;
+    width: 100%;
+    border-right: 0;
+  }
+  .cv-head,
+  .cv-banner {
+    padding: 10px 14px;
+  }
+  .cv-list {
+    padding: 14px;
+  }
+  .cv-composer {
+    padding: 8px 10px 10px;
+  }
+  .cv-hint {
+    display: none;
+  }
+  .cv-room .cv-panel {
+    width: 100%;
+  }
+}

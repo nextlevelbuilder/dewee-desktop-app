@@ -97,13 +97,11 @@ export function OffNotice({ id, reason, children }: { id: string; reason: string
   );
 }
 
-/** Look of a dark control; mirrors the `:disabled` button style for `aria-disabled`. */
-export const OFF_STYLE = { opacity: 0.55, cursor: "not-allowed" } as const;
-
 /**
  * A designed control whose action is not available here. It has no click handler and
  * never executes anything. It uses aria-disabled rather than `disabled` so keyboard and
- * screen-reader users can still reach it and hear the reason it points at.
+ * screen-reader users can still reach it and hear the reason it points at. Its look comes
+ * from the shared `[aria-disabled="true"]` style in @dewee/ui.
  */
 export function OffButton({
   label,
@@ -119,7 +117,7 @@ export function OffButton({
   small?: boolean;
 }) {
   return (
-    <Button variant={variant} small={small} aria-disabled="true" aria-describedby={reasonId} title={reason} style={OFF_STYLE}>
+    <Button variant={variant} small={small} aria-disabled="true" aria-describedby={reasonId} title={reason}>
       {label}
     </Button>
   );

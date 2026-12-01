@@ -1,0 +1,217 @@
+import { Button, Skeleton, StateNotice } from "@dewee/ui";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
+import { useT } from "../../runtime";
+import { useSession } from "../../shell/session";
+import { isRunActive, type RunState } from "./chat-reducer";
+import { Composer, type ComposerItem } from "./composer";
+import type { DemoPin } from "./demo-store";
+import { failureKind, failureReason } from "./errors";
+import type { MessageHandlers } from "./message-item";
+import { MessageList } from "./message-list";
+import { convMessages, roomMessages } from "./messages";
+import type { ChatMessage } from "./types";
+import { WidgetActionsContext } from "./ui-helpers";
+import "./conversation.css";
+
+/** What a conversation surface needs, whether backed by an agent session or local demo data. */
+export interface ConversationModel {
+  messages: ChatMessage[];
+  run: RunState | null;
+  connection: string;
+  historyStatus: "pending" | "error" | "success";
+  /** Why history failed; decides between access, update and retry guidance. */
+  historyError?: unknown;
+  reloadHistory(): unknown;
+  stopError: boolean;
+  send(text: string): void;
+  retry?(id: string): void;
+  discard?(id: string): void;
+  stop(): void;
+  retryRun(): void;
+  dismissRun(): void;
+  /** Messages are only kept on this device (demo person-to-person DMs). */
+  localOnly?: boolean;
+}
+
+/** Person-to-person conversation from demo samples; there is no client RPC method for it yet. */
+export function useLocalConversation(seed: ChatMessage[]): ConversationModel {
+  const me = useSession((s) => s.user);
+  const [extra, setExtra] = useState<ChatMessage[]>([]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a different conversation starts without this one's local messages
+  useEffect(() => setExtra([]), [seed]);
+  const messages = useMemo(() => [...seed, ...extra], [seed, extra]);
+  const noop = useCallback(() => {}, []);
+  return {
+    messages,
+    run: null,
+    connection: "connected",
+    historyStatus: "success",
+    reloadHistory: noop,
+    stopError: false,
+    localOnly: true,
+    send: (text) =>
+      text.trim() &&
+      setExtra((x) => [...x, { id: `l-${Date.now()}`, author: { kind: "me", name: me?.name ?? "" }, text: text.trim(), at: Date.now() }]),
+    stop: noop,
+    retryRun: noop,
+    dismissRun: noop,
+  };
+}
+
+/** History failed: no access, unreadable reply, or a failure worth retrying. Retry only when it can help. */
+function HistoryFailure({ error, onRetry }: { error: unknown; onRetry(): void }) {
+  const t = useT(convMessages);
+  const kind = failureKind(error);
+  if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
+  if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
+  if (kind === "refused") return <StateNotice tone="bad" title={t("refusedTitle")} body={failureReason(error)} />;
+  return <StateNotice tone="bad" title={t("historyError")} action={<Button onClick={onRetry}>{t("tryAgain")}</Button>} />;
+}
+
+export function PinStrip({ pins, onOpenApp }: { pins: DemoPin[]; onOpenApp?(appId: string): void }) {
+  const t = useT(roomMessages);
+  if (pins.length === 0) return null;
+  return (
+    <section className="pins" aria-label={t("pinned")}>
+      <span className="eyebrow" style={{ alignSelf: "center" }} aria-hidden="true">
+        {t("pinned")}
+      </span>
+      {pins.map((p) => {
+        const inner = (
+          <>
+            {p.live && <span className="live" aria-hidden="true" />}
+            {p.label}
+            {p.live && <span className="sr"> ({t("live")})</span>}
+          </>
+        );
+        return p.appId && onOpenApp ? (
+          <button key={p.id} type="button" className="pin" onClick={() => onOpenApp(p.appId!)}>
+            {inner}
+          </button>
+        ) : (
+          <Link key={p.id} className="pin" to={p.href ?? "/apps"}>
+            {inner}
+          </Link>
+        );
+      })}
+    </section>
+  );
+}
+
+/**
+ * The conversation column shared by rooms, DMs and the compact layout: header, pins,
+ * offline banner, accessible message log and composer.
+ */
+export function ConversationView({
+  model,
+  header,
+  pins,
+  footer,
+  agentName,
+  names,
+  agents,
+  apps,
+  onOpenApp,
+  onOpenThread,
+  draftKey,
+  placeholder,
+  emptyBody,
+  compact,
+  minimal,
+  label,
+}: {
+  model: ConversationModel;
+  header: ReactNode;
+  pins?: ReactNode;
+  /** Shown between the log and the composer (typing indicator). */
+  footer?: ReactNode;
+  agentName: string;
+  names: string[];
+  agents?: ComposerItem[];
+  apps?: ComposerItem[];
+  onOpenApp?(appId: string): void;
+  onOpenThread?(threadId: string): void;
+  draftKey: string;
+  placeholder: string;
+  emptyBody: string;
+  compact?: boolean;
+  minimal?: boolean;
+  label: string;
+}) {
+  const t = useT(convMessages);
+  const handlers = useMemo<MessageHandlers>(
+    () => ({ onRetry: model.retry, onDiscard: model.discard, onOpenThread }),
+    [model.retry, model.discard, onOpenThread],
+  );
+  const widgetActions = useMemo(() => ({ openApp: onOpenApp }), [onOpenApp]);
+  const offline = model.connection !== "connected";
+
+  let content: ReactNode;
+  if (model.historyStatus === "pending") {
+    content = (
+      <div className="cv-list">
+        <span className="sr">{t("loading")}</span>
+        <Skeleton lines={4} />
+      </div>
+    );
+  } else if (model.historyStatus === "error" && model.messages.length === 0) {
+    content = (
+      <div className="cv-list">
+        <HistoryFailure error={model.historyError} onRetry={() => void model.reloadHistory()} />
+      </div>
+    );
+  } else {
+    content = (
+      <MessageList
+        label={label}
+        messages={model.messages}
+        run={model.run}
+        agentName={agentName}
+        names={names}
+        compact={compact}
+        handlers={handlers}
+        onRetryRun={model.retryRun}
+        onDismissRun={model.dismissRun}
+        empty={<StateNotice title={t("emptyRoom")} body={emptyBody} />}
+      />
+    );
+  }
+
+  return (
+    <WidgetActionsContext.Provider value={widgetActions}>
+      <section className="cv-main" aria-label={label}>
+        {header}
+        {pins}
+        {offline && (
+          <div className="cv-banner" role="status">
+            {t("offline")}
+          </div>
+        )}
+        {content}
+        {footer}
+        {model.stopError && (
+          <div className="small" role="alert" style={{ padding: "0 22px", color: "var(--danger)" }}>
+            {t("stopFailed")}
+          </div>
+        )}
+        {model.localOnly && model.messages.some((m) => m.id.startsWith("l-")) && (
+          <div className="small muted" style={{ padding: "0 22px" }}>
+            {t("localOnly")}
+          </div>
+        )}
+        <Composer
+          draftKey={draftKey}
+          placeholder={placeholder}
+          onSend={model.send}
+          running={isRunActive(model.run)}
+          onStop={model.stop}
+          agents={agents}
+          apps={apps}
+          onOpenApp={onOpenApp}
+          minimal={minimal}
+        />
+      </section>
+    </WidgetActionsContext.Provider>
+  );
+}

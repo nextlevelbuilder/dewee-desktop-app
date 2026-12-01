@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+import type { Transport } from "@dewee/core";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
+import UsageScreen from ".";
+
+afterEach(cleanup);
+
+const show = (handlers: Handlers, setup?: (transport: Transport) => void) => {
+  const rendered = renderScreen(<UsageScreen />, { handlers });
+  setup?.(rendered.transport);
+  return rendered;
+};
+const quota = () => ({ currency: "VND", monthlyCap: 1_000_000, perAgentDaily: 200_000, atLimit: "pause-agents" });
+
+describe("Usage screen outside demo builds", () => {
+  it("does not send the unverified period param and shows the period as text, not a dead control", async () => {
+    const { request } = show({ "usage.summary": () => ({ periodStart: "2026-11-01", spent: 10 }), "quota.usage": quota });
+    await screen.findByText("— Usage & budget · November");
+    expect(request).toHaveBeenCalledWith("usage.summary", undefined);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("Other periods aren't available from your server yet.")).toBeTruthy();
+    expect(screen.queryByText("DEMO DATA")).toBeNull();
+  });
+
+  it("shows one primary action when every read fails", async () => {
+    show({ "usage.summary": rejectWith("UNAUTHENTICATED"), "quota.usage": rejectWith("UNAUTHENTICATED") });
+    await screen.findByText("Sign in to see this");
+    expect(screen.getAllByRole("link", { name: "Sign in" })).toHaveLength(1);
+    expect(screen.queryByText("Limits aren't available right now.")).toBeNull();
+  });
+
+  it("explains a usage method the server does not offer, with one way back and no retry", async () => {
+    show({ "usage.summary": rejectWith("METHOD_NOT_FOUND"), "quota.usage": quota });
+    await screen.findByText("Not available on this server");
+    expect(screen.getAllByRole("link", { name: "Back to Home" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("tells a member without billing access to ask an admin, without a retry", async () => {
+    show({ "usage.summary": rejectWith("PERMISSION_DENIED"), "quota.usage": rejectWith("PERMISSION_DENIED") });
+    await screen.findByText("You don't have access to this");
+    expect(screen.getByText("Ask a workspace admin for access.")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Back to Home" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("keeps a limits failure inline, with retry only when it can help", async () => {
+    show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("INTERNAL") });
+    await screen.findByText("Limits aren't available right now.");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByText("Couldn't load this")).toBeNull();
+    cleanup();
+    show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("UNAVAILABLE", true) });
+    expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 })).toBeTruthy();
+  });
+
+  it("reads the Gateway's UNAUTHORIZED as a denial of billing access, not a generic error", async () => {
+    show({ "usage.summary": rejectWith("UNAUTHORIZED"), "quota.usage": quota });
+    expect(await screen.findByText("You don't have access to this")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("asks a signed-out person to sign in and come back to usage", async () => {
+    show({ "usage.summary": rejectWith("UNAUTHORIZED"), "quota.usage": quota }, (transport) =>
+      vi.spyOn(transport, "state").mockReturnValue("signed-out"),
+    );
+    expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Sign in" })).toHaveLength(1);
+  });
+
+  it("explains a removed membership with a way back Home", async () => {
+    show({ "usage.summary": rejectWith("TENANT_ACCESS_REVOKED"), "quota.usage": quota });
+    expect(await screen.findByText("You're not a member of this workspace")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Back to Home" })).toHaveLength(1);
+  });
+
+  it("keeps an inline limits retry inert until the server's wait is over", async () => {
+    const { request } = show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("RATE_LIMITED", true, 9000) });
+    await screen.findByText("Limits aren't available right now.");
+    const button = screen.getByRole("button", { name: "Try again" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    const before = request.mock.calls.length;
+    fireEvent.click(button);
+    expect(request.mock.calls.length).toBe(before);
+  });
+
+  it("names values the server did not report, and never guesses the currency", async () => {
+    show({ "usage.summary": () => ({ spent: 512_000 }), "quota.usage": () => ({ monthlyCap: 1_000_000 }) });
+    await screen.findByText("512,000");
+    expect(screen.getAllByText("Not reported by your server").length).toBeGreaterThan(0);
+    expect(screen.getByText("Your server doesn't report spend by agent and service yet.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("₫");
+  });
+
+  it("reports an unreadable summary as an error, never as no spend", async () => {
+    show({ "usage.summary": () => ({ data: "x" }), "quota.usage": quota });
+    await screen.findByText("Couldn't load this");
+    expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
+  });
+
+  it("reports a breakdown it cannot read beside a non-zero total as an error, never as no spend", async () => {
+    show({ "usage.summary": () => ({ spent: 5, breakdown: [{ consumer: "q", total: 5 }] }), "quota.usage": quota });
+    await screen.findByText("Couldn't load this");
+    expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
+  });
+
+  it("does not claim no spend when an empty breakdown sits beside a non-zero total", async () => {
+    show({ "usage.summary": () => ({ spent: 5, breakdown: [] }), "quota.usage": quota });
+    await screen.findByText("Your server doesn't report spend by agent and service yet.");
+    expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
+  });
+
+  it("keeps budget edits switched off", async () => {
+    const { request } = show({ "usage.summary": () => ({ spent: 10, currency: "VND" }), "quota.usage": quota });
+    const edit = await screen.findByRole("button", { name: "Edit: Monthly cap" });
+    expectSwitchedOff(edit, request);
+    expectSwitchedOff(screen.getByRole("button", { name: "Edit: Per agent per day" }), request);
+    expect(request.mock.calls.every(([method]) => method === "usage.summary" || method === "quota.usage")).toBe(true);
+  });
+});

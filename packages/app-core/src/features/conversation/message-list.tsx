@@ -1,0 +1,217 @@
+import { formatDate } from "@dewee/core";
+import { Avatar, Chip } from "@dewee/ui";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocale, useT } from "../../runtime";
+import { isRunActive, type RunState } from "./chat-reducer";
+import { type MessageHandlers, MessageItem, MessageText } from "./message-item";
+import { convMessages } from "./messages";
+import type { ChatMessage } from "./types";
+
+const GROUP_MS = 3 * 60_000;
+const dayKey = (at: number) => new Date(at).toDateString();
+
+function useDayLabel() {
+  const t = useT(convMessages);
+  const locale = useLocale();
+  return (at: number) => {
+    const d = new Date(at);
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const rel =
+      d.toDateString() === today.toDateString() ? t("today") : d.toDateString() === yesterday.toDateString() ? t("yesterday") : "";
+    return [rel, formatDate(d, locale)].filter(Boolean).join(" · ");
+  };
+}
+
+/** The streaming agent answer: progress line plus text so far. */
+function StreamingItem({ run, agentName, names, compact }: { run: RunState; agentName: string; names: string[]; compact?: boolean }) {
+  const t = useT(convMessages);
+  // Tool identifiers are internal; only a neutral "using a tool" status is shown.
+  const tool = [...run.tools].reverse().find((x) => !x.done) ?? run.tools.at(-1);
+  const status =
+    run.status === "stopping"
+      ? t("stopping")
+      : run.status === "retrying"
+        ? t("retrying", { n: run.attempt ?? 2 })
+        : tool && !tool.done
+          ? t("usingTool")
+          : run.thinking || !run.text
+            ? t("thinking", { agent: agentName })
+            : "";
+  return (
+    <li className="msg" aria-busy="true">
+      <Avatar name={agentName} kind="agent" small={compact} />
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className="who">
+          <b>{agentName}</b> <span className="tag">{t("agentTag")}</span>
+        </div>
+        {run.text && <MessageText text={run.text} names={names} small={compact} />}
+        {status && (
+          <div className="row small muted" style={{ gap: 6 }}>
+            <span className="cv-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            {status}
+          </div>
+        )}
+        {tool?.done && <div className="small muted">{t("toolDone")}</div>}
+      </div>
+    </li>
+  );
+}
+
+function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; agentName: string; onRetry(): void; onDismiss(): void }) {
+  const t = useT(convMessages);
+  if (run.status === "failed") {
+    return (
+      <li className="card pad col" role="alert" style={{ maxWidth: 560, borderColor: "var(--danger)" }}>
+        <div className="row">
+          <Chip tone="bad">{t("runFailed", { agent: agentName })}</Chip>
+        </div>
+        {run.error && <div className="small sub">{t("runFailedReason", { reason: run.error })}</div>}
+        <div className="row wrap">
+          <button type="button" className="btn-p btn-sm" onClick={onRetry}>
+            {t("askAgain")}
+          </button>
+          <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
+            {t("dismiss")}
+          </button>
+        </div>
+      </li>
+    );
+  }
+  return (
+    <li className="row small muted" role="status">
+      {t("runCancelled", { agent: agentName })}
+      <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
+        {t("dismiss")}
+      </button>
+    </li>
+  );
+}
+
+/**
+ * Accessible conversation log. Streaming text updates are not announced word by word:
+ * a separate polite live region announces when an answer starts and when it lands.
+ */
+export function MessageList({
+  messages,
+  run,
+  agentName,
+  names,
+  compact,
+  handlers,
+  onRetryRun,
+  onDismissRun,
+  empty,
+  label,
+}: {
+  messages: ChatMessage[];
+  run: RunState | null;
+  agentName: string;
+  names: string[];
+  compact?: boolean;
+  handlers: MessageHandlers;
+  onRetryRun(): void;
+  onDismissRun(): void;
+  empty?: ReactNode;
+  label: string;
+}) {
+  const t = useT(convMessages);
+  const dayLabel = useDayLabel();
+  const scroller = useRef<HTMLElement>(null);
+  const atBottom = useRef(true);
+  const [unseen, setUnseen] = useState(false);
+  const [announce, setAnnounce] = useState("");
+  const last = messages.at(-1);
+  const active = isRunActive(run);
+
+  // Keep the newest message in view unless the reader scrolled up; then offer a jump.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when content grows
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    if (atBottom.current) el.scrollTop = el.scrollHeight;
+    else setUnseen(true);
+  }, [last?.id, last?.delivery, run?.text, run?.status, run?.tools.length]);
+
+  const lastAnnounced = useRef(last?.id);
+  useEffect(() => {
+    if (!last || last.id === lastAnnounced.current) return;
+    const primed = lastAnnounced.current !== undefined;
+    lastAnnounced.current = last.id;
+    // Loading history is not news; only messages arriving afterwards are announced.
+    if (!primed) return;
+    const text = (last.text || last.widget?.kind || "").slice(0, 240);
+    if (last.author.kind === "agent") setAnnounce(t("announceDone", { agent: last.author.name || t("agentFallback"), text }));
+    else if (last.author.kind === "person") setAnnounce(t("announceNew", { name: last.author.name || t("unknownMember"), text }));
+  }, [last, t]);
+  useEffect(() => {
+    if (active) setAnnounce(t("announceStart", { agent: run?.agentName || agentName }));
+  }, [active, run?.agentName, agentName, t]);
+
+  const jump = () => {
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    atBottom.current = true;
+    setUnseen(false);
+  };
+
+  return (
+    <div className="cv-list-wrap">
+      <section
+        ref={scroller}
+        className="cv-list"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable log must be keyboard-scrollable
+        tabIndex={0}
+        aria-label={label}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          if (atBottom.current) setUnseen(false);
+        }}
+      >
+        {messages.length === 0 && !run && empty}
+        <ol className="col" style={{ listStyle: "none", margin: 0, padding: 0, gap: compact ? 12 : 16 }}>
+          {messages.map((m, i) => {
+            const prev = messages[i - 1];
+            // Messages without a usable time get no day divider and are never grouped by time.
+            const newDay = m.at !== undefined && (prev?.at === undefined || dayKey(prev.at) !== dayKey(m.at));
+            const continued =
+              !newDay &&
+              !!prev &&
+              prev.author.kind === m.author.kind &&
+              prev.author.name === m.author.name &&
+              m.at !== undefined &&
+              prev.at !== undefined &&
+              m.at - prev.at < GROUP_MS &&
+              !prev.delivery;
+            return (
+              <Fragment key={m.id}>
+                {newDay && m.at !== undefined && (
+                  <li className="divider mono small muted" style={{ textTransform: "uppercase" }}>
+                    {dayLabel(m.at)}
+                  </li>
+                )}
+                <MessageItem m={m} continued={continued} names={names} compact={compact} handlers={handlers} />
+              </Fragment>
+            );
+          })}
+          {run && active && <StreamingItem run={run} agentName={run.agentName || agentName} names={names} compact={compact} />}
+          {run && !active && <RunOutcome run={run} agentName={run.agentName || agentName} onRetry={onRetryRun} onDismiss={onDismissRun} />}
+        </ol>
+      </section>
+      {unseen && (
+        <button type="button" className="btn btn-sm lift cv-jump" onClick={jump}>
+          {t("jumpLatest")} ↓
+        </button>
+      )}
+      <div className="sr" aria-live="polite" aria-atomic="true">
+        {announce}
+      </div>
+    </div>
+  );
+}

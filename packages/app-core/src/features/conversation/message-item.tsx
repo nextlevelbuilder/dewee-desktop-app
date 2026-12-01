@@ -1,0 +1,146 @@
+import { formatTime } from "@dewee/core";
+import { Avatar, Chip } from "@dewee/ui";
+import { memo } from "react";
+import { useLocale, useT } from "../../runtime";
+import { convMessages } from "./messages";
+import type { Author, ChatMessage } from "./types";
+import { splitMentions } from "./ui-helpers";
+import { WidgetView } from "./widgets/widget-view";
+
+export interface MessageHandlers {
+  onRetry?(id: string): void;
+  onDiscard?(id: string): void;
+  onOpenThread?(threadId: string): void;
+}
+
+/** Stable person hue so the same colleague keeps the same avatar colour. */
+function hue(name: string): "green" | "orange" {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) | 0;
+  return Math.abs(h) % 2 === 0 ? "green" : "orange";
+}
+
+export function AuthorAvatar({ author, small }: { author: Author; small?: boolean }) {
+  if (author.kind === "agent") return <Avatar name={author.name || "?"} kind="agent" small={small} />;
+  if (author.kind === "me") return <Avatar name={author.name || "?"} small={small} />;
+  return <Avatar name={author.name || "?"} hue={hue(author.name)} small={small} />;
+}
+
+export function MessageText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
+  return (
+    <p className={small ? "s13" : undefined} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+      {splitMentions(text, names).map((part, i) =>
+        part.mention ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: text segments are positional and immutable
+          <span key={i} style={{ color: "var(--accent-ink)", fontWeight: 500 }}>
+            {part.text}
+          </span>
+        ) : (
+          part.text
+        ),
+      )}
+    </p>
+  );
+}
+
+function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }) {
+  const t = useT(convMessages);
+  switch (m.delivery) {
+    case "sending":
+      return <div className="small muted">{t("sending")}</div>;
+    case "queued":
+      return <div className="small muted">{t("queued")}</div>;
+    case "unknown":
+    case "failed": {
+      // A refusal that trying again cannot fix offers no Retry; its reason is the next step.
+      const canRetry = m.delivery === "unknown" || m.failure?.retryable !== false;
+      return (
+        <div className="row wrap small" style={{ gap: 8, marginTop: 4 }} role="alert">
+          <Chip tone={m.delivery === "failed" ? "bad" : "warn"}>
+            {m.delivery === "failed" ? t("failed") : m.unconfirmed ? t("unconfirmed") : t("unknown")}
+          </Chip>
+          {m.delivery === "unknown" && m.unconfirmed && <span className="sub">{t("unconfirmedNote")}</span>}
+          {m.failure?.reason && <span className="sub">{t("refusedReason", { reason: m.failure.reason })}</span>}
+          {m.checkFailed && <span className="sub">{t("checkFailed")}</span>}
+          {handlers.onRetry && canRetry && (
+            <button type="button" className="btn btn-sm" onClick={() => handlers.onRetry?.(m.id)}>
+              {m.delivery === "unknown" ? t("checkRetry") : t("retry")}
+            </button>
+          )}
+          {handlers.onDiscard && (
+            <button type="button" className="btn-d btn-sm" onClick={() => handlers.onDiscard?.(m.id)}>
+              {t("delete")}
+            </button>
+          )}
+        </div>
+      );
+    }
+    default:
+      return null;
+  }
+}
+
+/** One message: author line, text with mentions, typed widget, thread link and delivery state. */
+export const MessageItem = memo(function MessageItem({
+  m,
+  continued,
+  names,
+  compact,
+  handlers,
+}: {
+  m: ChatMessage;
+  /** Same author as the previous message moments ago: hide the avatar and author line. */
+  continued?: boolean;
+  names: string[];
+  compact?: boolean;
+  handlers: MessageHandlers;
+}) {
+  const t = useT(convMessages);
+  const locale = useLocale();
+  const name = m.author.name || (m.author.kind === "me" ? t("you") : m.author.kind === "agent" ? t("agentFallback") : t("unknownMember"));
+  const meta = [m.at === undefined ? "" : formatTime(new Date(m.at), locale), m.forName ? t("forName", { name: m.forName }) : ""]
+    .filter(Boolean)
+    .join(" · ");
+  const threadLabel = m.thread
+    ? m.thread.lastAt === undefined
+      ? t("threadRepliesCount", { n: m.thread.count })
+      : t("threadReplies", { n: m.thread.count, time: formatTime(new Date(m.thread.lastAt), locale) })
+    : "";
+  const footer = [m.seenBy ? t("seenBy", { name: m.seenBy }) : "", m.edited ? t("edited") : ""].filter(Boolean).join(" · ");
+  return (
+    <li className="msg">
+      {continued ? (
+        <span style={{ width: compact ? 24 : 32, flex: "none" }} aria-hidden="true" />
+      ) : (
+        <AuthorAvatar author={m.author} small={compact} />
+      )}
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className={continued ? "who sr" : "who"}>
+          <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
+        </div>
+        {m.text && <MessageText text={m.text} names={names} small={compact} />}
+        {m.widget && <WidgetView data={m.widget} />}
+        {m.interrupted && <div className="small muted">{m.interrupted === "stopped" ? t("stoppedNote") : t("failedNote")}</div>}
+        {m.thread &&
+          (handlers.onOpenThread ? (
+            <button
+              type="button"
+              className="btn-g row small"
+              style={{ gap: 6, marginTop: 6, padding: "2px 4px", color: "var(--accent-ink)" }}
+              onClick={() => m.thread && handlers.onOpenThread?.(m.thread.id)}
+            >
+              {m.thread.lastBy && <AuthorAvatar author={m.thread.lastBy} small />}
+              {threadLabel}
+            </button>
+          ) : (
+            // Threads cannot be opened here: a plain summary, not a control that does nothing.
+            <div className="row small muted" style={{ gap: 6, marginTop: 6 }}>
+              {threadLabel}
+            </div>
+          ))}
+        {footer && <div className="small muted">{footer}</div>}
+        <Delivery m={m} handlers={handlers} />
+      </div>
+    </li>
+  );
+});

@@ -36,6 +36,40 @@ export function formatDate(date: Date, locale: Locale): string {
   return dateFmt.get(k)!.format(date);
 }
 
+const tag = (locale: Locale) => (locale === "vi" ? "vi-VN" : "en-GB");
+
+/**
+ * Past time relative to `now`: "2 hours ago" / "2 giờ trước". Anything under 45 seconds,
+ * in the future or invalid reads as "now" / "bây giờ". Numeric wording keeps the result
+ * usable mid-sentence ("2 ngày trước", never "Hôm kia").
+ */
+export function formatRelativeTime(date: Date, now: Date, locale: Locale): string {
+  const seconds = Math.round((date.getTime() - now.getTime()) / 1000);
+  if (!Number.isFinite(seconds) || seconds > -45) return new Intl.RelativeTimeFormat(tag(locale), { numeric: "auto" }).format(0, "second");
+  const rtf = new Intl.RelativeTimeFormat(tag(locale), { numeric: "always" });
+  const minutes = Math.round(seconds / 60);
+  if (minutes > -60) return rtf.format(minutes, "minute");
+  const hours = Math.round(minutes / 60);
+  if (hours > -24) return rtf.format(hours, "hour");
+  const days = Math.round(hours / 24);
+  if (days > -30) return rtf.format(days, "day");
+  const months = Math.round(days / 30);
+  if (months > -12) return rtf.format(months, "month");
+  return rtf.format(Math.round(days / 365), "year");
+}
+
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** Calendar day "dd/mm" in both languages (ICU would print vi-VN day and month as "25-11"). */
+export function formatDayMonth(date: Date): string {
+  return `${two(date.getDate())}/${two(date.getMonth() + 1)}`;
+}
+
+/** Full date "dd/mm/yyyy" in both languages. */
+export function formatDayMonthYear(date: Date): string {
+  return `${formatDayMonth(date)}/${date.getFullYear()}`;
+}
+
 export function formatNumber(n: number, locale: Locale): string {
   return new Intl.NumberFormat(locale === "vi" ? "vi-VN" : "en-US").format(n);
 }

@@ -1,0 +1,241 @@
+import { formatTime, formatVnd } from "@dewee/core";
+import { Button, Chip, Dialog, Icon } from "@dewee/ui";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { useLocale, useT } from "../../runtime";
+import { ApprovalOutcome } from "./approval-outcome";
+import { useIsPast } from "./clock";
+import { type Decision, useApprovals, useDecision, useLastDecision, usePendingDecisions } from "./hooks";
+import { workMessages } from "./messages";
+import type { Approval } from "./parse";
+import { GuardedButton, TechDetails } from "./parts";
+import { useWorkSamples } from "./samples";
+
+/**
+ * Trusted approval detail. Shows the exact command and scope, asks for a named
+ * confirmation, then waits for the server: nothing is shown as decided until
+ * Dewee confirms, and an unknown outcome is re-checked, never resent.
+ * `onClose` must be stable (useCallback) so focus is not reset while typing.
+ */
+export function ApprovalDialog({
+  approval,
+  onClose,
+  returnAction,
+}: {
+  approval: Approval | null;
+  onClose: () => void;
+  /** Offered beside Close once the decision is answered, e.g. a way back to the conversation. */
+  returnAction?: ReactNode;
+}) {
+  const t = useT(workMessages);
+  return (
+    <Dialog open={approval !== null} onClose={onClose} title={t("trustedTitle")}>
+      {approval && <ApprovalFlow key={approval.id} approval={approval} onClose={onClose} returnAction={returnAction} />}
+    </Dialog>
+  );
+}
+
+type Step = "review" | "approve" | "deny";
+
+/** Risk classes with a reviewed label; anything else gets a neutral one. */
+const RISK_LABEL: Record<string, "risk.external_send"> = { external_send: "risk.external_send" };
+
+function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval; onClose: () => void; returnAction?: ReactNode }) {
+  const t = useT(workMessages);
+  const locale = useLocale();
+  const ctx = useWorkSamples()?.DEMO_APPROVAL_CONTEXT[approval.id];
+  const [step, setStep] = useState<Step>("review");
+  const [reason, setReason] = useState("");
+  const reasonId = useId();
+  const blockId = useId();
+  const denyHintId = useId();
+  const decision = useDecision();
+  const list = useApprovals(false);
+  const expired = useIsPast(approval.expiresAt);
+  const agent = ctx?.agent ?? t("agent");
+  // Includes a decision sent from an earlier, closed dialog for this id.
+  const pendingIds = usePendingDecisions();
+  const busy = decision.isPending || pendingIds.has(approval.id);
+  const last = useLastDecision(approval.id);
+  const [dismissedAt, setDismissedAt] = useState(-1);
+  const settled = last && last.at > dismissedAt ? last : undefined;
+  // Guards a second click landing before the pending state renders.
+  const sending = useRef(false);
+  const send = (d: Decision) => {
+    if (sending.current || busy) return;
+    // The expiry timer can trail the clock slightly; never send an approval past its expiry.
+    if (d.kind === "approve" && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) return;
+    sending.current = true;
+    decision.mutate(d);
+  };
+  const reviewAgain = () => {
+    if (settled) setDismissedAt(settled.at);
+    sending.current = false;
+    decision.reset();
+    setReason("");
+    setStep("review");
+  };
+  const approveBlock = expired
+    ? t("approveDisabledExpired")
+    : !approval.command
+      ? t("commandHidden")
+      : !approval.canApprove
+        ? t("approveOffNotAllowed")
+        : null;
+  const riskKey = RISK_LABEL[approval.riskClass];
+
+  return (
+    <div className="col drum-corner" style={{ gap: 14, padding: 20 }}>
+      <div className="row" style={{ gap: 8 }}>
+        <Button variant="ghost" small onClick={onClose} aria-label={t("close")}>
+          <Icon name="close" size={16} />
+        </Button>
+        <Icon name="shield" size={18} />
+        <span className="eyebrow grow">{t("trustedTitle")}</span>
+        {approval.expiresAt && (
+          <Chip tone={expired ? "bad" : "warn"}>
+            {expired ? t("expired") : t("expires", { time: formatTime(approval.expiresAt, locale) })}
+          </Chip>
+        )}
+      </div>
+      <div className="small sub">{ctx ? t("onlyYou") : t("authorityCheck")}</div>
+      <h2 className="h2" style={{ margin: 0 }}>
+        {approval.summary}
+      </h2>
+      <dl className="col s13" style={{ gap: 6, margin: 0 }}>
+        <Row label={t("agent")} value={ctx ? `${ctx.agent} · ${ctx.ref}` : undefined} />
+        <Row label={t("room")} value={ctx ? `# ${ctx.room}` : undefined} />
+        <Row label={t("amount")} value={ctx?.amountVnd !== undefined ? formatVnd(ctx.amountVnd) : undefined} />
+        <Row label={t("folder")} value={approval.cwd} mono />
+        <Row label={t("rule")} value={approval.rule} />
+        <Row label={t("risk")} value={approval.riskClass ? (riskKey ? t(riskKey) : t("riskOther")) : undefined} />
+      </dl>
+      <div className="col" style={{ gap: 4 }}>
+        <span className="small muted">{t("command")}</span>
+        {approval.command ? (
+          <pre className="mono s13 card pad" style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            {approval.command}
+          </pre>
+        ) : (
+          <p className="s13 sub" style={{ margin: 0 }}>
+            {t("commandHidden")}
+          </p>
+        )}
+      </div>
+      <TechDetails
+        rows={[
+          { label: t("idApproval"), value: approval.id },
+          { label: t("idAgent"), value: approval.agentId },
+          { label: t("idRisk"), value: approval.riskClass },
+        ]}
+      />
+
+      {busy ? (
+        <div role="status" className="col" style={{ gap: 6 }} aria-busy="true">
+          <Chip tone="warn">{t("pending")}</Chip>
+          <span className="small muted">{t("pendingHint")}</span>
+        </div>
+      ) : settled ? (
+        <ApprovalOutcome
+          settled={settled}
+          approvalId={approval.id}
+          list={list}
+          onClose={onClose}
+          onReviewAgain={reviewAgain}
+          returnAction={returnAction}
+        />
+      ) : step === "review" ? (
+        <div className="col" style={{ gap: 6 }}>
+          <div className="row wrap">
+            <Button onClick={onClose}>{t("cancel")}</Button>
+            <span className="grow" />
+            <Button variant="danger" onClick={() => setStep("deny")}>
+              {t("deny")}
+            </Button>
+            <GuardedButton variant="primary" blocked={approveBlock !== null} describedBy={blockId} onClick={() => setStep("approve")}>
+              {t("approve")}
+            </GuardedButton>
+          </div>
+          {approveBlock && (
+            <span id={blockId} className="small muted">
+              {approveBlock}
+            </span>
+          )}
+        </div>
+      ) : step === "approve" && expired ? (
+        // The request expired while the person was confirming: say so instead of offering a send.
+        <section role="status" className="card pad col" aria-label={t("expired")}>
+          <p className="s13" style={{ margin: 0 }}>
+            <Chip tone="bad">{t("expired")}</Chip> {t("expiredNote")}
+          </p>
+          <div className="row wrap">
+            <Button onClick={() => setStep("review")}>{t("back")}</Button>
+            <Button onClick={onClose}>{t("close")}</Button>
+          </div>
+        </section>
+      ) : step === "approve" ? (
+        <section className="card pad col" aria-label={t("confirmApproveTitle")}>
+          <b>{t("confirmApproveTitle")}</b>
+          <p className="s13 sub" style={{ margin: 0 }}>
+            {t("confirmApproveBody", { agent, folder: approval.cwd ?? t("workspaceFolder") })}
+          </p>
+          <div className="row wrap">
+            <Button onClick={() => setStep("review")}>{t("back")}</Button>
+            <Button variant="primary" onClick={() => send({ id: approval.id, kind: "approve" })}>
+              {t("confirmApproveBtn")}
+            </Button>
+          </div>
+        </section>
+      ) : (
+        <section className="card pad col" aria-label={t("confirmDenyTitle")}>
+          <b>{t("confirmDenyTitle")}</b>
+          <p className="s13 sub" style={{ margin: 0 }}>
+            {t("confirmDenyBody", { agent })}
+          </p>
+          <label className="field" htmlFor={reasonId}>
+            {t("reason")}
+            <textarea
+              id={reasonId}
+              className="input"
+              rows={3}
+              required
+              maxLength={2000}
+              placeholder={t("reasonPlaceholder")}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          <div className="row wrap">
+            <Button onClick={() => setStep("review")}>{t("back")}</Button>
+            <GuardedButton
+              variant="danger"
+              blocked={reason.trim() === ""}
+              describedBy={denyHintId}
+              onClick={() => send({ id: approval.id, kind: "deny", reason: reason.trim() })}
+            >
+              {t("confirmDenyBtn")}
+            </GuardedButton>
+          </div>
+          {reason.trim() === "" && (
+            <span id={denyHintId} className="small muted">
+              {t("addReason")}
+            </span>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Row({ label, value, mono }: { label: string; value: string | undefined; mono?: boolean }) {
+  if (!value) return null;
+  return (
+    <div className="row" style={{ gap: 10, alignItems: "baseline" }}>
+      <dt className="muted" style={{ minWidth: 110 }}>
+        {label}
+      </dt>
+      <dd className={mono ? "mono" : undefined} style={{ margin: 0, overflowWrap: "anywhere" }}>
+        {value}
+      </dd>
+    </div>
+  );
+}

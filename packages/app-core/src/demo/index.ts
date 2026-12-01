@@ -6,8 +6,10 @@ import {
   type FixtureHandler,
   type Transport,
 } from "@dewee/core";
-import { appAgentBrainUrl, appAgentWikiUrl } from "@dewee/ui";
-import { useDock } from "../shell/mini-app-dock";
+import { appAgentBrainUrl } from "@dewee/ui";
+import { DEMO_ACCOUNT_IDS } from "../features/start/demo";
+import { onAccountSignedIn } from "../features/start/session-observer";
+import { type DockApp, useDock } from "../shell/mini-app-dock";
 import { useSession } from "../shell/session";
 
 /**
@@ -48,6 +50,44 @@ export async function loadDemoModules(): Promise<void> {
   });
 }
 
+/**
+ * Demo dock apps, with the app catalog's ids so saved pins and the catalog agree. Only
+ * apps the catalog marks installed are here (AgentWiki is not installed).
+ */
+const DEMO_APPS = {
+  kho: { id: "kho", name: "Kho hàng", mono: "KHO", color: "oklch(0.46 0.22 277)", trust: "official", href: "/chat" },
+  lich: { id: "lich", name: "Lịch", mono: "LỊCH", color: "oklch(0.50 0.14 250)", trust: "official", href: "/apps/lich" },
+  don: { id: "don-hang", name: "Đơn hàng", mono: "ĐƠN", color: "oklch(0.48 0.12 155)", trust: "official", href: "/apps/don-hang" },
+  ghi: { id: "ghi-chu", name: "Ghi chú", mono: "GHI", color: "oklch(0.45 0.08 70)", trust: "official", href: "/apps/ghi-chu" },
+  agentbrain: { id: "agentbrain", name: "AgentBrain", mono: "AB", iconUrl: appAgentBrainUrl, trust: "community", href: "/apps/agentbrain" },
+} satisfies Record<string, DockApp>;
+
+/** The demo account the runtime starts signed in as. */
+const DEMO_START_ACCOUNT = DEMO_ACCOUNT_IDS.cloud;
+
+/** Each demo account's own shell state: its workspace's dock and inbox badge. */
+const DEMO_SHELL: Readonly<Record<string, { inboxCount: number; dock: readonly DockApp[] }>> = {
+  [DEMO_ACCOUNT_IDS.cloud]: {
+    inboxCount: 4,
+    dock: [DEMO_APPS.kho, DEMO_APPS.lich, DEMO_APPS.don, DEMO_APPS.ghi, DEMO_APPS.agentbrain],
+  },
+  [DEMO_ACCOUNT_IDS.selfHosted]: { inboxCount: 1, dock: [DEMO_APPS.don, DEMO_APPS.ghi] },
+};
+
+/**
+ * Fill the dock and inbox badge for one demo account. An account without demo shell
+ * state (a simulated sign-in to another server) keeps the empty shell the session
+ * observer left, so nothing from another account appears.
+ */
+export function seedDemoShell(accountId: string): void {
+  const shell = DEMO_SHELL[accountId];
+  if (!shell) return;
+  useSession.getState().setInboxCount(shell.inboxCount);
+  useDock.getState().setApps([...shell.dock]);
+  // The demo catalog: saved pins are restored against these apps.
+  useDock.getState().setInstalled([...shell.dock]);
+}
+
 export function createDemoParts() {
   // A fixture module that fails to load must surface as a request error, not as an
   // unhandled rejection or a silently empty screen.
@@ -58,16 +98,11 @@ export function createDemoParts() {
       return error instanceof Error ? error : new Error(String(error));
     },
   );
+  useSession.getState().setServer("demo");
   useSession.getState().setSession({ id: "demo-duy", name: "Duy" }, { id: "demo-ws", name: "Nhà Sách Mây", region: "sg-1" });
-  useSession.getState().setInboxCount(4);
-  useDock.getState().setApps([
-    { id: "kho", name: "Kho hàng", mono: "KHO", color: "oklch(0.46 0.22 277)", trust: "official", href: "/chat" },
-    { id: "lich", name: "Lịch", mono: "LỊCH", color: "oklch(0.50 0.14 250)", trust: "official", href: "/apps/lich" },
-    { id: "don", name: "Đơn hàng", mono: "ĐƠN", color: "oklch(0.48 0.12 155)", trust: "official", href: "/apps/don-hang" },
-    { id: "ghi", name: "Ghi chú", mono: "GHI", color: "oklch(0.45 0.08 70)", trust: "official", href: "/apps/ghi-chu" },
-    { id: "agentbrain", name: "AgentBrain", mono: "AB", iconUrl: appAgentBrainUrl, trust: "community", href: "/apps/agentbrain" },
-    { id: "agentwiki", name: "AgentWiki", mono: "AW", iconUrl: appAgentWikiUrl, trust: "community", href: "/apps/agentwiki/install" },
-  ]);
+  seedDemoShell(DEMO_START_ACCOUNT);
+  // Each later sign-in or switch starts from an empty shell; refill it for that account.
+  onAccountSignedIn((account) => seedDemoShell(account.id));
   const fixture = createFixtureTransport(demoHandlers);
   const transport: Transport = {
     ...fixture,
