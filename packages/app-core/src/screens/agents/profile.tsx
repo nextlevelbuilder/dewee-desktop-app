@@ -1,9 +1,9 @@
 import { formatNumber } from "@dewee/core";
 import { Skeleton } from "@dewee/ui";
 import { Link } from "react-router";
-import { demoAgentStats } from "../../features/agents/demo-samples";
 import { useAgentProfile } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
+import { useDemoSamples } from "../../features/agents/samples";
 import { ActionsOff, LaneDemoBadge, LoadError, StatCard } from "../../features/agents/ui";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { agentsMessages } from "./messages";
@@ -12,8 +12,9 @@ import { CapabilitiesCard, RoomsCard } from "./profile-cards";
 function OutcomeStats({ agentId }: { agentId: string }) {
   const t = useT(agentsMessages);
   const locale = useLocale();
-  const { demo } = useRuntime();
-  const stats = demo ? demoAgentStats[agentId] : undefined;
+  const { samples, pending } = useDemoSamples();
+  const stats = samples?.demoAgentStats[agentId];
+  if (pending) return <Skeleton lines={2} />;
   if (!stats) return <div className="small muted">{t("metricsUnavailable")}</div>;
   return (
     <div className="ak-grid-stats">

@@ -1,12 +1,13 @@
 import { Chip, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { demoPermissions, type PermissionTier } from "../../features/agents/demo-samples";
+import type { PermissionTier } from "../../features/agents/demo-samples";
 import { useAgentSkills } from "../../features/agents/hooks";
 import { laneMessages } from "../../features/agents/messages";
 import { type AgentProfile, formatMoney } from "../../features/agents/model";
+import { useDemoSamples } from "../../features/agents/samples";
 import { ActionsOff } from "../../features/agents/ui";
-import { useLocale, useRuntime, useT } from "../../runtime";
+import { useLocale, useT } from "../../runtime";
 import { agentsMessages } from "./messages";
 
 const tierTone = { allowed: "ok", asks: "warn", never: "bad" } as const;
@@ -24,9 +25,9 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 export function CapabilitiesCard({ agentId }: { agentId: string }) {
   const t = useT(agentsMessages);
   const locale = useLocale();
-  const { demo } = useRuntime();
+  const { samples } = useDemoSamples();
   const skills = useAgentSkills(agentId);
-  const tiers = demo ? demoPermissions[agentId] : undefined;
+  const tiers = samples?.demoPermissions[agentId];
   const tierLabel: Record<PermissionTier, string> = { allowed: t("allowed"), asks: t("asks"), never: t("never") };
   return (
     <section className="card pad col" aria-labelledby="ak-can-do">

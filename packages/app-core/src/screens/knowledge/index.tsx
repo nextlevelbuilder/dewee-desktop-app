@@ -1,8 +1,8 @@
-import { Icon, StateNotice } from "@dewee/ui";
+import { Icon, Skeleton, StateNotice } from "@dewee/ui";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { demoKnowledgeSources } from "../../features/agents/demo-samples";
 import { laneMessages } from "../../features/agents/messages";
+import { useDemoSamples } from "../../features/agents/samples";
 import { ActionsOff, LaneDemoBadge } from "../../features/agents/ui";
 import { useRuntime, useT } from "../../runtime";
 import { AddDocumentDialog, ConnectDriveDialog } from "./dialogs";
@@ -21,7 +21,8 @@ export default function KnowledgeScreen() {
   const [params] = useSearchParams();
   const filter = parseSourceFilter(params.get("source"));
   const [dialog, setDialog] = useState<"doc" | "drive" | null>(null);
-  const sources = demo ? filterSources(demoKnowledgeSources, filter) : [];
+  const { samples, pending } = useDemoSamples();
+  const sources = samples ? filterSources(samples.demoKnowledgeSources, filter) : [];
   const actions = (describedBy?: string) => (
     <>
       <button type="button" className="btn" disabled={!demo} aria-describedby={describedBy} onClick={() => setDialog("drive")}>
@@ -66,7 +67,9 @@ export default function KnowledgeScreen() {
           {demo ? <div className="row wrap">{actions()}</div> : <ActionsOff reason={t("actionsOff")}>{actions}</ActionsOff>}
         </div>
         <div className="tile-band thin" aria-hidden="true" />
-        {!demo ? (
+        {pending ? (
+          <Skeleton lines={5} />
+        ) : !samples ? (
           <StateNotice title={tl("unavailableTitle")} body={t("unavailableBody")} />
         ) : sources.length === 0 ? (
           <StateNotice

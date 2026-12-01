@@ -1,4 +1,6 @@
+import { Skeleton } from "@dewee/ui";
 import { useRef } from "react";
+import { useDemoSamples } from "../../features/agents/samples";
 import { DarkSurface } from "../../features/agents/workbench-surface";
 import { RoomColumn } from "./room-column";
 import { TerminalPanel } from "./terminal-panel";
@@ -9,11 +11,20 @@ import { TerminalPanel } from "./terminal-panel";
  */
 export default function WorkbenchScreen() {
   const logRef = useRef<HTMLDivElement>(null);
+  const { samples, pending } = useDemoSamples();
   return (
     <DarkSurface>
       <main className="main ak-screen" style={{ overflow: "auto" }}>
-        <RoomColumn onFocusTerminal={() => logRef.current?.focus()} />
-        <TerminalPanel logRef={logRef} />
+        {pending ? (
+          <div style={{ padding: 20, flex: 1 }}>
+            <Skeleton lines={6} />
+          </div>
+        ) : (
+          <>
+            <RoomColumn room={samples?.demoRoom} onFocusTerminal={() => logRef.current?.focus()} />
+            <TerminalPanel samples={samples} logRef={logRef} />
+          </>
+        )}
       </main>
     </DarkSurface>
   );

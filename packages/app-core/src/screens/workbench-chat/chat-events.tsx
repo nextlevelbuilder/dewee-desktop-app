@@ -1,6 +1,6 @@
 import { Icon, Tag } from "@dewee/ui";
 import { Link } from "react-router";
-import { demoCodingChat } from "../../features/agents/demo-samples";
+import type { DemoSamples } from "../../features/agents/samples";
 import { useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { workbenchChatMessages } from "./messages";
@@ -9,10 +9,9 @@ import { workbenchChatMessages } from "./messages";
  * Sample structured coding-agent events. The command approval is drawn but
  * cannot be answered: its buttons stay disabled and point at the off notice.
  */
-export function ChatEvents({ offId }: { offId: string }) {
+export function ChatEvents({ chat: c, offId }: { chat: DemoSamples["demoCodingChat"]; offId: string }) {
   const t = useT(workbenchChatMessages);
   const user = useSession((s) => s.user?.name ?? "");
-  const c = demoCodingChat;
   return (
     <>
       <div className="msg">

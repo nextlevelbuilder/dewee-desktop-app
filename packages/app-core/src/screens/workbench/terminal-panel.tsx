@@ -1,11 +1,11 @@
 import { Icon } from "@dewee/ui";
 import { type RefObject, useId } from "react";
 import { Link } from "react-router";
-import { demoDevbox, demoTerminal } from "../../features/agents/demo-samples";
 import { laneMessages } from "../../features/agents/messages";
+import type { DemoSamples } from "../../features/agents/samples";
 import { LaneDemoBadge, shortcut } from "../../features/agents/ui";
 import { WorkbenchOffNotice } from "../../features/agents/workbench-surface";
-import { useRuntime, useT } from "../../runtime";
+import { useT } from "../../runtime";
 import { workbenchMessages } from "./messages";
 
 const tab = { borderRadius: "9px 9px 0 0", padding: "7px 14px" } as const;
@@ -14,10 +14,10 @@ const tab = { borderRadius: "9px 9px 0 0", padding: "7px 14px" } as const;
  * DevBox sidebar, rendered read-only: no PTY is opened and every control that
  * would act on the box is disabled and described by the off notice.
  */
-export function TerminalPanel({ logRef }: { logRef: RefObject<HTMLDivElement | null> }) {
+export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logRef: RefObject<HTMLDivElement | null> }) {
   const t = useT(workbenchMessages);
   const tl = useT(laneMessages);
-  const { demo } = useRuntime();
+  const box = samples?.demoDevbox;
   const offId = useId();
   const inputId = useId();
   return (
@@ -39,15 +39,13 @@ export function TerminalPanel({ logRef }: { logRef: RefObject<HTMLDivElement | n
         <h1 className="s13" style={{ margin: 0, fontWeight: 600 }}>
           {t("title")}
         </h1>
-        {demo ? (
+        {box ? (
           <>
             <LaneDemoBadge />
-            <span className="tag tag-b">
-              {t("devboxTag", { name: demoDevbox.name, isolation: demoDevbox.isolation, region: demoDevbox.region })}
-            </span>
+            <span className="tag tag-b">{t("devboxTag", { name: box.name, isolation: box.isolation, region: box.region })}</span>
             <span className="row small muted" style={{ gap: 6 }}>
               <span className="live" aria-hidden="true" />
-              {t("attached", { n: demoDevbox.leaseGeneration })}
+              {t("attached", { n: box.leaseGeneration })}
             </span>
           </>
         ) : (
@@ -73,9 +71,9 @@ export function TerminalPanel({ logRef }: { logRef: RefObject<HTMLDivElement | n
           aria-current="page"
           style={{ ...tab, border: "1px solid var(--rule)", borderBottom: 0, background: "var(--term)" }}
         >
-          {demo ? "claude · TUI" : "TUI"}
+          {box ? "claude · TUI" : "TUI"}
         </span>
-        {demo && (
+        {box && (
           <>
             <Link className="mono small btn-g" to="/workbench/chat">
               codex · Chat
@@ -98,12 +96,11 @@ export function TerminalPanel({ logRef }: { logRef: RefObject<HTMLDivElement | n
         className="mono s13 ak-term"
         style={{ flex: 1, padding: "16px 18px", position: "relative", overflow: "auto" }}
       >
-        {demo &&
-          demoTerminal.map((line) => (
-            <div key={line.text} className={line.kind === "prompt" ? "muted" : `ak-${line.kind}`}>
-              {line.text}
-            </div>
-          ))}
+        {samples?.demoTerminal.map((line) => (
+          <div key={line.text} className={line.kind === "prompt" ? "muted" : `ak-${line.kind}`}>
+            {line.text}
+          </div>
+        ))}
         <div className="row" style={{ gap: 6, marginTop: 8 }}>
           <label htmlFor={inputId} className="sr">
             {t("terminalInput")}
@@ -120,7 +117,7 @@ export function TerminalPanel({ logRef }: { logRef: RefObject<HTMLDivElement | n
         </div>
       </div>
       <div className="row wrap small muted" style={{ padding: "10px 14px", borderTop: "1px solid var(--rule)", position: "relative" }}>
-        {demo && <span>{t("size", { cols: demoDevbox.cols, rows: demoDevbox.rows })}</span>}
+        {box && <span>{t("size", { cols: box.cols, rows: box.rows })}</span>}
         <span>{t("credentials")}</span>
         <span className="row" style={{ marginLeft: "auto" }}>
           <button type="button" className="btn btn-sm" disabled aria-describedby={offId}>

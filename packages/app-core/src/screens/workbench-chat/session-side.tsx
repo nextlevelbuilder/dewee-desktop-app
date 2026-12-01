@@ -1,25 +1,24 @@
 import { Chip, ProgressBar } from "@dewee/ui";
 import { Link } from "react-router";
-import { demoDevbox } from "../../features/agents/demo-samples";
-import { useRuntime, useT } from "../../runtime";
+import type { DemoSamples } from "../../features/agents/samples";
+import { useT } from "../../runtime";
 import { workbenchChatMessages } from "./messages";
 
 /** DevBox sessions and resources. Sample-only: no DevBox method is allowlisted in this build. */
-export function SessionSide() {
+export function SessionSide({ box }: { box?: DemoSamples["demoDevbox"] }) {
   const t = useT(workbenchChatMessages);
-  const { demo } = useRuntime();
   return (
     <nav className="side ak-side" aria-label={t("sessions")} style={{ padding: "16px 12px" }}>
       <div className="eyebrow" style={{ padding: "0 10px 10px" }}>
-        {demo ? t("sessionsOf", { box: demoDevbox.name }) : t("sessions")}
+        {box ? t("sessionsOf", { box: box.name }) : t("sessions")}
       </div>
-      {!demo ? (
+      {!box ? (
         <div className="small muted" style={{ padding: "0 10px" }}>
           {t("noSessions")}
         </div>
       ) : (
         <>
-          {demoDevbox.sessions.map((s) => {
+          {box.sessions.map((s) => {
             const on = s.mode === "CHAT";
             return (
               <Link
@@ -36,11 +35,9 @@ export function SessionSide() {
           })}
           <div className="card pad small" style={{ margin: "16px 10px 0" }}>
             <b>{t("devbox")}</b>
-            <div className="muted">
-              {t("resources", { cpu: demoDevbox.vcpu, mem: demoDevbox.memoryGb, disk: demoDevbox.diskPct, idle: demoDevbox.idleSleepMin })}
-            </div>
+            <div className="muted">{t("resources", { cpu: box.vcpu, mem: box.memoryGb, disk: box.diskPct, idle: box.idleSleepMin })}</div>
             <div style={{ marginTop: 8 }}>
-              <ProgressBar value={demoDevbox.diskPct} color="var(--bronze)" label={t("diskUsed")} />
+              <ProgressBar value={box.diskPct} color="var(--bronze)" label={t("diskUsed")} />
             </div>
           </div>
         </>

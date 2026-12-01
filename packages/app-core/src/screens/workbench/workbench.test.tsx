@@ -41,8 +41,9 @@ function setup(Screen: ComponentType, demo: boolean) {
 afterEach(cleanup);
 
 describe("Workbench (dark in this build)", () => {
-  it("renders the terminal as a text log with a disabled input and never calls the server", () => {
+  it("renders the terminal as a text log with a disabled input and never calls the server", async () => {
     const { request, view } = setup(WorkbenchScreen, true);
+    await screen.findByText("pnpm test cart · 42 passed (3.1s)");
     const log = screen.getByRole("log", { name: "Terminal session output" });
     expect(log.textContent).toContain("42 passed");
     expect(screen.getByRole("textbox", { name: "Terminal input" })).toHaveProperty("disabled", true);
@@ -60,8 +61,9 @@ describe("Workbench (dark in this build)", () => {
     expect(screen.getByText("Not connected")).toBeTruthy();
   });
 
-  it("keeps command approval and the composer disabled in the chat view", () => {
+  it("keeps command approval and the composer disabled in the chat view", async () => {
     const { request } = setup(WorkbenchChatScreen, true);
+    await screen.findByRole("button", { name: "Run once" });
     for (const name of ["Run once", "Allow for this session", "Deny"]) {
       expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
     }
