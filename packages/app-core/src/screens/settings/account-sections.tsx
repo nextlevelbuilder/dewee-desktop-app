@@ -2,8 +2,7 @@ import { Button, Chip, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
-import { useDraftCount } from "../../features/conversation/drafts";
-import { useUnsettledCount } from "../../features/conversation/unsettled";
+import { unsentTotal, useDescribeUnsent, useUnsentCounts } from "../../features/conversation/unsent";
 import { signOutAccount } from "../../features/conversation/verified-key";
 import { formatDaysAgo, RELEASE_NOTES_URL } from "../../features/start/build-info";
 import { ConfirmDialog } from "../../features/start/confirm-dialog";
@@ -84,9 +83,8 @@ export function SignOutSection() {
   const { session, adapter, simulated } = useSignInSession();
   const [confirming, setConfirming] = useState(false);
   // Unsent messages and drafts live in memory only; signing this account out discards its own.
-  const leaving = session.status === "signed-in" ? session.account : null;
-  const unsettled = useUnsettledCount(leaving);
-  const drafts = useDraftCount(leaving);
+  const unsent = useUnsentCounts(session.status === "signed-in" ? session.account : undefined);
+  const describeUnsent = useDescribeUnsent();
   const [phase, setPhase] = useState<"idle" | "busy" | "failed">("idle");
   const mounted = useRef(true);
   const cancel = useCallback(() => setConfirming(false), []);
@@ -141,8 +139,9 @@ export function SignOutSection() {
           <>
             {t("signOutBody", { workspace: workspace?.name ?? user.name })}
             {simulated && <span style={{ display: "block", marginTop: 6 }}>{t("signOutDemoNote")}</span>}
-            {unsettled > 0 && <strong style={{ display: "block", marginTop: 6 }}>{t("signOutUnsettled", { n: unsettled })}</strong>}
-            {drafts > 0 && <strong style={{ display: "block", marginTop: 6 }}>{t("signOutDrafts", { n: drafts })}</strong>}
+            {unsentTotal(unsent) > 0 && (
+              <strong style={{ display: "block", marginTop: 6 }}>{t("signOutUnsent", { what: describeUnsent(unsent) })}</strong>
+            )}
           </>
         }
         cancelLabel={t("cancel")}

@@ -3,6 +3,7 @@ import { createCapabilities, createFixtureTransport, createPreferences, memorySt
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import { writeDraft } from "./drafts";
 import { discardUnsettled, recordUnsettled } from "./unsettled";
 import { WindowCloseGuard } from "./window-close-guard";
 
@@ -40,9 +41,12 @@ function setup() {
 const unsent = () =>
   recordUnsettled("conversation", [{ id: "m1", author: { kind: "me", name: "Duy" }, text: "chưa gửi", delivery: "queued" }], false);
 
+const draft = () => writeDraft(null, "scope|room:s-1", "nháp");
+
 afterEach(() => {
   cleanup();
   discardUnsettled();
+  writeDraft(null, "scope|room:s-1", "");
 });
 
 describe("desktop window close", () => {
@@ -60,10 +64,30 @@ describe("desktop window close", () => {
       answer = requestClose();
     });
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Unsent messages on this device: 1\./)).toBeTruthy();
+    expect(within(dialog).getByText(/This device has 1 unsent message\./)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
     await expect(answer).resolves.toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("asks about drafts too, counted the same way as everywhere else", async () => {
+    draft();
+    const { requestClose } = setup();
+    let answer: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      answer = requestClose();
+    });
+    expect(within(await screen.findByRole("dialog")).getByText(/This device has 1 draft\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stay" }));
+    await expect(answer).resolves.toBe(false);
+
+    unsent();
+    act(() => {
+      answer = requestClose();
+    });
+    expect(within(await screen.findByRole("dialog")).getByText(/This device has 1 unsent message and 1 draft\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stay" }));
+    await expect(answer).resolves.toBe(false);
   });
 
   it("closes only after the user chooses to discard", async () => {

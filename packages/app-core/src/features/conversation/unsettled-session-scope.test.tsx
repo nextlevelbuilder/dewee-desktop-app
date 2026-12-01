@@ -142,7 +142,7 @@ describe("unsettled messages across the shell's session-scoped remount", () => {
     await waitFor(() => expect(unsettledCount()).toBe(1));
     await open("/settings");
     fireEvent.click(await screen.findByText("Sign out of this account"));
-    expect(within(screen.getByRole("dialog")).getByText(/Unsent messages on this device: 1\./)).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText(/This device has 1 unsent message\./)).toBeTruthy();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     expect(unsettledCount()).toBe(0);

@@ -1,4 +1,3 @@
-import { useCallback, useSyncExternalStore } from "react";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import type { ChatMessage, DeliveryState } from "./types";
 import { keepUntilSignOut, keyBelongsTo } from "./verified-key";
@@ -10,7 +9,8 @@ import { keepUntilSignOut, keyBelongsTo } from "./verified-key";
  *
  * Memory only: nothing here is ever written to localStorage, IndexedDB or any other
  * persistent store, so a reload or a closed window ends them. That is why the page and
- * the desktop window warn before closing, and sign-out warns before it discards them.
+ * the desktop window warn before closing, and sign-out warns before it discards them
+ * (`unsent.ts` counts them together with drafts for all three).
  *
  * Messages are kept only under a verified identity key (`useVerifiedKey` plus the
  * conversation). They are never shown under another identity. A session that expires or
@@ -58,21 +58,7 @@ function total(): number {
   return n;
 }
 
-function onBeforeUnload(e: BeforeUnloadEvent) {
-  e.preventDefault();
-  // Older engines show the prompt only when returnValue is set.
-  e.returnValue = "";
-}
-
-let guarding = false;
 function changed() {
-  // Listen only while something would be lost, so the page stays eligible for the back/forward cache.
-  const need = total() > 0;
-  if (typeof window !== "undefined" && need !== guarding) {
-    if (need) window.addEventListener("beforeunload", onBeforeUnload);
-    else window.removeEventListener("beforeunload", onBeforeUnload);
-    guarding = need;
-  }
   for (const l of listeners) l();
 }
 
@@ -126,9 +112,13 @@ export function onSendSettled(listener: SettleListener): () => void {
   };
 }
 
-/** How many messages a reload or a closed window would lose now. */
-export function unsettledCount(): number {
-  return total();
+/**
+ * Unsent messages a warning counts (see `unsent.ts`). Without an account: everything a
+ * reload or a closed window would lose. With one: what signing that account out discards
+ * (its kept messages plus open conversations without a key).
+ */
+export function unsettledCount(account?: SignedInAccount): number {
+  return account ? countKept(account) + total() - countKept() : total();
 }
 
 /** Drops everything this device holds, as a fresh app start does (tests start from it). */
@@ -150,18 +140,10 @@ keepUntilSignOut({
   },
 });
 
-function subscribe(listener: Listener): () => void {
+/** Runs `listener` after every change to the unsent messages. */
+export function onUnsettledChange(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
-}
-
-/**
- * Live count for warnings. With an account: what signing that account out would discard
- * (its kept messages plus open conversations without a key). Without: everything.
- */
-export function useUnsettledCount(account?: SignedInAccount | null): number {
-  const snapshot = useCallback(() => (account ? countKept(account) + total() - countKept() : total()), [account]);
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

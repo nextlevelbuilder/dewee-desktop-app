@@ -1,4 +1,3 @@
-import { useCallback, useSyncExternalStore } from "react";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { onScopeChange } from "./scope";
 import { keepUntilSignOut, keyBelongsTo } from "./verified-key";
@@ -97,22 +96,22 @@ export function onDraftsDiscarded(listener: (keys: readonly string[]) => void): 
   };
 }
 
-/** Drafts that signing `account` out would discard: its kept drafts and the current session's unverified ones. */
-function countFor(account: SignedInAccount | null): number {
+/**
+ * Drafts a warning counts (see `unsent.ts`). Without an account: every draft, since all of
+ * them live in memory and a reload or a closed window loses them. With one: what signing
+ * that account out discards (its kept drafts and the current session's unverified ones).
+ */
+export function draftCount(account?: SignedInAccount): number {
+  if (!account) return kept.size + scoped.size;
   let n = scoped.size;
-  if (account) for (const key of kept.keys()) if (keyBelongsTo(key, account)) n++;
+  for (const key of kept.keys()) if (keyBelongsTo(key, account)) n++;
   return n;
 }
 
-function subscribe(listener: () => void): () => void {
+/** Runs `listener` after every change to the drafts. */
+export function onDraftsChange(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
-}
-
-/** Live count of the drafts signing `account` out would discard. */
-export function useDraftCount(account: SignedInAccount | null): number {
-  const snapshot = useCallback(() => countFor(account), [account]);
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

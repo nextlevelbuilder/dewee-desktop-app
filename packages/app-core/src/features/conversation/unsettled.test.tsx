@@ -18,6 +18,8 @@ import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter } from "../start/test-runtime.test-utils";
 import { discardUnsettled, keptUnsettled, recordUnsettled, unsettledCount } from "./unsettled";
+// The page-unload warning lives with the shared count; the app loads it at start.
+import "./unsent";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
 import { announceSignOut } from "./verified-key";
 

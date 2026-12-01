@@ -118,8 +118,7 @@ describe("settings", () => {
     const { runtime } = createTestRuntime({ demo: false });
     renderScreen(runtime, <SettingsScreen />, "/settings", { adapter: fake.adapter });
     fireEvent.click(screen.getByText("Sign out of this account"));
-    expect(within(screen.getByRole("dialog")).getByText(/Unsent messages on this device: 1\./)).toBeTruthy();
-    expect(within(screen.getByRole("dialog")).getByText(/Drafts on this device: 1\./)).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText(/This device has 1 unsent message and 1 draft\./)).toBeTruthy();
     fireEvent.click(screen.getByText("Cancel"));
     expect(unsettledCount()).toBe(2);
 
