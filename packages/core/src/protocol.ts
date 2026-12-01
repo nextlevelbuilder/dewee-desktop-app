@@ -1,0 +1,102 @@
+/**
+ * Dewee Gateway WebSocket RPC v3 frame shapes, as consumed by this client.
+ * The Gateway is authoritative; these types describe only what the client reads.
+ */
+export const PROTOCOL_VERSION = 3;
+
+export interface RequestFrame<P = unknown> {
+  type: "req";
+  id: string;
+  method: string;
+  params?: P;
+}
+
+export interface ErrorShape {
+  code: string;
+  message: string;
+  details?: unknown;
+  retryable?: boolean;
+  retryAfterMs?: number;
+}
+
+export interface ResponseFrame<T = unknown> {
+  type: "res";
+  id: string;
+  ok: boolean;
+  payload?: T;
+  error?: ErrorShape;
+}
+
+export interface EventFrame<T = unknown> {
+  type: "event";
+  event: string;
+  payload?: T;
+  seq?: number;
+  stateVersion?: number;
+}
+
+export type Frame = RequestFrame | ResponseFrame | EventFrame;
+
+/**
+ * Methods the client UI may call. Both credential-holding relays (desktop Rust host
+ * and web BFF) enforce this same allowlist; anything else is refused before it
+ * reaches the Gateway. Credential-bearing `connect` is never callable from the UI.
+ */
+export const CLIENT_METHODS = [
+  "agents.list",
+  "agent.identity.get",
+  "sessions.list",
+  "sessions.preview",
+  "sessions.patch",
+  "chat.send",
+  "chat.history",
+  "chat.abort",
+  "chat.session.status",
+  "chat.feedback",
+  "tenants.mine",
+  "exec.approval.list",
+  "exec.approval.approve",
+  "exec.approval.deny",
+  "teams.list",
+  "teams.get",
+  "teams.tasks.list",
+  "teams.tasks.get",
+  "native_task.list",
+  "native_task.get",
+  "native_task.stop",
+  "skills.list",
+  "usage.summary",
+  "quota.usage",
+  "browser.device.list",
+  "run.timeline.get",
+] as const;
+
+export type ClientMethod = (typeof CLIENT_METHODS)[number];
+
+const allowed = new Set<string>(CLIENT_METHODS);
+export function isClientMethod(method: string): method is ClientMethod {
+  return allowed.has(method);
+}
+
+/** Streaming run events delivered on the `agent` event channel. */
+export type AgentEventType =
+  | "run.started"
+  | "run.completed"
+  | "run.failed"
+  | "run.cancelled"
+  | "run.retrying"
+  | "chunk"
+  | "thinking"
+  | "tool.call"
+  | "tool.result"
+  | "block.reply"
+  | "activity"
+  | "message";
+
+export interface AgentEvent {
+  type: AgentEventType;
+  runId?: string;
+  agentId?: string;
+  sessionKey?: string;
+  payload?: { content?: string; id?: string; name?: string; arguments?: unknown; [k: string]: unknown };
+}

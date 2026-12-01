@@ -1,0 +1,126 @@
+name: CI
+
+# Fast PR gate: only the blast radius of a change is checked. Changed workspace
+# packages and their dependents are typechecked and tested; the Rust host is
+# compiled only when it changes. The full suite runs in the stable release.
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      js: ${{ steps.f.outputs.js }}
+      rust: ${{ steps.f.outputs.rust }}
+      workflows: ${{ steps.f.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dorny/paths-filter@v3
+        id: f
+        with:
+          filters: |
+            js:
+              - 'apps/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.base.json'
+              - 'biome.json'
+            rust:
+              - 'apps/desktop/src-tauri/**'
+            workflows:
+              - '.github/workflows/**'
+
+  js:
+    needs: changes
+    if: needs.changes.outputs.js == 'true' || needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Lint changed files
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            pnpm exec biome ci --changed --since="$BASE" --no-errors-on-unmatched
+          else
+            pnpm exec biome ci
+          fi
+      - name: Typecheck and test affected packages
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null && ! git diff --name-only "$BASE" HEAD | grep -qE '^(pnpm-lock.yaml|package.json|tsconfig.base.json|\.github/)'; then
+            FILTER="...[$BASE]"
+          else
+            FILTER="./**"
+          fi
+          echo "Affected filter: $FILTER"
+          pnpm --filter "$FILTER" -r --if-present typecheck
+          pnpm --filter "$FILTER" -r --if-present test
+      - name: Build web
+        run: pnpm --filter @dewee/web build
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v5
+      - name: Linux WebView dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  ci-ok:
+    if: always()
+    needs: [pr-title, changes, js, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: All required jobs passed or were skipped
+        run: |
+          echo '${{ toJSON(needs) }}' | jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")'

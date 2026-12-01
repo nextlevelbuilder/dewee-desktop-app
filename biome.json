@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true, "defaultBranch": "dev" },
+  "files": {
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/src-tauri/target",
+      "!**/src-tauri/gen",
+      "!**/*.md",
+      "!pnpm-lock.yaml",
+      "!docs",
+      "!plans",
+      "!contracts",
+      "!examples",
+      "!**/assets/**/*.svg"
+    ]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 140 },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true,
+      "style": { "noNonNullAssertion": "off" },
+      "a11y": { "noStaticElementInteractions": "error", "useKeyWithClickEvents": "error" }
+    }
+  },
+  "overrides": [{ "includes": ["**/tokens.css"], "linter": { "rules": { "complexity": { "noImportantStyles": "off" } } } }],
+  "assist": { "actions": { "source": { "organizeImports": "on" } } }
+}
