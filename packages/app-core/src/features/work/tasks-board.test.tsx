@@ -172,6 +172,16 @@ describe("tasks board links into the Inbox", () => {
     expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
     expect(list.mock.calls.length).toBeGreaterThan(reads);
   });
+
+  it("joins the read already under way on arrival, so a board link reads the list once (StrictMode)", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    renderScreen(BoardThenInbox, { path: "/tasks", pattern: "*", strict: true, handlers: { ...HANDLERS, "exec.approval.list": list } });
+    const link = await screen.findByRole("link", { name: "Send restock quote" });
+    const reads = list.mock.calls.length;
+    await act(async () => link.click());
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(list.mock.calls.length - reads).toBe(1);
+  });
 });
 
 /** The board, and the Inbox once a board link leads there, sharing one query cache. */
