@@ -181,10 +181,12 @@ describe("MCP Apps bridge", () => {
     ping({ when: new Date() });
     ping({ map: new Map() });
     ping({ list: Array.from({ length: 10_000 }, () => 0) });
+    ping({ empties: new Array(5_000_000).fill("") });
+    ping({ objects: Array.from({ length: 5000 }, () => ({})) });
     let deep: Record<string, unknown> = {};
     for (let i = 0; i < 20; i++) deep = { deep };
     ping(deep);
-    expect(violations).toEqual(["size", "size", "size", "malformed", "malformed", "malformed", "size", "malformed"]);
+    expect(violations).toEqual(["size", "size", "size", "malformed", "malformed", "malformed", "size", "size", "size", "malformed"]);
     expect(sent).not.toHaveBeenCalled();
     expect(stringify).not.toHaveBeenCalled();
     ping({ small: new Uint8Array(16), note: "ok", n: 1, nested: [{ a: null }] });

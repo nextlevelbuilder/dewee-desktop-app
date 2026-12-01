@@ -98,6 +98,8 @@ const MAX_DEPTH = 8;
 function screenMessage(data: unknown, budget: number): "size" | "malformed" | null {
   let total = 0;
   const visit = (v: unknown, depth: number): "size" | "malformed" | null => {
+    // Every value costs something, so a flood of empty strings or objects is bounded too.
+    total += 1;
     if (v === null || v === undefined || typeof v === "boolean" || typeof v === "number") total += 8;
     else if (typeof v === "string") total += v.length;
     else if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) total += v.byteLength;
