@@ -160,6 +160,10 @@ export interface DeviceFailure {
  * `connection` is the transport's state when the failure is handled or shown, so a
  * session-ambiguous code such as UNAUTHORIZED reads as signed out once the transport is
  * signed out, and as a denial while it is connected.
+ *
+ * Until a transport reports `signed-out` after an expiry, an expired session that answers
+ * UNAUTHORIZED still shows the access-denied state. This is accepted: the desktop sign-in
+ * work (#83) ends the session through the session observer, which then opens sign-in.
  */
 export function classifyDeviceError(error: unknown, connection: ConnectionState): DeviceFailure {
   if (error instanceof DeviceListError) return { kind: "unreadable", retryable: false };
