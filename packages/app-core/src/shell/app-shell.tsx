@@ -43,7 +43,7 @@ function ConnectionIndicator() {
   return (
     <span className="row small muted" style={{ gap: 6 }} role="status">
       <span className="live" aria-hidden="true" style={dot ? { background: dot } : undefined} />
-      {label}
+      <span className="conn-label">{label}</span>
     </span>
   );
 }
@@ -107,7 +107,7 @@ function Topbar({ onOpenPalette, onShowShortcuts, onInstall }: { onOpenPalette()
       {inboxAvailable && (
         <Link
           to="/inbox"
-          className="ri"
+          className="ri bell"
           aria-label={inboxCount > 0 ? t("notificationsUnread", { count: inboxCount }) : t("notifications")}
           style={{ width: 36, height: 36 }}
         >

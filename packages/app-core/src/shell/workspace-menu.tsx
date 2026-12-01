@@ -22,7 +22,7 @@ export function WorkspaceMenu() {
       triggerLabel={`${t("workspaceMenu")}: ${workspace.name}`}
       trigger={
         <>
-          {workspace.name}
+          <span className="ws-name">{workspace.name}</span>
           {workspace.region && <span className="mono small muted">{workspace.region}</span>}
           <span aria-hidden="true">▾</span>
         </>

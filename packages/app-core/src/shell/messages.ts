@@ -80,7 +80,7 @@ export const shellMessages = defineMessages({
     signedOutBody: "This build can't sign in to a Dewee server yet, so there is nothing to show here. Nothing is simulated.",
     darkTitle: "Turned off for this build",
     darkBody: "This privileged feature ships switched off until its security gates pass. Nothing on this page can act on your device.",
-    darkBanner: "Off in this build. You can look around, but nothing on this page can run or change anything.",
+    darkBanner: "You can look around, but nothing on this page can run or change anything.",
     placeholderTitle: "{page} is on its way",
     placeholderBody: "This page is still being built. Nothing here is simulated.",
     thisPage: "This page",
@@ -207,7 +207,7 @@ export const shellMessages = defineMessages({
     darkTitle: "Đang tắt trong bản này",
     darkBody:
       "Tính năng đặc quyền này được tắt cho đến khi vượt qua các cổng kiểm tra bảo mật. Trang này không thể tác động lên thiết bị của bạn.",
-    darkBanner: "Đang tắt trong bản này. Bạn có thể xem, nhưng không gì trên trang này có thể chạy hay thay đổi dữ liệu.",
+    darkBanner: "Bạn có thể xem, nhưng không gì trên trang này có thể chạy hay thay đổi dữ liệu.",
     placeholderTitle: "{page} sắp ra mắt",
     placeholderBody: "Trang này vẫn đang được xây dựng. Không có gì ở đây bị giả lập.",
     thisPage: "Trang này",

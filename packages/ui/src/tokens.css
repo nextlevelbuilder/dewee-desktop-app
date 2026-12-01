@@ -1066,3 +1066,47 @@ body {
     bottom: calc(68px + env(safe-area-inset-bottom));
   }
 }
+/* Top bar at narrow widths: logo, workspace, demo marker, search icon, status dot, account. */
+.ws-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar .menu-wrap {
+  min-width: 0;
+}
+.topbar .ws {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 767px) {
+  .topbar {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .brand b {
+    display: none;
+  }
+  .searchbox {
+    flex: none;
+    margin: 0 0 0 auto;
+    padding: 8px;
+  }
+  .searchbox .grow {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .topbar .conn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .topbar .bell {
+    display: none;
+  }
+}

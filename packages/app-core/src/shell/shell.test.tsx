@@ -92,7 +92,7 @@ describe("Gate", () => {
   it("frames a dark feature with an off-in-this-build banner", async () => {
     gate(runtime({ workbench: "dark" }));
     expect(await screen.findByText("screen body")).toBeTruthy();
-    expect(screen.getByRole("note").textContent).toContain("Off in this build");
+    expect(screen.getByRole("note").textContent).toContain("Turned off for this build");
   });
 
   it("renders demo and live features without a frame", async () => {
