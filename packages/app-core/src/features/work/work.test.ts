@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { boardSize, buildBoard, COLUMNS, STATUS_VIEW, splitInboxTasks } from "./board";
+import { formatWhen } from "./format";
 import { classifyError } from "./outcome";
 import {
   isResolved,
@@ -168,6 +169,14 @@ describe("run timeline", () => {
   it("marks failed tool results", () => {
     const failed = parseTimeline({ items: [{ id: "6", seq: 6, item_type: "tool.result", tool_call_id: "c2", status: "failed" }] });
     expect(buildRunView([...items, ...failed]).steps[1]?.state).toBe("failed");
+  });
+});
+
+describe("formatWhen", () => {
+  it("shows a time for today and a date otherwise", () => {
+    const now = new Date(2026, 11, 2, 15, 0);
+    expect(formatWhen(new Date(2026, 11, 2, 9, 5), "en", now)).toBe("09:05");
+    expect(formatWhen(new Date(2026, 11, 1, 9, 5), "en", now)).not.toContain("09:05");
   });
 });
 
