@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { RpcError } from "@dewee/core";
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import TasksScreen from "../../screens/tasks";
-import { expectBlocked, renderScreen } from "./test-utils";
+import { scopeOf } from "../conversation/scope";
+import { reviewLinkState } from "./return-path";
+import { expectBlocked, renderScreen, WORK_TEST_USER, WORK_TEST_WORKSPACE } from "./test-utils";
 
 const NO_TASKS = () => ({ tasks: [], count: 0 });
 const NO_APPROVALS = () => ({ pending: [] });
@@ -103,5 +105,42 @@ describe("tasks board states", () => {
     expectBlocked(screen.getByRole("button", { name: "Accept" }), /needs a server method/, request);
     expectBlocked(screen.getByRole("button", { name: "Changes" }), /needs a server method/, request);
     expectBlocked(screen.getByRole("button", { name: "+ New task" }), /isn't available yet/, request);
+  });
+});
+
+describe("tasks board links into the Inbox", () => {
+  const APPROVAL = {
+    id: "apv-1",
+    commandSummary: "Send restock quote",
+    command: "python send_quote.py",
+    approveAllowed: true,
+    agentId: "agent-1",
+    status: "pending",
+    createdAt: Date.now() - 60_000,
+    expiresAt: Date.now() + 3_600_000,
+  };
+  const HANDLERS = {
+    "exec.approval.list": () => ({ pending: [APPROVAL] }),
+    "native_task.list": () => ({ tasks: [{ task_id: "task-1", subject: "Restock report", status: "running" }], count: 1 }),
+    "teams.list": () => ({ teams: [], count: 0 }),
+  };
+  /** The stamp the Inbox honours for the signed-in test session. */
+  const STAMP = reviewLinkState(scopeOf({ user: WORK_TEST_USER, workspace: WORK_TEST_WORKSPACE }));
+
+  it.each(["/tasks", "/tasks?view=list"])("stamps an approval's review link with the opener's session (%s)", async (path) => {
+    // Every path renders the board, so the click lands on a real entry.
+    const { router } = renderScreen(TasksScreen, { path, pattern: "*", handlers: HANDLERS });
+    const link = await screen.findByRole("link", { name: "Send restock quote" });
+    await act(async () => link.click());
+    expect(router.state.location.pathname).toBe("/inbox");
+    expect(router.state.location.search).toBe("?review=apv-1");
+    expect(router.state.location.state).toEqual(STAMP);
+  });
+
+  it("does not stamp a link that opens a task", async () => {
+    const { router } = renderScreen(TasksScreen, { path: "/tasks", pattern: "*", handlers: HANDLERS });
+    await act(async () => (await screen.findByRole("link", { name: "Restock report" })).click());
+    expect(router.state.location.pathname).toBe("/tasks/task-1");
+    expect(router.state.location.state).toBeNull();
   });
 });
