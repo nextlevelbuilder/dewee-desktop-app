@@ -1,0 +1,182 @@
+/**
+ * Client-side conversation model. Wire payloads are parsed into these shapes at the
+ * transport boundary (see parse.ts); UI code never reads raw Gateway frames.
+ */
+
+/** Delivery state of a message the user typed on this device. */
+export type DeliveryState =
+  /** Request dispatched, waiting for the server to accept it. */
+  | "sending"
+  /** Never left this device (offline when sent); safe to send automatically when back online. */
+  | "queued"
+  /** Dispatched but the outcome is unknown; must be reconciled with history before any retry. */
+  | "unknown"
+  /** The server definitively refused it; the user may retry or delete. */
+  | "failed"
+  | "sent";
+
+export interface Author {
+  kind: "me" | "person" | "agent";
+  name: string;
+}
+
+export interface ThreadSummary {
+  id: string;
+  count: number;
+  lastAt: number;
+  /** Name of the latest replier, shown as an avatar next to the summary. */
+  lastBy?: Author;
+}
+
+export interface ChatMessage {
+  id: string;
+  author: Author;
+  text: string;
+  /** Epoch milliseconds. */
+  at: number;
+  /** Only for messages typed on this device that are not yet confirmed. */
+  delivery?: DeliveryState;
+  /** Agent reply scoped to the person who asked ("for {name}"). */
+  forName?: string;
+  widget?: WidgetData;
+  thread?: ThreadSummary;
+  seenBy?: string;
+  edited?: boolean;
+  /** Agent reply that ended early (stopped or failed) with partial content. */
+  interrupted?: "stopped" | "failed";
+}
+
+/* ---------- Typed widgets: agents answer with structured data, never HTML. ---------- */
+
+export type StepStatus = "done" | "waiting" | "pending";
+
+export interface TaskWidgetData {
+  kind: "task";
+  taskId: string;
+  title: string;
+  steps: { label: string; source?: string; status: StepStatus }[];
+  traceId?: string;
+}
+
+export interface ApprovalWidgetData {
+  kind: "approval";
+  /** Verified principal id of the only person who may decide. Display hint; the server rechecks. */
+  deciderId: string;
+  deciderName: string;
+  action: string;
+  attachment?: string;
+  /** Amount in VND. */
+  amount?: number;
+  expiresAt: number;
+}
+
+export interface CompareBarsData {
+  kind: "compare";
+  title: string;
+  snapshotAt: number;
+  source: string;
+  legend: [string, string];
+  rows: { label: string; a: number; b: number }[];
+}
+
+export interface ColumnChartData {
+  kind: "columns";
+  title: string;
+  values: number[];
+  labels?: string[];
+}
+
+export interface MiniAppCardData {
+  kind: "miniapp";
+  trust: "official" | "community";
+  appName: string;
+  page: string;
+  version: string;
+  summary: string;
+  detail: string;
+}
+
+export interface TableWidgetData {
+  kind: "table";
+  title: string;
+  rows: { label: string; value: string }[];
+  footer?: string;
+}
+
+export interface FormWidgetData {
+  kind: "form";
+  title: string;
+  fields: { label: string; value: string }[];
+}
+
+export interface ChecklistWidgetData {
+  kind: "checklist";
+  title: string;
+  items: { label: string; done: boolean }[];
+}
+
+export interface CalendarWidgetData {
+  kind: "calendar";
+  title: string;
+  /** ISO dates (yyyy-mm-dd) of the week, Monday first; `today` is highlighted. */
+  days: string[];
+  today: string;
+}
+
+export interface BoardWidgetData {
+  kind: "board";
+  title: string;
+  columns: { title: string; cards: string[] }[];
+}
+
+export interface FileWidgetData {
+  kind: "file";
+  name: string;
+  pages: number;
+  bytes: number;
+  scan: "clean" | "scanning" | "blocked";
+}
+
+export interface MetricWidgetData {
+  kind: "metric";
+  title: string;
+  value: number;
+  delta: number;
+}
+
+export interface StatusWidgetData {
+  kind: "status";
+  title: string;
+  items: { label: string; ok: boolean; detail: string }[];
+}
+
+export type WidgetData =
+  | TaskWidgetData
+  | ApprovalWidgetData
+  | CompareBarsData
+  | ColumnChartData
+  | MiniAppCardData
+  | TableWidgetData
+  | FormWidgetData
+  | ChecklistWidgetData
+  | CalendarWidgetData
+  | BoardWidgetData
+  | FileWidgetData
+  | MetricWidgetData
+  | StatusWidgetData;
+
+export type WidgetKind = WidgetData["kind"];
+
+/* ---------- Directory entries (sidebars, pickers). ---------- */
+
+export interface AgentSummary {
+  id: string;
+  name: string;
+}
+
+export interface SessionSummary {
+  key: string;
+  agentId?: string;
+  title: string;
+  updatedAt?: number;
+}
