@@ -106,9 +106,7 @@ export interface RetryableRead {
 export function useRetryInPlace(query: RetryableRead): { failed: boolean; error: unknown; busy: boolean; retry: () => void } {
   const [held, setHeld] = useState<{ error: unknown; count: number; key: string } | null>(null);
   const key = hashKey(query.queryKey);
-  const settled =
-    held !== null &&
-    (held.key !== key || query.errorUpdateCount !== held.count || (!query.isFetching && !query.isError));
+  const settled = held !== null && (held.key !== key || query.errorUpdateCount !== held.count || (!query.isFetching && !query.isError));
   if (settled) setHeld(null);
   const inFlight = held !== null && !settled ? held : null;
   const busy = inFlight !== null;

@@ -47,8 +47,7 @@ export function AgentProfileView({
   const query = useAgentProfile(agentId);
   // Try again keeps its notice and focus in place while it runs, as on the roster.
   const shown = useRetryInPlace(query);
-  if (shown.failed)
-    return <LoadError error={shown.error} onRetry={shown.retry} busy={shown.busy} notFoundBody={t("notFoundBody")} />;
+  if (shown.failed) return <LoadError error={shown.error} onRetry={shown.retry} busy={shown.busy} notFoundBody={t("notFoundBody")} />;
   if (query.isPending) return <Skeleton lines={5} />;
   if (!query.data) return <LoadError error={NOT_FOUND} onRetry={shown.retry} notFoundBody={t("notFoundBody")} />;
   const profile = query.data;

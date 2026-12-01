@@ -116,39 +116,40 @@ describe("RetryAction", () => {
   });
 });
 
-describe("useRetryInPlace", () => {
-  /** Each read waits until the test settles it, so a retry can be held in flight. */
-  function controlledReads() {
-    const calls: { ws: string; resolve: (v: string) => void; reject: (e: Error) => void }[] = [];
-    const read = (ws: string) =>
-      new Promise<string>((resolve, reject) => {
-        calls.push({ ws, resolve, reject });
-      });
-    return { calls, read };
-  }
-
-  function Probe({ ws, read }: { ws: string; read: (ws: string) => Promise<string> }) {
-    const queryKey = [ws, "list"];
-    const q = useQuery({ queryKey, queryFn: () => read(ws), retry: false });
-    const shown = useRetryInPlace({
-      queryKey,
-      error: q.error,
-      isError: q.isError,
-      isFetching: q.isFetching,
-      errorUpdateCount: q.errorUpdateCount,
-      refetch: q.refetch,
+/** Each read waits until the test settles it, so a retry can be held in flight. */
+function controlledReads() {
+  const calls: { ws: string; resolve: (v: string) => void; reject: (e: Error) => void }[] = [];
+  const read = (ws: string) =>
+    new Promise<string>((resolve, reject) => {
+      calls.push({ ws, resolve, reject });
     });
-    const message = shown.error instanceof Error ? shown.error.message : "";
-    return (
-      <>
-        <output data-testid="shown">{`failed=${shown.failed} busy=${shown.busy} error=${message}`}</output>
-        <button type="button" onClick={shown.retry}>
-          retry
-        </button>
-      </>
-    );
-  }
+  return { calls, read };
+}
 
+/** One workspace's read, with its failure held in place by `useRetryInPlace`. */
+function Probe({ ws, read }: { ws: string; read: (ws: string) => Promise<string> }) {
+  const queryKey = [ws, "list"];
+  const q = useQuery({ queryKey, queryFn: () => read(ws), retry: false });
+  const shown = useRetryInPlace({
+    queryKey,
+    error: q.error,
+    isError: q.isError,
+    isFetching: q.isFetching,
+    errorUpdateCount: q.errorUpdateCount,
+    refetch: q.refetch,
+  });
+  const message = shown.error instanceof Error ? shown.error.message : "";
+  return (
+    <>
+      <output data-testid="shown">{`failed=${shown.failed} busy=${shown.busy} error=${message}`}</output>
+      <button type="button" onClick={shown.retry}>
+        retry
+      </button>
+    </>
+  );
+}
+
+describe("useRetryInPlace", () => {
   function renderProbe(ws: string, read: (ws: string) => Promise<string>) {
     const client = new QueryClient();
     const view = (w: string) => (

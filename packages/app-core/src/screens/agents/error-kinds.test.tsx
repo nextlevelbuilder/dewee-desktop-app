@@ -193,7 +193,7 @@ describe("the agents screen explains every kind of failed read", () => {
     expect(document.activeElement).toBe(button);
     expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Trying again…");
     expect(screen.getByText("Dewee can't answer right now")).toBeTruthy();
-    expect(document.querySelector("[aria-busy=\"true\"]")).toBeNull();
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
     expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(3);
     await act(async () => fail?.());
     // Failed again: still the same focused button, ready again, and no automatic retry follows.
@@ -228,7 +228,7 @@ describe("the agents screen explains every kind of failed read", () => {
     await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
     expect(screen.getByRole("button", { name: "Try again" })).toBe(button);
     expect(document.activeElement).toBe(button);
-    expect(document.querySelector("main [aria-busy=\"true\"]")).toBeNull();
+    expect(document.querySelector('main [aria-busy="true"]')).toBeNull();
     await act(async () => fail?.());
     await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
     expect(document.activeElement).toBe(button);
