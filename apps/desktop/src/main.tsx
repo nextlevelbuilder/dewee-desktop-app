@@ -3,6 +3,7 @@ import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { openUrl } from "./native";
+import { onCloseRequested } from "./window-close";
 
 const storage: PreferenceStorage = {
   get: (k) => window.localStorage.getItem(k),
@@ -20,6 +21,7 @@ const runtime: Runtime = {
   ...parts,
   preferences: createPreferences(storage, detectLocale(navigator.languages)),
   openExternal: (url) => void openUrl(url),
+  onCloseRequested,
 };
 
 createRoot(document.getElementById("root")!).render(

@@ -83,6 +83,10 @@ export const convMessages = defineMessages({
       "Unsent messages in this conversation: {n}. This device can't keep them after you leave, so leaving discards them and they can't be recovered.",
     leaveStay: "Stay",
     leaveDiscard: "Discard and leave",
+    closeTitle: "Close Dewee with unsent messages?",
+    closeBody:
+      "Unsent messages on this device: {n}. They are kept only while Dewee is open, so closing discards them and they can't be recovered.",
+    closeDiscard: "Discard and close",
   },
   vi: {
     messages: "Tin nhắn",
@@ -165,6 +169,10 @@ export const convMessages = defineMessages({
       "Tin nhắn chưa gửi xong trong cuộc trò chuyện này: {n}. Máy này không giữ được các tin này sau khi bạn rời đi, nên rời đi sẽ bỏ chúng và không khôi phục được.",
     leaveStay: "Ở lại",
     leaveDiscard: "Bỏ tin và rời đi",
+    closeTitle: "Đóng Dewee khi còn tin chưa gửi xong?",
+    closeBody:
+      "Tin nhắn chưa gửi xong trên thiết bị này: {n}. Các tin này chỉ được giữ khi Dewee đang mở, nên đóng sẽ bỏ chúng và không khôi phục được.",
+    closeDiscard: "Bỏ tin và đóng",
   },
 });
 
