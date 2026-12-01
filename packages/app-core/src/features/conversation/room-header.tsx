@@ -29,7 +29,12 @@ export function RoomHeader({
         <Link to="/chat" className="btn-g" aria-label={t("backToList")} title={t("backToList")}>
           <Icon name="back" size={18} />
         </Link>
-        <h1 className="grow s13" style={{ margin: 0, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        {/* Focusable from script only: closing the mini-app sheet without its opener lands here. */}
+        <h1
+          tabIndex={-1}
+          className="grow s13"
+          style={{ margin: 0, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        >
           {title}
         </h1>
         {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}

@@ -150,6 +150,70 @@ describe("Escape and a room's mini-app panel", () => {
     expect(document.activeElement?.isConnected).toBe(true);
   });
 
+  describe("at 390px, closing the sheet returns focus to the control that opened it, never the composer", () => {
+    const KHO: DockApp = { id: "kho", name: "Kho hàng", mono: "KHO", trust: "official", href: "/apps/kho" };
+    const composer = () => document.querySelector(".cv-main textarea");
+
+    /** Taps a message's "Open live" action. A tap does not focus a button on iOS Safari, so neither does this. */
+    async function tapOpenLive() {
+      useDock.setState({ apps: [LICH, KHO] });
+      viewport(390);
+      const router = show("/chat/ops-don-hang");
+      const opener = (await screen.findAllByRole("button", { name: "Open live" }))[0] as HTMLElement;
+      expect(document.activeElement).not.toBe(opener);
+      fireEvent.click(opener);
+      const sheet = await screen.findByRole("dialog", { name: "Kho hàng" });
+      expect(sheet.contains(document.activeElement)).toBe(true);
+      return { router, opener, sheet };
+    }
+
+    it("with Escape", async () => {
+      const { router, opener } = await tapOpenLive();
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+      expect(router.state.location.search).toBe("");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+      expect(document.activeElement).not.toBe(composer());
+    });
+
+    it("with the close button", async () => {
+      const { router, opener, sheet } = await tapOpenLive();
+      fireEvent.click(closeButton(sheet));
+      expect(router.state.location.search).toBe("");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+      expect(document.activeElement).not.toBe(composer());
+    });
+
+    it("from the room header when the opener is gone (a mini-app picked from the composer's menu)", async () => {
+      viewport(390);
+      const router = show("/chat/ops-don-hang");
+      fireEvent.click(await screen.findByRole("button", { name: "Mini-app" }));
+      const item = await screen.findByRole("menuitem", { name: /Lịch/ });
+      act(() => item.focus());
+      fireEvent.click(item);
+      const sheet = await screen.findByRole("dialog", { name: "Lịch" });
+      expect(item.isConnected).toBe(false);
+      fireEvent.click(closeButton(sheet));
+      expect(router.state.location.search).toBe("");
+      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+      expect(document.activeElement).not.toBe(composer());
+    });
+
+    it("a wide window still falls back to the dock entry and then the composer, as before", async () => {
+      const router = show("/chat/ops-don-hang");
+      fireEvent.click(await screen.findByRole("button", { name: "Mini-app" }));
+      const item = await screen.findByRole("menuitem", { name: /Lịch/ });
+      act(() => item.focus());
+      fireEvent.click(item);
+      const aside = await panel();
+      fireEvent.click(closeButton(aside));
+      expect(router.state.location.search).toBe("");
+      const active = document.activeElement as HTMLElement;
+      expect(active.closest("nav.dock")).toBeTruthy();
+      expect(active.getAttribute("aria-label")).toBe("Lịch");
+    });
+  });
   it("an id that is not a catalog id never reaches a link or the panel", async () => {
     viewport(1024);
     const router = show("/chat?app=x%26evil%3D1%23frag");

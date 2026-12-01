@@ -157,16 +157,47 @@ function holdsText(target: EventTarget | null): boolean {
   return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value !== "";
 }
 
+/** How recent a press must be to count as the one that opened the panel. */
+const PRESS_OPENS_MS = 1_000;
+let pressed: { control: WeakRef<HTMLElement>; at: number } | null = null;
+
+// A tap does not focus a button in every browser (Safari on iOS), so the focused element
+// cannot always say which control opened the panel. The control last pressed can.
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "click",
+    (e) => {
+      const control = e.target instanceof Element ? e.target.closest<HTMLElement>("button, a[href], [role='menuitem']") : null;
+      pressed = control ? { control: new WeakRef(control), at: performance.now() } : null;
+    },
+    true,
+  );
+}
+
+/** The control that opened the panel: the one just pressed, else the focused element. */
+function currentOpener(): HTMLElement | null {
+  const recent = pressed && performance.now() - pressed.at < PRESS_OPENS_MS ? pressed.control.deref() : undefined;
+  pressed = null;
+  if (recent?.isConnected) return recent;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
 /**
  * Where focus goes when the panel closes while it held focus: the control that opened it
- * if it is still on screen, else this app's dock entry, else the room's composer.
+ * if it is still on screen. Otherwise the side panel tries this app's dock entry, then the
+ * room's composer. The bottom sheet (narrow screens) goes to the room header instead: on a
+ * touch device, focusing the composer would raise the on-screen keyboard.
  */
-function focusAfterClose(opener: HTMLElement | null, panel: Element | null, appId: string) {
-  const candidates = [
-    opener,
-    document.querySelector<HTMLElement>(`nav.dock a[href*="app=${CSS.escape(appId)}"]`),
-    document.querySelector<HTMLElement>(".cv-room .cv-main textarea"),
-  ];
+function focusAfterClose(opener: HTMLElement | null, panel: Element | null, appId: string, variant: "panel" | "sheet") {
+  const candidates =
+    variant === "sheet"
+      ? [opener, document.querySelector<HTMLElement>(".cv-room .cv-head h1")]
+      : [
+          opener,
+          document.querySelector<HTMLElement>(`nav.dock a[href*="app=${CSS.escape(appId)}"]`),
+          document.querySelector<HTMLElement>(".cv-room .cv-main textarea"),
+        ];
   for (const el of candidates) {
     if (el?.isConnected && !panel?.contains(el)) {
       el.focus();
@@ -191,17 +222,18 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
   const closeRef = useRef<HTMLButtonElement>(null);
   const latestId = useRef(appId);
   latestId.current = appId;
+  const latestVariant = useRef(variant);
+  latestVariant.current = variant;
 
   // Captured before the sheet moves focus in. A layout effect, so on close the panel is
   // still attached and we can tell whether it held focus.
   useLayoutEffect(() => {
-    const opener =
-      document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    const opener = currentOpener();
     return () => {
       const panel = ref.current;
       const active = document.activeElement;
       const lost = !active || active === document.body || !!panel?.contains(active) || !!active.closest(".cv-sheet-scrim");
-      if (lost) focusAfterClose(opener, panel, latestId.current);
+      if (lost) focusAfterClose(opener, panel, latestId.current, latestVariant.current);
     };
   }, []);
 
