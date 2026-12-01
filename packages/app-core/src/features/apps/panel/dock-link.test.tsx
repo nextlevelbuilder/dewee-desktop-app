@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../../runtime";
 import { type DockApp, MiniAppDock, useDock } from "../../../shell/mini-app-dock";
-import { panelHref } from "./panel-link";
+import { panelHref, safeAppId } from "./panel-link";
 
 const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
 
@@ -23,8 +23,17 @@ describe("opening a pinned app as a panel", () => {
   it("targets the current room, keeping its other parameters, or the rooms page elsewhere", () => {
     expect(panelHref("lich", { pathname: "/chat/r1", search: "?q=1" })).toBe("/chat/r1?q=1&app=lich");
     expect(panelHref("lich", { pathname: "/chat/r1", search: "?app=kho" })).toBe("/chat/r1?app=lich");
-    expect(panelHref("a b&c", { pathname: "/usage", search: "" })).toBe("/chat?app=a+b%26c");
     expect(panelHref("lich", { pathname: "/chat", search: "" })).toBe("/chat?app=lich");
+  });
+
+  it("drops anything that is not a catalog app id before it reaches a link", () => {
+    expect(safeAppId("don-hang")).toBe("don-hang");
+    expect(safeAppId("agent.wiki_2")).toBe("agent.wiki_2");
+    for (const bad of [null, "", "a b&c", "x&evil=1#frag", "../x", "Lich", "-x", "x".repeat(129), "lịch"])
+      expect(safeAppId(bad)).toBeNull();
+    expect(panelHref("a b&c", { pathname: "/usage", search: "" })).toBe("/chat");
+    expect(panelHref("x&evil=1#frag", { pathname: "/chat/r1", search: "?q=1&app=lich" })).toBe("/chat/r1?q=1");
+    expect(panelHref("x#y", { pathname: "/chat/r1", search: "" })).toBe("/chat/r1");
   });
 
   it("opens from the dock beside the room on screen", () => {

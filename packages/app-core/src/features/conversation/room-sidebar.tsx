@@ -2,7 +2,7 @@ import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link, NavLink, useSearchParams } from "react-router";
 import { useT } from "../../runtime";
-import { panelHref } from "../apps/panel/panel-link";
+import { panelHref, safeAppId } from "../apps/panel/panel-link";
 import { failureKind, failureReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
@@ -86,7 +86,7 @@ export function RoomSidebar({
   // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
   // for with `?app=` stays open in the room picked next.
   const [search] = useSearchParams();
-  const carriedApp = alone ? search.get("app") : null;
+  const carriedApp = alone ? safeAppId(search.get("app")) : null;
   const roomHref = (href: string) => {
     const [pathname = "", query = ""] = href.split("?");
     return carriedApp && pathname.startsWith("/chat/") ? panelHref(carriedApp, { pathname, search: query }) : href;
