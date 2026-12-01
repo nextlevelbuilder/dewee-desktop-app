@@ -12,8 +12,16 @@ import type { ComponentType } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { expect, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
+import { useSession } from "../../shell/session";
 
-/** Test-only: render one screen on a non-demo runtime with the given method handlers. */
+/** The signed-in identity work screens get when a test sets none: work data is read only for a signed-in session. */
+export const WORK_TEST_USER = { id: "u-work", name: "Lan" };
+export const WORK_TEST_WORKSPACE = { id: "ws-work", name: "Workspace" };
+
+/**
+ * Test-only: render one screen on a non-demo runtime with the given method handlers.
+ * `state` is the history state of the first entry, such as a review link's stamp.
+ */
 export function renderScreen(
   Screen: ComponentType,
   {
@@ -21,13 +29,16 @@ export function renderScreen(
     pattern = path.split("?")[0] ?? path,
     handlers = {},
     capabilities = { tasks: "live", approvals: "live" },
+    state,
   }: {
     path: string;
     pattern?: string;
     handlers?: Partial<Record<ClientMethod, FixtureHandler>>;
     capabilities?: CapabilityMap;
+    state?: unknown;
   },
 ) {
+  if (!useSession.getState().user) useSession.getState().setSession(WORK_TEST_USER, WORK_TEST_WORKSPACE);
   const transport = createFixtureTransport(handlers);
   const request = vi.spyOn(transport, "request");
   const runtime: Runtime = {
@@ -38,7 +49,10 @@ export function renderScreen(
     preferences: createPreferences(memoryStorage(), "en"),
     openExternal: () => {},
   };
-  const router = createMemoryRouter([{ path: pattern, element: <Screen /> }], { initialEntries: [path] });
+  const q = path.indexOf("?");
+  const pathname = q === -1 ? path : path.slice(0, q);
+  const search = q === -1 ? "" : path.slice(q);
+  const router = createMemoryRouter([{ path: pattern, element: <Screen /> }], { initialEntries: [{ pathname, search, state }] });
   const view = render(
     <RuntimeProvider runtime={runtime}>
       <RouterProvider router={router} />

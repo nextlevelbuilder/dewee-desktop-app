@@ -8,14 +8,21 @@ import {
   memoryStorage,
   RpcError,
 } from "@dewee/core";
-import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../../runtime";
 import { useSession } from "../../../shell/session";
 import { useApprovals } from "../../work/hooks";
+import { reviewLinkState } from "../../work/return-path";
+import { scopeOf } from "../scope";
 import type { ApprovalWidgetData } from "../types";
 import { ApprovalCard } from "./approval-card";
+
+/** Shows the current entry's history state, to check what a followed link carries. */
+function LocationState() {
+  return <output data-testid="location-state">{JSON.stringify(useLocation().state)}</output>;
+}
 
 /** Stands in for the Inbox: it reads the approvals through the work lane's hook. */
 function InboxCount() {
@@ -44,6 +51,7 @@ function renderCard(
       <MemoryRouter initialEntries={["/chat/s-1?app=kho"]}>
         <ApprovalCard data={{ kind: "approval", ...data }} />
         {withInbox && <InboxCount />}
+        <LocationState />
       </MemoryRouter>
     </RuntimeProvider>,
   );
@@ -68,6 +76,19 @@ describe("live approval card", () => {
     expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
     const link = screen.getByRole("link", { name: "Review in Inbox" });
     expect(link.getAttribute("href")).toBe(`/inbox?review=ap-1&from=${encodeURIComponent("/chat/s-1?app=kho")}`);
+  });
+
+  it("marks the Inbox link with the session that opened it", async () => {
+    renderCard(
+      { approvalId: "ap-1" },
+      {
+        "exec.approval.list": () => ({ pending: [{ id: "ap-1", commandSummary: "Send supplier quote", expiresAt: Date.now() + 60_000 }] }),
+      },
+    );
+    await screen.findByText("Send supplier quote");
+    fireEvent.click(screen.getByRole("link", { name: "Review in Inbox" }));
+    const opener = scopeOf({ user: { id: "me-1", name: "Duy" }, workspace: { id: "ws-1", name: "Shop" } });
+    expect(JSON.parse(screen.getByTestId("location-state").textContent ?? "null")).toEqual(reviewLinkState(opener));
   });
 
   it("says the request is no longer pending when the server does not list it", async () => {
