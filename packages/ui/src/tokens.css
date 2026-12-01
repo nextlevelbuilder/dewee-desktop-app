@@ -1193,8 +1193,8 @@ body {
    `:disabled` gets the same look. Dimmed with muted tokens rather than opacity, so the
    label stays readable (ink-3 is at least 4.5:1 on paper-2 in both themes) and the
    focus ring keeps full strength. Hover and press do not change anything. */
-:is(.btn, .btn-p, .btn-ok, .chip, .tab):is([aria-disabled="true"], :disabled),
-:is(.btn, .btn-p, .btn-ok, .chip, .tab):is([aria-disabled="true"], :disabled):is(:hover, :active) {
+:is(.btn, .btn-p, .btn-ok, .chip, .tab, .input):is([aria-disabled="true"], :disabled),
+:is(.btn, .btn-p, .btn-ok, .chip, .tab, .input):is([aria-disabled="true"], :disabled):is(:hover, :active) {
   background: var(--paper-2);
   border-color: var(--rule);
   /* An inset line instead of a border, so borderless variants keep their size. */
@@ -1206,6 +1206,11 @@ body {
 :is(.btn-g, .btn-d, .list-i, .ri, .app-ic):is([aria-disabled="true"], :disabled):is(:hover, :active) {
   background: transparent;
   color: var(--ink-3);
+  cursor: not-allowed;
+}
+/* Check boxes and radios carry no text, so a plain dim is enough for them. */
+input:is([type="checkbox"], [type="radio"]):is([aria-disabled="true"], :disabled) {
+  opacity: 0.55;
   cursor: not-allowed;
 }
 [aria-disabled="true"]:focus-visible {
