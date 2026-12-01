@@ -62,6 +62,8 @@ describe("dates", () => {
 describe("task parsing", () => {
   it("maps native display state, falling back to raw status", () => {
     expect(parseNativeTask({ task_id: "n", display_state: "needs_human" })?.state).toBe("needs_human");
+    // The contract's display state wins over the raw status when both are sent.
+    expect(parseNativeTask({ task_id: "n", display_state: "needs_human", status: "running" })?.state).toBe("needs_human");
     expect(parseNativeTask({ task_id: "n", status: "cancelled" })?.state).toBe("stopped");
     expect(parseNativeTask({ task_id: "n", display_state: "weird", status: "weird" })?.state).toBe("unknown");
   });
@@ -176,7 +178,7 @@ describe("formatWhen", () => {
 describe("side-effect outcomes", () => {
   it("classifies server answers without ever assuming success", () => {
     expect(classifyError({ code: "NOT_FOUND" }).kind).toBe("stale");
-    expect(classifyError({ code: "UNAUTHORIZED" }).kind).toBe("refused");
+    expect(classifyError({ code: "UNAUTHORIZED" })).toEqual({ kind: "refused", code: "UNAUTHORIZED" });
     expect(classifyError({ code: "INVALID_REQUEST" }).kind).toBe("refused");
     expect(classifyError({ code: "FAILED_PRECONDITION" }).kind).toBe("prior-unknown");
     expect(classifyError({ code: "UNAVAILABLE" }).kind).toBe("unknown");
