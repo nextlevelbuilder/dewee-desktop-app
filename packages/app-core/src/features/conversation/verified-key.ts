@@ -122,7 +122,8 @@ export async function signOutAccount(
  * True when `tag`'s account is signed out on this device. With no active session it is.
  * With another account active, that alone is not enough (the adapter keeps several accounts
  * and switches between them): the account must also be gone from the accounts stored here.
- * A list that cannot be read confirms nothing.
+ * A list that cannot be read, or not within `SIGN_OUT_CHECK_MS`, confirms nothing, so a
+ * slow adapter never holds up a sign-out's time limit or a waiting send.
  */
 async function isSignedOut(adapter: SignInAdapter, tag: string): Promise<boolean> {
   const decided = (): boolean | null => {
@@ -133,15 +134,26 @@ async function isSignedOut(adapter: SignInAdapter, tag: string): Promise<boolean
   const first = decided();
   if (first !== null) return first;
   let stored: readonly SignedInAccount[];
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    stored = await adapter.listAccounts();
+    stored = await Promise.race([
+      adapter.listAccounts(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timed out")), SIGN_OUT_CHECK_MS);
+      }),
+    ]);
   } catch (error) {
     console.warn("Couldn't confirm the sign-out: the stored accounts did not load", error);
     return false;
+  } finally {
+    clearTimeout(timer);
   }
   // The session may have changed while the list loaded.
   return decided() ?? !stored.some((a) => accountTag(a) === tag);
 }
+/** How long a sign-out check waits for the stored accounts. */
+export const SIGN_OUT_CHECK_MS = 3_000;
+
 /** Discard decisions under way; a send that could be discarded waits for them (`signOutsSettled`). */
 const settling = new Set<Promise<unknown>>();
 
@@ -223,9 +235,13 @@ async function tellOtherWindows(tag: string): Promise<void> {
 
 /**
  * Accounts another window said it signed out that this window's adapter has not confirmed
- * yet; they are checked again on every session change here.
+ * yet, with when the claim lapses. They are checked again on every session change here
+ * until then; a claim that was never confirmed (a forged message, say) cannot turn a later
+ * expiry in this window into a discard.
  */
-const heard = new Set<string>();
+const heard = new Map<string, number>();
+/** How long a heard sign-out waits for this window's adapter to confirm it. */
+export const HEARD_SIGN_OUT_MS = 60_000;
 let signOutAdapter: SignInAdapter | null = null;
 let stopWatching: (() => void) | null = null;
 
@@ -235,7 +251,11 @@ function confirmHeard(): Promise<void> {
   if (!adapter || heard.size === 0) return Promise.resolve();
   return track(
     (async () => {
-      for (const tag of [...heard]) {
+      for (const [tag, until] of [...heard]) {
+        if (Date.now() > until) {
+          heard.delete(tag);
+          continue;
+        }
         if (!(await isSignedOut(adapter, tag))) continue;
         heard.delete(tag);
         discardAccount(tag);
@@ -272,7 +292,7 @@ async function heardSignOut(data: unknown): Promise<void> {
   }
   for (const tag of tags) {
     if ((await digest(tag)) === data.account) {
-      heard.add(tag);
+      heard.set(tag, Date.now() + HEARD_SIGN_OUT_MS);
       await confirmHeard();
       return;
     }

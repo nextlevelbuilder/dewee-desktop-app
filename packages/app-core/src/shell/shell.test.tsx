@@ -16,7 +16,7 @@ import { App, buildRoutes, Gate } from "../app";
 import { Composer } from "../features/conversation/composer";
 import { peekDraft } from "../features/conversation/drafts";
 import { discardUnsettled, recordUnsettled, unsettledCount } from "../features/conversation/unsettled";
-import { announceSignOut, keepUntilSignOut, verifiedKey } from "../features/conversation/verified-key";
+import { announceSignOut, keepUntilSignOut, SIGN_OUT_CHECK_MS, verifiedKey } from "../features/conversation/verified-key";
 import { SessionScoped } from "../features/start/session-observer";
 import { type SignInAdapter, SignInAdapterProvider } from "../features/start/sign-in-adapter";
 import { createFakeAdapter, createTestRuntime, renderScreen, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
@@ -490,6 +490,31 @@ describe("session end in the real app", () => {
       await act(() => vi.advanceTimersByTimeAsync(SIGN_OUT_TIMEOUT_MS));
       expect(useSession.getState().signOutFailed).toBe("timeout");
       expect(screen.getAllByText("Signing out didn't finish in time. You're still signed in on this device.").length).toBeGreaterThan(0);
+      expect(held.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      stopKeeping();
+    }
+  });
+
+  it("ends the wait in time even when the stored accounts never load", async () => {
+    const other = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
+    const holder: { fake?: ReturnType<typeof createFakeAdapter> } = {};
+    const signOut = vi.fn(() => {
+      holder.fake?.setSession({ status: "signed-in", account: other });
+      return new Promise<void>(() => {});
+    });
+    holder.fake = createFakeAdapter(
+      { signOut, listAccounts: () => new Promise<never>(() => {}) },
+      { status: "signed-in", account: TEST_ACCOUNT },
+    );
+    const { held, stopKeeping } = keptForTestAccount();
+    vi.useFakeTimers();
+    try {
+      const done = signOutHere(holder.fake.adapter, () => {}, vi.fn(), 1_000);
+      await vi.advanceTimersByTimeAsync(1_000 + SIGN_OUT_CHECK_MS);
+      await done;
+      expect(useSession.getState()).toMatchObject({ signingOut: false, signOutFailed: "timeout" });
       expect(held.size).toBe(1);
     } finally {
       vi.useRealTimers();

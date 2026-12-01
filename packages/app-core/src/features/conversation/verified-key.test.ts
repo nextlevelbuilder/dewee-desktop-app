@@ -3,7 +3,17 @@ import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
-import { announceSignOut, keepUntilSignOut, setSignOutAdapter, signOutAccount, signOutsSettled, verifiedKey } from "./verified-key";
+import {
+  announceSignOut,
+  discardIfSignedOut,
+  HEARD_SIGN_OUT_MS,
+  keepUntilSignOut,
+  SIGN_OUT_CHECK_MS,
+  setSignOutAdapter,
+  signOutAccount,
+  signOutsSettled,
+  verifiedKey,
+} from "./verified-key";
 
 const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
 const CHANNEL = "dewee:sign-out";
@@ -129,6 +139,35 @@ describe("signOutAccount", () => {
   });
 });
 
+describe("a stored-account list that never answers", () => {
+  it("confirms nothing once the check's time is up, and never holds up a waiting send", async () => {
+    const held = store();
+    // The sign-out left another account active, so only the stored accounts could confirm it.
+    const fake = createFakeAdapter(
+      { listAccounts: () => new Promise<SignedInAccount[]>(() => {}) },
+      { status: "signed-in", account: OTHER_ACCOUNT },
+    );
+    vi.useFakeTimers();
+    try {
+      const outcome = discardIfSignedOut(fake.adapter, TEST_ACCOUNT);
+      let settled = false;
+      const waiting = signOutsSettled().then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(SIGN_OUT_CHECK_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await outcome).toBe(false);
+      await waiting;
+      expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+    } finally {
+      // Let the check's own time limit end so no unfinished check outlives this test.
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a sign-out in another window", () => {
   // This window's adapter confirms the sign-out: nobody is signed in here.
   beforeEach(() => setSignOutAdapter(createFakeAdapter({}, { status: "signed-out" }).adapter));
@@ -196,7 +235,7 @@ describe("a sign-out in another window", () => {
     await waitFor(() => expect([...held]).toEqual([theirs]));
   });
 
-  it("discards only what this window's adapter confirms is signed out, so a forged message is harmless", async () => {
+  it("discards only what this window's adapter confirms is signed out, so a message alone discards nothing", async () => {
     const { peer, heard } = otherWindow();
     await announceSignOut(TEST_ACCOUNT);
     await announceSignOut(OTHER_ACCOUNT);
@@ -215,5 +254,25 @@ describe("a sign-out in another window", () => {
     // The sign-out reaches this window's adapter later: the account it heard about goes then.
     fake.setSession({ status: "signed-out" });
     await waitFor(() => expect([...held]).toEqual([]));
+  });
+
+  it("discards nothing on its own: a claim this window never confirmed lapses before a later expiry here", async () => {
+    const { peer, heard } = otherWindow();
+    await announceSignOut(TEST_ACCOUNT);
+    await waitFor(() => expect(heard).toHaveLength(1));
+    const fake = createFakeAdapter({ listAccounts: async () => [TEST_ACCOUNT] }, { status: "signed-in", account: TEST_ACCOUNT });
+    setSignOutAdapter(fake.adapter);
+    const held = store();
+    const listAccounts = vi.spyOn(fake.adapter, "listAccounts");
+    peer.postMessage(heard[0]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await signOutsSettled();
+    // Later, the session here expires: the unconfirmed claim has lapsed, so nothing goes.
+    const later = Date.now() + HEARD_SIGN_OUT_MS + 1;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    fake.setSession({ status: "signed-out" });
+    await signOutsSettled();
+    expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+    expect(listAccounts).not.toHaveBeenCalled();
   });
 });

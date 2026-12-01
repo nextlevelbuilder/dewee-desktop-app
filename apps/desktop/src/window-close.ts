@@ -14,8 +14,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * those go through `NSApplication terminate:`, and the runtime reports only the final,
  * non-preventable `RunEvent::Exit`; `RunEvent::ExitRequested` (with `prevent_exit`) is sent
  * only when the last window is destroyed or the app itself requests an exit, and neither
- * happens before this prompt. On Windows and Linux, closing the main window is how the app
- * quits, so the prompt covers it.
+ * happens before this prompt. That reading comes from the Tauri and tao sources and is not yet
+ * verified on a real macOS build. On Windows and Linux, closing the main window is how the
+ * app quits, so the prompt covers it.
  */
 export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
   let unlisten: (() => void) | null = null;

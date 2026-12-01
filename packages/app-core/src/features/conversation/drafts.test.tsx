@@ -163,6 +163,13 @@ describe("composer drafts per workspace", () => {
     await waitFor(() => expect(box().value).toBe("nháp ở workspace cũ"));
   });
 
+  it("are cleared from an open composer when their account is signed out on purpose", async () => {
+    setup();
+    type("nháp đang mở");
+    await act(() => announceSignOut(TEST_ACCOUNT));
+    expect(box().value).toBe("");
+  });
+
   it("are discarded once this window sees the sign-out another window announced while this composer was open", async () => {
     const signOutThere = await otherWindowSignsOut(TEST_ACCOUNT);
     const { router, signIn, end } = setup();
