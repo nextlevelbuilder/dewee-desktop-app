@@ -69,3 +69,33 @@ First wave: review G0 and native auth/bootstrap contract together; open G0 imple
 | GA / MCP full conformance | Complete latest stable core and applicable stable extensions, vendor overlays, plugin distribution, reference self-hosted and supported OS release, load/recovery/security; beta/draft explicitly gated | [#14](https://github.com/nextlevelbuilder/emree/issues/14) |
 
 Keep R01–R49 and prior detailed packages. First MVP is a useful release, not a cancellation of other commitments. Emree and Dewee both follow their own AGENTS.md; new privileged features default off. Issue checklist/backlinks track relationships; no assumption that GitHub native sub-issue relation has been configured. Do not create duplicate upstream work: #1855 Tasks, #2615/#800 registry/import, #3121/#2864/#2865 DevBox, #2287 daily work loop, #2697 architecture, #2616 Events and #2618 Team Room are existing dependencies or precedents.
+
+## Owner decisions blocking G0 implementation
+
+Before opening executable G0 implementation PRs, record owner decisions on:
+1. **Reference OS & benchmark hardware:** Select the single reference OS for G0/G1 internal builds and the reference machine profile used to calibrate startup (`<=4s`), idle RSS (`<=350MB`), key latency (`<=50ms`) and SQLite encryption/FTS spikes.
+2. **Contributor policy:** Confirm DCO or CLA prior to the first external code contribution (`CONTRIBUTING.md`).
+3. **Repository security controls:** Enable branch protection, required reviews and GitHub Private Vulnerability Reporting (`SECURITY.md`).
+4. **UX/AX standards approval:** Confirm or amend `docs/UX-AX-STANDARDS.md` (currently proposed for review) as binding gate criteria for G0/G7.
+5. **Upstream baseline verification:** Pin the Dewee staging commit/environment and verify current readiness of the critical-path upstream dependency (`Dewee #3228` native OIDC/session) plus legacy DevBox issues (`#2696`, `#3118`–`#3125`).
+
+## Requirements traceability (R01–R49)
+
+Maps every [PRD](../docs/PRD.md) requirement to its initial delivery gate or post-MVP issue (clarifying where P1 PRD items such as `R09`, `R11`, `R12` are intentionally staged across `G3` and `G7`).
+
+| Requirements | Initial Gate / Issue | Staging notes |
+| --- | --- | --- |
+| R02, R03 | G0 (`#2`) | Single reference OS shell, tokens/primitives, benchmark fixture, extension kernel + declarative schemas (`R30`/`R31` foundation) |
+| R01, R04, R17 (partial) | G1 (`#3`) | First-party OIDC/PKCE desktop session, workspace switch, real existing Super Agent SSE chat + trace |
+| R33, R34, R35, R36 | G2 (`#4`) | First-run signup, workspace create/join, Setup Concierge resume and friendly recovery |
+| R05, R06, R07, R08 (core), R10, R37 | G3 (`#5`) | Two-human native room/DM, durable ACK/replay, basic threads, SQLite encryption/`schema_epoch` cache, federation runway fields |
+| R14, R15, R16, R17, R18 | G4 (`#6`) | Agent-native room, task handoff, trusted approval inbox, run explorer and authorized knowledge/resource links |
+| R42, R43, R44 | G5a (`#7`) | Native MCP core + legacy negotiation, Forms/MRTR and isolated MCP Apps host (pinned samples) |
+| R13, R45, R46 | G5b (`#8`) | Extension management, portable Agent Plugins 1.0.0 / legacy adapters and durable MCP Tasks |
+| R19, R20, R21, R27 (partial) | G6 (`#9`, independent) | Separately gated private DevBox TUI preview; not a core pilot blocker |
+| R08 (polish), R09, R11, R12, R30, R31 | G7 (`#10`) | Pilot polish (reactions/notifications/ACL-filtered search), gated safe attachments (text-only fallback if blocked), signed build/rollback, EN/VI + a11y + no-manual/AX tests |
+| R22, R23, R27 (shared) | Post-MVP (`#11`) | Structured DevBox ACP/SDK chat, artifact share and shared compute governance |
+| R24, R25, R26 | Post-MVP (`#12`, `#15`–`#19`) | Staged Computer Use (P0 spike → P1 broker/collaborative → P2 delegated → P3 isolated autonomous) |
+| R38, R39, R40, R41 | Post-MVP (`#13`) | Bilateral same-cell shared rooms/DMs/resources, then cross-cell relay and independent deployments |
+| R28, R29, R47, R48 | Post-MVP (`#14`) | Full stable MCP conformance, OpenAI vendor extensions, enterprise deployment/self-host parity and signed catalog |
+| R32, R49 | Deferred / Experimental (`#14` / M09) | External runtimes/voice/arbitrary sandboxed UI (`R32`); flag-gated MCP Skills/Events Beta and draft file transfer (`R49`) |

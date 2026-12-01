@@ -36,7 +36,7 @@ Never expose arbitrary native commands, SQL, filesystem, shell, token values, or
 | preview.provider@1 | Authorized preview transport |
 | view.sandboxed@1 | Future isolated custom UI, not alpha |
 
-Start with navigation, panel, card, command, settings, event subscription and action invocation. Implement Workbench/terminal and device/runtime provider seams with their owning features, not empty registries. Publish SDK version separately from desktop releases. Unique namespaced IDs, explicit input/output schemas, semver compatibility, resource context injected by host, never trust extension-supplied tenant or principal. Unknown contribution types are rejected, unavailable action is visible as disabled.
+Start with navigation, panel, card, command, settings, event subscription and action invocation. The 8 declarative points (`navigation.view@1`, `room.panel@1`, `conversation.card@1`, `command.palette@1`, `settings.section@1`, `events.subscribe@1`, `action.invoke@1`, `artifact.preview@1`) are validated by [extension-manifest.schema.json](../contracts/extension-manifest.schema.json); the remaining 6 (`workbench.panel@1`, `terminal.renderer@1`, `device.provider@1`, `runtime.adapter@1`, `preview.provider@1`, `view.sandboxed@1`) are reserved for official built-in, worker/trusted-native or deferred tiers and are excluded from third-party declarative manifests. Implement Workbench/terminal and device/runtime provider seams with their owning features, not empty registries. Publish SDK version separately from desktop releases. Unique namespaced IDs, explicit input/output schemas, semver compatibility, resource context injected by host, never trust extension-supplied tenant or principal. Unknown contribution types are rejected, unavailable action is visible as disabled.
 
 ## Portable distribution and vendor interoperability
 
@@ -44,7 +44,7 @@ Agent Plugins 1.0.0 is the canonical portable package, not the Emree declarative
 
 ## Native contribution manifest
 
-A declarative manifest describes id, version, publisher, kind, compatibility, dependencies, requested permissions, contribution entries and asset digests. See [example](../examples/extensions/crm/manifest.json) and [draft schema](../contracts/extension-manifest.schema.json). This schema is a minimal alpha proposal; installation additionally needs signature/digest verification, dependency resolution, full package validation and policy. No eval, executable script or remote code in declarative packages; templates are a small data-only vocabulary with bounded nesting, sanitization and host-controlled actions. No external URL fetched without explicit allowed capability.
+A declarative manifest describes id, version, publisher, kind, compatibility, dependencies, requested permissions, contribution entries and asset digests (`digests`). See [example](../examples/extensions/crm/manifest.json), [draft manifest schema](../contracts/extension-manifest.schema.json) and [declarative view schema](../contracts/declarative-view.schema.json). This schema is a minimal alpha proposal; installation additionally needs signature/digest verification, dependency resolution, full package validation and policy. No eval, executable script or remote code in declarative packages; templates follow a small data-only vocabulary with bounded nesting (max depth 4), sanitization and host-controlled actions. No external URL fetched without explicit allowed capability.
 
 ## Lifecycle
 

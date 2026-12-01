@@ -1,6 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "com.example.crm",
+  "name": "Example CRM Panel",
+  "description": "Illustrative declarative CRM panel fixture with no live backend.",
+  "license": "Apache-2.0",
   "version": "0.1.0",
   "publisher": "Example",
   "kind": "declarative",
@@ -11,6 +14,9 @@
     "room.context.read",
     "crm.leads.read"
   ],
+  "digests": {
+    "views/leads.json": "sha256:8ad66a7bfaea6aa3e474f99cda3d8e393191025cb9bfae9737c1571d550f6200"
+  },
   "contributes": [
     {
       "point": "room.panel@1",

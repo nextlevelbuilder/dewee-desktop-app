@@ -44,7 +44,7 @@ Pin upstream spec schemas and fixtures for each negotiated MCP version and exten
 | POST /resource-links | Link existing permitted task/run/knowledge/artifact |
 | POST /actions/{actionId}/invoke | Typed allowed operation, policy/approval; not generic REST proxy |
 
-Use separate control-plane routes for DevBox/device sessions (see specs). HTTP 401 unauthenticated, 403 denied, 404 for inaccessible resources as appropriate, 409 stale/idempotency conflict, 413 size limit, 429 rate limit with Retry-After, 503 unavailable. Error includes stable code, localized safe message, request_id, retry classification. Unknown outcome requires read/reconcile rather than automatic repeat of a side effect.
+Use separate control-plane routes for DevBox/device sessions (see specs). HTTP 401 unauthenticated, 403 denied, 404 for inaccessible resources as appropriate, 409 stale/idempotency conflict, 413 size limit, 429 rate limit with Retry-After, 503 unavailable. Error includes stable `error_code`, typed safe `params`, optional localized fallback message, `request_id` and retry classification. For EN/VI localization, Emree renders primary user-facing copy from its local i18n catalog keyed by `error_code` + `params` and falls back to the safe server message for unknown codes without exposing raw internals or stack traces. Unknown outcome requires read/reconcile rather than automatic repeat of a side effect.
 
 ## Data model (PostgreSQL, migrations in Dewee)
 

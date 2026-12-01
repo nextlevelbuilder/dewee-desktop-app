@@ -42,7 +42,7 @@ Authorize at side effect, including retries, queued jobs and reconnect; never re
 - Plugin package corruption, signature failure, permission escalation, dependency cycle, stale callbacks, failed activation rollback; sandbox escapes for later executable tier.
 - DevBox gVisor isolation and network checks, host credential absence, process termination, generation race, multi-session credential separation, terminal flood.
 - Device app/window scope, adaptive concurrency and conflicts, explicit foreground handoff, revocation, duplicate/unknown effects, offline stop, IPC and screen privacy; physical macOS/Windows/Linux tests. Separate isolated desktop host/tenant and budget gates.
-- Dependency scan and license review, signed build provenance and updater failure/rollback, production readiness and incident runbooks.
+- Dependency scan and license review, signed build provenance, updater key rotation/revocation rehearsal and updater failure/rollback (including local SQLite `schema_epoch` downgrade safety and encryption verification), production readiness and incident runbooks.
 - Restore rehearsal, documented RPO/RTO, fault/load evidence. Any critical/high unmitigated security finding blocks release.
 
 ## Responsible disclosure

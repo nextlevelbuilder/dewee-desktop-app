@@ -16,7 +16,8 @@ Design for daily collaboration, not an admin dashboard. Default shell: workspace
 | Knowledge | Links/authorized search and previews | Resource access denied, removed, index lag |
 | Run explorer | Live semantic events, final result, trace link, cancel | Waiting approval, provider error, unknown/recover |
 | Devices | Enroll, grants, activity, pause/stop/revoke | Offline, unsupported OS, expiry, permission denied |
-| Settings | Server, accounts, notifications, privacy, updates, diagnostics | Secure store unavailable, update rejected |
+| Settings | Server, accounts, notifications, tray/background lifecycle, privacy, updates, diagnostics | Secure store unavailable, update rejected |
+| Usage & Quotas | Authorized workspace/personal budget status, cost per accepted task, active DevBox/storage caps and inline cap banners in Room/Run/Workbench | Approaching cap warning, hard cap paused mid-run, upgrade/request-increase/switch-provider recovery (no silent charge) |
 | Extensions | Catalog, permissions, profile, install/enable/disable/rollback | Incompatible, missing dependency, failure, revoked |
 | DevBox Workbench | Box/session selector, TUI/Chat/changes/files, lifecycle | Sleeping, no backend, wake progress, no access, reconnect, unsupported mode |
 
@@ -80,4 +81,4 @@ Do not show grant successful until broker and Gateway acknowledge. Revocation co
 
 ## UI component and interaction tests
 
-Story fixtures for 11 screens (loading, empty, populated, denied, offline, error, conflict). Virtualized timeline scroll anchor and unread jump; composer markdown/IME, attachments, keyboard shortcuts; responsive panels at desktop minimum and narrow widths. Accessibility tests, real WebView snapshots, no misleading mock data outside dev mode. Benchmark cold startup and long busy-room soak; memory bounds and process cleanup. User-test 3–5 design partners; prioritize completed tasks and discoverability, not admin feature count.
+Story fixtures for 12 screens (loading, empty, populated, denied, offline, error, conflict, quota-capped). Virtualized timeline scroll anchor and unread jump; composer markdown/IME, attachments, keyboard shortcuts; responsive panels at desktop minimum and narrow widths. Accessibility tests, real WebView snapshots, no misleading mock data outside dev mode. Benchmark cold startup and long busy-room soak; memory bounds and process cleanup. User-test 3–5 design partners; prioritize completed tasks and discoverability, not admin feature count.

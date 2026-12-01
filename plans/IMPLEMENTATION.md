@@ -71,7 +71,7 @@ Ownership abbreviations: E = Emree client/SDK, D = Dewee upstream, O = infrastru
 
 | Package | Owner | Depends | Agent slices | Deliverable / proof |
 | --- | --- | --- | --- | --- |
-| F01 | E/S | none | 2–3 | Framework comparison, signed local assets, narrow IPC on macOS/Windows/Linux; cold start/idle memory, keyboard, accessibility, renderer compromise tests. Accept Tauri or document Electron fallback ADR. |
+| F01 | E/S | none | 2–3 | Framework comparison, signed local assets, narrow IPC on macOS/Windows/Linux; cold start/idle memory, keyboard, accessibility, renderer compromise tests; evaluate local SQLite encryption (SQLCipher vs OS-keyring-wrapped key) and FTS latency. Accept Tauri or document Electron fallback ADR. |
 | F02 | D/E | none | 2–3 | Review current Dewee auth, Team Room, chat, DevBox, Browser Relay and plugin contracts; mock and real bootstrap fixture; capability/version matrix; native collaboration data/ACL ADR. |
 | F03 | D/O/S | F02 | 2–3 | Centrifugo+Valkey spike: scoped subscribe, active revocation, recovery, 1k synthetic sockets and stale history tests. PG outbox race/crash prototype; decide transport. |
 | F04 | D/O/S | F02 | 2–3 | gVisor PTY + runtime protocol spike, no host execution; test resize, signal, reconnect, non-root, guest network and credential boundaries. |
@@ -98,7 +98,7 @@ MCP P0 package:
 | A01 | E/D | F01,F02; O01 contract | 4–6 | Cargo/pnpm workspace and CI; app shell; native PKCE client and secure storage; typed bootstrap; multi-server/workspace switch; safe token refresh, sign-out and revoked session handling. O01 owns upstream first-party redirect/session issuance. |
 | A02 | D | F02,A01 contract | 5–8 | Tenant-scoped native rooms/members/messages/events/DMs/threads/reactions/read state; migrations, cursor queries, idempotency, optimistic versions; REST and authorization; adapter stub to Team Room; negative tests. |
 | A03 | D/O/E | A02,F03 | 4–6 | Transactional outbox and delivery worker; scoped connection/subscription tickets, realtime route; durable replay and snapshots; current ACL/revocation, backpressure, gap and reconnect tests. |
-| A04 | E | A01,A02,A03 contracts | 4–6 | SQLite cache, typed sync reducer, draft/outbox, optimistic reconciliation, virtualized timeline, composer, threads, DMs, unread/presence, notifications; offline/purge and stale response tests. |
+| A04 | E | A01,A02,A03 contracts | 4–6 | Encrypted/policy-gated SQLite cache with `schema_epoch` downgrade reset, local FTS latency verification, typed sync reducer, draft/outbox, optimistic reconciliation, virtualized timeline, composer, threads, DMs, unread/presence, notifications, sleep/wake & tray lifecycle; offline/purge and stale response tests. |
 | A05 | D/E/O | A02 | 3–5 | Private attachment allocation, direct upload/complete, scan/quarantine, authorized download, thumbnails, cleanup; basic ACL-filtered FTS. |
 | A06 | E/S | F05,A01 | 3–5 | SDK and built-in module contributions, signed/allowlisted declarative example, plugin manager states/permission diff, lifecycle and disable/rollback tests. |
 | A07 | E/D/S | A01–A06 | 2–3 | Real two-human message journey, 1k CCU test, failure/replay, accessibility, update packaging dry-run, docs and release candidate evidence. |
@@ -199,7 +199,7 @@ Exit: R24–R27 gated; First Computer Use release targets three OS families with
 
 | Package | Owner | Depends | Agent slices | Work breakdown and DoD |
 | --- | --- | --- | --- | --- |
-| G01 | E/O/S | A07 | 3–5 | Cross-platform release build, signing/notarization, updater trust, rollback, SBOM, accessibility and bilingual UI; clean install/upgrade tests. |
+| G01 | E/O/S | A07 | 3–5 | Cross-platform release build, signing/notarization, updater trust, key-rotation/revocation runbook, rollback (incl. SQLite `schema_epoch` downgrade safety), SBOM, accessibility and bilingual UI; clean install/upgrade tests. |
 | G02 | D/O/S | C05 | 3–5 | Hosted and self-hosted reference topology, observability, health, rollout/drain, backup/restore drill, data residency, migration and operator docs. |
 | G03 | E/D/S | A06 | 2–4 | Signed registry/private catalog, bundle profiles, pin/update/revoke and no permission widening; integrate existing Dewee registry if available. |
 | G04 | E/D/S | B04,W06,C06,G01–G03 | 3–5 | E2E release matrix, penetration/security review, SLO evidence, issue triage, support docs, design-partner acceptance, rollback rehearsal. |

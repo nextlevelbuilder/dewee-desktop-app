@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Emree declarative view template (draft v1)",
+  "$comment": "Data-only UI vocabulary for declarative extensions. Enforces bounded nesting (max depth 4), bounded text/children, no scripts, eval or arbitrary URLs.",
+  "$ref": "#/$defs/nodeL1",
+  "$defs": {
+    "leafNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "text"],
+          "properties": {
+            "type": { "const": "heading" },
+            "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "level": { "type": "integer", "minimum": 1, "maximum": 4 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "text"],
+          "properties": {
+            "type": { "const": "text" },
+            "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+            "tone": { "enum": ["default", "muted", "warning", "danger", "success"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "label"],
+          "properties": {
+            "type": { "const": "badge" },
+            "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "tone": { "enum": ["neutral", "info", "warning", "danger", "success"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "label", "value"],
+          "properties": {
+            "type": { "const": "key_value" },
+            "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "value": { "type": "string", "maxLength": 1000 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "label", "action"],
+          "properties": {
+            "type": { "const": "action_button" },
+            "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "action": { "type": "string", "pattern": "^[a-z][a-z0-9.-]+$", "maxLength": 128 },
+            "variant": { "enum": ["primary", "secondary", "danger"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "title"],
+          "properties": {
+            "type": { "const": "empty_state" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+            "description": { "type": "string", "maxLength": 500 },
+            "action": { "type": "string", "pattern": "^[a-z][a-z0-9.-]+$", "maxLength": 128 }
+          }
+        }
+      ]
+    },
+    "nodeL3": {
+      "oneOf": [
+        { "$ref": "#/$defs/leafNode" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "children"],
+          "properties": {
+            "type": { "enum": ["stack", "row", "section", "list"] },
+            "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+            "children": {
+              "type": "array",
+              "maxItems": 50,
+              "items": { "$ref": "#/$defs/leafNode" }
+            }
+          }
+        }
+      ]
+    },
+    "nodeL2": {
+      "oneOf": [
+        { "$ref": "#/$defs/leafNode" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "children"],
+          "properties": {
+            "type": { "enum": ["stack", "row", "section", "list"] },
+            "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+            "children": {
+              "type": "array",
+              "maxItems": 50,
+              "items": { "$ref": "#/$defs/nodeL3" }
+            }
+          }
+        }
+      ]
+    },
+    "nodeL1": {
+      "oneOf": [
+        { "$ref": "#/$defs/leafNode" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "children"],
+          "properties": {
+            "type": { "enum": ["stack", "row", "section", "list"] },
+            "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+            "children": {
+              "type": "array",
+              "maxItems": 50,
+              "items": { "$ref": "#/$defs/nodeL2" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

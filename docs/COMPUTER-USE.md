@@ -10,7 +10,7 @@ Status: owner-approved product direction, 2026-11-29. Design only; dependency se
 | B Delegated | Explicit attended foreground desktop handoff, time-limited, human takeover | After A |
 | C Autonomous | Dedicated isolated desktop/VM, remote broker; user computer may be offline | After A/B and separate infrastructure/budget gate |
 
-macOS, Windows and Linux are first Computer Use release targets, capability-based rather than uniform parity. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Never silently switch A to B. C does not authorize unattended personal desktop control. Independently opt-in, default-off, post-core-MVP.
+macOS, Windows and Linux are first Computer Use release targets, capability-based rather than uniform parity. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Before approving P1 release, P0 must define an explicit **OS viability floor** (the minimum verified capability set required per OS family to ship enabled rather than disabled-by-default) so partial OS support is deterministic. Never silently switch A to B. C does not authorize unattended personal desktop control. Independently opt-in, default-off, post-core-MVP.
 
 ## Architecture and technology
 
@@ -36,7 +36,7 @@ Versioned typed envelope: command ID, device/target/grant/agent/session IDs, pol
 
 ## Adaptive concurrency
 
-Start serialized; enable parallel control only after proof of provider/resource isolation. Gateway admission/quota, broker final local arbiter. Bounded device/session admission; app lock where shared state; independent windows/tabs only if verified; document/file shared reads/exclusive writes; clipboard/global foreground mouse/keyboard exclusive; scoped concurrent observation; verify modal parent ancestry. Different windows need not isolate app state. Deterministic lock order/atomic acquisition, bounded fair conflict queues, deadlines, cancellation, generation fencing, human priority. Avoid holding locks during model wait; re-observe/recheck before effect, release after cleanup/held input release. Unknown isolation -> serialize or deny. Per-agent/session/resource and independent device-wide stop.
+Start serialized; enable parallel control only after proof of provider/resource isolation. Gateway admission/quota, broker final local arbiter. Bounded device/session admission; app lock where shared state; independent windows/tabs only if verified; document/file shared reads/exclusive writes; clipboard/global foreground mouse/keyboard exclusive; scoped concurrent observation; verify modal parent ancestry. Different windows need not isolate app state. Deterministic lock order/atomic acquisition, bounded fair conflict queues, deadlines, cancellation, generation fencing, human priority. Avoid holding locks during model wait; re-observe/recheck before effect, release after cleanup/held input release. To prevent stale-snapshot livelock when a human or peer continuously mutates the target UI, enforce a bounded max re-observe retry limit with backoff per action and deterministically pause for human handoff or fail cleanly with `target_contested` rather than spinning indefinitely. Unknown isolation -> serialize or deny. Per-agent/session/resource and independent device-wide stop.
 
 ## Fully configurable governance
 
@@ -44,7 +44,7 @@ Strict (each effectful action), session-based (within task/resource/time grant),
 
 ## UX and privacy
 
-Conversation initiates request -> trusted native consent/approval -> authorized outcome in original context, private results only to requester. Device panel shows capability, grant, agent, target/mode, activity, countdown, queue/reason. Read-only default, explicit control grant, pause/takeover/revoke/stop, release held keys/buttons, resume with fresh authority. Offline/unsupported/denied/expired/protected/unknown states. No hidden background activation. Sensitive screenshot/tree bounded encrypted ephemeral data, no recording by default, minimize/redact and deny unsafe surfaces; no perfect secret detection claim. Redacted trace metadata/hash/outcome. Optional live view separate read grant, not input.
+Conversation initiates request -> trusted native consent/approval -> authorized outcome in original context, private results only to requester. Device panel shows capability, grant, agent, target/mode, activity, countdown, queue/reason. Read-only default, explicit control grant, pause/takeover/revoke/stop, release held keys/buttons, resume with fresh authority. Offline/unsupported/denied/expired/protected/unknown states. No hidden background activation. **Indirect visual prompt injection defense:** all text, UI labels and metadata extracted from screenshots or accessibility trees are strictly untrusted data; on-screen instructions can never widen an active grant, alter risk classification or authorize high-risk/cross-target actions—any pivot outside the exact active grant requires independent trusted user step-up approval. Sensitive screenshot/tree bounded encrypted ephemeral data, no recording by default, minimize/redact and deny unsafe surfaces; no perfect secret detection claim. Redacted trace metadata/hash/outcome. Optional live view separate read grant, not input.
 
 ## Isolated desktop (C)
 

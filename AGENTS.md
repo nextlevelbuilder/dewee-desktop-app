@@ -2,7 +2,23 @@
 
 ## Product purpose and language
 
-Emree is a greenfield Apache-2.0 desktop workspace powered by Dewee. Read DECISIONS.md, docs/PRD.md, docs/ARCHITECTURE.md, docs/ONBOARDING.md, docs/FEDERATION.md, docs/MCP.md, docs/PLUGIN-COMPATIBILITY.md and plans/IMPLEMENTATION.md before implementation. Public technical docs in English; UI in English/Vietnamese. Reply to collaborators in their language. Treat proposal contracts and performance targets as unverified. Do not copy restricted upstream code; this public repository must not expose internal operational details.
+Emree is a greenfield Apache-2.0 desktop workspace powered by Dewee. Always read `DECISIONS.md` and `plans/MVP.md` plus the gate-specific docs below before implementation (full blueprint: `docs/PRD.md`, `docs/ARCHITECTURE.md`, `plans/IMPLEMENTATION.md`). Public technical docs in English; UI in English/Vietnamese. Reply to collaborators in their language. Treat proposal contracts and performance targets as unverified. Do not copy restricted upstream code; this public repository must not expose internal operational details.
+
+### Gate-to-Docs reading map (load minimum required context per slice)
+
+| Gate / Scope | Required docs (in addition to `AGENTS.md`, `DECISIONS.md`, `plans/MVP.md`) |
+| --- | --- |
+| G0 (`#2`) | `docs/ARCHITECTURE.md`, `docs/EXTENSIONS.md`, `docs/UX-AX-STANDARDS.md`, `contracts/README.md`, `plans/EVIDENCE.md` |
+| G1 (`#3`) | `docs/ONBOARDING.md`, `docs/CONTRACTS.md`, `docs/DEWEE-INTEGRATION.md`, `docs/SECURITY.md`, `docs/UX-AX-STANDARDS.md` |
+| G2 (`#4`) | `docs/ONBOARDING.md`, `docs/CONTRACTS.md`, `docs/UX.md`, `docs/UX-AX-STANDARDS.md`, `docs/adr/0009-native-onboarding.md` |
+| G3 (`#5`) | `docs/CONTRACTS.md`, `docs/REALTIME.md`, `docs/FEDERATION.md` (runway fields only), `docs/SECURITY.md`, `docs/UX-AX-STANDARDS.md` |
+| G4 (`#6`) | `docs/DEWEE-INTEGRATION.md`, `docs/CONTRACTS.md`, `docs/UX.md`, `docs/UX-AX-STANDARDS.md` |
+| G5a / G5b (`#7`, `#8`) | `docs/MCP.md`, `docs/PLUGIN-COMPATIBILITY.md`, `docs/EXTENSIONS.md`, `docs/CLARKCANT-RESEARCH.md`, `docs/SECURITY.md` |
+| G6 / Workbench (`#9`, `#11`) | `docs/DEVBOX.md`, `docs/DEWEE-INTEGRATION.md`, `docs/SECURITY.md`, `docs/adr/0006-devbox-workbench.md` |
+| G7 Pilot (`#10`) | `docs/SECURITY.md`, `docs/INFRASTRUCTURE.md`, `docs/UX-AX-STANDARDS.md`, `docs/MVP-GAP-AUDIT.md`, `plans/EVIDENCE.md` |
+| Computer Use (`#12`, `#15`–`#19`) | `docs/COMPUTER-USE.md`, `docs/SECURITY.md`, `docs/adr/0007-device-broker.md`, `plans/EVIDENCE.md` |
+| Federation (`#13`) | `docs/FEDERATION.md`, `docs/SECURITY.md`, `docs/adr/0010-cross-workspace.md` |
+| GA / Interop (`#14`) | `docs/MCP.md`, `docs/PLUGIN-COMPATIBILITY.md`, `docs/INFRASTRUCTURE.md`, `docs/PRD.md`, `plans/IMPLEMENTATION.md` |
 
 ## Emree and Dewee own the complexity
 
