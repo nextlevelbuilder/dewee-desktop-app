@@ -27,11 +27,11 @@ export function ChatEvents({ chat: c, offId }: { chat: DemoSamples["demoCodingCh
       </div>
       <div className="msg">
         <span className="av av-a" aria-hidden="true">
-          X
+          {c.avatar}
         </span>
         <div className="grow">
           <div className="who">
-            <b>codex</b>
+            <b>{c.runtime}</b>
           </div>
           <div className="col" style={{ gap: 8, marginTop: 4 }}>
             <div className="card pad mono small ak-term">

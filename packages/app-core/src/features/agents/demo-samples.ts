@@ -153,12 +153,18 @@ export const demoTerminal: TerminalLine[] = [
 
 export const demoRoom = {
   name: "web-nhasach",
+  members: 3,
+  agent: "Code Agent",
+  requestTime: "14:02",
+  resultTime: "14:03",
   request: "Checkout lỗi khi giỏ có combo Tết. @Code Agent xem giúp trong devbox nhé.",
   resultFile: "src/cart/combo.ts",
   testsPassed: 42,
 };
 
 export const demoCodingChat = {
+  runtime: "codex",
+  avatar: "X",
   instruction: "Thêm test cho combo có quà tặng, rồi mở PR.",
   events: ["read src/cart/combo.test.ts", "edit src/cart/combo.test.ts  +24 −0"],
   testResult: "pnpm test cart · 43 passed",

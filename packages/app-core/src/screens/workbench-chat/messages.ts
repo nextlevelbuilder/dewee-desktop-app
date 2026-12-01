@@ -24,7 +24,7 @@ export const workbenchChatMessages = defineMessages({
     artifact: "ARTIFACT",
     artifactDiff: "Diff · {files} files · +{added} −{removed}",
     review: "Review →",
-    composer: "Message codex in {box}",
+    composer: "Message {agent} in {box}",
     composerLabel: "Message to the coding agent",
   },
   vi: {
@@ -50,7 +50,7 @@ export const workbenchChatMessages = defineMessages({
     artifact: "KẾT QUẢ",
     artifactDiff: "Thay đổi · {files} tệp · +{added} −{removed}",
     review: "Xem →",
-    composer: "Nhắn codex trong {box}",
+    composer: "Nhắn {agent} trong {box}",
     composerLabel: "Tin nhắn cho agent lập trình",
   },
 });

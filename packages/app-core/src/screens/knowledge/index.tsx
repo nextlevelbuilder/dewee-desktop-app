@@ -70,7 +70,15 @@ export default function KnowledgeScreen() {
         {pending ? (
           <Skeleton lines={5} />
         ) : !samples ? (
-          <StateNotice title={tl("unavailableTitle")} body={t("unavailableBody")} />
+          <StateNotice
+            title={tl("unavailableTitle")}
+            body={t("unavailableBody")}
+            action={
+              <Link className="btn" to="/">
+                {tl("backHome")}
+              </Link>
+            }
+          />
         ) : sources.length === 0 ? (
           <StateNotice
             title={t("emptyTitle")}

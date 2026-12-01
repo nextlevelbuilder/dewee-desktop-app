@@ -1,5 +1,6 @@
 import { useId } from "react";
-import { formatMoney, type SpendLine, spendShares } from "../../features/agents/model";
+import { formatMoney } from "../../features/agents/model";
+import { type SpendLine, spendShares } from "../../features/agents/usage-model";
 import { useLocale, useT } from "../../runtime";
 import { usageMessages } from "./messages";
 

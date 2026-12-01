@@ -24,14 +24,11 @@ export default function WorkbenchChatScreen() {
   return (
     <DarkSurface>
       <SessionSide box={box} />
-      <main
-        className="main"
-        style={{ flex: "999 1 560px", display: "flex", flexDirection: "column", position: "relative", overflow: "auto" }}
-      >
+      <main className="main ak-wb-chat">
         <span className="drum-face" aria-hidden="true" style={{ width: 620, right: -240, top: -240 }} />
         <div className="row wrap" style={{ padding: "12px 22px", borderBottom: "1px solid var(--rule)", position: "relative" }}>
           <h1 className="s13" style={{ margin: 0, fontWeight: 600 }}>
-            {samples ? "codex" : t("title")}
+            {samples ? samples.demoCodingChat.runtime : t("title")}
           </h1>
           <span className="tag tag-b">{t("structured")}</span>
           {samples && <LaneDemoBadge />}
@@ -62,7 +59,11 @@ export default function WorkbenchChatScreen() {
               className="grow"
               disabled
               aria-describedby={offId}
-              placeholder={box ? `${t("composer", { box: box.name })} · ${tl("terminalOff")}` : tl("terminalOff")}
+              placeholder={
+                samples
+                  ? `${t("composer", { agent: samples.demoCodingChat.runtime, box: samples.demoDevbox.name })} · ${tl("terminalOff")}`
+                  : tl("terminalOff")
+              }
               style={{ border: 0, background: "transparent", color: "var(--ink-3)" }}
             />
             <Kbd>{shortcut("⌘↵", "Ctrl+Enter")}</Kbd>

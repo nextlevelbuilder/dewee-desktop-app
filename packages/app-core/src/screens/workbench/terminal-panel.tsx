@@ -21,18 +21,7 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
   const offId = useId();
   const inputId = useId();
   return (
-    <aside
-      aria-label={t("sidebar")}
-      style={{
-        flex: "999 1 620px",
-        minWidth: 0,
-        display: "flex",
-        flexDirection: "column",
-        background: "var(--paper-2)",
-        position: "relative",
-        overflow: "hidden",
-      }}
-    >
+    <aside className="ak-wb-panel" aria-label={t("sidebar")}>
       <span className="drum-face strong" aria-hidden="true" style={{ width: 700, right: -300, bottom: -320, opacity: 0.6 }} />
       <div className="row wrap" style={{ padding: "10px 14px", borderBottom: "1px solid var(--rule)", position: "relative" }}>
         <span aria-hidden="true" style={{ width: 4, height: 28, borderRadius: 2, background: "var(--rule-strong)" }} />
@@ -66,23 +55,31 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
         className="row"
         style={{ gap: 4, padding: "8px 14px 0", borderBottom: "1px solid var(--rule)", position: "relative" }}
       >
-        <span
-          className="mono small"
-          aria-current="page"
-          style={{ ...tab, border: "1px solid var(--rule)", borderBottom: 0, background: "var(--term)" }}
-        >
-          {box ? "claude · TUI" : "TUI"}
-        </span>
-        {box && (
-          <>
-            <Link className="mono small btn-g" to="/workbench/chat">
-              codex · Chat
-            </Link>
-            <button type="button" className="mono small btn-g" disabled aria-describedby={offId}>
-              bash
+        {box?.sessions.map((s) => {
+          const label = `${s.runtime} · ${s.mode === "CHAT" ? "Chat" : "TUI"}`;
+          if (s.state === "attached")
+            return (
+              <span
+                key={s.id}
+                className="mono small"
+                aria-current="page"
+                style={{ ...tab, border: "1px solid var(--rule)", borderBottom: 0, background: "var(--term)" }}
+              >
+                {label}
+              </span>
+            );
+          if (s.mode === "CHAT")
+            return (
+              <Link key={s.id} className="mono small btn-g" to="/workbench/chat">
+                {label}
+              </Link>
+            );
+          return (
+            <button key={s.id} type="button" className="mono small btn-g" disabled aria-describedby={offId}>
+              {s.runtime}
             </button>
-          </>
-        )}
+          );
+        })}
         <button type="button" className="btn-g" aria-label={t("newSession")} disabled aria-describedby={offId}>
           <Icon name="plus" size={14} />
         </button>

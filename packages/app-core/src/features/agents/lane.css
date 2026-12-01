@@ -64,12 +64,29 @@
   content: "● ";
   color: var(--accent-ink);
 }
-.ak-cursor {
-  display: inline-block;
-  width: 8px;
-  height: 15px;
-  background: var(--ink);
-  vertical-align: -2px;
+/* Workbench columns: room beside the DevBox panel, or the structured chat. */
+.ak-wb-room {
+  flex: 1 1 400px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--rule);
+}
+.ak-wb-panel {
+  flex: 999 1 620px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper-2);
+  position: relative;
+  overflow: hidden;
+}
+.ak-wb-chat {
+  flex: 999 1 560px;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: auto;
 }
 /* The Workbench is always drawn in Lamplight; the attribute re-themes only this subtree. */
 .ak-dark {
@@ -108,6 +125,22 @@
   .ak-page {
     padding: 18px 16px;
     overflow: visible;
+  }
+  /* Stacked: each column keeps its content height and the surface scrolls. */
+  .ak-wb-room,
+  .ak-wb-panel,
+  .ak-wb-chat {
+    flex: none;
+  }
+  .ak-wb-chat {
+    overflow: hidden;
+  }
+  .ak-wb-room {
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .ak-wb-panel [role="log"] {
+    min-height: 240px;
   }
   .ak-spend-row {
     grid-template-columns: 1fr auto;

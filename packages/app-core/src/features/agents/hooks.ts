@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRuntime } from "../../runtime";
 import { useSession } from "../../shell/session";
-import { parseAgentList, parseAgentProfile, parseQuota, parseSkills, parseUsageSummary } from "./model";
+import { parseAgentList, parseAgentProfile, parseSkills } from "./model";
+import { parseQuota, parseUsageSummary } from "./usage-model";
 
 /**
  * Typed reads for the agent and usage screens. Every key starts with the

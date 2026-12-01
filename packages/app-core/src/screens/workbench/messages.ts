@@ -4,7 +4,7 @@ export const workbenchMessages = defineMessages({
   en: {
     title: "Workbench",
     sidebar: "DevBox Workbench",
-    people: "{n} people · Code Agent",
+    people: "{n} people · {agent}",
     devboxTag: "devbox {name} · {isolation} · {region}",
     devbox: "DevBox",
     attached: "attached · lease gen {n}",
@@ -33,7 +33,7 @@ export const workbenchMessages = defineMessages({
   vi: {
     title: "Workbench",
     sidebar: "Workbench DevBox",
-    people: "{n} người · Code Agent",
+    people: "{n} người · {agent}",
     devboxTag: "devbox {name} · {isolation} · {region}",
     devbox: "DevBox",
     attached: "đã gắn · lượt thuê {n}",

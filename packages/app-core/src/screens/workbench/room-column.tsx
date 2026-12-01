@@ -10,10 +10,7 @@ export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demo
   const t = useT(workbenchMessages);
   const user = useSession((s) => s.user?.name ?? "");
   return (
-    <section
-      aria-label={room ? `# ${room.name}` : t("title")}
-      style={{ flex: "1 1 400px", minWidth: 0, display: "flex", flexDirection: "column", borderRight: "1px solid var(--rule)" }}
-    >
+    <section className="ak-wb-room" aria-label={room ? `# ${room.name}` : t("title")}>
       {!room ? (
         <div style={{ padding: 20 }}>
           <StateNotice
@@ -33,7 +30,7 @@ export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demo
               <h2 className="h2" style={{ fontSize: 22 }}>
                 # {room.name}
               </h2>
-              <div className="small muted">{t("people", { n: 3 })}</div>
+              <div className="small muted">{t("people", { n: room.members, agent: room.agent })}</div>
             </div>
           </div>
           <div className="col" style={{ flex: 1, padding: "18px 20px", gap: 16 }}>
@@ -43,20 +40,22 @@ export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demo
               </span>
               <div className="grow">
                 <div className="who">
-                  <b>{user}</b> <span className="muted">14:02</span>
+                  <b>{user}</b> <span className="muted">{room.requestTime}</span>
                 </div>
                 <p>{room.request}</p>
               </div>
             </div>
             <div className="msg">
               <span className="av av-a" aria-hidden="true">
-                C
+                {room.agent.charAt(0)}
               </span>
               <div className="grow">
                 <div className="who row" style={{ gap: 6 }}>
-                  <b>Code Agent</b>
+                  <b>{room.agent}</b>
                   <Tag>{t("agentTag")}</Tag>
-                  <span className="muted">14:03 · {t("devboxLabel")}</span>
+                  <span className="muted">
+                    {room.resultTime} · {t("devboxLabel")}
+                  </span>
                 </div>
                 <div className="widget" style={{ marginTop: 6 }}>
                   <div className="col" style={{ padding: "12px 14px", gap: 4 }}>

@@ -1,19 +1,8 @@
 import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { demoHandlers } from "./demo";
-import {
-  capStatus,
-  classifyError,
-  formatMoney,
-  monthName,
-  parseAgentList,
-  parseAgentProfile,
-  parseQuota,
-  parseSkills,
-  parseUsageSummary,
-  relativeTime,
-  spendShares,
-} from "./model";
+import { classifyError, formatMoney, parseAgentList, parseAgentProfile, parseSkills, relativeTime } from "./model";
+import { capStatus, monthName, parseQuota, parseUsageSummary, spendShares } from "./usage-model";
 
 describe("parseAgentList", () => {
   it("maps names, statuses and partner agents, dropping unidentifiable or duplicate entries", () => {
