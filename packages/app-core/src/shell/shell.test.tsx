@@ -16,6 +16,7 @@ import { Gate } from "../app";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import { AppShell } from "./app-shell";
 import { useAppStatus } from "./app-status";
+import { controlStarted, useDeviceControl } from "./device-control";
 import { useDock } from "./mini-app-dock";
 import { NO_PWA, type PwaHost, type PwaSnapshot, useUpdatePostponed } from "./pwa";
 import { useSession } from "./session";
@@ -65,6 +66,8 @@ beforeEach(() => {
   });
   useAppStatus.setState({ unsupported: null, rateLimit: null, degraded: {}, lastSuccess: {}, boot: "ready" });
   useUpdatePostponed.setState({ postponed: false });
+  useDeviceControl.setState({ session: null, stopping: false, outcome: null });
+  window.localStorage.clear();
 });
 afterEach(cleanup);
 
@@ -152,6 +155,59 @@ describe("AppShell navigation", () => {
     expect(document.activeElement).toBe(close);
     fireEvent.keyDown(window, { key: "Tab" });
     expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+});
+
+function shellAt(path: string, rt: Runtime = runtime({ chat: "demo", members: "demo" })) {
+  const router = createMemoryRouter(
+    [
+      {
+        element: (
+          <AppShell>
+            <Outlet />
+          </AppShell>
+        ),
+        children: [
+          { path: "/chat", handle: { screen: "chat" }, element: <p>chat page</p> },
+          { path: "/members", handle: { screen: "members" }, element: <p>members page</p> },
+          { path: "/settings", handle: { screen: "settings" }, element: <p>settings page</p> },
+        ],
+      },
+    ],
+    { initialEntries: [path] },
+  );
+  render(
+    <RuntimeProvider runtime={rt}>
+      <RouterProvider router={router} />
+    </RuntimeProvider>,
+  );
+  return router;
+}
+
+describe("shell chrome per screen", () => {
+  it("lights Settings on a settings sub-page and drops the dock there", () => {
+    shellAt("/members");
+    const rail = screen.getByRole("navigation", { name: "Main navigation" });
+    const current = rail.querySelectorAll('[aria-current="page"]');
+    expect(Array.from(current).map((a) => a.getAttribute("aria-label"))).toEqual(["Settings"]);
+    expect(screen.queryByRole("navigation", { name: "Mini-apps" })).toBeNull();
+  });
+
+  it("keeps the dock on chat and follows navigation", async () => {
+    const router = shellAt("/chat");
+    expect(screen.getByRole("navigation", { name: "Mini-apps" })).toBeTruthy();
+    const chatLinks = () => screen.getAllByRole("link", { name: "Chat" });
+    expect(chatLinks().map((a) => a.getAttribute("aria-current"))).toEqual(["page", "page"]);
+    await act(async () => router.navigate("/settings"));
+    expect(screen.queryByRole("navigation", { name: "Mini-apps" })).toBeNull();
+    expect(chatLinks().map((a) => a.getAttribute("aria-current"))).toEqual([null, null]);
+  });
+
+  it("shows the device stop bar on any screen while an agent controls a device", async () => {
+    shellAt("/settings");
+    expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
+    await act(async () => controlStarted({ id: "s1", agent: "Mây", device: "MacBook", stop: async () => {} }));
+    expect(screen.getByRole("region", { name: "Device control" }).textContent).toContain("Mây is using MacBook");
   });
 });
 

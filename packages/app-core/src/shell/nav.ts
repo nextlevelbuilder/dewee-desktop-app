@@ -1,6 +1,6 @@
 import type { Availability, FeatureId } from "@dewee/core";
 import type { IconName } from "@dewee/ui";
-import { RAIL, ROUTES, type ScreenRoute } from "../routes";
+import { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "../routes";
 
 export type NavLabel = (typeof RAIL)[number]["label"] | "miniApps" | "searchNav";
 
@@ -52,3 +52,60 @@ export function navEntries(items: readonly NavItem[], availability: (feature: Fe
   }
   return out;
 }
+
+const owns = (to: string, pathname: string) => (to === "/" ? pathname === "/" : pathname === to || pathname.startsWith(`${to}/`));
+
+/**
+ * Pages that belong to a navigation section without their own item, as drawn on the
+ * boards: DMs, new room, search and shared rooms under Chat; review under Tasks;
+ * connectors under Apps; members, partners, usage and audit under Settings.
+ */
+const SECTIONS: Record<string, string[]> = {
+  "/chat": ["/dm", "/rooms", "/search", "/shared"],
+  "/tasks": ["/review"],
+  "/apps": ["/plugins"],
+  "/settings": ["/members", "/partners", "/usage", "/audit"],
+};
+
+/** The navigation target to mark current for a path: a direct match first, then its section. */
+export function activeNavTarget(items: readonly Pick<NavItem, "to">[], pathname: string): string | undefined {
+  const direct = items.filter((i) => owns(i.to, pathname)).sort((a, b) => b.to.length - a.to.length)[0];
+  if (direct) return direct.to;
+  return items.find((i) => (SECTIONS[i.to] ?? []).some((prefix) => owns(prefix, pathname)))?.to;
+}
+
+/** Screens drawn with the mini-app dock; every other screen renders without it. */
+const DOCK_SCREENS = new Set<ScreenId>([
+  "home",
+  "chat",
+  "thread",
+  "search",
+  "new-room",
+  "inbox",
+  "tasks",
+  "mcp-task",
+  "agents",
+  "knowledge",
+  "app-store",
+  "app-detail",
+  "app-install",
+  "widgets",
+  "app-sdk",
+  "plugins",
+  "shared",
+]);
+
+/** Unknown pages (not found) keep the dock so the shell does not jump. */
+export function showsDock(screen: ScreenId | undefined): boolean {
+  return screen === undefined || DOCK_SCREENS.has(screen);
+}
+
+export const SETTINGS_SECTIONS = [
+  { to: "/settings", label: "navAccount" },
+  { to: "/members", label: "navMembers" },
+  { to: "/shared", label: "navApprovals" },
+  { to: "/usage", label: "navUsage" },
+  { to: "/audit", label: "navAudit" },
+  { to: "/partners/invite", label: "navPartners" },
+  { to: "/plugins", label: "navConnectors" },
+] as const;

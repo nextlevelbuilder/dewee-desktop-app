@@ -10,6 +10,7 @@ import {
   translate,
   type Vars,
 } from "@dewee/core";
+import { UiLocaleContext } from "@dewee/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
@@ -74,12 +75,25 @@ function usePrefersDark(): boolean {
 function DocumentSync({ runtime }: { runtime: Runtime }) {
   const theme = runtime.preferences((s) => s.theme);
   const locale = runtime.preferences((s) => s.locale);
+  const density = runtime.preferences((s) => s.density);
+  const ornaments = runtime.preferences((s) => s.ornaments);
+  const reduceMotion = runtime.preferences((s) => s.reduceMotion);
   const prefersDark = usePrefersDark();
   useEffect(() => {
-    document.documentElement.dataset.theme = resolveTheme(theme, prefersDark);
-    document.documentElement.lang = locale;
-  }, [theme, locale, prefersDark]);
+    const root = document.documentElement;
+    root.dataset.theme = resolveTheme(theme, prefersDark);
+    root.lang = locale;
+    root.dataset.density = density;
+    root.dataset.ornaments = ornaments ? "on" : "off";
+    root.dataset.motion = reduceMotion ? "reduce" : "system";
+  }, [theme, locale, prefersDark, density, ornaments, reduceMotion]);
   return null;
+}
+
+/** Shares the current language with @dewee/ui primitives that carry default labels. */
+function UiLocaleSync({ runtime, children }: { runtime: Runtime; children: ReactNode }) {
+  const locale = runtime.preferences((s) => s.locale);
+  return <UiLocaleContext.Provider value={locale}>{children}</UiLocaleContext.Provider>;
 }
 
 export function RuntimeProvider({ runtime, children }: { runtime: Runtime; children: ReactNode }) {
@@ -88,7 +102,7 @@ export function RuntimeProvider({ runtime, children }: { runtime: Runtime; child
     <RuntimeContext.Provider value={runtime}>
       <QueryClientProvider client={queryClient}>
         <DocumentSync runtime={runtime} />
-        {children}
+        <UiLocaleSync runtime={runtime}>{children}</UiLocaleSync>
       </QueryClientProvider>
     </RuntimeContext.Provider>
   );

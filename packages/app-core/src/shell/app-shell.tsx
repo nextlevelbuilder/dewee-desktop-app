@@ -1,14 +1,17 @@
 import type { FeatureId } from "@dewee/core";
 import { DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNotice } from "@dewee/ui";
 import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
-import { Link, NavLink, useLocation } from "react-router";
+import { Link, useLocation, useMatches } from "react-router";
+import type { ScreenId } from "../routes";
 import { useAvailability, useConnectionState, useRuntime, useT } from "../runtime";
 import { AccountMenu } from "./account-menu";
 import { useAppStatus } from "./app-status";
 import { CommandPalette } from "./command-palette";
+import { DeviceStopBar } from "./device-control";
+import { useDockPersistence } from "./dock-persistence";
 import { shellMessages } from "./messages";
 import { MiniAppDock } from "./mini-app-dock";
-import { COMPACT_ITEMS, type NavEntry, type NavItem, navEntries, RAIL_ITEMS, SETTINGS_ITEM } from "./nav";
+import { activeNavTarget, COMPACT_ITEMS, type NavEntry, type NavItem, navEntries, RAIL_ITEMS, SETTINGS_ITEM, showsDock } from "./nav";
 import { IosInstallHelp, PwaPrompts, useInstallAction } from "./pwa-prompts";
 import { useSession } from "./session";
 import { isTypingTarget, ShortcutHelp } from "./shortcut-help";
@@ -41,7 +44,7 @@ function ConnectionIndicator() {
               : [t("signedOut"), "neutral"];
   const dot = { ok: undefined, warn: "var(--warning)", bad: "var(--danger)", neutral: "var(--ink-3)" }[tone];
   return (
-    <span className="row small muted" style={{ gap: 6 }} role="status">
+    <span className="row small muted" style={{ gap: 6 }} role="status" title={label}>
       <span className="live" aria-hidden="true" style={dot ? { background: dot } : undefined} />
       <span className="conn-label">{label}</span>
     </span>
@@ -53,33 +56,30 @@ function useNav(items: readonly NavItem[]): NavEntry[] {
   return navEntries(items, (f: FeatureId) => capabilities.get(f));
 }
 
-function NavItemLink({ item, showLabelAsTitle }: { item: NavEntry; showLabelAsTitle?: boolean }) {
+/** Rail and bottom-bar link; `current` comes from the section map, so sub-pages keep their item lit. */
+function NavItemLink({ item, current, showLabelAsTitle }: { item: NavEntry; current: boolean; showLabelAsTitle?: boolean }) {
   const t = useT(shellMessages);
   const inboxCount = useSession((s) => s.inboxCount);
   const page = t(item.label);
   const unread = item.label === "inbox" && inboxCount > 0;
   const label = item.off ? t("offInBuild", { page }) : unread ? t("inboxUnread", { count: inboxCount }) : page;
   return (
-    <NavLink
+    <Link
       to={item.to}
-      end={item.to === "/"}
       aria-label={label}
+      aria-current={current ? "page" : undefined}
       title={showLabelAsTitle ? label : undefined}
-      className={({ isActive }) => ["ri", isActive ? "on" : "", item.off ? "off" : ""].filter(Boolean).join(" ")}
+      className={["ri", current ? "on" : "", item.off ? "off" : ""].filter(Boolean).join(" ")}
     >
-      {({ isActive }) => (
-        <>
-          <Icon name={item.icon} />
-          {/* Count is in the link's accessible name; the visual badge hides on the active page. */}
-          {unread && !isActive && (
-            <span className="count" aria-hidden="true">
-              {inboxCount > 99 ? "99+" : inboxCount}
-            </span>
-          )}
-          {item.off && <span className="off-mark" aria-hidden="true" />}
-        </>
+      <Icon name={item.icon} />
+      {/* Count is in the link's accessible name; the visual badge hides on the current page. */}
+      {unread && !current && (
+        <span className="count" aria-hidden="true">
+          {inboxCount > 99 ? "99+" : inboxCount}
+        </span>
       )}
-    </NavLink>
+      {item.off && <span className="off-mark" aria-hidden="true" />}
+    </Link>
   );
 }
 
@@ -121,15 +121,17 @@ function Topbar({ onOpenPalette, onShowShortcuts, onInstall }: { onOpenPalette()
 
 function Rail() {
   const t = useT(shellMessages);
+  const { pathname } = useLocation();
   const items = useNav(RAIL_ITEMS);
   const settings = useNav([SETTINGS_ITEM])[0];
+  const current = activeNavTarget(settings ? [...items, settings] : items, pathname);
   return (
     <nav aria-label={t("railNav")} className="rail">
       {items.map((item) => (
-        <NavItemLink key={item.to} item={item} showLabelAsTitle />
+        <NavItemLink key={item.to} item={item} current={item.to === current} showLabelAsTitle />
       ))}
       <span style={{ flex: 1 }} />
-      {settings && <NavItemLink item={settings} showLabelAsTitle />}
+      {settings && <NavItemLink item={settings} current={settings.to === current} showLabelAsTitle />}
       <span className="foot" aria-hidden="true" />
     </nav>
   );
@@ -137,14 +139,35 @@ function Rail() {
 
 function BottomNav() {
   const t = useT(shellMessages);
+  const { pathname } = useLocation();
   const items = useNav(COMPACT_ITEMS);
+  const current = activeNavTarget(items, pathname);
   return (
     <nav aria-label={t("bottomNav")} className="bottomnav">
       {items.map((item) => (
-        <NavItemLink key={item.to} item={item} />
+        <NavItemLink key={item.to} item={item} current={item.to === current} />
       ))}
     </nav>
   );
+}
+
+/** The screen a matched route declares in its `handle`, for chrome decisions such as the dock. */
+function useCurrentScreen(): ScreenId | undefined {
+  const matches = useMatches();
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const screen = screenOf(matches[i]?.handle);
+    if (screen) return screen;
+  }
+  return undefined;
+}
+
+export interface ScreenHandle {
+  screen: ScreenId;
+}
+
+function screenOf(handle: unknown): ScreenId | undefined {
+  if (!handle || typeof handle !== "object" || !("screen" in handle)) return undefined;
+  return typeof handle.screen === "string" ? (handle as ScreenHandle).screen : undefined;
 }
 
 /** Rendered instead of a screen whose feature is unavailable, with the honest reason. */
@@ -178,7 +201,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [iosHelpOpen, setIosHelpOpen] = useState(false);
   const location = useLocation();
   const switchingTo = useSession((s) => s.switchingTo);
-  const workspaceId = useSession((s) => s.workspace?.id ?? "none");
+  const workspaceId = useSession((s) => s.workspace?.id ?? null);
+  const dock = showsDock(useCurrentScreen());
+  useDockPersistence(workspaceId);
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
 
@@ -209,12 +234,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="body">
         <Rail />
         <div className="shell-main">
+          <DeviceStopBar />
           <SystemBanners />
-          <Suspense key={workspaceId} fallback={<PageFallback />}>
+          <Suspense key={workspaceId ?? "none"} fallback={<PageFallback />}>
             {children}
           </Suspense>
         </div>
-        <MiniAppDock />
+        {dock && <MiniAppDock />}
       </div>
       <BottomNav />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onShowShortcuts={showShortcuts} />

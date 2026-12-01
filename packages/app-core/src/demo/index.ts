@@ -6,7 +6,7 @@ import {
   type FixtureHandler,
   type Transport,
 } from "@dewee/core";
-import { appAgentBrainUrl, appAgentWikiUrl } from "@dewee/ui";
+import { appAgentBrainUrl } from "@dewee/ui";
 import { useDock } from "../shell/mini-app-dock";
 import { useSession } from "../shell/session";
 
@@ -60,13 +60,13 @@ export function createDemoParts() {
   );
   useSession.getState().setSession({ id: "demo-duy", name: "Duy" }, { id: "demo-ws", name: "Nhà Sách Mây", region: "sg-1" });
   useSession.getState().setInboxCount(4);
+  // Dock ids match the app catalog ids; only installed apps are pinned.
   useDock.getState().setApps([
     { id: "kho", name: "Kho hàng", mono: "KHO", color: "oklch(0.46 0.22 277)", trust: "official", href: "/chat" },
     { id: "lich", name: "Lịch", mono: "LỊCH", color: "oklch(0.50 0.14 250)", trust: "official", href: "/apps/lich" },
-    { id: "don", name: "Đơn hàng", mono: "ĐƠN", color: "oklch(0.48 0.12 155)", trust: "official", href: "/apps/don-hang" },
-    { id: "ghi", name: "Ghi chú", mono: "GHI", color: "oklch(0.45 0.08 70)", trust: "official", href: "/apps/ghi-chu" },
+    { id: "don-hang", name: "Đơn hàng", mono: "ĐƠN", color: "oklch(0.48 0.12 155)", trust: "official", href: "/apps/don-hang" },
+    { id: "ghi-chu", name: "Ghi chú", mono: "GHI", color: "oklch(0.45 0.08 70)", trust: "official", href: "/apps/ghi-chu" },
     { id: "agentbrain", name: "AgentBrain", mono: "AB", iconUrl: appAgentBrainUrl, trust: "community", href: "/apps/agentbrain" },
-    { id: "agentwiki", name: "AgentWiki", mono: "AW", iconUrl: appAgentWikiUrl, trust: "community", href: "/apps/agentwiki/install" },
   ]);
   const fixture = createFixtureTransport(demoHandlers);
   const transport: Transport = {

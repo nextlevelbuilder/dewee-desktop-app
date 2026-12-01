@@ -3,7 +3,7 @@ import { type ReactNode, Suspense, useMemo } from "react";
 import { createBrowserRouter, createHashRouter, Link, Outlet, type RouteObject, RouterProvider } from "react-router";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useRuntime, useT } from "./runtime";
-import { AppShell, PageFallback, Unavailable } from "./shell/app-shell";
+import { AppShell, PageFallback, type ScreenHandle, Unavailable } from "./shell/app-shell";
 import { useAppStatus, withAppStatus } from "./shell/app-status";
 import { shellMessages } from "./shell/messages";
 import { BootGate, DarkFrame, RouteError, UnsupportedVersion } from "./shell/system-states";
@@ -62,20 +62,23 @@ function BareFrame({ children }: { children: ReactNode }) {
   );
 }
 
+/** Screens drawn without any shell chrome: the bare routes plus the token sheet. */
+const CHROMELESS = new Set<ScreenRoute["id"]>(["tokens"]);
+const isBare = (r: ScreenRoute) => r.bare === true || CHROMELESS.has(r.id);
+
 export function buildRoutes(routes: readonly ScreenRoute[] = ROUTES, showDesign = SHOW_DESIGN_ROUTES): RouteObject[] {
   const visible = routes.filter((r) => showDesign || !r.path.startsWith("/design/"));
   return [
-    ...visible
-      .filter((r) => r.bare)
-      .map((r) => ({
-        path: r.path,
-        errorElement: <RouteError />,
-        element: (
-          <BareFrame>
-            <Gate route={r} />
-          </BareFrame>
-        ),
-      })),
+    ...visible.filter(isBare).map((r) => ({
+      path: r.path,
+      handle: { screen: r.id } satisfies ScreenHandle,
+      errorElement: <RouteError />,
+      element: (
+        <BareFrame>
+          <Gate route={r} />
+        </BareFrame>
+      ),
+    })),
     {
       element: (
         <AppShell>
@@ -84,7 +87,14 @@ export function buildRoutes(routes: readonly ScreenRoute[] = ROUTES, showDesign 
       ),
       errorElement: <RouteError />,
       children: [
-        ...visible.filter((r) => !r.bare).map((r) => ({ path: r.path, element: <Gate route={r} />, errorElement: <RouteError /> })),
+        ...visible
+          .filter((r) => !isBare(r))
+          .map((r) => ({
+            path: r.path,
+            handle: { screen: r.id } satisfies ScreenHandle,
+            element: <Gate route={r} />,
+            errorElement: <RouteError />,
+          })),
         { path: "*", element: <NotFound /> },
       ],
     },
