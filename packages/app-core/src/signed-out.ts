@@ -11,8 +11,3 @@ export function createSignedOutParts(kind: "desktop" | "web") {
     capabilities: createCapabilities({}, "gated"),
   };
 }
-
-/** Demo data is shown in development and in beta builds only, never in stable. */
-export function isDemoBuild(env: { DEV?: boolean; VITE_DEWEE_DEMO?: string }): boolean {
-  return env.DEV === true || env.VITE_DEWEE_DEMO === "1";
-}
