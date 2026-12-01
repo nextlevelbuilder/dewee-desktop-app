@@ -57,10 +57,10 @@ function DeviceRow({ device, reasonId }: { device: DeviceView; reasonId: string 
 
 export function DeviceList({ reasonId }: { reasonId: string }) {
   const t = useT(devicesMessages);
-  const { allowed, enabled, data, error, isError, isFetching, errorUpdateCount, refetch } = useDevices();
+  const { allowed, enabled, data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = useDevices();
   const location = useLocation();
   // A person's Try again keeps this notice (and the focused button) in place while it runs.
-  const shown = useRetryInPlace({ error, isError, isFetching, errorUpdateCount, refetch });
+  const shown = useRetryInPlace({ queryKey, error, isError, isFetching, errorUpdateCount, refetch });
   // Read against the connection on every render, so a sign-out while the notice is shown
   // turns an ambiguous denial into "sign in again", as the query's retry rule does.
   const failure = useReadFailure(shown.error);

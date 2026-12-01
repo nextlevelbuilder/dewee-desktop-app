@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage, RpcError } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../runtime";
-import { RetryAction } from "./retry-action";
+import { RetryAction, useRetryInPlace } from "./retry-action";
 
 afterEach(() => {
   cleanup();
@@ -112,5 +113,96 @@ describe("RetryAction", () => {
     expect(button.getAttribute("aria-disabled")).toBeNull();
     fireEvent.click(button);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useRetryInPlace", () => {
+  /** Each read waits until the test settles it, so a retry can be held in flight. */
+  function controlledReads() {
+    const calls: { ws: string; resolve: (v: string) => void; reject: (e: Error) => void }[] = [];
+    const read = (ws: string) =>
+      new Promise<string>((resolve, reject) => {
+        calls.push({ ws, resolve, reject });
+      });
+    return { calls, read };
+  }
+
+  function Probe({ ws, read }: { ws: string; read: (ws: string) => Promise<string> }) {
+    const queryKey = [ws, "list"];
+    const q = useQuery({ queryKey, queryFn: () => read(ws), retry: false });
+    const shown = useRetryInPlace({
+      queryKey,
+      error: q.error,
+      isError: q.isError,
+      isFetching: q.isFetching,
+      errorUpdateCount: q.errorUpdateCount,
+      refetch: q.refetch,
+    });
+    const message = shown.error instanceof Error ? shown.error.message : "";
+    return (
+      <>
+        <output data-testid="shown">{`failed=${shown.failed} busy=${shown.busy} error=${message}`}</output>
+        <button type="button" onClick={shown.retry}>
+          retry
+        </button>
+      </>
+    );
+  }
+
+  function renderProbe(ws: string, read: (ws: string) => Promise<string>) {
+    const client = new QueryClient();
+    const view = (w: string) => (
+      <QueryClientProvider client={client}>
+        <Probe ws={w} read={read} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(ws));
+    return { switchTo: (w: string) => rerender(view(w)) };
+  }
+
+  const shown = () => screen.getByTestId("shown").textContent;
+  const expectShown = (text: string) => waitFor(() => expect(shown()).toBe(text));
+
+  /** Waits for the `n`th read to be sent, then settles it. */
+  async function answer(calls: ReturnType<typeof controlledReads>["calls"], n: number, settle: (c: (typeof calls)[number]) => void) {
+    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(n));
+    const call = calls[n - 1];
+    if (!call) throw new Error(`read ${n} was not sent`);
+    await act(async () => settle(call));
+  }
+
+  it("drops a retry still in flight when the workspace changes, and explains the new workspace's failure", async () => {
+    const { calls, read } = controlledReads();
+    const { switchTo } = renderProbe("ws-a", read);
+    await answer(calls, 1, (c) => c.reject(new Error("a failed")));
+    await expectShown("failed=true busy=false error=a failed");
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await expectShown("failed=true busy=true error=a failed");
+    await waitFor(() => expect(calls).toHaveLength(2));
+
+    // The retry for ws-a never answers; the person switches to ws-b, whose first read fails.
+    switchTo("ws-b");
+    await answer(calls, 3, (c) => c.reject(new Error("b failed")));
+    expect(calls[2]?.ws).toBe("ws-b");
+    await expectShown("failed=true busy=false error=b failed");
+
+    // A new Try again in ws-b settles on its own answer as usual.
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await expectShown("failed=true busy=true error=b failed");
+    await answer(calls, 4, (c) => c.resolve("ok"));
+    await expectShown("failed=false busy=false error=");
+  });
+
+  it("drops a retry in flight when the workspace changes and the new workspace loads", async () => {
+    const { calls, read } = controlledReads();
+    const { switchTo } = renderProbe("ws-a", read);
+    await answer(calls, 1, (c) => c.reject(new Error("a failed")));
+    await expectShown("failed=true busy=false error=a failed");
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await expectShown("failed=true busy=true error=a failed");
+    switchTo("ws-b");
+    await expectShown("failed=false busy=false error=");
+    await answer(calls, 3, (c) => c.resolve("ok"));
+    await expectShown("failed=false busy=false error=");
   });
 });

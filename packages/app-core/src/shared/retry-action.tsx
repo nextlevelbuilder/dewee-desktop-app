@@ -1,3 +1,4 @@
+import { hashKey, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 import { useT } from "../runtime";
 import { readMessages } from "./messages";
@@ -75,6 +76,8 @@ export function RetryAction({
 
 /** The parts of a read query that `useRetryInPlace` follows. */
 export interface RetryableRead {
+  /** The query's key. A retry belongs to one key, so a new key (a workspace switch) drops it. */
+  queryKey: QueryKey;
   error: unknown;
   isError: boolean;
   isFetching: boolean;
@@ -94,16 +97,23 @@ export interface RetryableRead {
  * - `retry` starts it.
  *
  * A retry settles when the query records a new failure (by its error-update count, since
- * a transport may reject with the same object twice) or stops fetching without one.
+ * a transport may reject with the same object twice) or stops fetching without one. It is
+ * dropped when the query it was started on is gone: the key changed (a workspace or
+ * account switch) or the query was removed and created again, which restarts its count.
+ * Otherwise the new query's failures could never pass the old count, and the notice
+ * would stay busy with the previous workspace's error.
  */
 export function useRetryInPlace(query: RetryableRead): { failed: boolean; error: unknown; busy: boolean; retry: () => void } {
-  const [held, setHeld] = useState<{ error: unknown; count: number } | null>(null);
-  const settled = held !== null && (query.errorUpdateCount > held.count || (!query.isFetching && !query.isError));
+  const [held, setHeld] = useState<{ error: unknown; count: number; key: string } | null>(null);
+  const key = hashKey(query.queryKey);
+  const settled =
+    held !== null &&
+    (held.key !== key || query.errorUpdateCount !== held.count || (!query.isFetching && !query.isError));
   if (settled) setHeld(null);
   const inFlight = held !== null && !settled ? held : null;
   const busy = inFlight !== null;
   const retry = () => {
-    setHeld({ error: query.error, count: query.errorUpdateCount });
+    setHeld({ error: query.error, count: query.errorUpdateCount, key });
     void query.refetch();
   };
   return { failed: busy || query.isError, error: inFlight ? inFlight.error : query.error, busy, retry };
