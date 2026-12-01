@@ -17,6 +17,7 @@ import { type Runtime, RuntimeProvider } from "../runtime";
 import { AppShell } from "./app-shell";
 import { useAppStatus } from "./app-status";
 import { controlStarted, useDeviceControl } from "./device-control";
+import { loadDockPins, pinKey, saveDockPins } from "./dock-persistence";
 import { useDock } from "./mini-app-dock";
 import { NO_PWA, type PwaHost, type PwaSnapshot, useUpdatePostponed } from "./pwa";
 import { useSession } from "./session";
@@ -59,6 +60,7 @@ const stub = (text: string) => lazy(async () => ({ default: (() => <p>{text}</p>
 
 beforeEach(() => {
   useSession.setState({
+    server: null,
     user: { id: "u1", name: "Duy" },
     workspace: { id: "w1", name: "Nhà Sách Mây", region: "sg-1" },
     workspaces: [{ id: "w1", name: "Nhà Sách Mây", region: "sg-1" }],
@@ -71,6 +73,7 @@ beforeEach(() => {
   useAppStatus.setState({ unsupported: null, rateLimit: null, degraded: {}, lastSuccess: {}, boot: "ready" });
   useUpdatePostponed.setState({ postponed: false });
   useDeviceControl.setState({ session: null, stopping: false, outcome: null });
+  useDock.setState({ apps: [], activeId: null, installed: null });
   window.localStorage.clear();
 });
 afterEach(cleanup);
@@ -422,6 +425,21 @@ describe("account menu", () => {
     fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps the saved dock pins when signing out", () => {
+    const lich = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official" as const, href: "/apps/lich" };
+    useSession.setState({ server: "srv-a" });
+    const key = pinKey(useSession.getState()) as string;
+    saveDockPins(key, ["lich"]);
+    useDock.setState({ apps: [], activeId: null, installed: [lich] });
+    const router = shell(runtime({}));
+    expect(useDock.getState().apps).toEqual([lich]);
+    fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(useDock.getState().apps).toEqual([]);
+    expect(loadDockPins(key)).toEqual(["lich"]);
   });
 
   it("changes language and signs out to the sign-in page", () => {

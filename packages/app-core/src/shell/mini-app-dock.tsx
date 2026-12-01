@@ -16,18 +16,29 @@ export interface DockApp {
 }
 
 interface DockState {
+  /** Pinned mini-apps, in dock order. */
   apps: DockApp[];
   activeId: string | null;
+  /**
+   * Mini-apps installed in the current workspace, as the app catalog lists them; null
+   * while the catalog is not known. Saved pins are restored only against this list, so
+   * name, icon and trust always come from the catalog.
+   */
+  installed: readonly DockApp[] | null;
   setApps(apps: DockApp[]): void;
   setActive(id: string | null): void;
+  /** Called by the owner of the app catalog (or demo data) whenever it learns the installed list. */
+  setInstalled(apps: readonly DockApp[] | null): void;
 }
 
-/** Installed mini-apps for the current workspace, filled by the apps feature. */
+/** Pinned and installed mini-apps for the current workspace, filled by the apps feature. */
 export const useDock = create<DockState>((set) => ({
   apps: [],
   activeId: null,
+  installed: null,
   setApps: (apps) => set({ apps }),
   setActive: (activeId) => set({ activeId }),
+  setInstalled: (installed) => set({ installed }),
 }));
 
 export function MiniAppDock() {

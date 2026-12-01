@@ -214,7 +214,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
   const screen = useCurrentScreen();
   const dock = showsDock(screen);
-  useDockPersistence(workspaceId);
+  useDockPersistence();
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
 

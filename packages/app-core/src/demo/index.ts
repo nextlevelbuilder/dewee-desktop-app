@@ -7,7 +7,7 @@ import {
   type Transport,
 } from "@dewee/core";
 import { appAgentBrainUrl } from "@dewee/ui";
-import { useDock } from "../shell/mini-app-dock";
+import { type DockApp, useDock } from "../shell/mini-app-dock";
 import { useSession } from "../shell/session";
 
 /**
@@ -58,16 +58,20 @@ export function createDemoParts() {
       return error instanceof Error ? error : new Error(String(error));
     },
   );
+  useSession.getState().setServer("demo");
   useSession.getState().setSession({ id: "demo-duy", name: "Duy" }, { id: "demo-ws", name: "Nhà Sách Mây", region: "sg-1" });
   useSession.getState().setInboxCount(4);
-  // Dock ids match the app catalog ids; only installed apps are pinned.
-  useDock.getState().setApps([
+  // Dock ids match the app catalog ids; only installed apps are pinned. The same list is
+  // the installed catalog that saved pins are restored against.
+  const installed: DockApp[] = [
     { id: "kho", name: "Kho hàng", mono: "KHO", color: "oklch(0.46 0.22 277)", trust: "official", href: "/chat" },
     { id: "lich", name: "Lịch", mono: "LỊCH", color: "oklch(0.50 0.14 250)", trust: "official", href: "/apps/lich" },
     { id: "don-hang", name: "Đơn hàng", mono: "ĐƠN", color: "oklch(0.48 0.12 155)", trust: "official", href: "/apps/don-hang" },
     { id: "ghi-chu", name: "Ghi chú", mono: "GHI", color: "oklch(0.45 0.08 70)", trust: "official", href: "/apps/ghi-chu" },
     { id: "agentbrain", name: "AgentBrain", mono: "AB", iconUrl: appAgentBrainUrl, trust: "community", href: "/apps/agentbrain" },
-  ]);
+  ];
+  useDock.getState().setApps(installed);
+  useDock.getState().setInstalled(installed);
   const fixture = createFixtureTransport(demoHandlers);
   const transport: Transport = {
     ...fixture,

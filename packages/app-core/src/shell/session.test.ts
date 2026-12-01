@@ -31,7 +31,7 @@ function start(switcher: WorkspaceSwitcher) {
 }
 
 beforeEach(() => {
-  useDock.setState({ apps: [kho], activeId: "kho" });
+  useDock.setState({ apps: [kho], activeId: "kho", installed: [kho] });
   useAppStatus.setState({
     rateLimit: { until: 99_000, autoRetry: false },
     degraded: { chat: { lastUpdate: 1 } },
@@ -68,14 +68,14 @@ describe("switchWorkspace", () => {
 
   it("returns to the current workspace with its count and pins when the server refuses", async () => {
     start(async () => Promise.reject(new Error("forbidden")));
-    await expect(switchWorkspace(w2, () => useDock.setState({ apps: [], activeId: null }))).resolves.toBe("failed");
+    await expect(switchWorkspace(w2, () => useDock.setState({ apps: [], activeId: null, installed: null }))).resolves.toBe("failed");
     expect(useSession.getState()).toMatchObject({
       workspace: w1,
       switchingTo: null,
       inboxCount: 4,
       switchFailed: { target: w2, reason: "failed" },
     });
-    expect(useDock.getState()).toMatchObject({ apps: [kho], activeId: "kho" });
+    expect(useDock.getState()).toMatchObject({ apps: [kho], activeId: "kho", installed: [kho] });
   });
 
   it("gives up on a switch that never settles", async () => {

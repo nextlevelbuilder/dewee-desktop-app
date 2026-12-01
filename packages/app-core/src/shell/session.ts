@@ -26,6 +26,12 @@ export type SwitchFailure = "failed" | "mismatch" | "timeout";
 export type WorkspaceSwitcher = (id: string) => Promise<SessionWorkspace>;
 
 export interface SessionState {
+  /**
+   * The Dewee server this session belongs to, as the session layer reports it; null until
+   * then. There is no verified server identity contract yet, so local caches keyed by it
+   * (dock pins) stay off until a session layer sets it.
+   */
+  server: string | null;
   user: SessionUser | null;
   workspace: SessionWorkspace | null;
   inboxCount: number;
@@ -44,6 +50,7 @@ export interface SessionState {
   /** Called by the session layer once the server lists workspaces and offers switching. */
   setWorkspaces(workspaces: SessionWorkspace[], switcher: WorkspaceSwitcher): void;
   setInboxCount(n: number): void;
+  setServer(server: string | null): void;
 }
 
 const signedOutState = {
@@ -63,6 +70,9 @@ const signedOutState = {
  */
 export const useSession = create<SessionState>((set) => ({
   ...signedOutState,
+  // The server connection outlives a sign-out, so it is not part of the signed-out state.
+  server: null,
+  setServer: (server) => set({ server }),
   setSession: (user, workspace) =>
     set((s) => ({
       user,
@@ -114,7 +124,7 @@ export async function switchWorkspace(
   const switcher = before.switcher;
   if (!switcher) return "failed";
   const mine = ++generation;
-  const { apps, activeId } = useDock.getState();
+  const { apps, activeId, installed } = useDock.getState();
   useSession.setState({ switchingTo: target, switchFailed: null, inboxCount: 0 });
   clearScopedData();
   resetScopedStatus();
@@ -125,7 +135,7 @@ export async function switchWorkspace(
     return "switched";
   }
   // Restore the dock while the skeleton is still up, so saved pins are never overwritten.
-  useDock.setState({ apps, activeId });
+  useDock.setState({ apps, activeId, installed });
   useSession.setState({
     switchingTo: null,
     inboxCount: before.inboxCount,
@@ -146,7 +156,7 @@ export function signOut(clearScopedData: () => void): void {
   resetScopedStatus();
 }
 
-/** Clears everything scoped to the current workspace: server data cache and installed mini-apps. */
+/** Clears everything scoped to the current workspace: server data cache, pinned and installed mini-apps. */
 export function useClearWorkspaceData(): () => void {
   const queryClient = useQueryClient();
   return useCallback(() => {
@@ -154,5 +164,6 @@ export function useClearWorkspaceData(): () => void {
     queryClient.clear();
     useDock.getState().setApps([]);
     useDock.getState().setActive(null);
+    useDock.getState().setInstalled(null);
   }, [queryClient]);
 }
