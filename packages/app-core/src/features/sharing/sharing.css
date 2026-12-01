@@ -1,0 +1,143 @@
+/* Layout and Computer Use styles for the sharing lane. Tokens only; no literal colours. */
+.sh-split {
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 100%;
+}
+.sh-primary {
+  flex: 999 1 560px;
+  min-width: 0;
+  padding: 26px 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  position: relative;
+  overflow: hidden;
+}
+.sh-aside {
+  flex: 1 1 380px;
+  max-width: 440px;
+  min-width: 0;
+  border-left: 1px solid var(--rule);
+  background: var(--paper-2);
+  padding: 26px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sh-settings {
+  display: flex;
+  min-height: 100%;
+}
+.sh-settings-nav {
+  width: 230px;
+  flex: none;
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+}
+.sh-kv {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 6px 12px;
+}
+.sh-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+  position: relative;
+}
+.sh-banner {
+  background: var(--warning-soft);
+  border-color: var(--bronze);
+}
+.sh-card-link {
+  text-decoration: none;
+  color: inherit;
+}
+.sh-preview-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cu-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 20px;
+  background: var(--ink);
+  color: var(--paper);
+}
+[data-theme="dark"] .cu-statusbar {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.cu-statusbar .btn {
+  background: transparent;
+  color: inherit;
+  border-color: currentColor;
+}
+.cu-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--success);
+}
+.cu-stop {
+  border: 0;
+  border-radius: 10px;
+  padding: 6px 14px;
+  background: var(--seal);
+  color: var(--paper);
+  font-weight: 600;
+}
+.cu-stop-outline {
+  border-color: var(--seal);
+  color: var(--seal);
+  font-weight: 600;
+}
+.cu-liveview {
+  height: 210px;
+  background: var(--term);
+  color: var(--paper-3);
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+}
+[data-theme="dark"] .cu-liveview {
+  color: var(--ink-3);
+}
+@media (max-width: 860px) {
+  .sh-aside {
+    max-width: none;
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .sh-primary {
+    padding: 20px 16px;
+  }
+}
+@media (max-width: 767px) {
+  .sh-settings {
+    flex-direction: column;
+  }
+  .sh-settings-nav {
+    width: auto;
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 4px;
+    padding: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .sh-settings-nav .eyebrow {
+    display: none;
+  }
+  .sh-settings-nav .list-i {
+    white-space: nowrap;
+  }
+}
