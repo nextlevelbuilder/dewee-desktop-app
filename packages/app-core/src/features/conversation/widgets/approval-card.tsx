@@ -150,7 +150,9 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
   const { transport } = useRuntime();
   const scope = useConversationScope();
   const location = useLocation();
-  const available = useAvailability("approvals") !== "gated";
+  // A gated or dark (flagged-off) approvals surface is never queried from here.
+  const approvals = useAvailability("approvals");
+  const available = approvals === "live" || approvals === "demo";
   const q = useQuery({
     queryKey: ["conversation", scope, "exec.approval.list"],
     queryFn: async () => transport.request("exec.approval.list", {}),
@@ -198,11 +200,13 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
   return (
     <Shell label={t("liveApprovalLabel")} head={t("liveApprovalHead")}>
       {body}
-      <div className="row wrap">
-        <Link className="btn-p" to={review}>
-          {t("reviewInInbox")}
-        </Link>
-      </div>
+      {available && (
+        <div className="row wrap">
+          <Link className="btn-p" to={review}>
+            {t("reviewInInbox")}
+          </Link>
+        </div>
+      )}
     </Shell>
   );
 }

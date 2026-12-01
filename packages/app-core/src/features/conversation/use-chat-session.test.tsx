@@ -16,11 +16,11 @@ import { describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { failureKind } from "./errors";
-import { useChatSession } from "./use-chat-session";
+import { type ChatTarget, useChatSession } from "./use-chat-session";
 
 const target = { agentId: "a1", sessionKey: "s1", agentName: "Agent" };
 
-function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionState = "connected") {
+function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionState = "connected", chatTarget: ChatTarget = target) {
   const base = createFixtureTransport(handlers);
   const states = new Emitter<ConnectionState>();
   let state = initial;
@@ -44,7 +44,7 @@ function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionSt
       {children}
     </RuntimeProvider>
   );
-  return { setState, ...renderHook(() => useChatSession(target), { wrapper }) };
+  return { setState, ...renderHook(() => useChatSession(chatTarget), { wrapper }) };
 }
 
 describe("useChatSession outbox", () => {
@@ -138,6 +138,61 @@ describe("useChatSession outbox", () => {
     act(() => setState("connected"));
     await waitFor(() => expect(result.current.run).toBeNull());
     expect(status).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks the agent that failed again, and never re-routes without room routing", async () => {
+    for (const routing of [true, false]) {
+      let emitRef: (e: string, p: unknown) => void = () => {};
+      const send = vi.fn((_params: unknown, emit: (e: string, p: unknown) => void) => {
+        emitRef = emit;
+        return { runId: "r1" };
+      });
+      const { result, unmount } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send }, "connected", {
+        ...target,
+        routing,
+      });
+      await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+      act(() => result.current.send("kiểm tra tồn kho"));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      // Another agent in the same conversation picked the question up and failed.
+      act(() => {
+        emitRef("agent", { type: "run.started", runId: "r1", sessionKey: "s1", agentId: "a2" });
+        emitRef("agent", { type: "run.failed", runId: "r1", sessionKey: "s1", agentId: "a2", payload: { error: "timeout" } });
+      });
+      expect(result.current.run).toMatchObject({ status: "failed", agentId: "a2" });
+      act(() => result.current.retryRun());
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ agentId: routing ? "a2" : "a1", message: "kiểm tra tồn kho" });
+      unmount();
+    }
+  });
+
+  it("starts clean when the workspace or account changes", async () => {
+    const send = vi.fn((_params: unknown) => ({ runId: "r1" }));
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send }, "offline");
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("draft for workspace A"));
+    expect(result.current.messages).toHaveLength(1);
+    act(() => useSession.getState().setSession({ id: "me", name: "Duy" }, { id: "ws-b", name: "B" }));
+    await waitFor(() => expect(result.current.messages).toHaveLength(0));
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("does not show a message twice when history and the send reply cross on reconnect", async () => {
+    let stored: unknown[] = [];
+    const send = vi.fn((params: unknown) => {
+      stored = [{ role: "user", content: (params as { message: string }).message, author: { id: "me", name: "Duy" } }];
+      return { runId: "r1" };
+    });
+    const { result, setState } = harness({ "chat.history": () => ({ messages: stored }), "chat.send": send }, "offline");
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    act(() => setState("connected"));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await act(() => result.current.reloadHistory());
+    // Once history holds the message, the local copy goes in the same update: one copy, from history.
+    await waitFor(() => expect(result.current.messages[0]?.delivery).toBeUndefined());
+    expect(result.current.messages.filter((m) => m.text === "xin chào")).toHaveLength(1);
   });
 
   it("streams agent events for this session only", async () => {

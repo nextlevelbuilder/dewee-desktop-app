@@ -58,7 +58,7 @@ export default function SearchScreen() {
   const scope = (SCOPES.includes(params.get("scope") as Scope) ? params.get("scope") : "all") as Scope;
   const results = useSearchResults(query, scope);
   // Messages, tasks and people are searchable only from demo samples until a search method exists.
-  const contentSearch = useConversationSamples().samples !== undefined;
+  const contentSearch = useConversationSamples().status !== "off";
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();

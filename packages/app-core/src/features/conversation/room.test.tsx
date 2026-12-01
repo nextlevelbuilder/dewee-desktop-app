@@ -25,11 +25,27 @@ const agentsList: FixtureHandler = () => ({
   ],
 });
 
+/** Methods requested in the current test, in order. */
+let calls: string[] = [];
+
+function recorded(handlers: Record<string, FixtureHandler>): Record<string, FixtureHandler> {
+  calls = [];
+  return Object.fromEntries(
+    Object.entries(handlers).map(([method, handler]) => [
+      method,
+      ((params, emit) => {
+        calls.push(method);
+        return handler(params, emit);
+      }) satisfies FixtureHandler,
+    ]),
+  );
+}
+
 function setup(path = "/chat/ops-don-hang", handlers: Record<string, FixtureHandler> = { ...demoHandlers, "agents.list": agentsList }) {
   const runtime: Runtime = {
     platform: "web",
     demo: true,
-    transport: createFixtureTransport(handlers),
+    transport: createFixtureTransport(recorded(handlers)),
     capabilities: createCapabilities(DEMO_CAPABILITIES),
     preferences: createPreferences(memoryStorage(), "en"),
     openExternal: () => {},
@@ -70,6 +86,26 @@ describe("demo room", () => {
     expect(attach.getAttribute("title")).toMatch(/turned off for this pilot/);
     attach.focus();
     expect(document.activeElement).toBe(attach);
+    const before = calls.length;
+    fireEvent.click(attach);
+    fireEvent.keyDown(attach, { key: "Enter" });
+    await flush(500);
+    expect(calls.slice(before)).toEqual([]);
+    expect(screen.getByRole("heading", { name: "# ops-đơn-hàng" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("never carries a draft into another workspace", async () => {
+    setup();
+    await flush(50);
+    const box = (await screen.findByRole("textbox", { name: "Message" })) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "giá nhập riêng" } });
+    act(() => useSession.getState().setSession({ id: DEMO_ME.id, name: DEMO_ME.name }, { id: "ws-other", name: "Other" }));
+    await flush(50);
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("");
+    act(() => useSession.getState().setSession({ id: DEMO_ME.id, name: DEMO_ME.name }, { id: "ws", name: "Demo" }));
+    await flush(50);
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("");
   });
 
   it("sends with Enter, shows the pending state, streams and lands the answer", async () => {

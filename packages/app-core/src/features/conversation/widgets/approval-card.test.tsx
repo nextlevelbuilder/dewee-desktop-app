@@ -1,23 +1,31 @@
 // @vitest-environment jsdom
-import { createCapabilities, createFixtureTransport, createPreferences, type FixtureHandler, memoryStorage, RpcError } from "@dewee/core";
+import {
+  type Availability,
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  type FixtureHandler,
+  memoryStorage,
+  RpcError,
+} from "@dewee/core";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../../runtime";
 import { useSession } from "../../../shell/session";
 import { WireShapeError } from "../errors";
 import type { ApprovalWidgetData } from "../types";
 import { ApprovalCard, findPendingApproval } from "./approval-card";
 
-function renderCard(data: Omit<ApprovalWidgetData, "kind">, handlers: Record<string, FixtureHandler>, demo = false) {
+function renderCard(data: Omit<ApprovalWidgetData, "kind">, handlers: Record<string, FixtureHandler>, approvals: Availability = "live") {
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-1", name: "Shop" });
   return render(
     <RuntimeProvider
       runtime={{
         platform: "web",
-        demo,
+        demo: false,
         transport: createFixtureTransport(handlers),
-        capabilities: createCapabilities({ approvals: "live" }),
+        capabilities: createCapabilities({ approvals }),
         preferences: createPreferences(memoryStorage(), "en"),
         openExternal: () => {},
       }}
@@ -83,5 +91,16 @@ describe("live approval card", () => {
     renderCard({ action: "Send quote", deciderId: "me-1" }, {});
     expect(await screen.findByText("This request can't be shown here. Open Inbox to review it.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+  });
+
+  it("neither queries nor links to review while approvals are gated or flagged off", () => {
+    for (const off of ["gated", "dark"] as const) {
+      const list = vi.fn(() => ({ pending: [] }));
+      renderCard({ approvalId: "ap-1" }, { "exec.approval.list": list }, off);
+      expect(screen.getByText("Approvals aren't available on this server.")).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Review in Inbox" })).toBeNull();
+      expect(list).not.toHaveBeenCalled();
+      cleanup();
+    }
   });
 });
