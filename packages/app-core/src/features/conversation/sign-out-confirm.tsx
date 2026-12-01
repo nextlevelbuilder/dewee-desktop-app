@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../../runtime";
 import { ConfirmDialog } from "../start/confirm-dialog";
 import type { SignInAdapter } from "../start/sign-in-adapter";
@@ -62,14 +62,25 @@ function sameAccount(a: SignedInAccount, b: SignedInAccount): boolean {
  * For one-click sign-out paths (the avatar menu and its Try again): `request` signs out at
  * once when nothing unsent would be lost, and otherwise asks first with `SignOutConfirm`,
  * signing out only on confirm. Render `dialog` next to the control. `skip` (a sign-out
- * already running, say) makes a request do nothing.
+ * already running, say) makes a request do nothing. `returnFocus` names where focus goes
+ * after Cancel when the control that asked is gone (a menu item in a closed menu).
  */
 export function useSignOutConfirm(
   adapter: SignInAdapter | null,
   signOutNow: () => void,
   skip: () => boolean,
+  returnFocus?: () => HTMLElement | null,
 ): { request(): void; dialog: ReactNode } {
   const [asking, setAsking] = useState<SignedInAccount | null>(null);
+  const cancelled = useRef(false);
+  // The dialog gives focus back to the control that opened it when it is still there;
+  // otherwise focus would fall to the page.
+  useEffect(() => {
+    if (asking || !cancelled.current) return;
+    cancelled.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) returnFocus?.()?.focus();
+  }, [asking, returnFocus]);
   const request = useCallback(() => {
     if (skip()) return;
     const session = adapter?.getSession();
@@ -81,7 +92,10 @@ export function useSignOutConfirm(
     <SignOutConfirm
       account={asking}
       open
-      onCancel={() => setAsking(null)}
+      onCancel={() => {
+        cancelled.current = true;
+        setAsking(null);
+      }}
       onConfirm={() => {
         setAsking(null);
         // Sign out only the account the question named; if another is active now, ask again.

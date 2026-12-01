@@ -93,7 +93,12 @@ export function useSignOutAction(): { request(): void; dialog: ReactNode } {
   const clearScopedData = useClearWorkspaceData();
   const navigate = useNavigate();
   const signOutNow = useCallback(() => void signOutHere(adapter, clearScopedData, navigate), [adapter, clearScopedData, navigate]);
-  return useSignOutConfirm(adapter, signOutNow, signingOutNow);
+  return useSignOutConfirm(adapter, signOutNow, signingOutNow, accountMenuTrigger);
+}
+
+/** The avatar button that opens the account menu: focus returns there after Cancel. */
+function accountMenuTrigger(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("button.av-btn");
 }
 
 /** Account menu from the avatar: identity and connection status, language, theme, settings, shortcuts, install, sign out. */

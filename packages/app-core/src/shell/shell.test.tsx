@@ -692,6 +692,24 @@ describe("drafts on sign-out from the account menu", () => {
     expect(unsettledCount()).toBe(1);
   });
 
+  it("returns focus to the avatar button after Cancel, since the menu item that asked has closed", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    composerInShell(fake.adapter);
+    recordUnsettled(verifiedKey(TEST_ACCOUNT, "room:s-1"), [unsent("m-lan")], true);
+    const trigger = screen.getByRole("button", { name: "Account: Lan, signed in" });
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    const item = screen.getByRole("menuitem", { name: "Sign out" });
+    act(() => item.focus());
+    await act(async () => fireEvent.click(item));
+    const dialog = screen.getByRole("dialog");
+    expect(item.isConnected).toBe(false);
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(fake.adapter.signOut).not.toHaveBeenCalled();
+  });
+
   it("asks first again from Try again, and signs out only on confirm", async () => {
     const signOut = vi.fn(async () => {
       throw new Error("server unreachable");
