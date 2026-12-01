@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import css from "./tokens.css?raw";
+
+type Rgb = [number, number, number];
+
+/** Linear sRGB from OKLCH (Björn Ottosson's OKLab matrices), clamped to the sRGB gamut. */
+function oklchToLinear(l: number, c: number, h: number): Rgb {
+  const a = c * Math.cos((h * Math.PI) / 180);
+  const b = c * Math.sin((h * Math.PI) / 180);
+  const l3 = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m3 = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s3 = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const clamp = (x: number) => Math.min(1, Math.max(0, x));
+  return [
+    clamp(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3),
+    clamp(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3),
+    clamp(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.707614701 * s3),
+  ];
+}
+
+const WHITE: Rgb = [1, 1, 1];
+const luminance = ([r, g, b]: Rgb) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+function contrast(x: Rgb, y: Rgb): number {
+  const [hi, lo] = [luminance(x), luminance(y)].sort((p, q) => q - p) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** Body of the first rule whose selector is exactly `selector`. */
+function block(selector: string): string {
+  const start = css.indexOf(`\n${selector} {`);
+  if (start < 0) throw new Error(`No rule for ${selector}`);
+  return css.slice(start, css.indexOf("}", start));
+}
+
+function parseOklch(value: string): Rgb {
+  const m = /oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/.exec(value);
+  if (!m) throw new Error(`Not an oklch() colour: ${value}`);
+  return oklchToLinear(Number(m[1]), Number(m[2]), Number(m[3]));
+}
+
+function token(scope: string, name: string): Rgb {
+  const m = new RegExp(`--${name}: ([^;]+);`).exec(block(scope));
+  if (!m?.[1]) throw new Error(`No --${name} in ${scope}`);
+  return parseOklch(m[1]);
+}
+
+const LIGHT = ":root";
+const DARK = '[data-theme="dark"]';
+const darkPrimaryFill = () => {
+  const m = /background: ([^;]+);/.exec(block('[data-theme="dark"] .btn-p'));
+  if (!m?.[1]) throw new Error("No dark .btn-p fill");
+  return parseOklch(m[1]);
+};
+
+describe("filled and coloured buttons keep readable text (WCAG AA, 4.5:1)", () => {
+  const cases: [string, () => number][] = [
+    ["light .btn-p: white on --accent", () => contrast(WHITE, token(LIGHT, "accent"))],
+    ["dark .btn-p: white on its dark fill", () => contrast(WHITE, darkPrimaryFill())],
+    ["light .btn-ok: white on --success-fill", () => contrast(WHITE, token(LIGHT, "success-fill"))],
+    ["dark .btn-ok: white on --success-fill", () => contrast(WHITE, token(DARK, "success-fill"))],
+    ["light .btn-d: --danger on --paper", () => contrast(token(LIGHT, "danger"), token(LIGHT, "paper"))],
+    ["light .btn-d: --danger on --surface", () => contrast(token(LIGHT, "danger"), token(LIGHT, "surface"))],
+    ["dark .btn-d: --danger on --paper", () => contrast(token(DARK, "danger"), token(DARK, "paper"))],
+    ["dark .btn-d: --danger on --surface", () => contrast(token(DARK, "danger"), token(DARK, "surface"))],
+    ["light switched-off: --ink-3 on --paper-2", () => contrast(token(LIGHT, "ink-3"), token(LIGHT, "paper-2"))],
+    ["dark switched-off: --ink-3 on --paper-2", () => contrast(token(DARK, "ink-3"), token(DARK, "paper-2"))],
+  ];
+  it.each(cases)("%s", (_name, ratio) => {
+    expect(ratio()).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("uses the success fill and white text on .btn-ok", () => {
+    const rules = css.match(/\n\.btn-ok \{[^}]*\}/g) ?? [];
+    expect(rules.join("")).toContain("background: var(--success-fill)");
+    expect(rules.join("")).toContain("color: #fff");
+  });
+});
