@@ -1,164 +1,12 @@
 // @vitest-environment jsdom
-import {
-  type Availability,
-  createCapabilities,
-  createFixtureTransport,
-  createPreferences,
-  DEMO_CAPABILITIES,
-  type Locale,
-  memoryStorage,
-  type Transport,
-} from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ComponentType } from "react";
-import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
-import ControlModes from "../../screens/control-modes";
-import Devices from "../../screens/devices";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
 import Members from "../../screens/members";
 import PartnerInvite from "../../screens/partner-invite";
 import Shared from "../../screens/shared";
-import { useSession } from "../../shell/session";
-import { demoHandlers } from "./demo";
+import { description, disabled, registerScreenTestEnv, setup } from "./screen-test-utils";
 
-interface SetupOptions {
-  demo?: boolean;
-  platform?: Platform;
-  locale?: Locale;
-  devices?: Availability;
-  /** Session user id; the demo samples make demo-duy an owner and demo-binh a plain member. */
-  user?: string;
-  /** Route pattern and the URL to open, for screens that read params. */
-  path?: string;
-  url?: string;
-}
-
-function setup(Screen: ComponentType, opts: SetupOptions = {}) {
-  const { demo = true, platform = "desktop", locale = "en", devices = "dark", user = "demo-duy", path = "*", url = "/" } = opts;
-  useSession.getState().setSession({ id: user, name: user }, { id: "demo-ws", name: "Nhà Sách Mây" });
-  const transport: Transport = createFixtureTransport(demo ? demoHandlers : {});
-  const request = vi.spyOn(transport, "request");
-  const runtime: Runtime = {
-    platform,
-    demo,
-    transport,
-    capabilities: createCapabilities({ ...DEMO_CAPABILITIES, devices }),
-    preferences: createPreferences(memoryStorage(), locale),
-    openExternal: () => {},
-  };
-  render(
-    <RuntimeProvider runtime={runtime}>
-      <MemoryRouter initialEntries={[url]}>
-        <Routes>
-          <Route path={path} element={<Screen />} />
-        </Routes>
-      </MemoryRouter>
-    </RuntimeProvider>,
-  );
-  return { request };
-}
-
-/** The element an aria-describedby attribute points at. */
-function description(el: HTMLElement): string {
-  const id = el.getAttribute("aria-describedby");
-  return (id && document.getElementById(id)?.textContent) || "";
-}
-
-const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled;
-
-beforeEach(() => {
-  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener() {}, removeEventListener() {} });
-});
-afterEach(cleanup);
-
-describe("Devices", () => {
-  it("lists demo devices read-only and shows the consent prompt only as a marked specimen", async () => {
-    setup(Devices);
-    expect(await screen.findByText("1 active grant")).toBeTruthy();
-    expect(screen.getByText("offline")).toBeTruthy();
-    expect(screen.getByText("limited")).toBeTruthy();
-    for (const b of screen.getAllByRole("button", { name: "Enrol this device" })) expect(disabled(b)).toBe(true);
-    const specimen = screen.getByRole("region", { name: "Permission request preview" });
-    expect(within(specimen).getByText("Preview · not the real prompt")).toBeTruthy();
-    expect(within(specimen).queryByText(/Dewee · on this computer/)).toBeNull();
-    for (const name of ["Allow 15 min", "Don’t allow"]) {
-      const b = within(specimen).getByRole("button", { name });
-      expect(disabled(b)).toBe(true);
-      expect(description(b)).toMatch(/reference only/);
-    }
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.querySelector("[role=img]")).toBeNull();
-  });
-
-  it("states only what this build knows, even next to a device with an active grant", async () => {
-    setup(Devices);
-    expect(await screen.findByText("1 active grant")).toBeTruthy();
-    const bar = screen.getByRole("region", { name: "Computer Use control" });
-    expect(within(bar).getByText("Device control is off in this build")).toBeTruthy();
-    const claims = /nothing is running|no agent|not using|nobody|is idle/i;
-    expect(bar.textContent).not.toMatch(claims);
-    fireEvent.click(within(bar).getByRole("button", { name: /Stop now/ }));
-    expect(await within(bar).findByText("This preview has no control session to stop. Device grants are not changed.")).toBeTruthy();
-    expect(bar.textContent).not.toMatch(claims);
-    const takeOver = within(bar).getByRole("button", { name: "Take over" });
-    expect(disabled(takeOver)).toBe(true);
-  });
-
-  it("announces every stop press again, including the shortcut", async () => {
-    setup(Devices);
-    const status = within(screen.getByRole("region", { name: "Computer Use control" })).getByRole("status");
-    fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
-    expect(await within(status).findByText(/no control session to stop/)).toBeTruthy();
-    fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
-    expect(status.textContent).toBe("");
-    expect(await within(status).findByText(/no control session to stop/)).toBeTruthy();
-  });
-
-  it("explains that consent is desktop-only on web", () => {
-    setup(Devices, { platform: "web" });
-    expect(screen.getByText("Permission prompts appear only in Dewee Desktop")).toBeTruthy();
-    expect(screen.queryByText("Allow 15 min")).toBeNull();
-  });
-
-  it("makes no device request in a dark build without demo", () => {
-    const { request } = setup(Devices, { demo: false });
-    expect(screen.getByText("Devices are not listed in this build")).toBeTruthy();
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it("renders Vietnamese with diacritics", () => {
-    setup(Devices, { locale: "vi" });
-    const bar = screen.getByRole("region", { name: "Điều khiển Computer Use" });
-    expect(within(bar).getByText("Điều khiển thiết bị đang tắt trong bản này")).toBeTruthy();
-  });
-});
-
-describe("Control modes", () => {
-  it("never uses role=img for the isolated desktop view and keeps actions disabled", () => {
-    setup(ControlModes);
-    expect(document.querySelector("[role=img]")).toBeNull();
-    expect(screen.getByText("Live view appears here · watch only")).toBeTruthy();
-    expect(disabled(screen.getByRole("button", { name: "Stop & delete" }))).toBe(true);
-  });
-
-  it("marks both Mode B previews as specimens and gives every disabled control a reason", () => {
-    setup(ControlModes);
-    expect(screen.getAllByText("Preview · not the real prompt")).toHaveLength(2);
-    for (const name of ["Not now", "Hand over", "Pause", /^Stop ⌘⇧\.|^Stop Ctrl\+Shift\+\./]) {
-      for (const b of screen.getAllByRole("button", { name })) {
-        expect(disabled(b)).toBe(true);
-        expect(description(b)).not.toBe("");
-      }
-    }
-  });
-
-  it("shows one desktop-only explanation on web and no control indicator", () => {
-    setup(ControlModes, { platform: "web" });
-    expect(screen.getAllByText("Permission prompts appear only in Dewee Desktop")).toHaveLength(1);
-    expect(screen.queryByText("Agent has control")).toBeNull();
-  });
-});
+registerScreenTestEnv();
 
 describe("Members", () => {
   it("protects the last owner and removes a member only after typing the exact name", async () => {
@@ -181,6 +29,8 @@ describe("Members", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("Trần Thị Bình (former)")).toBeTruthy();
     expect(screen.getByText("Trần Thị Bình was removed.")).toBeTruthy();
+    // The row's More button is gone, so focus lands on the table, not the page.
+    expect(document.activeElement).toBe(screen.getByRole("table", { name: "Workspace members" }));
   });
 
   it("closes the More menu when focus leaves it", async () => {
@@ -240,6 +90,9 @@ describe("Shared room", () => {
     expect(disabled(confirm)).toBe(false);
     act(() => (confirm as HTMLButtonElement).click());
     expect(screen.getByText("sharing ended")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "End sharing" })).toBeNull();
+    expect(document.activeElement?.getAttribute("role")).toBe("note");
+    expect(document.activeElement?.textContent).toMatch(/Giao Nhận Mẫu/);
   });
 
   it("offers ending sharing only to owners and admins", async () => {

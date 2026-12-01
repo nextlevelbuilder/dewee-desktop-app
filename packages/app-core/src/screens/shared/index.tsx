@@ -1,6 +1,6 @@
 import { formatTime } from "@dewee/core";
 import { Avatar, Skeleton, StateNotice, Tag, TrustBadge, Widget } from "@dewee/ui";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { canManageMembers, type Member } from "../../features/sharing/members";
 import { sharingMessages } from "../../features/sharing/messages";
@@ -59,6 +59,14 @@ function SharedRoom({ initial, members }: { initial: SharedRoomSample; members: 
   const [notice, setNotice] = useState("");
   const cancelEnd = useCallback(() => setEnding(false), []);
   const ended = room.status === "ended";
+  // Ending removes the End sharing button, so focus moves to the banner that now says
+  // sharing ended. Runs after the dialog's own focus restore.
+  const banner = useRef<HTMLDivElement>(null);
+  const wasEnded = useRef(ended);
+  useEffect(() => {
+    if (ended && !wasEnded.current) banner.current?.focus();
+    wasEnded.current = ended;
+  }, [ended]);
   return (
     <main className="main">
       <div className="sh-split">
@@ -81,6 +89,8 @@ function SharedRoom({ initial, members }: { initial: SharedRoomSample; members: 
             className={ended ? "card pad row" : "card pad row drum-corner sh-banner"}
             style={{ margin: "14px 22px 0", alignItems: "flex-start" }}
             role="note"
+            ref={banner}
+            tabIndex={-1}
           >
             <span className="s13 sub">
               {ended ? t("endedBanner", { partner: room.partner.name }) : t("banner", { owner: room.ownerOrg })}

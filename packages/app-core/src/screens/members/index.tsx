@@ -1,5 +1,5 @@
 import { Button, Skeleton, StateNotice } from "@dewee/ui";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   type AssignableRole,
@@ -28,6 +28,13 @@ function MembersTable({ initial, agentCount }: { initial: Member[]; agentCount: 
   const [members, setMembers] = useState(initial);
   const [pending, setPending] = useState<Pending>(null);
   const [notice, setNotice] = useState("");
+  // After a removal the row's More button is gone, so focus moves to the table rather
+  // than falling back to the page. Runs after the dialog's own focus restore.
+  const table = useRef<HTMLTableElement>(null);
+  const [removals, setRemovals] = useState(0);
+  useEffect(() => {
+    if (removals > 0) table.current?.focus();
+  }, [removals]);
   const close = useCallback(() => setPending(null), []);
   const workspace = session.workspace?.name ?? "";
   const actorRole = members.find((m) => m.id === session.user?.id && m.status === "active")?.role;
@@ -44,6 +51,7 @@ function MembersTable({ initial, agentCount }: { initial: Member[]; agentCount: 
       setNotice(t("refused", { reason }));
     } else {
       setMembers(membersReducer(members, action));
+      if (action.type === "remove") setRemovals((n) => n + 1);
       setNotice(success);
     }
     close();
@@ -73,7 +81,7 @@ function MembersTable({ initial, agentCount }: { initial: Member[]; agentCount: 
         {notice}
       </div>
       <div className="card" style={{ overflowX: "auto" }}>
-        <table className="tbl" style={{ minWidth: 520 }} aria-label={t("tableLabel")}>
+        <table ref={table} tabIndex={-1} className="tbl" style={{ minWidth: 520 }} aria-label={t("tableLabel")}>
           <thead>
             <tr>
               <th scope="col">{t("colName")}</th>

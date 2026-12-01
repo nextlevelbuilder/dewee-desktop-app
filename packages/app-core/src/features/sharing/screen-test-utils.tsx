@@ -1,0 +1,75 @@
+import {
+  type Availability,
+  type ClientMethod,
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  DEMO_CAPABILITIES,
+  type FixtureHandler,
+  type Locale,
+  memoryStorage,
+  type Transport,
+} from "@dewee/core";
+import { cleanup, render } from "@testing-library/react";
+import type { ComponentType } from "react";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { afterEach, beforeEach, vi } from "vitest";
+import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
+import { useSession } from "../../shell/session";
+import { demoHandlers } from "./demo";
+
+/** Shared harness for the sharing lane's screen tests (jsdom). */
+export interface SetupOptions {
+  demo?: boolean;
+  platform?: Platform;
+  locale?: Locale;
+  devices?: Availability;
+  /** Session user id; the demo samples make demo-duy an owner and demo-binh a plain member. */
+  user?: string;
+  /** Route pattern and the URL to open, for screens that read params. */
+  path?: string;
+  url?: string;
+  /** Transport handlers; defaults to the demo fixtures in a demo runtime and none otherwise. */
+  handlers?: Partial<Record<ClientMethod, FixtureHandler>>;
+}
+
+export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
+  const { demo = true, platform = "desktop", locale = "en", devices = "dark", user = "demo-duy", path = "*", url = "/" } = opts;
+  useSession.getState().setSession({ id: user, name: user }, { id: "demo-ws", name: "Nhà Sách Mây" });
+  const transport: Transport = createFixtureTransport(opts.handlers ?? (demo ? demoHandlers : {}));
+  const request = vi.spyOn(transport, "request");
+  const runtime: Runtime = {
+    platform,
+    demo,
+    transport,
+    capabilities: createCapabilities({ ...DEMO_CAPABILITIES, devices }),
+    preferences: createPreferences(memoryStorage(), locale),
+    openExternal: () => {},
+  };
+  render(
+    <RuntimeProvider runtime={runtime}>
+      <MemoryRouter initialEntries={[url]}>
+        <Routes>
+          <Route path={path} element={<Screen />} />
+        </Routes>
+      </MemoryRouter>
+    </RuntimeProvider>,
+  );
+  return { request };
+}
+
+/** Text of the element an aria-describedby attribute points at. */
+export function description(el: HTMLElement): string {
+  const id = el.getAttribute("aria-describedby");
+  return (id && document.getElementById(id)?.textContent) || "";
+}
+
+export const disabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled;
+
+/** Registers the per-test environment: a matchMedia stub and DOM cleanup. */
+export function registerScreenTestEnv() {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener() {}, removeEventListener() {} });
+  });
+  afterEach(cleanup);
+}
