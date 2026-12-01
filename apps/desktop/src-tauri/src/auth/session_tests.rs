@@ -101,10 +101,14 @@ impl Harness {
     /// Another app start on the same device: same store, server and app data, fresh
     /// process state.
     fn restart(&self) -> Self {
+        self.restart_with(Browser::Ignore)
+    }
+
+    fn restart_with(&self, browser: Browser) -> Self {
         Self::build_with(
             self.server.clone(),
             self.store.clone(),
-            Browser::Ignore,
+            browser,
             Duration::from_secs(10),
             self.tombstones.clone(),
         )
@@ -581,7 +585,8 @@ async fn a_stream_stops_forwarding_when_the_session_changes() {
     h.server.with(|s| s.hold_stream = true);
     let (manager, server) = (h.manager.clone(), h.server.clone());
     let mut frames = Vec::new();
-    h.manager
+    let error = h
+        .manager
         .stream(&chat(), &mut |f| {
             if f.event == "chat.started" {
                 let (manager, server, id) = (manager.clone(), server.clone(), account.id.clone());
@@ -593,7 +598,33 @@ async fn a_stream_stops_forwarding_when_the_session_changes() {
             frames.push(f);
         })
         .await
-        .unwrap();
+        .unwrap_err();
+    // Cut off, never reported as a turn that ended.
+    assert_eq!(error.code, "UNAUTHENTICATED");
+    assert_eq!(events(&frames), ["chat.started"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_cut_off_by_an_account_switch_fails() {
+    let (h, _, minh) = lan_then_minh().await;
+    h.server.with(|s| s.hold_stream = true);
+    let (manager, server) = (h.manager.clone(), h.server.clone());
+    let mut frames = Vec::new();
+    let error = h
+        .manager
+        .stream(&chat(), &mut |f| {
+            if f.event == "chat.started" {
+                let (manager, server, id) = (manager.clone(), server.clone(), minh.id.clone());
+                tokio::spawn(async move {
+                    manager.switch_to(&id).await.unwrap();
+                    server.release.notify_one();
+                });
+            }
+            frames.push(f);
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "ACCOUNT_CHANGED");
     assert_eq!(events(&frames), ["chat.started"]);
 }
 
@@ -838,15 +869,87 @@ async fn sign_out_says_so_when_the_device_may_still_hold_the_sign_in() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_damaged_tombstone_file_restores_nothing() {
+async fn a_damaged_tombstone_file_is_explained_repaired_and_recovered_from() {
     let h = Harness::new(Browser::Approve).await;
-    h.sign_in().await;
+    let account = h.sign_in().await;
     std::fs::create_dir_all(h.tombstones.parent().unwrap()).unwrap();
     std::fs::write(&h.tombstones, "damaged").unwrap();
+
+    // Which accounts were signed out is unknown: none is restored, each is marked, the
+    // file is rewritten, and the person is told why.
+    let next = h.restart_with(Browser::Approve);
+    next.manager.restore().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::RecordUnreadable)
+        }
+    );
+    let rewritten = std::fs::read_to_string(&h.tombstones).unwrap();
+    assert!(rewritten.contains(&account.id), "{rewritten}");
+    next.manager.confirm().await;
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert!(!h.tombstones.exists());
+
+    // Signing in again works, and the start after that restores it.
+    let again = next.sign_in().await;
+    let third = h.restart();
+    third.manager.restore().await;
+    third.manager.confirm().await;
+    assert_eq!(
+        third.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_mark_never_ends_a_newer_sign_in() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    let stale = std::fs::read_to_string(&h.tombstones).unwrap();
+    h.store.broken.store(false, Ordering::SeqCst);
+
+    // Signed in again; the mark is cleared from the file...
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let again = h.sign_in().await;
+    assert!(!h.tombstones.exists());
+    // ...but suppose that rewrite had failed (the file held open): the old mark stays.
+    std::fs::write(&h.tombstones, &stale).unwrap();
+
     let next = h.restart();
     next.manager.restore().await;
-    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
-    std::fs::remove_file(&h.tombstones).unwrap();
+    next.manager.confirm().await;
+    assert_eq!(
+        next.manager.session(),
+        SessionView::SignedIn { account: again }
+    );
+    assert_eq!(h.stored_tokens(), 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    // The stale mark is gone, so later starts do not trip over it either.
+    assert!(!h.tombstones.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_is_announced_before_the_store_answers() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.store.delay_ms.store(500, Ordering::SeqCst);
+    let manager = h.manager.clone();
+    let signing_out = tokio::spawn(async move { manager.sign_out(&account.id).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!signing_out.is_finished());
+    assert_eq!(h.last_event(), Some(SessionView::SIGNED_OUT));
+    signing_out.await.unwrap().unwrap();
+    assert_eq!(
+        h.last_event(),
+        Some(SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyPending)
+        })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1010,6 +1113,10 @@ fn the_webview_sees_the_documented_shapes() {
     assert_eq!(
         serde_json::to_value(SignedOutNotice::EndedForSafety).unwrap(),
         json!("ended-for-safety")
+    );
+    assert_eq!(
+        serde_json::to_value(SignedOutNotice::RecordUnreadable).unwrap(),
+        json!("record-unreadable")
     );
     assert_eq!(
         serde_json::to_value(AuthError::from(AuthFailure::AccountLimit)).unwrap(),

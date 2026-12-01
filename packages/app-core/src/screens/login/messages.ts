@@ -64,6 +64,8 @@ export const loginMessages = defineMessages({
       "You're signed out. Dewee couldn't delete the saved sign-in from {store} yet. It won't sign this account back in, and deletes the copy the next time it can use {store}.",
     noticeLocalCopyKept:
       "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from {store} or record that it should. If Dewee opens signed in to this account later, sign out again once {store} is unlocked. You can also delete the entries named sh.dewee.desktop in {store}.",
+    noticeRecordUnreadable:
+      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe. Sign in again to continue; your next sign-in fixes the record.",
     noticeEndedForSafety:
       "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed. Sign in again to continue.",
     errFailed: "Sign-in didn't finish. Nothing was saved.",
@@ -144,6 +146,8 @@ export const loginMessages = defineMessages({
       "Bạn đã đăng xuất. Dewee chưa xóa được thông tin đăng nhập đã lưu trong {store}. Dewee sẽ không đăng nhập lại tài khoản này và sẽ xóa bản lưu vào lần tới dùng được {store}.",
     noticeLocalCopyKept:
       "Bạn đã đăng xuất ở đây, nhưng thiết bị này có thể vẫn còn giữ thông tin đăng nhập: Dewee không xóa được khỏi {store} và cũng không ghi nhận được việc cần xóa. Nếu sau này Dewee mở ra vẫn đăng nhập tài khoản này, hãy đăng xuất lại khi {store} đã mở khóa. Bạn cũng có thể xóa các mục tên sh.dewee.desktop trong {store}.",
+    noticeRecordUnreadable:
+      "Dewee không đọc được danh sách các tài khoản đã đăng xuất, nên đã đăng xuất các tài khoản trên máy tính này để đảm bảo an toàn. Hãy đăng nhập lại để tiếp tục; lần đăng nhập tới sẽ sửa lại danh sách.",
     noticeEndedForSafety:
       "Dewee đã đăng xuất bạn để bảo vệ tài khoản: kết nối bị ngắt trong lúc gia hạn đăng nhập. Hãy đăng nhập lại để tiếp tục.",
     errFailed: "Đăng nhập chưa hoàn tất. Không có gì được lưu.",

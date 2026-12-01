@@ -241,6 +241,10 @@ describe("sign-in adapter seam", () => {
       "local-copy-kept",
       "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from your Keychain or record that it should.",
     ],
+    [
+      "record-unreadable",
+      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe.",
+    ],
     ["ended-for-safety", "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed."],
   ] as const)("tells the person how the last session ended (%s)", (notice, message) => {
     const { adapter } = createFakeAdapter({ secureStore: "keychain" }, { status: "signed-out", notice });

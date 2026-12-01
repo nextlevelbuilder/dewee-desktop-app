@@ -250,6 +250,7 @@ impl Api {
 
     /// Send a chat turn and forward each event while `keep_going` holds. An error
     /// before any event means the turn was refused; after one, it is part of the stream.
+    /// `Stopped` means `keep_going` ended the forwarding before the stream did.
     pub async fn stream(
         &self,
         issuer: &Issuer,
@@ -258,7 +259,7 @@ impl Api {
         token: &Secret,
         keep_going: &(dyn Fn() -> bool + Send + Sync),
         on_frame: &mut (dyn FnMut(StreamFrame) + Send),
-    ) -> Result<(), ApiError> {
+    ) -> Result<StreamEnd, ApiError> {
         let mut resp = self
             .stream_http
             .post(issuer.url(path))
@@ -274,14 +275,23 @@ impl Api {
         let mut parser = SseParser::default();
         while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
             if !keep_going() {
-                return Ok(());
+                return Ok(StreamEnd::Stopped);
             }
             for frame in parser.push(&chunk)? {
                 on_frame(frame);
             }
         }
-        Ok(())
+        Ok(StreamEnd::Finished)
     }
+}
+
+/// How a chat stream's forwarding ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// The server closed the stream.
+    Finished,
+    /// Forwarding stopped first, because the session changed.
+    Stopped,
 }
 
 async fn json_answer(resp: reqwest::Response) -> Result<Value, ApiError> {

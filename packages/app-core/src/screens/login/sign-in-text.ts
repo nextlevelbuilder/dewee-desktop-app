@@ -26,6 +26,8 @@ export function useNoticeText() {
         return t("noticeLocalCopyPending", { store });
       case "local-copy-kept":
         return t("noticeLocalCopyKept", { store });
+      case "record-unreadable":
+        return t("noticeRecordUnreadable");
       case "ended-for-safety":
         return t("noticeEndedForSafety");
     }

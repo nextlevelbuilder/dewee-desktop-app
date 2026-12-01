@@ -177,6 +177,8 @@ describe("desktop session", () => {
     expect(adapter.secureStore).toBe("keychain");
     host.emit({ generation: 5, session: { status: "signed-out", notice: "local-copy-kept" }, secureStore: "keychain" });
     expect(adapter.getSession()).toEqual({ status: "signed-out", notice: "local-copy-kept" });
+    host.emit({ generation: 6, session: { status: "signed-out", notice: "record-unreadable" }, secureStore: "keychain" });
+    expect(adapter.getSession()).toEqual({ status: "signed-out", notice: "record-unreadable" });
   });
 
   it.each([

@@ -4,13 +4,14 @@
 //! Only `GET /callback` with the exact `state` ends the wait; any other request gets a
 //! 400 and the listener keeps waiting until that callback, the timeout or a cancel.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 
 use super::secret::{constant_time_eq, Secret};
 
@@ -19,7 +20,8 @@ const CALLBACK_PATH: &str = "/callback";
 const MAX_HEAD: usize = 8 * 1024;
 /// A connection that has not sent its request head by then is closed.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
-/// Connections served at once; more are closed straight away.
+/// Connections served at once. A new connection beyond this closes the oldest one, so
+/// a flood of idle connections cannot keep the browser's callback out.
 const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -116,6 +118,8 @@ impl Loopback {
         let state: Arc<str> = Arc::from(state);
         let (outcome_tx, mut outcomes) = mpsc::channel(1);
         let mut connections = JoinSet::new();
+        // Running connections, oldest first.
+        let mut open = VecDeque::new();
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);
         loop {
@@ -126,15 +130,18 @@ impl Loopback {
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 accepted = self.listener.accept() => {
                     let (stream, _) = accepted.map_err(|_| CallbackError::Io)?;
-                    if connections.len() >= MAX_CONNECTIONS {
-                        continue;
+                    open.retain(|c: &AbortHandle| !c.is_finished());
+                    if open.len() >= MAX_CONNECTIONS {
+                        if let Some(oldest) = open.pop_front() {
+                            oldest.abort();
+                        }
                     }
                     let (state, outcome_tx) = (state.clone(), outcome_tx.clone());
-                    connections.spawn(async move {
+                    open.push_back(connections.spawn(async move {
                         if let Some(outcome) = handle(stream, &state, locale).await {
                             let _ = outcome_tx.send(outcome).await;
                         }
-                    });
+                    }));
                 }
             }
         }
@@ -326,6 +333,33 @@ mod tests {
         let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let started = Instant::now();
         get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_set_of_idle_connections_does_not_keep_the_callback_out() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = Instant::now();
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
         assert!(
             started.elapsed() < Duration::from_secs(1),
