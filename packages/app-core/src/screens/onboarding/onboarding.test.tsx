@@ -2,11 +2,11 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startDemo } from "../../features/start/demo-registry";
-import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import {
   createFakeAdapter,
   createTestRuntime,
   renderScreen,
+  restoreDemoSession,
   stubMatchMedia,
   TEST_ACCOUNT,
   TEST_USER,
@@ -16,10 +16,11 @@ import OnboardingScreen from "./index";
 import { checkWorkspaceName, readiness } from "./onboarding-logic";
 
 beforeAll(stubMatchMedia);
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.useRealTimers();
   useSession.getState().setSession(null, null);
+  await restoreDemoSession();
 });
 
 describe("onboarding logic", () => {
@@ -87,19 +88,29 @@ describe("onboarding screen", () => {
   it("does not blame sign-in when the host can sign in but setup has no client path", () => {
     const { adapter } = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
     const { runtime } = createTestRuntime({ demo: false });
-    renderScreen(
-      runtime,
-      <SignInAdapterProvider adapter={adapter}>
-        <OnboardingScreen />
-      </SignInAdapterProvider>,
-      "/onboarding",
-    );
+    renderScreen(runtime, <OnboardingScreen />, "/onboarding", { adapter });
     expect(screen.getByText("Workspace setup isn't available in this version of the app yet")).toBeTruthy();
     expect(screen.queryByText(/Sign-in isn't available/)).toBeNull();
     expect(screen.queryByText("Create workspace")).toBeNull();
+    expect(screen.queryByText(/Setup Concierge finishes the rest/)).toBeNull();
+  });
+
+  it("names the chosen region, not its id, once the workspace exists", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useSession.getState().setSession(TEST_USER, null);
+    const { runtime } = createTestRuntime({ demo: true });
+    renderScreen(runtime, <OnboardingScreen />, "/onboarding");
+    fireEvent.change(await screen.findByLabelText("Workspace name"), { target: { value: "Công ty Hạ Long" } });
+    fireEvent.click(screen.getByText("Create workspace"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700);
+    });
+    expect(screen.getByText("Công ty Hạ Long · Singapore (sg-1)")).toBeTruthy();
   });
 
   it("keeps the create action reachable but off, with its reason, before sign-in", async () => {
+    const { signIn } = await startDemo();
+    await signIn.signOut("acc-cloud", new AbortController().signal);
     const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <OnboardingScreen />, "/onboarding");
     await screen.findByLabelText("Workspace name");

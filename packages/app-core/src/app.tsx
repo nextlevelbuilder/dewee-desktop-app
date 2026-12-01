@@ -1,6 +1,7 @@
 import { StateNotice } from "@dewee/ui";
-import { Suspense } from "react";
-import { createBrowserRouter, createHashRouter, Link, type RouteObject, RouterProvider } from "react-router";
+import { type ReactElement, Suspense } from "react";
+import { createBrowserRouter, createHashRouter, Link, Outlet, type RouteObject, RouterProvider } from "react-router";
+import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useT } from "./runtime";
 import { AppShell, PageFallback, Unavailable } from "./shell/app-shell";
@@ -29,30 +30,57 @@ function NotFound() {
   );
 }
 
-function buildRoutes(): RouteObject[] {
+/** Every route renders under the session observer, so session changes are handled app-wide. */
+function SessionRoot() {
+  return (
+    <>
+      <SessionObserver />
+      <Outlet />
+    </>
+  );
+}
+
+/** The app's route tree: every route under the session observer. Exported for tests of the real tree. */
+export function buildRoutes(): RouteObject[] {
+  return [{ element: <SessionRoot />, children: screenRoutes() }];
+}
+
+/**
+ * Nothing a route holds for one session may outlive it, so each route's whole element
+ * (shell included) is session scoped. Sign-in is the exception: it stays mounted
+ * through its own sign-in and switch so it can return the user to where they were.
+ */
+const scoped = (r: ScreenRoute, element: ReactElement): ReactElement =>
+  r.id === "login" ? element : <SessionScoped>{element}</SessionScoped>;
+
+function screenRoutes(): RouteObject[] {
   return [
     ...ROUTES.filter((r) => r.bare).map((r) => ({
       path: r.path,
-      element: (
+      element: scoped(
+        r,
         <Suspense fallback={<PageFallback />}>
           <Gate route={r} />
-        </Suspense>
+        </Suspense>,
       ),
     })),
     ...ROUTES.filter((r) => !r.bare).map((r) => ({
       path: r.path,
-      element: (
+      element: scoped(
+        r,
         <AppShell>
           <Gate route={r} />
-        </AppShell>
+        </AppShell>,
       ),
     })),
     {
       path: "*",
       element: (
-        <AppShell>
-          <NotFound />
-        </AppShell>
+        <SessionScoped>
+          <AppShell>
+            <NotFound />
+          </AppShell>
+        </SessionScoped>
       ),
     },
   ];
