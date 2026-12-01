@@ -1,4 +1,16 @@
+import { type ConnectionState, classifyError } from "@dewee/core";
 import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
+
+/** Why the server refused a side effect, as the shared classifier explains it. */
+export type RefusalReason =
+  /** This account, its role or a workspace policy may not do this. */
+  | "access"
+  /** The account is no longer a member of this workspace. */
+  | "membership"
+  /** The server would not take the request as asked. */
+  | "invalid"
+  /** This server does not offer the operation. */
+  | "unsupported";
 
 /**
  * Outcome of a security-sensitive side effect (approve, deny, stop). Decisions are
@@ -10,11 +22,10 @@ export type SideEffectOutcome =
   | { kind: "confirmed" }
   /** The item no longer exists or is no longer pending (already decided, expired, finished). */
   | { kind: "stale" }
-  /**
-   * The server refused: no authority, or the request cannot be taken as asked.
-   * `code` is the server's error code, used to explain why.
-   */
-  | { kind: "refused"; code: string }
+  /** The server refused: no authority, or the request cannot be taken as asked. */
+  | { kind: "refused"; reason: RefusalReason }
+  /** The session has expired or was never there, so the change was not taken; the next action is signing in. */
+  | { kind: "signed-out" }
   /** An earlier run of the same command started but never reported a result. */
   | { kind: "prior-unknown" }
   /**
@@ -23,35 +34,45 @@ export type SideEffectOutcome =
    */
   | { kind: "paused" }
   /**
-   * No reliable answer (network, timeout, server failure): state must be re-checked.
-   * `notApplied` marks a retryable "unavailable" reply, which says the change was not
-   * made; the UI still re-checks before offering to decide again.
+   * No reliable answer (network, timeout, server failure such as INTERNAL): state must
+   * be re-checked. `notApplied` marks a reply the server flagged retryable (unavailable
+   * or rate limited), which says the change was not made; the UI still re-checks before
+   * offering to decide again.
    */
   | { kind: "unknown"; notApplied?: boolean };
 
-const REFUSED = new Set(["UNAUTHORIZED", "PERMISSION_DENIED", "POLICY_DENIED", "INVALID_REQUEST", "TENANT_ACCESS_REVOKED"]);
-
-function errorCode(err: unknown): string {
-  if (err !== null && typeof err === "object" && "code" in err) {
-    const code = (err as { code: unknown }).code;
-    if (typeof code === "string") return code;
+/**
+ * Explains a failed side effect with the shared classifier (`operation: "effect"`), so an
+ * INTERNAL is never treated as retryable and its outcome is reconciled instead. `connection`
+ * is the transport's state when the failure is handled: an ambiguous refusal on a
+ * signed-out transport is an expired session. Anything not listed is "unknown", never
+ * "confirmed", "refused" or "stale".
+ */
+export function sideEffectOutcome(err: unknown, connection: ConnectionState): SideEffectOutcome {
+  const c = classifyError(err, { connection, operation: "effect" });
+  // Raised by this client before anything is sent; see `WORKSPACE_UNCONFIRMED`.
+  if (c.code === WORKSPACE_UNCONFIRMED) return { kind: "paused" };
+  switch (c.kind) {
+    case "signed-out":
+      return { kind: "signed-out" };
+    case "denied":
+      return { kind: "refused", reason: "access" };
+    case "not-member":
+      return { kind: "refused", reason: "membership" };
+    case "invalid":
+      return { kind: "refused", reason: "invalid" };
+    case "unsupported":
+      return { kind: "refused", reason: "unsupported" };
+    case "not-found":
+      return { kind: "stale" };
+    case "unavailable":
+    case "rate-limited":
+      // Only the server's own flag says the change was not made; the kind's default is a guess.
+      return c.serverRetryable ? { kind: "unknown", notApplied: true } : { kind: "unknown" };
+    case "unknown":
+      // The classifier keeps the code of a conflict for the screen that owns the operation.
+      // Proposed mapping: the published contract for these methods does not list this code,
+      // so the copy for it stays hedged ("may not have finished").
+      return c.code === "FAILED_PRECONDITION" ? { kind: "prior-unknown" } : { kind: "unknown" };
   }
-  return "";
-}
-
-function isRetryable(err: unknown): boolean {
-  return err !== null && typeof err === "object" && "retryable" in err && (err as { retryable: unknown }).retryable === true;
-}
-
-/** Classify a thrown error. Unrecognised failures are "unknown", never "confirmed". */
-export function classifyError(err: unknown): SideEffectOutcome {
-  const code = errorCode(err);
-  if (code === WORKSPACE_UNCONFIRMED) return { kind: "paused" };
-  if (code === "NOT_FOUND") return { kind: "stale" };
-  // Proposed mapping: the published contract for these methods does not list this
-  // code, so the copy for it stays hedged ("may not have finished").
-  if (code === "FAILED_PRECONDITION") return { kind: "prior-unknown" };
-  if (REFUSED.has(code)) return { kind: "refused", code };
-  if (code === "UNAVAILABLE" && isRetryable(err)) return { kind: "unknown", notApplied: true };
-  return { kind: "unknown" };
 }

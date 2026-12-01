@@ -79,13 +79,13 @@ export default function McpTaskScreen() {
     );
   }
   if (!card) {
-    const notFound = (query.error as { code?: string } | null)?.code === "NOT_FOUND";
+    const notFound = <StateNotice title={t("notFound")} body={t("notFoundBody")} action={backToTasks} />;
     return (
       <main className="main" style={{ padding: 28 }}>
-        {query.isError && !notFound ? (
-          <LoadError error={query.error} onRetry={() => query.refetch()} next={backToTasks} />
+        {query.isError ? (
+          <LoadError error={query.error} onRetry={() => query.refetch()} next={backToTasks} notFound={notFound} />
         ) : (
-          <StateNotice title={t("notFound")} body={t("notFoundBody")} action={backToTasks} />
+          notFound
         )}
       </main>
     );

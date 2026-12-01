@@ -1,12 +1,12 @@
-import { RpcError } from "@dewee/core";
+import { type ConnectionState, type ErrorKind, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
+import { readFailure, UnreadableReplyError } from "../../shared/read-failure";
 import { boardSize, buildBoard, COLUMNS, STATUS_VIEW, splitInboxTasks } from "./board";
 import { formatWhen } from "./format";
 import { stopOutcome } from "./hooks";
-import { classifyError } from "./outcome";
+import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
 import { isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
 import { parseTeamList, parseTeamTask, parseTeamTaskList, parseTimeline, TEAM_STATUSES } from "./parse-team";
-import { loadErrorKind } from "./parts";
 import { buildRunView } from "./timeline";
 import { toDate, WireError } from "./wire";
 
@@ -176,25 +176,78 @@ describe("formatWhen", () => {
 });
 
 describe("side-effect outcomes", () => {
+  const rpc = (code: string, retryable?: boolean) => new RpcError({ code, message: code, retryable });
+  const outcome = (err: unknown, connection: ConnectionState = "connected") => sideEffectOutcome(err, connection);
+
   it("classifies server answers without ever assuming success", () => {
-    expect(classifyError({ code: "NOT_FOUND" }).kind).toBe("stale");
-    expect(classifyError({ code: "UNAUTHORIZED" })).toEqual({ kind: "refused", code: "UNAUTHORIZED" });
-    expect(classifyError({ code: "INVALID_REQUEST" }).kind).toBe("refused");
-    expect(classifyError({ code: "FAILED_PRECONDITION" }).kind).toBe("prior-unknown");
+    expect(outcome({ code: "NOT_FOUND" }).kind).toBe("stale");
+    expect(outcome({ code: "UNAUTHORIZED" })).toEqual({ kind: "refused", reason: "access" });
+    expect(outcome({ code: "PERMISSION_DENIED" })).toEqual({ kind: "refused", reason: "access" });
+    expect(outcome({ code: "POLICY_DENIED" })).toEqual({ kind: "refused", reason: "access" });
+    expect(outcome({ code: "TENANT_ACCESS_REVOKED" })).toEqual({ kind: "refused", reason: "membership" });
+    expect(outcome({ code: "INVALID_REQUEST" })).toEqual({ kind: "refused", reason: "invalid" });
+    expect(outcome({ code: "NOT_IMPLEMENTED" })).toEqual({ kind: "refused", reason: "unsupported" });
+    expect(outcome({ code: "FAILED_PRECONDITION" }).kind).toBe("prior-unknown");
     // Held by the app while the workspace is confirmed: never sent, so not "unknown".
-    expect(classifyError({ code: "WORKSPACE_UNCONFIRMED", retryable: true }).kind).toBe("paused");
-    expect(classifyError({ code: "UNAVAILABLE" }).kind).toBe("unknown");
-    expect(classifyError({ code: "INTERNAL" }).kind).toBe("unknown");
-    expect(classifyError(new Error("socket closed")).kind).toBe("unknown");
-    expect(classifyError(undefined).kind).toBe("unknown");
+    expect(outcome({ code: "WORKSPACE_UNCONFIRMED", retryable: true }).kind).toBe("paused");
+    expect(outcome({ code: "UNAVAILABLE" })).toEqual({ kind: "unknown" });
+    expect(outcome(new Error("socket closed"))).toEqual({ kind: "unknown" });
+    expect(outcome(undefined)).toEqual({ kind: "unknown" });
   });
 
-  it("marks a retryable 'unavailable' reply as not applied, still to be re-checked", () => {
-    expect(classifyError(new RpcError({ code: "UNAVAILABLE", message: "busy", retryable: true }))).toEqual({
-      kind: "unknown",
-      notApplied: true,
-    });
-    expect(classifyError(new RpcError({ code: "UNAVAILABLE", message: "busy" }))).toEqual({ kind: "unknown" });
+  it("reports an INTERNAL as an unknown outcome to reconcile, never as retryable or not applied, even unflagged", () => {
+    expect(outcome(rpc("INTERNAL"))).toEqual({ kind: "unknown" });
+    expect(outcome({ code: "INTERNAL" })).toEqual({ kind: "unknown" });
+    // The read rule would make an unflagged INTERNAL retryable; a side effect never takes it.
+    expect(outcome(rpc("INTERNAL", false))).toEqual({ kind: "unknown" });
+  });
+
+  it("explains an expired session as signed out, including an ambiguous refusal on a signed-out transport", () => {
+    expect(outcome(rpc("UNAUTHENTICATED"))).toEqual({ kind: "signed-out" });
+    expect(outcome(rpc("IDENTITY_REQUIRED", true))).toEqual({ kind: "signed-out" });
+    expect(outcome(rpc("UNAUTHORIZED"), "signed-out")).toEqual({ kind: "signed-out" });
+    expect(outcome(rpc("TENANT_ACCESS_REVOKED"), "signed-out")).toEqual({ kind: "signed-out" });
+    // On a live connection the same codes are refusals.
+    expect(outcome(rpc("UNAUTHORIZED"), "connected")).toEqual({ kind: "refused", reason: "access" });
+  });
+
+  it("marks only a reply the server flagged retryable as not applied, still to be re-checked", () => {
+    expect(outcome(rpc("UNAVAILABLE", true))).toEqual({ kind: "unknown", notApplied: true });
+    expect(outcome(rpc("RATE_LIMITED", true))).toEqual({ kind: "unknown", notApplied: true });
+    // The kind's own default says retryable, but only the server's flag says nothing was applied.
+    expect(outcome(rpc("UNAVAILABLE"))).toEqual({ kind: "unknown" });
+    expect(outcome(rpc("RESOURCE_EXHAUSTED"))).toEqual({ kind: "unknown" });
+  });
+
+  it("explains every shared error kind, and nothing unlisted as refused or stale", () => {
+    const byKind: Record<ErrorKind, string> = {
+      "signed-out": "UNAUTHENTICATED",
+      denied: "PERMISSION_DENIED",
+      "not-member": "TENANT_ACCESS_REVOKED",
+      "not-found": "NOT_FOUND",
+      unsupported: "METHOD_NOT_FOUND",
+      invalid: "REQUEST_TOO_LARGE",
+      "rate-limited": "RATE_LIMITED",
+      unavailable: "SOURCE_UNAVAILABLE",
+      unknown: "VERSION_CONFLICT",
+    };
+    const expected: Record<ErrorKind, SideEffectOutcome> = {
+      "signed-out": { kind: "signed-out" },
+      denied: { kind: "refused", reason: "access" },
+      "not-member": { kind: "refused", reason: "membership" },
+      "not-found": { kind: "stale" },
+      unsupported: { kind: "refused", reason: "unsupported" },
+      invalid: { kind: "refused", reason: "invalid" },
+      "rate-limited": { kind: "unknown" },
+      unavailable: { kind: "unknown" },
+      unknown: { kind: "unknown" },
+    };
+    for (const kind of Object.keys(byKind) as ErrorKind[]) {
+      expect(outcome(rpc(byKind[kind])), kind).toEqual(expected[kind]);
+    }
+    for (const code of ["SOMETHING_NEW", "ALREADY_EXISTS", "IDEMPOTENCY_IN_PROGRESS", "CHALLENGE_REQUIRED"]) {
+      expect(outcome(rpc(code, true)).kind, code).toBe("unknown");
+    }
   });
 
   it("confirms a stop only when the server reports the task stopped", () => {
@@ -210,13 +263,16 @@ describe("side-effect outcomes", () => {
 });
 
 describe("load errors", () => {
-  it("offers retry only when it can help", () => {
-    expect(loadErrorKind(new RpcError({ code: "UNAUTHORIZED", message: "no" }))).toBe("no-access");
-    expect(loadErrorKind(new WireError("tasks"))).toBe("unreadable");
-    expect(loadErrorKind(new RpcError({ code: "INVALID_REQUEST", message: "bad" }))).toBe("rejected");
-    expect(loadErrorKind(new RpcError({ code: "UNAVAILABLE", message: "down" }))).toBe("retry");
-    expect(loadErrorKind(new RpcError({ code: "CUSTOM", message: "x", retryable: true }))).toBe("retry");
-    expect(loadErrorKind(new Error("socket closed"))).toBe("retry");
+  const read = (err: unknown) => readFailure(err, "connected");
+
+  it("explains a work reply this client cannot read as unreadable, with no retry", () => {
+    expect(new WireError("tasks")).toBeInstanceOf(UnreadableReplyError);
+    expect(read(new WireError("tasks"))).toEqual({ kind: "unreadable", retryable: false });
+  });
+
+  it("offers Try again for a read that got INTERNAL, which it never does for a side effect", () => {
+    expect(read(new RpcError({ code: "INTERNAL", message: "x" }))).toEqual({ kind: "unknown", retryable: true });
+    expect(sideEffectOutcome(new RpcError({ code: "INTERNAL", message: "x" }), "connected")).toEqual({ kind: "unknown" });
   });
 });
 

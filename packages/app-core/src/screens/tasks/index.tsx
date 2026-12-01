@@ -1,13 +1,15 @@
-import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
+import { Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { type Board, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useTeams, useTeamTasks } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
-import { DisabledAction, LoadError, loadErrorKind, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { DisabledAction, LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { useWorkSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 import { ListView } from "./list-view";
 import { tasksMessages } from "./messages";
@@ -140,9 +142,7 @@ export default function TasksScreen() {
           tone="warn"
           title={t("teamsErrorTitle")}
           body={t("teamsError")}
-          action={
-            loadErrorKind(teamError.error) === "retry" ? <Button onClick={() => teamError.refetch()}>{tw("retry")}</Button> : undefined
-          }
+          action={<ReadRetry error={teamError.error} onRetry={() => void teamError.refetch()} />}
         />
       )}
       {tasksOn && teams.data?.length === 0 && <p className="small muted">{t("noTeams")}</p>}
@@ -163,6 +163,12 @@ export default function TasksScreen() {
       )}
     </main>
   );
+}
+
+/** Try again for a failed read, shown only when asking again can help (by the shared read rule). */
+function ReadRetry({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const failure = useReadFailure(error);
+  return failure.retryable ? <RetryAction failure={failure} error={error} onRetry={onRetry} /> : null;
 }
 
 function BoardView({ board, loading }: { board: Board; loading: boolean }) {
