@@ -59,7 +59,7 @@ describe("activeNavTarget", () => {
   it("prefers the longest direct match and keeps Home exact", () => {
     expect(activeNavTarget(rail, "/")).toBe("/");
     expect(activeNavTarget(rail, "/chat/r1")).toBe("/chat");
-    expect(activeNavTarget(rail, "/devices/control")).toBe("/devices");
+    expect(activeNavTarget(rail, "/devices/modes")).toBe("/devices");
     expect(activeNavTarget(rail, "/workbench/chat")).toBe("/workbench");
     expect(activeNavTarget(rail, "/chatter")).toBeUndefined();
   });

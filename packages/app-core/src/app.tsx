@@ -1,6 +1,6 @@
 import { DemoBadge, StateNotice } from "@dewee/ui";
 import { type ReactNode, Suspense, useMemo } from "react";
-import { createBrowserRouter, createHashRouter, Link, Outlet, type RouteObject, RouterProvider } from "react-router";
+import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type RouteObject, RouterProvider } from "react-router";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useRuntime, useT } from "./runtime";
 import { AppShell, PageFallback, type ScreenHandle, Unavailable } from "./shell/app-shell";
@@ -95,6 +95,8 @@ export function buildRoutes(routes: readonly ScreenRoute[] = ROUTES, showDesign 
             element: <Gate route={r} />,
             errorElement: <RouteError />,
           })),
+        // Earlier name of the control modes page; keeps saved links and bookmarks working.
+        { path: "/devices/control", element: <Navigate to="/devices/modes" replace /> },
         { path: "*", element: <NotFound /> },
       ],
     },
