@@ -2,11 +2,23 @@
 import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
 import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import McpTaskScreen from "../../screens/mcp-task";
-import { STOP_REASON } from "../../screens/mcp-task/stop-dialog";
+import { STOP_REASON, StopDialog } from "../../screens/mcp-task/stop-dialog";
 import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
+import { type NativeTask, parseNativeTask } from "./parse";
 import { expectBlocked, renderScreen } from "./test-utils";
+
+const KEEP_OPEN = () => {};
+
+/** An open stop dialog, starting on `task`, that a test can hand over to another task. */
+const openStopHarness: { task: NativeTask | null; handOver: (task: NativeTask) => void } = { task: null, handOver: () => {} };
+function OpenStopDialog() {
+  const [task, setTask] = useState(openStopHarness.task);
+  openStopHarness.handOver = setTask;
+  return task ? <StopDialog task={task} open onClose={KEEP_OPEN} /> : null;
+}
 
 const TASK = {
   task_id: "task-1",
@@ -201,8 +213,128 @@ describe("task stop flow", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     const reopened = await openStop();
     expect(await within(reopened).findByText(/the task now shows as: Running/)).toBeTruthy();
-    expect(within(reopened).getByRole("button", { name: "Cancel again…" })).toBeTruthy();
+    expect(await within(reopened).findByRole("button", { name: "Cancel again…" })).toBeTruthy();
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("keeps an earlier attempt that may not have finished through reopening (StrictMode: %s)", async (strict) => {
+    const stop = vi.fn(() => {
+      throw new RpcError({ code: "FAILED_PRECONDITION", message: "earlier attempt" });
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop }, strict);
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    for (let i = 0; i < 2; i++) {
+      const reopened = await openStop();
+      // Not a fresh confirmation: the earlier attempt is shown with its re-check.
+      expect(await within(reopened).findByText(/the task now shows as: Running/)).toBeTruthy();
+      expect(within(reopened).queryByRole("button", { name: "Cancel task" })).toBeNull();
+      fireEvent.click(within(reopened).getByRole("button", { name: "Close" }));
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the task again when a reopened dialog shows an unknown outcome", async () => {
+    let task = TASK;
+    const get = vi.fn(() => task);
+    const stop = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    renderTask({ "native_task.get": get, "native_task.stop": stop }, true);
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    // Meanwhile the stop took effect on the server.
+    task = { ...TASK, status: "cancelled" };
+    const reads = get.mock.calls.length;
+    const reopened = await openStop();
+    expect(await within(reopened).findByText(/the task now shows as: Stopped/)).toBeTruthy();
+    expect(get.mock.calls.length).toBeGreaterThan(reads);
+    expect(within(reopened).queryByRole("button", { name: "Cancel again…" })).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("closes the confirmation when Back or Forward moves to another task (StrictMode: %s)", async (strict) => {
+    const tasks: Record<string, typeof TASK> = {
+      "task-1": TASK,
+      "task-2": { ...TASK, task_id: "task-2", subject: "Price check" },
+    };
+    const stop = vi.fn();
+    const { router } = renderScreen(McpTaskScreen, {
+      path: "/tasks/task-1",
+      pattern: "/tasks/:taskId",
+      capabilities: { tasks: "live" },
+      strict,
+      handlers: {
+        "native_task.get": (params) => tasks[(params as { taskId: string }).taskId],
+        "native_task.stop": stop,
+      },
+    });
+    await screen.findByText("Restock report");
+    await act(async () => router.navigate("/tasks/task-2"));
+    const dialog = await openStop();
+    expect(within(dialog).getByText(/Price check/)).toBeTruthy();
+
+    // Back to the first task: the confirmation for the second one does not follow.
+    await act(async () => router.navigate(-1));
+    expect(await screen.findByRole("heading", { name: "Restock report" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Forward again: it does not come back by itself either.
+    await act(async () => router.navigate(1));
+    expect(await screen.findByRole("heading", { name: "Price check" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("never shows the confirmation for the task Back returns to, not even for one render", async () => {
+    const tasks: Record<string, typeof TASK> = {
+      "task-1": TASK,
+      "task-2": { ...TASK, task_id: "task-2", subject: "Price check" },
+    };
+    const { router } = renderScreen(McpTaskScreen, {
+      path: "/tasks/task-1",
+      pattern: "/tasks/:taskId",
+      capabilities: { tasks: "live" },
+      handlers: { "native_task.get": (params) => tasks[(params as { taskId: string }).taskId], "native_task.stop": vi.fn() },
+    });
+    await screen.findByText("Restock report");
+    await act(async () => router.navigate("/tasks/task-2"));
+    await openStop();
+    // Everything added to the page from here on, including what a later render removes again.
+    const added: string[] = [];
+    const record = (records: MutationRecord[]) => {
+      for (const r of records) for (const node of r.addedNodes) added.push(node.textContent ?? "");
+    };
+    const observer = new MutationObserver(record);
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    await act(async () => router.navigate(-1));
+    expect(await screen.findByRole("heading", { name: "Restock report" })).toBeTruthy();
+    record(observer.takeRecords());
+    observer.disconnect();
+    expect(added.join("\n")).not.toContain("“Restock report” stops now");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("starts a fresh confirmation when an open dialog is handed another task", async () => {
+    const answer = deferred<unknown>();
+    const stop = vi.fn(() => answer.promise);
+    const first = parseNativeTask(TASK);
+    const second = parseNativeTask({ ...TASK, task_id: "task-2", subject: "Price check" });
+    if (!first || !second) throw new Error("test tasks must parse");
+    openStopHarness.task = first;
+    renderScreen(OpenStopDialog, { path: "/tasks/task-1", capabilities: { tasks: "live" }, handlers: { "native_task.stop": stop } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel task" }));
+    expect(await screen.findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    act(() => openStopHarness.handOver(second));
+    // Nothing of the first task's flow carries over: the second task gets its own confirmation.
+    const dialog = screen.getByRole("dialog", { name: "Cancel this task?" });
+    expect(within(dialog).getByText(/“Price check” stops now/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel task" })).toBeTruthy();
+    expect(within(dialog).queryByText("Waiting for Dewee to confirm…")).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledWith({ taskId: "task-1", reason: STOP_REASON }, expect.anything());
+    await act(async () => answer.resolve(null));
   });
 
   it("never queues a stop while offline or replays it on reconnect", async () => {

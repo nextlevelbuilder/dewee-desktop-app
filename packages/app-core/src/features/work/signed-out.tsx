@@ -1,4 +1,5 @@
 import { StateNotice } from "@dewee/ui";
+import { useId } from "react";
 import { Link, useLocation } from "react-router";
 import { useT } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -19,12 +20,19 @@ export function useWorkSignedOut(): boolean {
   return !hasUser && session.status === "signed-out";
 }
 
-/** The signed-out state of a work screen, with sign-in as its one action; sign-in returns here. */
+/**
+ * The signed-out state of a work screen, with sign-in as its one action; sign-in returns here.
+ * The page heading is for screen-reader navigation; the notice looks like the error states.
+ */
 export function WorkSignedOut() {
   const t = useT(laneMessages);
   const location = useLocation();
+  const headingId = useId();
   return (
-    <main className="main" style={{ padding: 28 }}>
+    <main className="main" style={{ padding: 28 }} aria-labelledby={headingId}>
+      <h1 id={headingId} className="sr">
+        {t("signedOutTitle")}
+      </h1>
       <StateNotice
         title={t("signedOutTitle")}
         body={t("signedOutBody")}
