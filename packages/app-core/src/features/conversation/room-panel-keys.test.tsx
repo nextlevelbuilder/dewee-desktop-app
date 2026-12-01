@@ -10,6 +10,7 @@ import { type DockApp, useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { demoHandlers } from "./demo";
 import { DEMO_ME } from "./demo-data";
+import { markPanelOpener } from "./mini-app-panel";
 import { ChatRoom } from "./room";
 
 const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
@@ -245,6 +246,72 @@ describe("Escape and a room's mini-app panel", () => {
     expect(within(aside).getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/apps");
     fireEvent.click(closeButton(aside));
     expect(router.state.location.search).toBe("");
+  });
+});
+
+describe("focus returns only to the control whose own click opened the panel", () => {
+  const KHO: DockApp = { id: "kho", name: "Kho hàng", mono: "KHO", trust: "official", href: "/apps/kho" };
+  const composer = () => document.querySelector(".cv-main textarea") as HTMLTextAreaElement;
+  const attach = () => screen.findByRole("button", { name: /Attach/ });
+  const openLive = async () => (await screen.findAllByRole("button", { name: "Open live" }))[0] as HTMLElement;
+  /** After every handler of the last click has run. */
+  const afterClick = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+  /** Escape from inside the side panel, as a keyboard user closes it. */
+  function closeFromInside(name: string) {
+    const close = closeButton(screen.getByRole("complementary", { name }));
+    act(() => close.focus());
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(screen.queryByRole("complementary", { name })).toBeNull();
+  }
+
+  beforeEach(() => useDock.setState({ apps: [LICH, KHO] }));
+
+  it("a press is forgotten once its click is handled, so an opening outside a click claims nothing", async () => {
+    const router = show("/chat/ops-don-hang");
+    const unrelated = await attach();
+    fireEvent.click(unrelated);
+    await afterClick();
+    // A later opening outside any click (a shortcut, code) that still marks an opener.
+    act(() => composer().focus());
+    markPanelOpener("lich");
+    await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+    await panel();
+    closeFromInside("Lịch");
+    expect(document.activeElement).not.toBe(unrelated);
+    expect(document.activeElement).toBe(composer());
+  });
+
+  it("a later click drops a claim the panel never took", async () => {
+    const router = show("/chat/ops-don-hang?app=kho");
+    await screen.findByRole("complementary", { name: "Kho hàng" });
+    // Kho is already open, so this click's claim is never taken.
+    const live = await openLive();
+    fireEvent.click(live);
+    await afterClick();
+    fireEvent.click(await attach());
+    await afterClick();
+    closeFromInside("Kho hàng");
+    // Reopened by a shortcut while the composer has focus.
+    act(() => composer().focus());
+    await act(() => router.navigate("/chat/ops-don-hang?app=kho"));
+    await screen.findByRole("complementary", { name: "Kho hàng" });
+    closeFromInside("Kho hàng");
+    expect(document.activeElement).not.toBe(live);
+    expect(document.activeElement).toBe(composer());
+  });
+
+  it("another app opened into the open panel hands its close back to the control that opened it", async () => {
+    const router = show("/chat/ops-don-hang");
+    const live = await openLive();
+    act(() => composer().focus());
+    await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+    await panel();
+    fireEvent.click(live);
+    await screen.findByRole("complementary", { name: "Kho hàng" });
+    expect(router.state.location.search).toBe("?app=kho");
+    closeFromInside("Kho hàng");
+    expect(document.activeElement).toBe(live);
   });
 });
 
