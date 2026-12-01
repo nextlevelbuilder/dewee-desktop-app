@@ -248,6 +248,25 @@ jobs:
         run: |
           tar -C apps/web/dist -czf "dewee-chat-web-${TAG}.tar.gz" .
           gh release upload "$TAG" "dewee-chat-web-${TAG}.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
+      # The Worker serves this exact build plus the server-side BFF (apps/web-worker).
+      # A failed deploy fails this job, so the release stays a draft.
+      - name: Deploy Dewee Chat web (staging.chat.dewee.sh)
+        if: needs.version.outputs.channel == 'beta'
+        working-directory: apps/web-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: pnpm exec wrangler deploy --env staging
+      - name: Deploy Dewee Chat web (chat.dewee.sh)
+        # Stable releases come only from main and only after the owner approved the draft.
+        if: needs.version.outputs.channel == 'stable' && github.ref == 'refs/heads/main'
+        working-directory: apps/web-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: pnpm exec wrangler deploy --env production
 
   desktop:
     needs: [version, draft]
