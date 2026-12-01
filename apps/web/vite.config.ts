@@ -19,8 +19,14 @@ export default defineConfig({
         start_url: "/",
         icons: [{ src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }],
       },
-      // Cache only the public app shell; never API responses or user content.
-      workbox: { globPatterns: ["**/*.{js,css,html,svg,png,woff2}"], navigateFallback: "/index.html", runtimeCaching: [] },
+      // Cache only the public app shell; never API responses or user content. Sign-in
+      // navigations (/bff/auth/*) must reach the Worker BFF, never the cached shell.
+      workbox: {
+        globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
+        navigateFallback: "/index.html",
+        navigateFallbackDenylist: [/^\/(api|auth|bff)(\/|\?|$)/],
+        runtimeCaching: [],
+      },
     }),
   ],
   server: { port: 5173, strictPort: true },
