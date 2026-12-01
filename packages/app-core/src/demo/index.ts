@@ -55,7 +55,7 @@ export async function loadDemoModules(): Promise<void> {
  * apps the catalog marks installed are here (AgentWiki is not installed).
  */
 const DEMO_APPS = {
-  kho: { id: "kho", name: "Kho hàng", mono: "KHO", color: "oklch(0.46 0.22 277)", trust: "official", href: "/chat" },
+  kho: { id: "kho", name: "Kho hàng", mono: "KHO", color: "oklch(0.46 0.22 277)", trust: "official", href: "/apps/kho" },
   lich: { id: "lich", name: "Lịch", mono: "LỊCH", color: "oklch(0.50 0.14 250)", trust: "official", href: "/apps/lich" },
   don: { id: "don-hang", name: "Đơn hàng", mono: "ĐƠN", color: "oklch(0.48 0.12 155)", trust: "official", href: "/apps/don-hang" },
   ghi: { id: "ghi-chu", name: "Ghi chú", mono: "GHI", color: "oklch(0.45 0.08 70)", trust: "official", href: "/apps/ghi-chu" },

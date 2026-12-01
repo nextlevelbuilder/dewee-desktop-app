@@ -4,6 +4,7 @@ import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { useRuntime, useT } from "../../runtime";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
+import { safeAppId } from "../apps/panel/panel-link";
 import { isRunActive } from "./chat-reducer";
 import { ConversationView, PinStrip } from "./conversation-view";
 import { useDemoPins, useDemoRooms } from "./demo-store";
@@ -73,7 +74,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   // Every view of this screen asks before leaving messages this device cannot keep.
   const guard = <LeaveGuard count={chat.unkept} onDiscard={chat.discardUnkept} />;
 
-  const appId = search.get("app");
+  const appId = safeAppId(search.get("app"));
   const openApp = useCallback(
     (id: string) =>
       setSearch((p) => {
