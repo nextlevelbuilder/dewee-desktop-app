@@ -1,4 +1,4 @@
-import { App, createDemoParts, createRouter, type Runtime } from "@dewee/app-core";
+import { App, createDemoParts, createRouter, createSignedOutParts, isDemoBuild, type Runtime } from "@dewee/app-core";
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,11 +8,13 @@ const storage: PreferenceStorage = {
   set: (k, v) => window.localStorage.setItem(k, v),
 };
 
-// Until the web BFF session lands (G1), the web build runs in labelled demo mode only.
+// Sign-in is not available yet (G1). Development and beta builds show labelled demo
+// data; stable builds start signed out and explain what is unavailable.
+const demo = isDemoBuild(import.meta.env);
 const runtime: Runtime = {
   platform: "web",
-  demo: true,
-  ...createDemoParts(),
+  demo,
+  ...(demo ? createDemoParts() : createSignedOutParts("web")),
   preferences: createPreferences(storage, detectLocale(navigator.languages)),
   openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 };

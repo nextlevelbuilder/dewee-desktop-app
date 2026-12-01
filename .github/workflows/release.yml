@@ -144,6 +144,8 @@ jobs:
       - name: Build Dewee Chat web/PWA
         env:
           VITE_APP_VERSION: ${{ needs.version.outputs.version }}
+          # Beta builds show labelled demo data until sign-in ships; stable never does.
+          VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
         run: pnpm --filter @dewee/web build
       - name: Attach web bundle
         env:
@@ -198,6 +200,8 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_APP_VERSION: ${{ needs.version.outputs.version }}
+          VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
         with:
           projectPath: apps/desktop
           releaseId: ${{ needs.version.outputs.release_id }}
