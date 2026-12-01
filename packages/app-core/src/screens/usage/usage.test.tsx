@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import type { Transport } from "@dewee/core";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import UsageScreen from ".";
 
 afterEach(cleanup);
 
-const show = (handlers: Handlers) => renderScreen(<UsageScreen />, { handlers });
+const show = (handlers: Handlers, setup?: (transport: Transport) => void) => {
+  const rendered = renderScreen(<UsageScreen />, { handlers });
+  setup?.(rendered.transport);
+  return rendered;
+};
 const quota = () => ({ currency: "VND", monthlyCap: 1_000_000, perAgentDaily: 200_000, atLimit: "pause-agents" });
 
 describe("Usage screen outside demo builds", () => {
@@ -49,6 +54,36 @@ describe("Usage screen outside demo builds", () => {
     cleanup();
     show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("UNAVAILABLE", true) });
     expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 })).toBeTruthy();
+  });
+
+  it("reads the Gateway's UNAUTHORIZED as a denial of billing access, not a generic error", async () => {
+    show({ "usage.summary": rejectWith("UNAUTHORIZED"), "quota.usage": quota });
+    expect(await screen.findByText("You don't have access to this")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("asks a signed-out person to sign in and come back to usage", async () => {
+    show({ "usage.summary": rejectWith("UNAUTHORIZED"), "quota.usage": quota }, (transport) =>
+      vi.spyOn(transport, "state").mockReturnValue("signed-out"),
+    );
+    expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Sign in" })).toHaveLength(1);
+  });
+
+  it("explains a removed membership with a way back Home", async () => {
+    show({ "usage.summary": rejectWith("TENANT_ACCESS_REVOKED"), "quota.usage": quota });
+    expect(await screen.findByText("You're not a member of this workspace")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Back to Home" })).toHaveLength(1);
+  });
+
+  it("keeps an inline limits retry inert until the server's wait is over", async () => {
+    const { request } = show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": rejectWith("RATE_LIMITED", true, 9000) });
+    await screen.findByText("Limits aren't available right now.");
+    const button = screen.getByRole("button", { name: "Try again" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    const before = request.mock.calls.length;
+    fireEvent.click(button);
+    expect(request.mock.calls.length).toBe(before);
   });
 
   it("names values the server did not report, and never guesses the currency", async () => {

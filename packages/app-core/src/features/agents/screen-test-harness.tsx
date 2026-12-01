@@ -21,9 +21,9 @@ import { type Runtime, RuntimeProvider } from "../../runtime";
  */
 export type Handlers = Partial<Record<ClientMethod, FixtureHandler>>;
 
-export function rejectWith(code: string, retryable?: boolean): FixtureHandler {
+export function rejectWith(code: string, retryable?: boolean, retryAfterMs?: number): FixtureHandler {
   return () => {
-    throw new RpcError({ code, message: code, retryable });
+    throw new RpcError({ code, message: code, retryable, retryAfterMs });
   };
 }
 
@@ -50,7 +50,7 @@ export function renderScreen(
       </MemoryRouter>
     </RuntimeProvider>,
   );
-  return { request, view };
+  return { request, view, transport };
 }
 
 /**

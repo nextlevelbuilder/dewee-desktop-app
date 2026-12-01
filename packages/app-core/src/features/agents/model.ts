@@ -1,4 +1,4 @@
-import { formatNumber, formatVnd, type Locale, RpcError } from "@dewee/core";
+import { type ConnectionState, classifyError, type ErrorKind, formatNumber, formatVnd, type Locale, RpcError } from "@dewee/core";
 import { isRec, num, PayloadShapeError, type Rec, readEntries, requireList, str } from "./payload";
 
 /**
@@ -183,25 +183,34 @@ export function relativeTime(minutesAgo: number, locale: Locale): string {
   return fmt.format(-Math.round(m / (7 * 24 * 60)), "week");
 }
 
-export type LoadFailure = "unavailable" | "signed-out" | "denied" | "not-found" | "error";
+/** A failed read as these screens explain it: one shared error kind, or a reply this client cannot read. */
+export type ReadFailureKind = ErrorKind | "unreadable";
 
-/** How a failed request should be explained: not offered, needs sign-in, no access, gone, or an error. */
-export function classifyError(err: unknown): LoadFailure {
-  if (err instanceof RpcError) {
-    if (err.code === "UNAUTHENTICATED") return "signed-out";
-    if (err.code === "PERMISSION_DENIED" || err.code === "FORBIDDEN") return "denied";
-    if (err.code === "NOT_FOUND") return "not-found";
-    if (err.code === "METHOD_NOT_FOUND" || (err.code === "UNAVAILABLE" && !err.retryable)) return "unavailable";
-  }
-  return "error";
+export interface ReadFailure {
+  kind: ReadFailureKind;
+  /**
+   * Whether asking again can help. These screens only read, so this follows the
+   * shared classifier's `retryable`; nothing here repeats a side effect, so
+   * `serverRetryable` is never needed.
+   */
+  retryable: boolean;
+  /** How long the server asked the client to wait before asking again, when it said. */
+  retryAfterMs?: number;
 }
 
 /**
- * Whether trying again can help: only when the server marks the error
- * retryable, or for a failure that never reached the server (network, timeout).
- * A response this client cannot read will not improve on retry.
+ * Explains a failed read with the shared classifier. `connection` is the
+ * transport's state when the failure is handled, so an ambiguous denial on a
+ * signed-out transport reads as signed out. Two lane rules sit on top:
+ * - a reply this client cannot read (`PayloadShapeError`) will not improve on retry;
+ * - a failure that never got a server answer (no error code: lost connection,
+ *   timeout) may be read again, because a read has no side effect to repeat.
  */
-export function canRetry(err: unknown): boolean {
-  if (err instanceof RpcError) return err.retryable;
-  return !(err instanceof PayloadShapeError);
+export function readFailure(err: unknown, connection: ConnectionState): ReadFailure {
+  if (err instanceof PayloadShapeError) return { kind: "unreadable", retryable: false };
+  const c = classifyError(err, { connection });
+  const noServerAnswer = c.code === undefined && !(err instanceof RpcError);
+  const retryable = c.retryable || noServerAnswer;
+  const wait = err instanceof RpcError ? err.retryAfterMs : undefined;
+  return retryable && wait !== undefined ? { kind: c.kind, retryable, retryAfterMs: wait } : { kind: c.kind, retryable };
 }
