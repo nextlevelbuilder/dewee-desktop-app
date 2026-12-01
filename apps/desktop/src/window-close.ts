@@ -9,14 +9,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * (`src-tauri/capabilities/window-close.json`). If listening fails, the window keeps
  * closing as it would without a guard, and the failure is reported.
  *
- * Known limit: quitting the app on macOS (Cmd+Q, the app menu's Quit, the Dock's Quit, log
- * out) does not close the window first, so it is not asked about. With Tauri 2.13 (tao 0.38)
- * those go through `NSApplication terminate:`, and the runtime reports only the final,
- * non-preventable `RunEvent::Exit`; `RunEvent::ExitRequested` (with `prevent_exit`) is sent
- * only when the last window is destroyed or the app itself requests an exit, and neither
- * happens before this prompt. That reading comes from the Tauri and tao sources and is not yet
- * verified on a real macOS build. On Windows and Linux, closing the main window is how the
- * app quits, so the prompt covers it.
+ * On macOS, Cmd+Q and the app menu's Quit close the main window too (the app menu in
+ * `src-tauri/src/lib.rs`), so this prompt answers them. Known gap (#98): the Dock's Quit and
+ * logging out, restarting or shutting down send `NSApplication terminate:` directly. With
+ * Tauri 2.13 (tao 0.38) the runtime then reports only the final, non-preventable
+ * `RunEvent::Exit`, so nothing asks. The same holds for logging off or shutting down on
+ * Windows and Linux. The macOS reading comes from the Tauri and tao sources and is not yet
+ * verified on a real Mac. On Windows and Linux, closing the main window is how the app
+ * quits, so the prompt covers that.
  */
 export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
   let unlisten: (() => void) | null = null;
