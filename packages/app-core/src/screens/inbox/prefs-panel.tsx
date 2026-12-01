@@ -1,5 +1,5 @@
 import { mascotUrl } from "@dewee/ui";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { inboxMessages } from "./messages";
 
@@ -22,6 +22,7 @@ export function PrefsPanel({ quiet }: { quiet?: { en: string; vi: string } }) {
   const t = useT(inboxMessages);
   const { demo } = useRuntime();
   const locale = useLocale();
+  const noteId = useId();
   const [prefs, setPrefs] = useState<Record<PrefKey, boolean>>(
     () => Object.fromEntries(PREFS.map((p) => [p.key, p.on])) as Record<PrefKey, boolean>,
   );
@@ -34,16 +35,28 @@ export function PrefsPanel({ quiet }: { quiet?: { en: string; vi: string } }) {
       <h2 className="eyebrow" style={{ margin: 0 }}>
         {t("prefsTitle")}
       </h2>
-      <fieldset className="col s13" disabled={!demo} style={{ border: 0, padding: 0, margin: 0 }}>
+      <fieldset className="col s13" style={{ border: 0, padding: 0, margin: 0 }}>
         <legend className="sr">{t("prefsTitle")}</legend>
         {PREFS.map((p) => (
+          // Read-only outside demo, but still focusable so the reason is announced.
           <label key={p.key} className={prefs[p.key] ? "row" : "row muted"}>
             <span className="grow">{t(p.key)}</span>
-            <input type="checkbox" checked={prefs[p.key]} onChange={(e) => setPrefs((s) => ({ ...s, [p.key]: e.target.checked }))} />
+            <input
+              type="checkbox"
+              checked={prefs[p.key]}
+              aria-disabled={!demo || undefined}
+              aria-describedby={noteId}
+              style={demo ? undefined : { cursor: "not-allowed" }}
+              onChange={(e) => {
+                if (demo) setPrefs((s) => ({ ...s, [p.key]: e.target.checked }));
+              }}
+            />
           </label>
         ))}
       </fieldset>
-      <div className="small muted">{demo ? t("prefsDemo") : t("prefsOff")}</div>
+      <div id={noteId} className="small muted">
+        {demo ? t("prefsDemo") : t("prefsOff")}
+      </div>
       {quiet && (
         <div className="card pad s13 sub">
           <b style={{ color: "var(--ink)" }}>{t("quietTitle")}</b> {quiet[locale]}

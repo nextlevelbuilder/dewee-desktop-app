@@ -1,9 +1,12 @@
+import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { boardSize, buildBoard, COLUMNS, STATUS_VIEW, splitInboxTasks } from "./board";
 import { formatWhen } from "./format";
+import { stopOutcome } from "./hooks";
 import { classifyError } from "./outcome";
 import { isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
-import { parseTeamTask, parseTeamTaskList, parseTimeline, TEAM_STATUSES } from "./parse-team";
+import { parseTeamList, parseTeamTask, parseTeamTaskList, parseTimeline, TEAM_STATUSES } from "./parse-team";
+import { loadErrorKind } from "./parts";
 import { buildRunView } from "./timeline";
 import { toDate, WireError } from "./wire";
 
@@ -180,5 +183,44 @@ describe("side-effect outcomes", () => {
     expect(classifyError({ code: "INTERNAL" }).kind).toBe("unknown");
     expect(classifyError(new Error("socket closed")).kind).toBe("unknown");
     expect(classifyError(undefined).kind).toBe("unknown");
+  });
+
+  it("marks a retryable 'unavailable' reply as not applied, still to be re-checked", () => {
+    expect(classifyError(new RpcError({ code: "UNAVAILABLE", message: "busy", retryable: true }))).toEqual({
+      kind: "unknown",
+      notApplied: true,
+    });
+    expect(classifyError(new RpcError({ code: "UNAVAILABLE", message: "busy" }))).toEqual({ kind: "unknown" });
+  });
+
+  it("confirms a stop only when the server reports the task stopped", () => {
+    const task = { task_id: "t1", subject: "x" };
+    expect(stopOutcome({ ...task, status: "cancelled" })).toEqual({ kind: "confirmed" });
+    expect(stopOutcome({ ...task, display_state: "stopped" })).toEqual({ kind: "confirmed" });
+    expect(stopOutcome({ ...task, status: "completed" })).toEqual({ kind: "finished", state: "completed" });
+    expect(stopOutcome({ ...task, status: "failed" })).toEqual({ kind: "finished", state: "failed" });
+    expect(stopOutcome({ ...task, display_state: "outcome_unknown" })).toEqual({ kind: "unknown" });
+    expect(stopOutcome({ ...task, status: "running" })).toEqual({ kind: "unknown" });
+    expect(stopOutcome({})).toEqual({ kind: "unknown" });
+  });
+});
+
+describe("load errors", () => {
+  it("offers retry only when it can help", () => {
+    expect(loadErrorKind(new RpcError({ code: "UNAUTHORIZED", message: "no" }))).toBe("no-access");
+    expect(loadErrorKind(new WireError("tasks"))).toBe("unreadable");
+    expect(loadErrorKind(new RpcError({ code: "INVALID_REQUEST", message: "bad" }))).toBe("rejected");
+    expect(loadErrorKind(new RpcError({ code: "UNAVAILABLE", message: "down" }))).toBe("retry");
+    expect(loadErrorKind(new RpcError({ code: "CUSTOM", message: "x", retryable: true }))).toBe("retry");
+    expect(loadErrorKind(new Error("socket closed"))).toBe("retry");
+  });
+});
+
+describe("teams", () => {
+  it("never uses the id as a team name", () => {
+    expect(parseTeamList({ teams: [{ id: "uuid-1" }, { id: "uuid-2", name: "Ops" }] })).toEqual([
+      { id: "uuid-1", name: "" },
+      { id: "uuid-2", name: "Ops" },
+    ]);
   });
 });

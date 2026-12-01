@@ -2,7 +2,7 @@ import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useId, useState } from "react";
 import { Link } from "react-router";
 import { workMessages } from "../../features/work/messages";
-import { TechDetails, WorkDemoBadge } from "../../features/work/parts";
+import { GuardedButton, TechDetails, WorkDemoBadge } from "../../features/work/parts";
 import { useSampleState } from "../../features/work/samples";
 import { useAvailability, useLocale, useT } from "../../runtime";
 import type { DiffFile } from "./demo";
@@ -171,15 +171,23 @@ function DecisionPanel({ review: r, reason }: { review: Review; reason: string }
       <div className="card pad col">
         <label className="field" htmlFor={noteId}>
           {t("note")}
-          <textarea id={noteId} className="input" rows={3} placeholder={t("notePlaceholder")} disabled />
+          <textarea
+            id={noteId}
+            className="input"
+            rows={3}
+            placeholder={t("notePlaceholder")}
+            readOnly
+            aria-describedby={reasonId}
+            style={{ cursor: "not-allowed" }}
+          />
         </label>
         <div className="row wrap">
-          <Button disabled aria-describedby={reasonId}>
+          <GuardedButton blocked describedBy={reasonId}>
             {t("requestChanges")}
-          </Button>
-          <Button variant="success" disabled aria-describedby={reasonId}>
+          </GuardedButton>
+          <GuardedButton variant="success" blocked describedBy={reasonId}>
             {t("accept")}
-          </Button>
+          </GuardedButton>
         </div>
         <div id={reasonId} className="small" style={{ color: "var(--warning-ink)" }}>
           {reason}

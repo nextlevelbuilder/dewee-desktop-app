@@ -1,7 +1,7 @@
 import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
-import { DisabledAction, WorkDemoBadge } from "../../features/work/parts";
+import { CopyId, DisabledAction, WorkDemoBadge } from "../../features/work/parts";
 import { useSampleState } from "../../features/work/samples";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { AUDIT_RESULTS, type AuditRow, countByResult, filterAudit, formatAuditTime, parseResultFilter, type ResultFilter } from "./filter";
@@ -154,7 +154,9 @@ function AuditTable({ rows }: { rows: AuditRow[] }) {
                   {[t(`result.${r.result}`), r.detail ? t(`detail.${r.detail}`) : null].filter(Boolean).join(" · ")}
                 </Chip>
               </td>
-              <td className="mono small">{r.trace}</td>
+              <td>
+                <CopyId value={r.trace} label={t("thTrace")} />
+              </td>
             </tr>
           ))}
         </tbody>

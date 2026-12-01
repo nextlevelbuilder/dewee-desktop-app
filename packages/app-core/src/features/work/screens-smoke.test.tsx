@@ -18,6 +18,7 @@ import InboxScreen from "../../screens/inbox";
 import McpTaskScreen from "../../screens/mcp-task";
 import TasksScreen from "../../screens/tasks";
 import { demoHandlers } from "./demo";
+import { expectBlocked } from "./test-utils";
 
 function renderAt(path: string, pattern: string, Screen: ComponentType, demo: boolean, workbench: Availability = "dark") {
   const runtime: Runtime = {
@@ -65,13 +66,18 @@ describe("demo screens render", () => {
   it("review stays read-only while the workbench is dark", async () => {
     renderAt("/review", "/review/:runId?", DiffReviewScreen, true);
     expect(await screen.findByText("Off in this build")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Accept result" }) as HTMLButtonElement).disabled).toBe(true);
+    expectBlocked(screen.getByRole("button", { name: "Accept result" }), /DevBox review is switched off/);
+    expectBlocked(screen.getByRole("button", { name: "Request changes" }), /DevBox review is switched off/);
+    const note = screen.getByLabelText("Note to agent (optional)") as HTMLTextAreaElement;
+    expect(note.readOnly).toBe(true);
+    expect(note.disabled).toBe(false);
   });
 
   it("audit log lists sample records with export gated", async () => {
     renderAt("/audit", "/audit", AuditScreen, true);
     expect((await screen.findAllByRole("row")).length).toBeGreaterThan(1);
-    expect((screen.getByRole("button", { name: "Export CSV" }) as HTMLButtonElement).disabled).toBe(true);
+    expectBlocked(screen.getByRole("button", { name: "Export CSV" }), /./);
+    expect(screen.getAllByRole("button", { name: "Copy Trace" }).length).toBeGreaterThan(0);
   });
 });
 

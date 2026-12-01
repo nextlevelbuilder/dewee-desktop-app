@@ -1,4 +1,4 @@
-import { Skeleton, StateNotice } from "@dewee/ui";
+import { Button, Dialog, Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
@@ -55,17 +55,31 @@ export default function InboxScreen() {
     setParam("review", null);
   }, [setParam]);
 
+  // A deep link to a request that is no longer in the list gets an explanation, not silence.
+  const missing = !!reviewId && !selected && approvals.isSuccess && !approvals.data.some((a) => a.id === reviewId);
+
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
   const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
-  const [headKey, emKey] =
-    needsCount === 0
+  // A disabled query reports pending, so each source counts as loading only when it is on.
+  const approvalsLoading = approvalsOn && approvals.isPending;
+  const tasksLoading = tasksOn && tasks.isPending;
+  const anyOn = approvalsOn || tasksOn;
+  // The count is a claim about every enabled source; make it only when all of them answered.
+  const known = anyOn && !approvalsLoading && !tasksLoading && !(approvalsOn && approvals.isError) && !(tasksOn && tasks.isError);
+  const [headKey, emKey] = !known
+    ? (["headUnknown", "emUnknown"] as const)
+    : needsCount === 0
       ? (["headZero", "emZero"] as const)
       : needsCount === 1
         ? (["headOne", "emOne"] as const)
         : (["headOther", "emOther"] as const);
-  const approvalsLoading = approvalsOn && approvals.isPending;
-  const tabLabel = { "needs-me": t("needsMe", { n: needsCount }), waiting: t("waiting", { n: split.waiting.length }), done: t("done") };
+  const waitingKnown = tasksOn && tasks.isSuccess;
+  const tabLabel = {
+    "needs-me": known ? t("needsMe", { n: needsCount }) : t("needsMeNoCount"),
+    waiting: waitingKnown ? t("waiting", { n: split.waiting.length }) : t("waitingNoCount"),
+    done: t("done"),
+  };
 
   return (
     <main className="main" style={{ display: "flex", flexWrap: "wrap", alignItems: "stretch" }}>
@@ -105,19 +119,35 @@ export default function InboxScreen() {
         <div role="tabpanel" aria-label={tabLabel[tab]} className="col" style={{ gap: 12 }}>
           {tab === "needs-me" && (
             <>
-              {!approvalsOn && <p className="small muted">{t("approvalsOff")}</p>}
+              {!anyOn && (
+                <StateNotice
+                  title={t("offTitle")}
+                  body={t("offBody")}
+                  action={
+                    <Link className="btn" to="/chat">
+                      {t("openChat")}
+                    </Link>
+                  }
+                />
+              )}
+              {anyOn && !approvalsOn && <p className="small muted">{t("approvalsOff")}</p>}
+              {anyOn && !tasksOn && <p className="small muted">{t("tasksOff")}</p>}
               {approvalsLoading ? (
                 <Skeleton lines={3} />
-              ) : approvals.isError ? (
+              ) : approvalsOn && approvals.isError ? (
                 <LoadError error={approvals.error} onRetry={() => approvals.refetch()} />
               ) : (
                 approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => setParam("review", a.id)} />)
               )}
-              {split.needsMe.map((task) => (
-                <TaskItem key={task.id} task={task} />
-              ))}
+              {tasksLoading ? (
+                <Skeleton lines={2} />
+              ) : tasksOn && tasks.isError ? (
+                <LoadError error={tasks.error} onRetry={() => tasks.refetch()} />
+              ) : (
+                split.needsMe.map((task) => <TaskItem key={task.id} task={task} />)
+              )}
               {samples && <DemoExtraItems samples={samples} />}
-              {needsCount === 0 && !approvalsLoading && !approvals.isError && (
+              {known && needsCount === 0 && (
                 <StateNotice
                   tone="ok"
                   title={t("emptyTitle")}
@@ -139,6 +169,14 @@ export default function InboxScreen() {
       </section>
       <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />
       <ApprovalDialog approval={selected} onClose={closeReview} />
+      <Dialog open={missing} onClose={closeReview} title={t("reviewMissingTitle")}>
+        <div className="col" style={{ gap: 12, padding: 20 }}>
+          <StateNotice title={t("reviewMissingTitle")} body={t("reviewMissingBody")} />
+          <div className="row">
+            <Button onClick={closeReview}>{t("close")}</Button>
+          </div>
+        </div>
+      </Dialog>
     </main>
   );
 }

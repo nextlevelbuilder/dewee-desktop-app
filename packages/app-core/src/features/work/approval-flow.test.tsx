@@ -1,19 +1,10 @@
 // @vitest-environment jsdom
-import {
-  type ClientMethod,
-  createCapabilities,
-  createFixtureTransport,
-  createPreferences,
-  DEMO_CAPABILITIES,
-  type FixtureHandler,
-  memoryStorage,
-  RpcError,
-} from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router";
+import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
+import { onlineManager } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Runtime, RuntimeProvider } from "../../runtime";
 import InboxScreen from "../../screens/inbox";
+import { expectBlocked, renderScreen } from "./test-utils";
 
 const APPROVAL = {
   id: "apv-1",
@@ -31,29 +22,14 @@ const APPROVAL = {
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  let reject!: (e: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
+  const promise = new Promise<T>((res) => {
     resolve = res;
-    reject = rej;
   });
-  return { promise, resolve, reject };
+  return { promise, resolve };
 }
 
-function renderInbox(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
-  const runtime: Runtime = {
-    platform: "web",
-    demo: false,
-    transport: createFixtureTransport({ "native_task.list": () => ({ tasks: [], count: 0 }), ...handlers }),
-    capabilities: createCapabilities(DEMO_CAPABILITIES),
-    preferences: createPreferences(memoryStorage(), "en"),
-    openExternal: () => {},
-  };
-  const router = createMemoryRouter([{ path: "/inbox", element: <InboxScreen /> }], { initialEntries: ["/inbox"] });
-  return render(
-    <RuntimeProvider runtime={runtime}>
-      <RouterProvider router={router} />
-    </RuntimeProvider>,
-  );
+function renderInbox(handlers: Partial<Record<ClientMethod, FixtureHandler>>, path = "/inbox") {
+  return renderScreen(InboxScreen, { path, handlers: { "native_task.list": () => ({ tasks: [], count: 0 }), ...handlers } });
 }
 
 async function openApproval() {
@@ -61,7 +37,15 @@ async function openApproval() {
   return screen.findByRole("dialog", { name: "Dewee approval" });
 }
 
-afterEach(cleanup);
+function approveOnce() {
+  fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
+}
+
+afterEach(() => {
+  cleanup();
+  onlineManager.setOnline(true);
+});
 
 describe("approval decision flow", () => {
   it("shows pending until the server confirms, never optimistically", async () => {
@@ -74,8 +58,8 @@ describe("approval decision flow", () => {
     renderInbox({ "exec.approval.list": () => ({ pending }), "exec.approval.approve": approve });
     await openApproval();
     expect(screen.getByText(APPROVAL.command)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
-    fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
+    expect(screen.getByText("Sends outside the workspace")).toBeTruthy();
+    approveOnce();
     // Pending shows in the trusted dialog and on the inbox card behind it.
     expect(await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
     expect(screen.getAllByText("Waiting for Dewee to confirm…")).toHaveLength(2);
@@ -83,6 +67,20 @@ describe("approval decision flow", () => {
     pending = [];
     await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
     expect(await screen.findByText("Approved · runs once")).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one request when confirm is clicked twice before re-rendering", async () => {
+    const approve = vi.fn(() => deferred<unknown>().promise);
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    const confirm = screen.getByRole("button", { name: "Approve and run once" });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await screen.findAllByText("Waiting for Dewee to confirm…");
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
@@ -108,8 +106,7 @@ describe("approval decision flow", () => {
     renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
     await openApproval();
     const listCalls = list.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
-    fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
+    approveOnce();
     expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
     expect(approve).toHaveBeenCalledTimes(1);
     expect(list.mock.calls.length).toBeGreaterThan(listCalls);
@@ -127,14 +124,41 @@ describe("approval decision flow", () => {
     });
     renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
     await openApproval();
-    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
-    fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
+    approveOnce();
     expect(await screen.findByText(/couldn't re-check yet/, undefined, { timeout: 4000 })).toBeTruthy();
     const calls = list.mock.calls.length;
     listFails = false;
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
     expect(list.mock.calls.length).toBeGreaterThan(calls);
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers to review again only after a busy server is re-checked", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "UNAVAILABLE", message: "busy", retryable: true });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Dewee was busy and didn't apply it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review again" }));
+    expect(screen.getByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("never queues a decision while offline or replays it on reconnect", async () => {
+    const approve = vi.fn(() => {
+      throw new Error("network down");
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    act(() => onlineManager.setOnline(false));
+    approveOnce();
+    expect(await screen.findByText(/You're offline/)).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText(/it is still waiting for a decision/)).toBeTruthy();
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
@@ -146,16 +170,56 @@ describe("approval decision flow", () => {
       },
     });
     await openApproval();
-    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
-    fireEvent.click(screen.getByRole("button", { name: "Approve and run once" }));
+    approveOnce();
     expect(await screen.findByText(/Dewee refused this decision/)).toBeTruthy();
   });
 
-  it("disables approve when the full command is not available", async () => {
-    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, command: "", approveAllowed: false }] }) });
+  it("explains a request that was already decided or expired", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "NOT_FOUND", message: "gone" });
+      },
+    });
     await openApproval();
-    expect((screen.getByRole("button", { name: "Approve once…" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/can't show the full command/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Deny…" }) as HTMLButtonElement).disabled).toBe(false);
+    approveOnce();
+    expect(await screen.findByText(/can't find this request for you any more/)).toBeTruthy();
+  });
+
+  it("keeps approve focusable with the reason when the full command is hidden", async () => {
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, command: "", approveAllowed: false }] }) });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /can't show the full command/, request);
+    expect(screen.queryByRole("button", { name: "Approve and run once" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Deny…" }) as HTMLButtonElement).getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("gives a reason when the server does not allow approving here", async () => {
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, approveAllowed: false }] }) });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /doesn't allow approving this request/, request);
+  });
+
+  it("blocks approving an expired request, with the reason", async () => {
+    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expiresAt: Date.now() - 1000 }] }) });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), "Expired requests can't be approved.");
+  });
+
+  it("shows the answer to a decision sent before the dialog was closed and reopened", async () => {
+    let pending = [APPROVAL];
+    const answer = deferred<unknown>();
+    const { router, request } = renderInbox({ "exec.approval.list": () => ({ pending }), "exec.approval.approve": () => answer.promise });
+    await openApproval();
+    approveOnce();
+    await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    // The card's Review stays reachable but inert while the decision is in flight.
+    expectBlocked(await screen.findByRole("button", { name: "Review" }), "Waiting for Dewee to confirm…", request);
+    await act(async () => router.navigate("/inbox?review=apv-1"));
+    expect(await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    pending = [];
+    await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
+    expect(await screen.findByText("Approved · runs once")).toBeTruthy();
   });
 });

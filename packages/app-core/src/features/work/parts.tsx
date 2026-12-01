@@ -1,9 +1,11 @@
+import { RpcError } from "@dewee/core";
 import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
-import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
 import { type CardStatus, STATUS_VIEW } from "./board";
 import { workMessages } from "./messages";
+import { WireError } from "./wire";
 
 /** Status chip: always label plus tone, never colour alone. */
 export function StatusChip({ status, children }: { status: CardStatus; children?: ReactNode }) {
@@ -43,6 +45,31 @@ export function TechDetails({ rows }: { rows: { label: string; value: string | u
   );
 }
 
+const BLOCKED_STYLE: CSSProperties = { opacity: 0.55, cursor: "not-allowed" };
+
+/**
+ * Button that stays focusable when it cannot act, so keyboard and screen-reader
+ * users reach it and hear why: `aria-disabled`, a click that does nothing, and
+ * `describedBy` pointing at a visible reason the caller renders.
+ */
+export function GuardedButton({
+  blocked,
+  describedBy,
+  onClick,
+  style,
+  ...rest
+}: ComponentProps<typeof Button> & { blocked: boolean; describedBy?: string }) {
+  return (
+    <Button
+      {...rest}
+      aria-disabled={blocked || undefined}
+      aria-describedby={blocked ? describedBy : rest["aria-describedby"]}
+      style={blocked ? { ...style, ...BLOCKED_STYLE } : style}
+      onClick={blocked ? undefined : onClick}
+    />
+  );
+}
+
 /** A control that cannot act in this build, with its reason visible and announced. */
 export function DisabledAction({
   label,
@@ -58,9 +85,9 @@ export function DisabledAction({
   const id = useId();
   return (
     <span className="col" style={{ gap: 2, alignItems: "flex-start" }}>
-      <Button variant={variant} small={small} disabled aria-describedby={id}>
+      <GuardedButton variant={variant} small={small} blocked describedBy={id}>
         {label}
-      </Button>
+      </GuardedButton>
       <span id={id} className="small muted" style={{ maxWidth: 260 }}>
         {reason}
       </span>
@@ -70,15 +97,65 @@ export function DisabledAction({
 
 const NO_ACCESS = new Set(["UNAUTHORIZED", "PERMISSION_DENIED", "POLICY_DENIED", "TENANT_ACCESS_REVOKED"]);
 
-/** Load failure with one next action. A refusal is not retryable, so it explains access instead. */
-export function LoadError({ error, onRetry }: { error?: unknown; onRetry: () => void }) {
-  const t = useT(workMessages);
-  const code = (error as { code?: unknown } | null | undefined)?.code;
-  if (typeof code === "string" && NO_ACCESS.has(code)) {
-    return <StateNotice title={t("noAccess")} body={t("noAccessBody")} />;
+/** Transient failures worth retrying even when the transport did not flag them. */
+const TRANSIENT = new Set(["UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED", "TIMEOUT"]);
+
+/** How a failed read should be explained. Exported for tests. */
+export function loadErrorKind(error: unknown): "no-access" | "unreadable" | "rejected" | "retry" {
+  if (error instanceof WireError) return "unreadable";
+  if (error instanceof RpcError) {
+    if (NO_ACCESS.has(error.code)) return "no-access";
+    return error.retryable || TRANSIENT.has(error.code) ? "retry" : "rejected";
   }
+  // Network and unknown failures: nothing suggests a retry cannot succeed.
+  return "retry";
+}
+
+/**
+ * Load failure with one next action. Retry is offered only when it can help; a
+ * refusal explains access, and a reply this version cannot read says so. `next`
+ * is the action offered when retrying cannot help.
+ */
+export function LoadError({ error, onRetry, next }: { error?: unknown; onRetry: () => void; next?: ReactNode }) {
+  const t = useT(workMessages);
+  switch (loadErrorKind(error)) {
+    case "no-access":
+      return <StateNotice title={t("noAccess")} body={t("noAccessBody")} action={next} />;
+    case "unreadable":
+      return <StateNotice tone="bad" title={t("unreadable")} body={t("unreadableBody")} action={next} />;
+    case "rejected":
+      return <StateNotice tone="bad" title={t("loadError")} body={t("rejectedBody")} action={next} />;
+    default:
+      return (
+        <StateNotice tone="bad" title={t("loadError")} body={t("loadErrorBody")} action={<Button onClick={onRetry}>{t("retry")}</Button>} />
+      );
+  }
+}
+
+/** A raw identifier in a primary view: short form plus a copy action for the full value. */
+export function CopyId({ value, label }: { value: string; label: string }) {
+  const t = useT(workMessages);
+  const [copied, setCopied] = useState(false);
+  const short = value.length > 12 ? `${value.slice(0, 10)}…` : value;
   return (
-    <StateNotice tone="bad" title={t("loadError")} body={t("loadErrorBody")} action={<Button onClick={onRetry}>{t("retry")}</Button>} />
+    <span className="row" style={{ gap: 4 }}>
+      <span className="mono small" title={value}>
+        {short}
+      </span>
+      <Button
+        small
+        variant="ghost"
+        aria-label={`${t("copy")} ${label}`}
+        onClick={() =>
+          navigator.clipboard?.writeText(value).then(
+            () => setCopied(true),
+            () => setCopied(false),
+          )
+        }
+      >
+        {copied ? t("copied") : t("copy")}
+      </Button>
+    </span>
   );
 }
 

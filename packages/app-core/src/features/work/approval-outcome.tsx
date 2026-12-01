@@ -1,0 +1,61 @@
+import { Button, Chip } from "@dewee/ui";
+import { useT } from "../../runtime";
+import type { Decision, Settled, useApprovals } from "./hooks";
+import { workMessages } from "./messages";
+import type { SideEffectOutcome } from "./outcome";
+import { Recheck } from "./recheck";
+
+const OUTCOME_CHIP = {
+  stale: { tone: "neutral", label: "status.stale" },
+  refused: { tone: "bad", label: "status.blocked" },
+  "prior-unknown": { tone: "warn", label: "status.outcome-unknown" },
+} as const;
+
+/**
+ * The server's answer to a decision, from this dialog or an earlier one for the
+ * same request. After an unknown outcome is re-checked and the request is still
+ * waiting, the person may explicitly review it again; nothing is resent for them.
+ */
+export function ApprovalOutcome({
+  settled,
+  approvalId,
+  list,
+  onClose,
+  onReviewAgain,
+}: {
+  settled: Settled<Decision, SideEffectOutcome>;
+  approvalId: string;
+  list: ReturnType<typeof useApprovals>;
+  onClose: () => void;
+  onReviewAgain: () => void;
+}) {
+  const t = useT(workMessages);
+  const { outcome, variables } = settled;
+  const stillPending = list.data?.some((a) => a.id === approvalId) ?? false;
+  const canReviewAgain = outcome.kind === "unknown" && list.fetchStatus === "idle" && !list.isError && stillPending;
+  return (
+    <div role="status" className="col" style={{ gap: 10 }}>
+      {outcome.kind === "confirmed" ? (
+        <Chip tone={variables.kind === "deny" ? "neutral" : "ok"}>
+          {variables.kind === "deny" ? t("outcome.denied") : t("outcome.approved")}
+        </Chip>
+      ) : outcome.kind === "unknown" ? (
+        <p className="s13" style={{ margin: 0 }}>
+          <Chip tone="warn">{t("status.outcome-unknown")}</Chip>{" "}
+          <Recheck query={list}>
+            {outcome.notApplied ? t("outcome.notApplied") : t("outcome.unknown")}{" "}
+            {stillPending ? t("outcome.stillPending") : t("outcome.notPending")}
+          </Recheck>
+        </p>
+      ) : (
+        <p className="s13" style={{ margin: 0 }}>
+          <Chip tone={OUTCOME_CHIP[outcome.kind].tone}>{t(OUTCOME_CHIP[outcome.kind].label)}</Chip> {t(`outcome.${outcome.kind}`)}
+        </p>
+      )}
+      <div className="row">
+        <Button onClick={onClose}>{t("close")}</Button>
+        {canReviewAgain && <Button onClick={onReviewAgain}>{t("reviewAgain")}</Button>}
+      </div>
+    </div>
+  );
+}

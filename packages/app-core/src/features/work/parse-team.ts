@@ -14,7 +14,8 @@ export function parseTeamList(payload: unknown): Team[] {
     .map((v) => {
       const r = rec(v);
       const id = r ? str(r.id) : "";
-      return r && id ? { id, name: str(r.name) || id } : null;
+      // No id fallback: a team without a name gets a neutral label in the UI.
+      return r && id ? { id, name: str(r.name) } : null;
     })
     .filter((t): t is Team => t !== null);
 }

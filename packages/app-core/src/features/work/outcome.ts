@@ -12,8 +12,12 @@ export type SideEffectOutcome =
   | { kind: "refused" }
   /** An earlier run of the same command started but never reported a result. */
   | { kind: "prior-unknown" }
-  /** No reliable answer (network, timeout, server failure): state must be re-checked. */
-  | { kind: "unknown" };
+  /**
+   * No reliable answer (network, timeout, server failure): state must be re-checked.
+   * `notApplied` marks a retryable "unavailable" reply, which says the change was not
+   * made; the UI still re-checks before offering to decide again.
+   */
+  | { kind: "unknown"; notApplied?: boolean };
 
 const REFUSED = new Set(["UNAUTHORIZED", "PERMISSION_DENIED", "POLICY_DENIED", "INVALID_REQUEST", "TENANT_ACCESS_REVOKED"]);
 
@@ -25,11 +29,18 @@ function errorCode(err: unknown): string {
   return "";
 }
 
+function isRetryable(err: unknown): boolean {
+  return err !== null && typeof err === "object" && "retryable" in err && (err as { retryable: unknown }).retryable === true;
+}
+
 /** Classify a thrown error. Unrecognised failures are "unknown", never "confirmed". */
 export function classifyError(err: unknown): SideEffectOutcome {
   const code = errorCode(err);
   if (code === "NOT_FOUND") return { kind: "stale" };
+  // Proposed mapping: the published contract for these methods does not list this
+  // code, so the copy for it stays hedged ("may not have finished").
   if (code === "FAILED_PRECONDITION") return { kind: "prior-unknown" };
   if (REFUSED.has(code)) return { kind: "refused" };
+  if (code === "UNAVAILABLE" && isRetryable(err)) return { kind: "unknown", notApplied: true };
   return { kind: "unknown" };
 }

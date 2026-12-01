@@ -1,6 +1,8 @@
 import { formatVnd } from "@dewee/core";
-import { Button, Icon, mascotUrl, StateNotice } from "@dewee/ui";
+import { Icon, mascotUrl, StateNotice } from "@dewee/ui";
+import { useId } from "react";
 import { workMessages } from "../../features/work/messages";
+import { GuardedButton } from "../../features/work/parts";
 import { useT } from "../../runtime";
 import { mcpTaskMessages } from "./messages";
 
@@ -10,18 +12,19 @@ import { mcpTaskMessages } from "./messages";
  */
 export function McpAppFrame({ title }: { title: string }) {
   const t = useT(mcpTaskMessages);
+  const offId = useId();
   return (
     <section aria-label={t("appRegion")} className="widget" style={{ maxWidth: "none" }}>
       <div className="whead">
         <span className="trust mcp">{t("appBadge")}</span>
         <b className="grow">{title}</b>
-        <Button small disabled aria-describedby="mcp-app-off">
+        <GuardedButton small blocked describedBy={offId}>
           <Icon name="expand" size={12} />
           {t("openPanel")}
-        </Button>
+        </GuardedButton>
       </div>
       <div style={{ padding: 16 }}>
-        <StateNotice tone="warn" title={t("appOff")} body={<span id="mcp-app-off">{t("appOffBody")}</span>} />
+        <StateNotice tone="warn" title={t("appOff")} body={<span id={offId}>{t("appOffBody")}</span>} />
       </div>
       <div className="wfoot">
         <Icon name="lock" size={12} />

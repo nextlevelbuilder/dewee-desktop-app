@@ -1,24 +1,16 @@
 // @vitest-environment jsdom
-import {
-  type ClientMethod,
-  createCapabilities,
-  createFixtureTransport,
-  createPreferences,
-  type FixtureHandler,
-  memoryStorage,
-  RpcError,
-} from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router";
+import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Runtime, RuntimeProvider } from "../../runtime";
 import McpTaskScreen from "../../screens/mcp-task";
+import { STOP_REASON } from "../../screens/mcp-task/stop-dialog";
+import { expectBlocked, renderScreen } from "./test-utils";
 
 const TASK = {
   task_id: "task-1",
   subject: "Restock report",
   status: "running",
-  display_state: "running",
+  parent_agent_key: "agent-key-9f2",
   created_at: new Date(Date.now() - 60_000).toISOString(),
 };
 
@@ -31,22 +23,7 @@ function deferred<T>() {
 }
 
 function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
-  const runtime: Runtime = {
-    platform: "web",
-    demo: false,
-    transport: createFixtureTransport(handlers),
-    capabilities: createCapabilities({ tasks: "live" }),
-    preferences: createPreferences(memoryStorage(), "en"),
-    openExternal: () => {},
-  };
-  const router = createMemoryRouter([{ path: "/tasks/:taskId", element: <McpTaskScreen /> }], {
-    initialEntries: ["/tasks/task-1"],
-  });
-  return render(
-    <RuntimeProvider runtime={runtime}>
-      <RouterProvider router={router} />
-    </RuntimeProvider>,
-  );
+  return renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", handlers, capabilities: { tasks: "live" } });
 }
 
 async function confirmStop() {
@@ -63,16 +40,48 @@ describe("task stop flow", () => {
     let task = TASK;
     const answer = deferred<unknown>();
     const stop = vi.fn((params: unknown) => {
-      expect(params).toEqual({ taskId: "task-1", reason: "Cancelled from the task view" });
+      expect(params).toEqual({ taskId: "task-1", reason: STOP_REASON });
       return answer.promise;
     });
     renderTask({ "native_task.get": () => task, "native_task.stop": stop });
     const dialog = await confirmStop();
     expect(await within(dialog).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
     expect(within(dialog).queryByText("The task is stopped.")).toBeNull();
-    task = { ...TASK, status: "cancelled", display_state: "stopped" };
+    task = { ...TASK, status: "cancelled" };
     await act(async () => answer.resolve(task));
     expect(await within(dialog).findByText("The task is stopped.")).toBeTruthy();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one stop when confirm is clicked twice before re-rendering", async () => {
+    const stop = vi.fn(() => deferred<unknown>().promise);
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+    const confirm = within(dialog).getByRole("button", { name: "Cancel task" });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await within(dialog).findByText("Waiting for Dewee to confirm…");
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not claim a stop when the task had already completed", async () => {
+    const done = { ...TASK, status: "completed" };
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": () => done });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/ended on its own before the cancel arrived/)).toBeTruthy();
+    expect(within(dialog).queryByText("The task is stopped.")).toBeNull();
+  });
+
+  it("re-checks when the server answers with an unknown outcome", async () => {
+    const get = vi.fn(() => TASK);
+    const stop = vi.fn(() => ({ ...TASK, display_state: "outcome_unknown" }));
+    renderTask({ "native_task.get": get, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    expect(get.mock.calls.length).toBeGreaterThan(1);
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
@@ -84,7 +93,7 @@ describe("task stop flow", () => {
     renderTask({ "native_task.get": get, "native_task.stop": stop });
     const dialog = await confirmStop();
     expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
-    expect(get.mock.calls.length).toBeGreaterThan(1);
+    expect(within(dialog).getByRole("button", { name: "Cancel again…" })).toBeTruthy();
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
@@ -116,5 +125,48 @@ describe("task stop flow", () => {
     });
     const dialog = await confirmStop();
     expect(await within(dialog).findByText(/Dewee refused to stop this task/)).toBeTruthy();
+  });
+
+  it("uses neutral words when the task can no longer be found", async () => {
+    renderTask({
+      "native_task.get": () => TASK,
+      "native_task.stop": () => {
+        throw new RpcError({ code: "NOT_FOUND", message: "gone" });
+      },
+    });
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/can't find this task for you any more/)).toBeTruthy();
+  });
+});
+
+describe("task view states", () => {
+  it("keeps cancel reachable with a reason when the task is not running", async () => {
+    const { request } = renderTask({ "native_task.get": () => ({ ...TASK, status: "completed" }) });
+    expectBlocked(await screen.findByRole("button", { name: "Cancel task" }), "Only a running task can be cancelled.", request);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a neutral agent label, keeping the key in technical details", async () => {
+    renderTask({ "native_task.get": () => TASK });
+    await screen.findByRole("heading", { name: "Restock report" });
+    expect(screen.getByText(/· Agent/)).toBeTruthy();
+    expect(screen.getByText("agent-key-9f2").closest("details")).toBeTruthy();
+  });
+
+  it("says the feature is off instead of 'not found'", () => {
+    renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", capabilities: {} });
+    expect(screen.getByText("Task details aren't available yet")).toBeTruthy();
+    expect(screen.queryByText("Task not found")).toBeNull();
+  });
+
+  it("offers no retry for a request Dewee rejects", async () => {
+    renderTask({
+      "native_task.get": () => {
+        throw new RpcError({ code: "INVALID_REQUEST", message: "bad" });
+      },
+    });
+    expect(await screen.findByText(/turned this request down/, undefined, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to Tasks" })).toBeTruthy();
   });
 });

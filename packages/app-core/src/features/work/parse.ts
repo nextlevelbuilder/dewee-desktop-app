@@ -85,10 +85,13 @@ export interface NativeTask {
   completedAt: Date | null;
 }
 
+/**
+ * `display_state` is a proposed field, not part of the known task contract. When a
+ * server sends it, it wins; otherwise the raw `status` is mapped.
+ */
 function nativeState(display: unknown, status: unknown): NativeState {
   const d = str(display);
   if ((NATIVE_STATES as readonly string[]).includes(d)) return d as NativeState;
-  // Older servers send only the raw status.
   switch (str(status)) {
     case "running":
       return "running";

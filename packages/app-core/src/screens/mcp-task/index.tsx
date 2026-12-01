@@ -1,10 +1,10 @@
-import { Button, Skeleton, StateNotice } from "@dewee/ui";
-import { useCallback, useMemo, useState } from "react";
+import { Skeleton, StateNotice } from "@dewee/ui";
+import { useCallback, useId, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BoardCard, nativeCard, teamCard } from "../../features/work/board";
 import { canQuery, useNativeTask, useRunTimeline, useTeamTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
-import { DisabledAction, LoadError, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
+import { DisabledAction, GuardedButton, LoadError, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
 import { useSamples, useWorkSamples } from "../../features/work/samples";
 import { buildRunView } from "../../features/work/timeline";
 import { useAvailability, useRuntime, useT } from "../../runtime";
@@ -30,6 +30,7 @@ export default function McpTaskScreen() {
   const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
   const [stopOpen, setStopOpen] = useState(false);
   const closeStop = useCallback(() => setStopOpen(false), []);
+  const cancelOffId = useId();
   const workSamples = useWorkSamples();
   const mcp = useSamples("mcp-task", loadSamples);
 
@@ -44,29 +45,42 @@ export default function McpTaskScreen() {
       </main>
     );
   }
-  if (!on || !card) {
+  const backToTasks = (
+    <Link className="btn" to="/tasks">
+      {t("backToTasks")}
+    </Link>
+  );
+  if (!on) {
+    return (
+      <main className="main" style={{ padding: 28 }}>
+        <StateNotice
+          title={t("tasksOffTitle")}
+          body={t("tasksOffBody")}
+          action={
+            <Link className="btn" to="/chat">
+              {t("openChat")}
+            </Link>
+          }
+        />
+      </main>
+    );
+  }
+  if (!card) {
     const notFound = (query.error as { code?: string } | null)?.code === "NOT_FOUND";
     return (
       <main className="main" style={{ padding: 28 }}>
         {query.isError && !notFound ? (
-          <LoadError error={query.error} onRetry={() => query.refetch()} />
+          <LoadError error={query.error} onRetry={() => query.refetch()} next={backToTasks} />
         ) : (
-          <StateNotice
-            title={t("notFound")}
-            body={t("notFoundBody")}
-            action={
-              <Link className="btn" to="/tasks">
-                {t("backToTasks")}
-              </Link>
-            }
-          />
+          <StateNotice title={t("notFound")} body={t("notFoundBody")} action={backToTasks} />
         )}
       </main>
     );
   }
 
   const ref = card.ref ?? ctx?.ref;
-  const agent = ctx?.agent ?? card.agentKey;
+  // Agent keys are identifiers, not names: show a neutral label and keep the key in technical details.
+  const agent = ctx?.agent ?? (card.agentKey ? tw("agent") : undefined);
   const meta = [ref ? `${t("task")} ${ref}` : t("task"), agent, ctx?.forYou ? t("forYou") : null].filter(Boolean).join(" · ");
   const running = native.data?.state === "running";
 
@@ -93,9 +107,21 @@ export default function McpTaskScreen() {
         </StatusChip>
         <DisabledAction label={t("pause")} reason={t("pauseOff")} />
         {native.data ? (
-          <Button onClick={() => setStopOpen(true)} disabled={!running} style={{ color: "var(--danger)" }}>
-            {t("cancelTask")}
-          </Button>
+          <span className="col" style={{ gap: 2, alignItems: "flex-start" }}>
+            <GuardedButton
+              blocked={!running}
+              describedBy={cancelOffId}
+              onClick={() => setStopOpen(true)}
+              style={{ color: "var(--danger)" }}
+            >
+              {t("cancelTask")}
+            </GuardedButton>
+            {!running && (
+              <span id={cancelOffId} className="small muted">
+                {t("cancelOffNotRunning")}
+              </span>
+            )}
+          </span>
         ) : (
           <DisabledAction label={t("cancelTask")} reason={t("cancelOffTeam")} />
         )}
@@ -105,7 +131,7 @@ export default function McpTaskScreen() {
           steps={view.steps}
           planned={sample?.DEMO_PLANNED_STEPS ?? []}
           loading={!!native.data?.runId && timeline.isPending}
-          error={timeline.isError}
+          error={timeline.error}
           onRetry={() => timeline.refetch()}
           note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
           empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}
@@ -137,6 +163,7 @@ export default function McpTaskScreen() {
           <TechDetails
             rows={[
               { label: tw("idTask"), value: card.id },
+              { label: tw("idAgent"), value: card.agentKey },
               { label: tw("idTrace"), value: native.data?.traceId },
               { label: tw("idSession"), value: native.data?.sessionKey },
             ]}

@@ -1,12 +1,13 @@
 import { formatTime, formatVnd } from "@dewee/core";
 import { Button, Chip } from "@dewee/ui";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 import { nativeCard } from "../../features/work/board";
+import { useIsPast } from "../../features/work/clock";
 import { usePendingDecisions } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { Approval, NativeTask } from "../../features/work/parse";
-import { DisabledAction, StatusChip } from "../../features/work/parts";
+import { DisabledAction, GuardedButton, StatusChip } from "../../features/work/parts";
 import { useWorkSamples } from "../../features/work/samples";
 import { useLocale, useT } from "../../runtime";
 import type { InboxSamples } from "./index";
@@ -46,7 +47,8 @@ export function ApprovalItem({ approval, onReview }: { approval: Approval; onRev
   const locale = useLocale();
   const ctx = useWorkSamples()?.DEMO_APPROVAL_CONTEXT[approval.id];
   const deciding = usePendingDecisions().has(approval.id);
-  const expired = !!approval.expiresAt && approval.expiresAt.getTime() < Date.now();
+  const expired = useIsPast(approval.expiresAt);
+  const pendingId = useId();
   const meta = ctx
     ? [ctx.agent, ctx.ref, `# ${ctx.room}`, ctx.amountVnd !== undefined ? formatVnd(ctx.amountVnd) : null].filter(Boolean).join(" · ")
     : [tw("agent"), approval.createdAt ? t("askedAt", { time: formatTime(approval.createdAt, locale) }) : null].filter(Boolean).join(" · ");
@@ -63,10 +65,14 @@ export function ApprovalItem({ approval, onReview }: { approval: Approval; onRev
               {expired ? tw("expired") : tw("expires", { time: formatTime(approval.expiresAt, locale) })}
             </Chip>
           )}
-          {deciding && <Chip tone="warn">{tw("pending")}</Chip>}
-          <Button variant="primary" onClick={onReview} disabled={deciding}>
+          {deciding && (
+            <span id={pendingId}>
+              <Chip tone="warn">{tw("pending")}</Chip>
+            </span>
+          )}
+          <GuardedButton variant="primary" onClick={onReview} blocked={deciding} describedBy={pendingId}>
             {t("review")}
-          </Button>
+          </GuardedButton>
         </>
       }
     />
@@ -75,9 +81,11 @@ export function ApprovalItem({ approval, onReview }: { approval: Approval; onRev
 
 export function TaskItem({ task }: { task: NativeTask }) {
   const t = useT(inboxMessages);
+  const tw = useT(workMessages);
   const ctx = useWorkSamples()?.DEMO_TASK_CONTEXT[task.id];
   const card = nativeCard(task);
-  const meta = [ctx?.agent ?? task.agentKey, ctx?.ref, task.step].filter(Boolean).join(" · ");
+  // Agent keys are identifiers, not names: a neutral label stands in for them.
+  const meta = [ctx?.agent ?? (task.agentKey ? tw("agent") : null), ctx?.ref, task.step].filter(Boolean).join(" · ");
   return (
     <Item
       kind="task"

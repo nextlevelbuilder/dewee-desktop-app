@@ -1,11 +1,13 @@
 import { formatTime, formatVnd } from "@dewee/core";
 import { Button, Chip, Dialog, Icon } from "@dewee/ui";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
-import { useApprovals, useDecision, usePendingDecisions } from "./hooks";
+import { ApprovalOutcome } from "./approval-outcome";
+import { useIsPast } from "./clock";
+import { type Decision, useApprovals, useDecision, useLastDecision, usePendingDecisions } from "./hooks";
 import { workMessages } from "./messages";
 import type { Approval } from "./parse";
-import { TechDetails } from "./parts";
+import { GuardedButton, TechDetails } from "./parts";
 import { useWorkSamples } from "./samples";
 
 /**
@@ -25,11 +27,8 @@ export function ApprovalDialog({ approval, onClose }: { approval: Approval | nul
 
 type Step = "review" | "approve" | "deny";
 
-const OUTCOME_CHIP = {
-  stale: { tone: "neutral", label: "status.stale" },
-  refused: { tone: "bad", label: "status.blocked" },
-  "prior-unknown": { tone: "warn", label: "status.outcome-unknown" },
-} as const;
+/** Risk classes with a reviewed label; anything else gets a neutral one. */
+const RISK_LABEL: Record<string, "risk.external_send"> = { external_send: "risk.external_send" };
 
 function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () => void }) {
   const t = useT(workMessages);
@@ -38,14 +37,39 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
   const [step, setStep] = useState<Step>("review");
   const [reason, setReason] = useState("");
   const reasonId = useId();
+  const blockId = useId();
   const decision = useDecision();
   const list = useApprovals(false);
-  const expired = !!approval.expiresAt && approval.expiresAt.getTime() < Date.now();
+  const expired = useIsPast(approval.expiresAt);
   const agent = ctx?.agent ?? t("agent");
-  const outcome = decision.data;
-  // A decision sent from an earlier, closed dialog is still in flight for this id.
-  const pendingElsewhere = usePendingDecisions().has(approval.id);
-  const busy = decision.isPending || pendingElsewhere;
+  // Includes a decision sent from an earlier, closed dialog for this id.
+  const pendingIds = usePendingDecisions();
+  const busy = decision.isPending || pendingIds.has(approval.id);
+  const last = useLastDecision(approval.id);
+  const [dismissedAt, setDismissedAt] = useState(-1);
+  const settled = last && last.at > dismissedAt ? last : undefined;
+  // Guards a second click landing before the pending state renders.
+  const sending = useRef(false);
+  const send = (d: Decision) => {
+    if (sending.current || busy) return;
+    sending.current = true;
+    decision.mutate(d);
+  };
+  const reviewAgain = () => {
+    if (settled) setDismissedAt(settled.at);
+    sending.current = false;
+    decision.reset();
+    setReason("");
+    setStep("review");
+  };
+  const approveBlock = expired
+    ? t("approveDisabledExpired")
+    : !approval.command
+      ? t("commandHidden")
+      : !approval.canApprove
+        ? t("approveOffNotAllowed")
+        : null;
+  const riskKey = RISK_LABEL[approval.riskClass];
 
   return (
     <div className="col drum-corner" style={{ gap: 14, padding: 20 }}>
@@ -71,7 +95,7 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
         <Row label={t("amount")} value={ctx?.amountVnd !== undefined ? formatVnd(ctx.amountVnd) : undefined} />
         <Row label={t("folder")} value={approval.cwd} mono />
         <Row label={t("rule")} value={approval.rule} />
-        <Row label={t("risk")} value={approval.riskClass.replaceAll("_", " ")} />
+        <Row label={t("risk")} value={approval.riskClass ? (riskKey ? t(riskKey) : t("riskOther")) : undefined} />
       </dl>
       <div className="col" style={{ gap: 4 }}>
         <span className="small muted">{t("command")}</span>
@@ -89,57 +113,34 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
         rows={[
           { label: t("idApproval"), value: approval.id },
           { label: t("idAgent"), value: approval.agentId },
+          { label: t("idRisk"), value: approval.riskClass },
         ]}
       />
 
-      {outcome ? (
-        <div role="status" className="col" style={{ gap: 10 }}>
-          {outcome.kind === "confirmed" ? (
-            <Chip tone={step === "deny" ? "neutral" : "ok"}>{step === "deny" ? t("outcome.denied") : t("outcome.approved")}</Chip>
-          ) : outcome.kind === "unknown" ? (
-            <p className="s13" style={{ margin: 0 }}>
-              <Chip tone="warn">{t("status.outcome-unknown")}</Chip>{" "}
-              {list.isFetching ? (
-                t("checking")
-              ) : list.isError ? (
-                <>
-                  {t("outcome.recheckFailed")}{" "}
-                  <Button small onClick={() => list.refetch()}>
-                    {t("checkAgain")}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  {t("outcome.unknown")}{" "}
-                  {list.data?.some((a) => a.id === approval.id) ? t("outcome.stillPending") : t("outcome.notPending")}
-                </>
-              )}
-            </p>
-          ) : (
-            <p className="s13" style={{ margin: 0 }}>
-              <Chip tone={OUTCOME_CHIP[outcome.kind].tone}>{t(OUTCOME_CHIP[outcome.kind].label)}</Chip> {t(`outcome.${outcome.kind}`)}
-            </p>
-          )}
-          <div className="row">
-            <Button onClick={onClose}>{t("close")}</Button>
-          </div>
-        </div>
-      ) : busy ? (
+      {busy ? (
         <div role="status" className="col" style={{ gap: 6 }} aria-busy="true">
           <Chip tone="warn">{t("pending")}</Chip>
           <span className="small muted">{t("pendingHint")}</span>
         </div>
+      ) : settled ? (
+        <ApprovalOutcome settled={settled} approvalId={approval.id} list={list} onClose={onClose} onReviewAgain={reviewAgain} />
       ) : step === "review" ? (
-        <div className="row wrap">
-          <Button onClick={onClose}>{t("cancel")}</Button>
-          <span className="grow" />
-          <Button variant="danger" onClick={() => setStep("deny")}>
-            {t("deny")}
-          </Button>
-          <Button variant="primary" disabled={!approval.canApprove || expired} onClick={() => setStep("approve")}>
-            {t("approve")}
-          </Button>
-          {expired && <span className="small muted">{t("approveDisabledExpired")}</span>}
+        <div className="col" style={{ gap: 6 }}>
+          <div className="row wrap">
+            <Button onClick={onClose}>{t("cancel")}</Button>
+            <span className="grow" />
+            <Button variant="danger" onClick={() => setStep("deny")}>
+              {t("deny")}
+            </Button>
+            <GuardedButton variant="primary" blocked={approveBlock !== null} describedBy={blockId} onClick={() => setStep("approve")}>
+              {t("approve")}
+            </GuardedButton>
+          </div>
+          {approveBlock && (
+            <span id={blockId} className="small muted">
+              {approveBlock}
+            </span>
+          )}
         </div>
       ) : step === "approve" ? (
         <section className="card pad col" aria-label={t("confirmApproveTitle")}>
@@ -149,7 +150,7 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
           </p>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
-            <Button variant="primary" onClick={() => decision.mutate({ id: approval.id, kind: "approve" })}>
+            <Button variant="primary" onClick={() => send({ id: approval.id, kind: "approve" })}>
               {t("confirmApproveBtn")}
             </Button>
           </div>
@@ -178,7 +179,7 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
             <Button
               variant="danger"
               disabled={reason.trim() === ""}
-              onClick={() => decision.mutate({ id: approval.id, kind: "deny", reason: reason.trim() })}
+              onClick={() => send({ id: approval.id, kind: "deny", reason: reason.trim() })}
             >
               {t("confirmDenyBtn")}
             </Button>

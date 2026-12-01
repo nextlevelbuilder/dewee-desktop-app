@@ -20,7 +20,8 @@ export interface TimelineProps {
   steps: RunStep[];
   planned?: { title: string; detail: string }[];
   loading: boolean;
-  error: boolean;
+  /** The failed read, if any; its kind decides whether Retry is offered. */
+  error: unknown;
   onRetry: () => void;
   note?: string;
   empty: string;
@@ -48,7 +49,7 @@ export function RunTimeline({ steps, planned = [], loading, error, onRetry, note
         </div>
       ) : error ? (
         <div style={{ marginTop: 14 }}>
-          <LoadError onRetry={onRetry} />
+          <LoadError error={error} onRetry={onRetry} />
         </div>
       ) : rows.length === 0 ? (
         <p className="small muted">{empty}</p>

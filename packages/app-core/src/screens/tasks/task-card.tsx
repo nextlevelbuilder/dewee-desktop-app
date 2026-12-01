@@ -1,10 +1,10 @@
 import { formatTime } from "@dewee/core";
-import { Avatar, Button, ProgressBar } from "@dewee/ui";
-import { useState } from "react";
+import { Avatar, ProgressBar } from "@dewee/ui";
+import { useId, useState } from "react";
 import { Link } from "react-router";
 import type { BoardCard } from "../../features/work/board";
 import { workMessages } from "../../features/work/messages";
-import { StatusChip } from "../../features/work/parts";
+import { GuardedButton, StatusChip } from "../../features/work/parts";
 import { useWorkSamples } from "../../features/work/samples";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { tasksMessages } from "./messages";
@@ -22,7 +22,8 @@ export function useCardContext(card: BoardCard) {
   const samples = useWorkSamples();
   const a = card.source === "approval" ? samples?.DEMO_APPROVAL_CONTEXT[card.id] : undefined;
   const c = samples?.DEMO_TASK_CONTEXT[card.id];
-  const agent = a?.agent ?? c?.agent ?? card.agentKey;
+  // Agent keys are identifiers, not names: a neutral label stands in for them.
+  const agent = a?.agent ?? c?.agent ?? (card.agentKey ? tw("agent") : undefined);
   return {
     ref: card.ref ?? a?.ref ?? c?.ref,
     agent,
@@ -40,6 +41,7 @@ export function TaskCard({ card }: { card: BoardCard }) {
   const locale = useLocale();
   const ctx = useCardContext(card);
   const [decided, setDecided] = useState<"accepted" | "changes" | null>(null);
+  const offId = useId();
 
   if (ctx.acceptedBy) {
     return (
@@ -89,14 +91,18 @@ export function TaskCard({ card }: { card: BoardCard }) {
         ) : (
           <div className="col" style={{ gap: 4 }}>
             <div className="row">
-              <Button small disabled={!ctx.demo} onClick={() => setDecided("changes")}>
+              <GuardedButton small blocked={!ctx.demo} describedBy={offId} onClick={() => setDecided("changes")}>
                 {t("changes")}
-              </Button>
-              <Button small variant="success" disabled={!ctx.demo} onClick={() => setDecided("accepted")}>
+              </GuardedButton>
+              <GuardedButton small variant="success" blocked={!ctx.demo} describedBy={offId} onClick={() => setDecided("accepted")}>
                 {t("accept")}
-              </Button>
+              </GuardedButton>
             </div>
-            {!ctx.demo && <span className="small muted">{t("acceptOff")}</span>}
+            {!ctx.demo && (
+              <span id={offId} className="small muted">
+                {t("acceptOff")}
+              </span>
+            )}
           </div>
         ))}
     </div>

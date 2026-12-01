@@ -1,15 +1,16 @@
-import { Chip, Skeleton, StateNotice } from "@dewee/ui";
+import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
-import { type Board, type BoardCard, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
-import { formatWhen } from "../../features/work/format";
+import { type Board, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useTeams, useTeamTasks } from "../../features/work/hooks";
-import { DisabledAction, LoadError, Segmented, StatusChip, WorkDemoBadge } from "../../features/work/parts";
+import { workMessages } from "../../features/work/messages";
+import { DisabledAction, LoadError, loadErrorKind, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { useWorkSamples } from "../../features/work/samples";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
+import { ListView } from "./list-view";
 import { tasksMessages } from "./messages";
-import { cardHref, TaskCard, useCardContext } from "./task-card";
+import { TaskCard } from "./task-card";
 
 type Scope = "mine" | "all";
 type View = "board" | "list";
@@ -17,13 +18,15 @@ const COLUMN_TONE = { waiting: "warn", running: "accent", review: "neutral", don
 
 export default function TasksScreen() {
   const t = useT(tasksMessages);
+  const tw = useT(workMessages);
   const { demo } = useRuntime();
   const userId = useSession((s) => s.user?.id);
   const [params, setParams] = useSearchParams();
   const scope: Scope = params.get("scope") === "mine" ? "mine" : "all";
   const view: View = params.get("view") === "list" ? "list" : "board";
   const tasksOn = canQuery(useAvailability("tasks"));
-  const approvals = useApprovals(canQuery(useAvailability("approvals")));
+  const approvalsOn = canQuery(useAvailability("approvals"));
+  const approvals = useApprovals(approvalsOn);
   const native = useNativeTasks(tasksOn);
   const teams = useTeams(tasksOn);
   const teamId = params.get("team") ?? teams.data?.[0]?.id;
@@ -47,8 +50,12 @@ export default function TasksScreen() {
       }),
     [approvals.data, native.data, teamTasks.data, scope, userId],
   );
-  const loading = tasksOn && (native.isPending || teams.isPending);
-  const primaryError = native.isError ? native : approvals.isError ? approvals : null;
+  // A disabled query reports pending, so each source counts as loading only when it is on.
+  const loading =
+    (tasksOn && (native.isPending || teams.isPending || (!!teamId && teamTasks.isPending))) || (approvalsOn && approvals.isPending);
+  const primaryError = tasksOn && native.isError ? native : approvalsOn && approvals.isError ? approvals : null;
+  const teamError = !tasksOn ? null : teams.isError ? teams : teamTasks.isError ? teamTasks : null;
+  const empty = tasksOn && !loading && !primaryError && !teamError && boardSize(board) === 0;
 
   return (
     <main
@@ -80,9 +87,9 @@ export default function TasksScreen() {
             <label className="row small" style={{ gap: 6 }}>
               {t("team")}
               <select className="input" style={{ width: "auto" }} value={teamId} onChange={(e) => set("team", e.target.value)}>
-                {teams.data?.map((tm) => (
+                {teams.data?.map((tm, i) => (
                   <option key={tm.id} value={tm.id}>
-                    {tm.name}
+                    {tm.name || `${tw("untitledTeam")} ${i + 1}`}
                   </option>
                 ))}
               </select>
@@ -101,10 +108,30 @@ export default function TasksScreen() {
         </div>
       </div>
       <div className="tile-band thin" aria-hidden="true" />
+      {!tasksOn && (
+        <StateNotice
+          title={t("tasksOffTitle")}
+          body={t("tasksOffBody")}
+          action={
+            <Link className="btn" to="/chat">
+              {t("emptyAction")}
+            </Link>
+          }
+        />
+      )}
       {primaryError && <LoadError error={primaryError.error} onRetry={() => primaryError.refetch()} />}
-      {(teams.isError || teamTasks.isError) && <p className="small muted">{t("teamsError")}</p>}
-      {teams.data?.length === 0 && <p className="small muted">{t("noTeams")}</p>}
-      {!loading && !primaryError && boardSize(board) === 0 ? (
+      {teamError && (
+        <StateNotice
+          tone="warn"
+          title={t("teamsErrorTitle")}
+          body={t("teamsError")}
+          action={
+            loadErrorKind(teamError.error) === "retry" ? <Button onClick={() => teamError.refetch()}>{tw("retry")}</Button> : undefined
+          }
+        />
+      )}
+      {tasksOn && teams.data?.length === 0 && <p className="small muted">{t("noTeams")}</p>}
+      {empty ? (
         <StateNotice
           title={t("emptyTitle")}
           body={t("emptyBody")}
@@ -114,7 +141,7 @@ export default function TasksScreen() {
             </Link>
           }
         />
-      ) : view === "board" ? (
+      ) : !tasksOn && boardSize(board) === 0 ? null : view === "board" ? (
         <BoardView board={board} loading={loading} />
       ) : (
         <ListView board={board} loading={loading} />
@@ -154,48 +181,5 @@ function BoardView({ board, loading }: { board: Board; loading: boolean }) {
         </section>
       ))}
     </div>
-  );
-}
-
-function ListView({ board, loading }: { board: Board; loading: boolean }) {
-  const t = useT(tasksMessages);
-  if (loading) return <Skeleton lines={4} />;
-  const cards = COLUMNS.flatMap((c) => board[c]);
-  return (
-    <div className="card" style={{ overflowX: "auto" }}>
-      <table className="tbl" style={{ minWidth: 560 }}>
-        <thead>
-          <tr>
-            <th scope="col">{t("thTask")}</th>
-            <th scope="col">{t("thStatus")}</th>
-            <th scope="col">{t("thAgent")}</th>
-            <th scope="col">{t("thUpdated")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {cards.map((card) => (
-            <ListRow key={card.key} card={card} />
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function ListRow({ card }: { card: BoardCard }) {
-  const locale = useLocale();
-  const ctx = useCardContext(card);
-  return (
-    <tr>
-      <td>
-        {ctx.ref && <span className="mono small muted">{ctx.ref} </span>}
-        <Link to={cardHref(card)}>{card.title}</Link>
-      </td>
-      <td>
-        <StatusChip status={card.status} />
-      </td>
-      <td>{ctx.who ?? "—"}</td>
-      <td className="small">{card.updatedAt ? formatWhen(card.updatedAt, locale) : "—"}</td>
-    </tr>
   );
 }
