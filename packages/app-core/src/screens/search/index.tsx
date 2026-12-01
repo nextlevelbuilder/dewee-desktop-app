@@ -7,6 +7,7 @@ import { useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
 import { highlight } from "./match";
 import { searchMessages } from "./messages";
+import "../../features/conversation/conversation.css";
 import { GROUPS, type Scope, type SearchResult, useSearchResults } from "./sources";
 
 const SCOPES: Scope[] = ["all", "messages", "tasks", "files", "people", "apps", "commands"];
@@ -60,11 +61,17 @@ export default function SearchScreen() {
   const listId = useId();
   const ordered = GROUPS.flatMap((g) => results.filter((r) => r.group === g));
 
-  useEffect(() => input.current?.focus(), []);
+  useEffect(() => {
+    input.current?.focus();
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new query or scope starts at the top
-  useEffect(() => setActive(0), [query, scope]);
+  useEffect(() => {
+    setActive(0);
+  }, [query, scope]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: keep the keyboard selection visible
-  useEffect(() => document.getElementById(listId)?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" }), [active]);
+  useEffect(() => {
+    document.getElementById(listId)?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+  }, [active]);
 
   const update = (next: { q?: string; scope?: Scope }) =>
     setParams(
@@ -79,7 +86,7 @@ export default function SearchScreen() {
 
   return (
     <main
-      className="main"
+      className="main cv-search"
       style={{ display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "clamp(12px, 6vh, 60px) 16px" }}
     >
       <div className="card float" style={{ width: "100%", maxWidth: 700, overflow: "hidden" }}>

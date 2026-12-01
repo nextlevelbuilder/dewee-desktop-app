@@ -1,6 +1,15 @@
 /* Conversation layout. Design classes come from @dewee/ui tokens.css; this file only adds
    layout and responsive rules for the room, DM/thread and compact boards. Tokens only. */
 
+/* tokens.css styles .chip for spans; chips used as buttons here need the native border removed.
+   Scoped to this lane's containers until the shared token gains the reset. */
+.cv-main button.chip,
+.apppanel button.chip,
+.cv-sheet button.chip,
+.cv-search button.chip {
+  border: 0;
+}
+
 .cv-room {
   display: flex;
   flex: 1;
