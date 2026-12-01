@@ -34,7 +34,7 @@ describe("the agents screen explains every kind of failed read", () => {
       "not-member",
       "TENANT_ACCESS_REVOKED",
       "You're not a member of this workspace",
-      "Your access to this workspace was removed. Switch to another workspace, or ask an owner to add you back.",
+      "Your access to this workspace was removed. An owner can add you back; until then, go back Home.",
     ],
     ["not-found", "NOT_FOUND", "Not found", "It may have been removed, or it isn't shared with you."],
     [
@@ -47,7 +47,7 @@ describe("the agents screen explains every kind of failed read", () => {
       "invalid",
       "INVALID_REQUEST",
       "Dewee couldn't accept this request",
-      "This version of the app asked in a way your server doesn't accept. Updating the app usually fixes this. Nothing was changed.",
+      "Your server didn't accept the way this version of the app asked. Nothing was changed; go back Home to carry on.",
     ],
     ["unknown", "INTERNAL", "Couldn't load this", "The server couldn't complete this request. Nothing was changed."],
   ])("%s: a human message and a way back Home, with no retry that cannot help", async (_kind, code, title, body) => {
@@ -71,6 +71,18 @@ describe("the agents screen explains every kind of failed read", () => {
     const { transport } = show({ "agents.list": rejectWith("UNAUTHORIZED") });
     vi.spyOn(transport, "state").mockReturnValue("signed-out");
     expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+  });
+
+  it("signed-out: a denial already on screen turns into sign in when the transport signs out", async () => {
+    const { request, setConnection } = show({ "agents.list": rejectWith("UNAUTHORIZED") });
+    expect(await screen.findByText("You don't have access to this")).toBeTruthy();
+    const before = request.mock.calls.length;
+    act(() => setConnection("signed-out"));
+    expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Sign in" })).toHaveLength(1);
+    expect(home()).toBeNull();
+    // Only the explanation changes; nothing is asked again.
+    expect(request.mock.calls.length).toBe(before);
   });
 
   it("denied: UNAUTHORIZED on a live connection is a denial, no longer a generic error", async () => {
@@ -133,6 +145,15 @@ describe("the agents screen explains every kind of failed read", () => {
     expect(request.mock.calls.filter(([m]) => m === "agents.list")).toHaveLength(2);
   });
 
+  it("unknown: a server-flagged retry does not claim the server didn't answer", async () => {
+    show({ "agents.list": rejectWith("INTERNAL", true) });
+    expect(
+      await screen.findByText("This didn't work. Nothing was changed; try again in a moment.", undefined, { timeout: 4000 }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/didn't answer/)).toBeNull();
+    expect(retry()).toBeTruthy();
+  });
+
   it("unknown: a read that got no server answer can be tried again", async () => {
     show({
       "agents.list": () => {
@@ -145,9 +166,7 @@ describe("the agents screen explains every kind of failed read", () => {
 });
 
 describe("RetryAction", () => {
-  it("counts down the server's wait, then retries on request", () => {
-    vi.useFakeTimers();
-    const onRetry = vi.fn();
+  function renderRetry(onRetry: () => void, retryAfterMs: number) {
     const runtime: Runtime = {
       platform: "web",
       demo: false,
@@ -156,14 +175,20 @@ describe("RetryAction", () => {
       preferences: createPreferences(memoryStorage(), "en"),
       openExternal: () => {},
     };
-    const error = new RpcError({ code: "RATE_LIMITED", message: "", retryable: true, retryAfterMs: 2000 });
+    const error = new RpcError({ code: "RATE_LIMITED", message: "", retryable: true, retryAfterMs });
     render(
       <RuntimeProvider runtime={runtime}>
         <MemoryRouter>
-          <RetryAction failure={{ kind: "rate-limited", retryable: true, retryAfterMs: 2000 }} error={error} onRetry={onRetry} />
+          <RetryAction failure={{ kind: "rate-limited", retryable: true, retryAfterMs }} error={error} onRetry={onRetry} />
         </MemoryRouter>
       </RuntimeProvider>,
     );
+  }
+
+  it("counts down the server's wait, then retries on request", () => {
+    vi.useFakeTimers();
+    const onRetry = vi.fn();
+    renderRetry(onRetry, 2000);
     const button = screen.getByRole("button", { name: "Try again" });
     expect(screen.getByText("You can try again in 2 s.")).toBeTruthy();
     fireEvent.click(button);
@@ -179,5 +204,34 @@ describe("RetryAction", () => {
     expect(ready.getAttribute("aria-disabled")).toBeNull();
     fireEvent.click(ready);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps focus on the same button when the wait ends, and says once that it works now", () => {
+    vi.useFakeTimers();
+    const onRetry = vi.fn();
+    renderRetry(onRetry, 1000);
+    const button = screen.getByRole("button", { name: "Try again" });
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("aria-live")).toBe("polite");
+    expect(status.textContent).toBe("");
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    act(() => {
+      vi.advanceTimersByTime(1100);
+    });
+    const ready = screen.getByRole("button", { name: "Try again" });
+    expect(ready).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBeNull();
+    expect(button.getAttribute("aria-describedby")).toBeNull();
+    expect(status.textContent).toBe("You can try again now.");
+    fireEvent.click(button);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces nothing when there was no wait", () => {
+    renderRetry(vi.fn(), 0);
+    expect(screen.getByRole("button", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 });

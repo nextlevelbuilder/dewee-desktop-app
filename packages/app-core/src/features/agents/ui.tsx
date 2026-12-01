@@ -1,21 +1,24 @@
 import { DemoBadge, Icon, StateNotice } from "@dewee/ui";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { Link, useLocation } from "react-router";
-import { useRuntime, useT } from "../../runtime";
+import { useConnectionState, useT } from "../../runtime";
 import { laneMessages } from "./messages";
 import { type ReadFailure, type ReadFailureKind, readFailure } from "./model";
 import "./lane.css";
 
 type LaneKey = keyof (typeof laneMessages)["en"];
 
-/** A failed read explained with the shared classifier, against the transport's current state. */
+/**
+ * A failed read explained with the shared classifier against the transport's
+ * current state. The notice follows that state: a sign-out while the notice is
+ * on screen turns an ambiguous denial into "sign in", as the query retry rule does.
+ */
 export function useReadFailure(error: unknown): ReadFailure {
-  const { transport } = useRuntime();
-  return readFailure(error, transport.state());
+  return readFailure(error, useConnectionState());
 }
 
 /** Title and body for each kind of failed read. */
-function copyFor(kind: ReadFailureKind, retryable: boolean): { title: LaneKey; body: LaneKey } {
+function copyFor({ kind, retryable, noAnswer }: ReadFailure): { title: LaneKey; body: LaneKey } {
   switch (kind) {
     case "signed-out":
       return { title: "signedOutTitle", body: "signedOutBody" };
@@ -39,7 +42,8 @@ function copyFor(kind: ReadFailureKind, retryable: boolean): { title: LaneKey; b
     case "unreadable":
       return { title: "errorTitle", body: "unreadableBody" };
     default:
-      return { title: "errorTitle", body: retryable ? "errorBody" : "errorFinalBody" };
+      // "The server didn't answer" only when it did not; a server that answered and flagged a retry gets neutral words.
+      return { title: "errorTitle", body: noAnswer ? "errorBody" : retryable ? "errorRetryBody" : "errorFinalBody" };
   }
 }
 
@@ -54,7 +58,7 @@ export function LoadError({ error, onRetry, notFoundBody }: { error: unknown; on
   const t = useT(laneMessages);
   const location = useLocation();
   const failure = useReadFailure(error);
-  const { title, body } = copyFor(failure.kind, failure.retryable);
+  const { title, body } = copyFor(failure);
   const action =
     failure.kind === "signed-out" ? (
       <Link className="btn-p" to="/login" state={{ from: `${location.pathname}${location.search}${location.hash}` }}>
@@ -115,21 +119,31 @@ export function RetryAction({
     return () => clearTimeout(timer);
   }, [now, at]);
   const waitS = Math.ceil((at - now) / 1000);
-  if (waitS > 0)
-    return (
-      <span className="col" style={{ gap: 4, alignItems: "flex-start" }}>
-        <OffButton className={className} describedBy={id}>
-          {t("retry")}
-        </OffButton>
+  const waiting = waitS > 0;
+  // Announced once, when a wait this control showed is over; never every second.
+  const [waited, setWaited] = useState(waiting);
+  if (waiting && !waited) setWaited(true);
+  // One button in one place for both states, so focus stays on it when the wait ends.
+  return (
+    <span className="col" style={{ gap: 4, alignItems: "flex-start" }}>
+      <button
+        type="button"
+        className={waiting ? `${className} ak-off` : className}
+        aria-disabled={waiting || undefined}
+        aria-describedby={waiting ? id : undefined}
+        onClick={waiting ? undefined : onRetry}
+      >
+        {t("retry")}
+      </button>
+      {waiting && (
         <span id={id} className="small muted">
           {t("retryIn", { s: waitS })}
         </span>
+      )}
+      <span className="sr" role="status" aria-live="polite">
+        {waited && !waiting ? t("retryReady") : ""}
       </span>
-    );
-  return (
-    <button type="button" className={className} onClick={onRetry}>
-      {t("retry")}
-    </button>
+    </span>
   );
 }
 

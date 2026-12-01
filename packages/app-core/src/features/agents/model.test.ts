@@ -227,9 +227,9 @@ describe("readFailure", () => {
 
   it("retries a read only when it can help", () => {
     // No server answer at all: asking again is harmless for a read.
-    expect(live(new TypeError("Failed to fetch"))).toEqual({ kind: "unknown", retryable: true });
-    // A server answer with no known meaning is retried only when the server says so.
-    expect(live(rpc("INTERNAL", true)).retryable).toBe(true);
+    expect(live(new TypeError("Failed to fetch"))).toEqual({ kind: "unknown", retryable: true, noAnswer: true });
+    // A server answer with no known meaning is retried only when the server says so, and it did answer.
+    expect(live(rpc("INTERNAL", true))).toEqual({ kind: "unknown", retryable: true });
     expect(live(rpc("CHALLENGE_REQUIRED", true)).retryable).toBe(false);
     // A server wait is kept only when retrying is offered at all.
     expect(live(rpc("PERMISSION_DENIED", false, 5000))).toEqual({ kind: "denied", retryable: false });
