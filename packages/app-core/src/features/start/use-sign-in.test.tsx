@@ -235,7 +235,11 @@ describe("sign-in adapter seam", () => {
   it.each([
     [
       "local-copy-pending",
-      "You're signed out. Dewee couldn't delete the saved sign-in from your Keychain yet; it deletes it the next time it can use your Keychain while Dewee is open.",
+      "You're signed out. Dewee couldn't delete the saved sign-in from your Keychain yet. It won't sign this account back in, and deletes the copy the next time it can use your Keychain.",
+    ],
+    [
+      "local-copy-kept",
+      "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from your Keychain or record that it should.",
     ],
     ["ended-for-safety", "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed."],
   ] as const)("tells the person how the last session ended (%s)", (notice, message) => {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, StreamFrame};
@@ -17,6 +17,7 @@ use crate::auth::session::{
     ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
+use crate::auth::tombstones::{self, Tombstones};
 
 /// The event the WebView follows for session changes, including ones the host starts.
 pub const SESSION_EVENT: &str = "dewee://session";
@@ -65,6 +66,14 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
         }),
         resolve_issuer: Box::new(Issuer::for_choice),
         callback_timeout: CALLBACK_TIMEOUT,
+        // Without an app data directory every tombstone write fails, and sign-out says
+        // the device may still hold the sign-in.
+        tombstones: Tombstones::new(
+            app.path()
+                .app_data_dir()
+                .ok()
+                .map(|dir| dir.join(tombstones::FILE_NAME)),
+        ),
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();

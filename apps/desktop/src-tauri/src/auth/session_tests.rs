@@ -1,6 +1,7 @@
 //! The session manager against the fake issuer: sign-in through the loopback, refresh
 //! rotation, sign-out, store failures, relay errors and the chat stream.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +22,7 @@ use super::session::{
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
+use super::tombstones::{test_path, Tombstones};
 
 #[derive(Clone, Copy)]
 enum Browser {
@@ -34,6 +36,7 @@ enum Browser {
 struct Harness {
     server: FakeServer,
     store: MemoryStore,
+    tombstones: PathBuf,
     manager: Arc<SessionManager>,
     events: Arc<Mutex<Vec<SessionView>>>,
     opened: Arc<Mutex<Vec<String>>>,
@@ -55,6 +58,16 @@ impl Harness {
         browser: Browser,
         callback_timeout: Duration,
     ) -> Self {
+        Self::build_with(server, store, browser, callback_timeout, test_path())
+    }
+
+    fn build_with(
+        server: FakeServer,
+        store: MemoryStore,
+        browser: Browser,
+        callback_timeout: Duration,
+        tombstones: PathBuf,
+    ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let opened = Arc::new(Mutex::new(Vec::new()));
         let port = server.port;
@@ -73,23 +86,27 @@ impl Harness {
             }),
             resolve_issuer: Box::new(move |_, _| Ok(Issuer::local_for_tests(port))),
             callback_timeout,
+            tombstones: Tombstones::new(Some(tombstones.clone())),
         };
         Self {
             server,
             store,
+            tombstones,
             manager: Arc::new(SessionManager::new(host)),
             events,
             opened,
         }
     }
 
-    /// Another app start on the same device: same store and server, fresh process state.
+    /// Another app start on the same device: same store, server and app data, fresh
+    /// process state.
     fn restart(&self) -> Self {
-        Self::build(
+        Self::build_with(
             self.server.clone(),
             self.store.clone(),
             Browser::Ignore,
             Duration::from_secs(10),
+            self.tombstones.clone(),
         )
     }
 
@@ -721,35 +738,115 @@ async fn sign_out_ends_the_session_while_the_secure_store_is_unavailable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deletion_still_pending_at_quit_is_not_remembered() {
-    // Revoked, but the store refused the deletion, and the app quit before it answered:
-    // the next start restores the copy and the server's refusal ends it.
-    let h = Harness::new(Browser::Approve).await;
-    let account = h.sign_in().await;
-    h.store.broken.store(true, Ordering::SeqCst);
-    h.manager.sign_out(&account.id).await.unwrap();
-    h.store.broken.store(false, Ordering::SeqCst);
-    let next = h.restart();
-    next.manager.restore().await;
-    next.manager.confirm().await;
-    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
-    assert_eq!(h.stored_tokens(), 0);
-
-    // Known limit: when the revoke could not reach the server either, the mark kept in
-    // memory is lost at quit and the next start signs the account back in.
+async fn a_sign_out_never_comes_back_after_a_restart() {
+    // Offline and the store locked at sign-out: neither the revoke nor the deletion
+    // happened, so only the tombstone stands between the stored copy and a restore.
     let h = Harness::new(Browser::Approve).await;
     let account = h.sign_in().await;
     h.server.with(|s| s.drop_revoke = true);
     h.store.broken.store(true, Ordering::SeqCst);
     h.manager.sign_out(&account.id).await.unwrap();
-    h.store.broken.store(false, Ordering::SeqCst);
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyPending)
+        }
+    );
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+    // The tombstone holds the account id and a time, nothing else.
+    let tombstone = std::fs::read_to_string(&h.tombstones).unwrap();
+    assert!(tombstone.contains(&account.id));
+    for private in ["dfr_", "dfa_", "lan", "acme"] {
+        assert!(!tombstone.contains(private), "{private} in {tombstone}");
+    }
+
+    // Restart with the store still locked and the server still unreachable.
     let next = h.restart();
     next.manager.restore().await;
     next.manager.confirm().await;
-    assert!(matches!(
-        next.manager.session(),
-        SessionView::SignedIn { .. }
-    ));
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert!(
+        h.tombstones.exists(),
+        "cleared before the deletion succeeded"
+    );
+
+    // Restart with the store readable, still offline: never restored; the copy is
+    // deleted and the tombstone cleared.
+    h.store.broken.store(false, Ordering::SeqCst);
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert!(
+        next.events.lock().unwrap().is_empty(),
+        "nothing was restored"
+    );
+    next.manager.confirm().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(h.stored_tokens(), 0);
+    assert!(!h.tombstones.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_start_revokes_and_deletes_a_marked_account() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    h.server.with(|s| s.drop_revoke = true);
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+
+    // The store and the server answer again at the next start.
+    h.store.broken.store(false, Ordering::SeqCst);
+    h.server.with(|s| s.drop_revoke = false);
+    let next = h.restart();
+    next.manager.restore().await;
+    next.manager.confirm().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    // The stored token was used only to revoke.
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    assert_eq!(h.server.with(|s| s.refresh_calls), 0);
+    assert_eq!(h.stored_tokens(), 0);
+    assert!(!h.tombstones.exists());
+    assert!(next.manager.accounts().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_says_so_when_the_device_may_still_hold_the_sign_in() {
+    let blocker = test_path();
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    std::fs::write(&blocker, "a file where the app data directory should be").unwrap();
+    let h = Harness::build_with(
+        FakeServer::start().await,
+        MemoryStore::default(),
+        Browser::Approve,
+        Duration::from_secs(10),
+        blocker.join("signed-out-accounts.json"),
+    );
+    let account = h.sign_in().await;
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.sign_out(&account.id).await.unwrap();
+    assert_eq!(
+        h.manager.session(),
+        SessionView::SignedOut {
+            notice: Some(SignedOutNotice::LocalCopyKept)
+        }
+    );
+    // Still hidden and unusable in this run; revoked with the token held in memory.
+    assert_eq!(code(h.manager.workspaces().await), "UNAUTHENTICATED");
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+    std::fs::remove_file(blocker).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_tombstone_file_restores_nothing() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    std::fs::create_dir_all(h.tombstones.parent().unwrap()).unwrap();
+    std::fs::write(&h.tombstones, "damaged").unwrap();
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+    std::fs::remove_file(&h.tombstones).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -10,6 +10,7 @@ pub mod loopback;
 pub mod secret;
 pub mod session;
 pub mod store;
+pub mod tombstones;
 
 #[cfg(test)]
 mod fake_server;

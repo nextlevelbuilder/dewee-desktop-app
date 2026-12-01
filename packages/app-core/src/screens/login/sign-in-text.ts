@@ -20,8 +20,16 @@ function useStoreName(): string {
 export function useNoticeText() {
   const t = useT(loginMessages);
   const store = useStoreName();
-  return (notice: SignedOutNotice): string =>
-    notice === "local-copy-pending" ? t("noticeLocalCopyPending", { store }) : t("noticeEndedForSafety");
+  return (notice: SignedOutNotice): string => {
+    switch (notice) {
+      case "local-copy-pending":
+        return t("noticeLocalCopyPending", { store });
+      case "local-copy-kept":
+        return t("noticeLocalCopyKept", { store });
+      case "ended-for-safety":
+        return t("noticeEndedForSafety");
+    }
+  };
 }
 
 /** Human explanation for each sign-in failure. */

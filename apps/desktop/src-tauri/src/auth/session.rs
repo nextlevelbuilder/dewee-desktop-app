@@ -14,7 +14,7 @@
 //!   between, the retry is not sent and the answer is not handed back.
 //! - Secure-store calls run on blocking threads; listing reads a cached copy.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +28,7 @@ use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
+use super::tombstones::Tombstones;
 
 /// Refresh this long before the access token's stated expiry.
 const EXPIRY_SKEW: Duration = Duration::from_secs(60);
@@ -57,9 +58,13 @@ pub const SECURE_STORE: &str = if cfg!(target_os = "macos") {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SignedOutNotice {
-    /// Signed out, but the secure store refused to delete the saved sign-in. It is
-    /// deleted the next time the app uses the store successfully while it runs.
+    /// Signed out, but the secure store refused to delete the saved sign-in. A marker
+    /// keeps it from being restored; it is revoked and deleted the next time the app
+    /// can use the store, at the latest at the next start.
     LocalCopyPending,
+    /// Signed out, but neither the deletion nor the marker could be written: this
+    /// device may still hold the sign-in and restore it at the next start.
+    LocalCopyKept,
     /// A refresh answer was lost and the server then read the retry as token reuse,
     /// which ends the sign-in to protect the account.
     EndedForSafety,
@@ -300,6 +305,18 @@ pub struct Host {
     pub notify: Notifier,
     pub resolve_issuer: Resolver,
     pub callback_timeout: Duration,
+    /// Accounts signed out whose stored copy is not deleted yet, kept across restarts.
+    pub tombstones: Tombstones,
+}
+
+/// What happened to an account's stored copy at sign-out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Deleted,
+    /// The store refused; the tombstone keeps the account from being restored.
+    Marked,
+    /// The store refused and the tombstone could not be written either.
+    Kept,
 }
 
 struct Active {
@@ -344,9 +361,10 @@ pub struct SessionManager {
     pending: SyncMutex<Option<Pending>>,
     attempts: AtomicU64,
     listed: SyncMutex<Listed>,
-    /// Accounts signed out while the secure store refused to delete them. They are
-    /// hidden, and deleted at the next store access that succeeds.
-    doomed: SyncMutex<HashSet<String>>,
+    /// Accounts signed out while the secure store refused to delete them, with when.
+    /// They are hidden, never restored, and revoked and deleted at the next store access
+    /// that succeeds. Mirrored in `Host::tombstones`.
+    doomed: SyncMutex<HashMap<String, u64>>,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -365,7 +383,7 @@ impl SessionManager {
             pending: SyncMutex::new(None),
             attempts: AtomicU64::new(0),
             listed: SyncMutex::new(Listed::default()),
-            doomed: SyncMutex::new(HashSet::new()),
+            doomed: SyncMutex::new(HashMap::new()),
         }
     }
 
@@ -390,41 +408,72 @@ impl SessionManager {
     }
 
     fn is_doomed(&self, id: &str) -> bool {
-        lock(&self.doomed).contains(id)
+        lock(&self.doomed).contains_key(id)
     }
 
-    /// Delete the stored entries of accounts signed out while the store refused. The
-    /// caller holds the session lock, so this never races another store write.
+    /// Write the marked accounts to the tombstone file.
+    fn save_tombstones(&self) -> bool {
+        let marked = lock(&self.doomed).clone();
+        self.host.tombstones.save(&marked).is_ok()
+    }
+
+    /// Finish the sign-out of accounts whose stored copy the store refused to delete:
+    /// revoke with the stored token when the store can read it (best effort, bounded),
+    /// then delete the entries. A tombstone is cleared only once its deletion succeeded.
+    /// The caller holds the session lock, so this never races another store write.
     async fn flush_removals(&self, active: &Option<Active>) {
-        let ids: Vec<String> = lock(&self.doomed).iter().cloned().collect();
+        let ids: Vec<String> = lock(&self.doomed).keys().cloned().collect();
         if ids.is_empty() {
             return;
         }
+        let mut deleted = false;
         for id in ids {
+            let target = id.clone();
+            if let Ok(Some((record, token))) = self.store(move |a| a.account(&target)).await {
+                if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
+                    self.revoke(&issuer, &token).await;
+                }
+            }
             let target = id.clone();
             if self.store(move |a| a.remove(&target)).await.is_ok() {
                 lock(&self.doomed).remove(&id);
+                deleted = true;
             }
         }
+        if !deleted {
+            return;
+        }
         self.forget_list();
-        let pending_shown = matches!(
+        // A tombstone left behind for an account already deleted is harmless: the next
+        // flush deletes nothing and clears it.
+        self.save_tombstones();
+        let notice_shown = matches!(
             self.snapshot().session,
             SessionView::SignedOut {
-                notice: Some(SignedOutNotice::LocalCopyPending)
+                notice: Some(SignedOutNotice::LocalCopyPending | SignedOutNotice::LocalCopyKept)
             }
         );
-        if active.is_none() && pending_shown && lock(&self.doomed).is_empty() {
+        if active.is_none() && notice_shown && lock(&self.doomed).is_empty() {
             self.publish(active, None);
         }
     }
 
     /// Load the active account stored on this device, without contacting the server.
-    /// Reads only the list, the active record and its token.
+    /// Reads the tombstones, then only the list, the active record and its token. An
+    /// account signed out earlier is never restored, and when the tombstones cannot be
+    /// read nothing is restored.
     pub async fn restore(&self) {
         let mut active = self.active.lock().await;
+        let Ok(marked) = self.host.tombstones.load() else {
+            return;
+        };
+        *lock(&self.doomed) = marked;
         let Ok(Some((record, refresh))) = self.store(|a| a.active()).await else {
             return;
         };
+        if self.is_doomed(&record.id) {
+            return;
+        }
         let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) else {
             return;
         };
@@ -621,7 +670,9 @@ impl SessionManager {
             }
         };
         // Signed in again: an earlier deletion this store refused no longer applies.
-        lock(&self.doomed).remove(&record.id);
+        if lock(&self.doomed).remove(&record.id).is_some() {
+            self.save_tombstones();
+        }
         *active = Some(Active {
             record: record.clone(),
             issuer: issuer.clone(),
@@ -725,7 +776,7 @@ impl SessionManager {
         Ok(index
             .accounts
             .iter()
-            .filter(|a| !doomed.contains(&a.id))
+            .filter(|a| !doomed.contains_key(&a.id))
             .map(account_view)
             .collect())
     }
@@ -776,17 +827,22 @@ impl SessionManager {
         }
     }
 
-    /// Delete an account's stored entries; when the store refuses, hide the account
-    /// and delete it at the next store access that succeeds. Returns whether it is
-    /// gone already. Callers hold the session lock.
-    async fn remove_stored(&self, id: &str) -> bool {
+    /// Delete an account's stored entries. When the store refuses, hide the account,
+    /// write a tombstone so no restart restores it, and finish the deletion at the next
+    /// store access that succeeds. Callers hold the session lock.
+    async fn remove_stored(&self, id: &str) -> Removal {
         let target = id.to_string();
         let removed = self.store(move |a| a.remove(&target)).await.is_ok();
         self.forget_list();
-        if !removed {
-            lock(&self.doomed).insert(id.to_string());
+        if removed {
+            return Removal::Deleted;
         }
-        removed
+        lock(&self.doomed).insert(id.to_string(), now_ms());
+        if self.save_tombstones() {
+            Removal::Marked
+        } else {
+            Removal::Kept
+        }
     }
 
     /// Sign an account out of this device. For the active account the session ends
@@ -798,8 +854,7 @@ impl SessionManager {
         let mut active = self.active.lock().await;
         let held = if active.as_ref().is_some_and(|a| a.record.id == id) {
             let ended = active.take().map(|a| (a.issuer, a.refresh));
-            let removed = self.remove_stored(id).await;
-            let notice = (!removed).then_some(SignedOutNotice::LocalCopyPending);
+            let notice = notice_for(self.remove_stored(id).await);
             self.publish(&active, notice);
             ended
         } else {
@@ -813,7 +868,7 @@ impl SessionManager {
                 .await
                 .map_err(|_| AuthFailure::SecureStore)?
                 .ok_or(AuthFailure::Failed)?;
-            if !self.remove_stored(id).await {
+            if self.remove_stored(id).await != Removal::Deleted {
                 drop(active);
                 if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
                     self.revoke(&issuer, &refresh).await;
@@ -873,8 +928,13 @@ impl SessionManager {
 
     /// Confirm a restored session with the server, so a sign-in that ended while the
     /// app was closed (signed out elsewhere, expired, revoked) ends here too. Only a
-    /// definitive refusal ends it; an unreachable server keeps it.
+    /// definitive refusal ends it; an unreachable server keeps it. First it finishes
+    /// sign-outs whose stored copy is still waiting for deletion.
     pub async fn confirm(&self) {
+        {
+            let active = self.active.lock().await;
+            self.flush_removals(&active).await;
+        }
         let _ = self.bearer(None).await;
     }
 
@@ -909,9 +969,7 @@ impl SessionManager {
             Err(ended) => {
                 let mut notice = None;
                 if let Some(account) = guard.take() {
-                    if !self.remove_stored(&account.record.id).await {
-                        notice = Some(SignedOutNotice::LocalCopyPending);
-                    }
+                    notice = notice_for(self.remove_stored(&account.record.id).await);
                 }
                 if matches!(ended, RefreshError::LostThenRefused) {
                     notice = Some(SignedOutNotice::EndedForSafety);
@@ -1141,6 +1199,14 @@ fn check_text(value: &str, max: usize, what: &str) -> Result<(), ClientError> {
         return Err(ClientError::invalid(&format!("invalid {what}")));
     }
     Ok(())
+}
+
+fn notice_for(removal: Removal) -> Option<SignedOutNotice> {
+    match removal {
+        Removal::Deleted => None,
+        Removal::Marked => Some(SignedOutNotice::LocalCopyPending),
+        Removal::Kept => Some(SignedOutNotice::LocalCopyKept),
+    }
 }
 
 fn account_view(record: &AccountRecord) -> AccountView {

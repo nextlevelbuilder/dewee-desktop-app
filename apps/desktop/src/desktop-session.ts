@@ -83,7 +83,7 @@ const REASONS: ReadonlySet<string> = new Set<SignInError>([
   "account-limit",
   "failed",
 ]);
-const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>(["local-copy-pending", "ended-for-safety"]);
+const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>(["local-copy-pending", "local-copy-kept", "ended-for-safety"]);
 const STORES: ReadonlySet<string> = new Set<SecureStoreKind>(["keychain", "credential-manager", "secret-service"]);
 
 const messages = defineMessages({

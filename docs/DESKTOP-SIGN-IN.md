@@ -30,7 +30,9 @@ calls the client API. The WebView sees display identity and server answers only.
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
    `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
    secure store and makes the account active. A cancel that reaches the host before this point
-   wins: the new sign-in is revoked and nothing is stored. Signing in again to an account the
+   wins: the new sign-in is revoked and nothing is stored. A cancel that arrives after the host
+   stored the sign-in does not undo it: the person approved in the browser, so the app shows them
+   signed in. Signing in again to an account the
    device already keeps revokes the sign-in it replaces (bounded, best effort), so the device
    holds one sign-in per account.
 
@@ -82,7 +84,8 @@ WebView input becomes a path segment only after validation.
 The host numbers every session change and sends the event `dewee://session` with
 `{generation, session, secureStore}`; `auth_session` returns the same shape. `secureStore` is
 `keychain`, `credential-manager` or `secret-service`, so messages name the store the person
-knows. A signed-out session may carry a `notice`: `local-copy-pending` or `ended-for-safety`;
+knows. A signed-out session may carry a `notice`: `local-copy-pending`, `local-copy-kept` or
+`ended-for-safety`;
 the sign-in screen explains it. The WebView applies a snapshot only when its number is newer,
 sets the transport state first, then notifies the app's session observer. The observer is the
 one session-end path: it runs the shell's session-end routine (device control stops first when
@@ -91,14 +94,21 @@ the account leaves), resets account state and opens the sign-in screen.
 Sign-out of the active account always ends the session, whatever the secure store does. The host
 clears the session and tells the WebView, deletes the refresh token and the account entry, then
 revokes the sign-in on the server with the token it held in memory (bounded wait).
-- When the store refuses the deletion (a locked keychain, a stopped Secret Service), the account
-  is hidden from the list and deleted the next time the app uses the store successfully while it
-  runs: listing accounts, starting a sign-in, switching or signing out. Nothing polls the store.
-  The signed-out session carries `local-copy-pending` until then.
-- Known limit: this mark lives in memory. If the app quits before the store answers, the next
-  start restores the stored copy. When the revoke reached the server, the start's refresh is
-  refused and the copy is deleted. When the revoke could not reach the server either, the
-  account comes back signed in.
+- When the store refuses the deletion (a locked keychain, a stopped Secret Service), the host
+  writes a tombstone to `signed-out-accounts.json` in the app data directory. It holds only the
+  account id (already a SHA-256 prefix of server and user id) and the sign-out time: no token,
+  email or name. It is written to a temporary file and renamed into place. The account is hidden
+  from the list, and the signed-out session carries `local-copy-pending`.
+- A tombstoned account is never restored. The host finishes its sign-out the next time it can use
+  the store: at the next start (in the background, after the window opens), or when it lists
+  accounts, starts a sign-in, switches or signs out. Nothing polls the store. It revokes with the
+  stored token when the store can read it (that token is used for nothing else), deletes the
+  entries, and clears the tombstone only after the deletion succeeded. When the tombstone file
+  cannot be read at start, the host restores no account.
+- When the tombstone cannot be written either, the session still ends, and the signed-out
+  session carries `local-copy-kept`. The sign-in screen says plainly that this device may still
+  hold the sign-in, that a restart may restore it, and how to remove it: sign out again once the
+  store is unlocked, or delete the `sh.dewee.desktop` entries in the store.
 - When the server cannot be reached, the local deletion still happens; that sign-in then expires
   on the server without any holder.
 - Signing out a stored account that is not in use needs the store, to read its token.
