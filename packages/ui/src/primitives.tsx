@@ -175,6 +175,11 @@ const FOCUSABLE =
 /**
  * Marks a trusted lane (such as the device stop control and app status announcements)
  * that must stay usable and audible while a modal dialog is open.
+ *
+ * Reserved for the shell's trusted kernel: the device stop lane (`shell/device-control`)
+ * and the app status live region (`shell/system-states`). Screens, features, mini-apps and
+ * extensions must not set it: a marked element escapes modal isolation, so it could sit
+ * on top of a consent or approval dialog. A test in app-core fails if any other file uses it.
  */
 const ISOLATE_KEEP = "data-isolate-keep";
 const KEEP_SELECTOR = `[${ISOLATE_KEEP}]`;
