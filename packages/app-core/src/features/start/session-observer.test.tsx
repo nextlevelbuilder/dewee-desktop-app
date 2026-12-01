@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { MutationObserver, QueryClient, useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import HomeScreen from "../../screens/home";
 import LoginScreen from "../../screens/login";
+import SettingsScreen from "../../screens/settings";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
-import { onAccountSignedIn, resetAccountState } from "./session-observer";
+import { onAccountSignedIn, resetAccountState, SessionScoped } from "./session-observer";
 import type { SignedInAccount } from "./sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "./test-runtime.test-utils";
 
@@ -208,5 +210,46 @@ describe("session observer", () => {
       remove();
       error.mockRestore();
     }
+  });
+
+  describe("the page where a session ended", () => {
+    const scopedRoutes = (element: ReactElement) => <SessionScoped>{element}</SessionScoped>;
+
+    it("stays blank only until sign-in takes over", async () => {
+      const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const { runtime } = createTestRuntime({ demo: false });
+      const { router } = renderScreen(runtime, scopedRoutes(<output>chat of Lan</output>), "/chat", { adapter: fake.adapter });
+      expect(screen.getByText("chat of Lan")).toBeTruthy();
+
+      act(() => fake.setSession({ status: "signed-out" }));
+
+      expect(screen.queryByText("chat of Lan")).toBeNull();
+      await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+      // The same path in a new entry renders again: the marker belonged to the ended entry only.
+      await act(() => router.navigate("/chat"));
+      expect(screen.getByText("chat of Lan")).toBeTruthy();
+    });
+
+    // Every router's first entry has the same key, so a marker that outlived its app
+    // instance used to match the next one and render /settings blank.
+    it.each([
+      ["after sign-in took over", false],
+      ["when the instance closed before sign-in could take over", true],
+    ])("never blanks a later signed-out app instance on the same first entry (%s)", (_case, closeAtOnce) => {
+      const ending = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const first = createTestRuntime({ demo: false });
+      const view = renderScreen(first.runtime, scopedRoutes(<SettingsScreen />), "/settings", { adapter: ending.adapter });
+      act(() => {
+        ending.setSession({ status: "signed-out" });
+        if (closeAtOnce) view.unmount();
+      });
+      cleanup();
+
+      const signedOut = createFakeAdapter();
+      const second = createTestRuntime({ demo: false });
+      renderScreen(second.runtime, scopedRoutes(<SettingsScreen />), "/settings", { adapter: signedOut.adapter });
+
+      expect(screen.getByText("You're not signed in")).toBeTruthy();
+    });
   });
 });
