@@ -194,22 +194,26 @@ describe("approval decision flow", () => {
     expect(await screen.findByRole("button", { name: "Review again" })).toBeTruthy();
   });
 
-  it("lets the person still deny after a refused approval, also after reopening", async () => {
-    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
-    renderInbox({
-      "exec.approval.list": () => ({ pending: [APPROVAL] }),
-      "exec.approval.approve": () => {
-        throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
-      },
-      "exec.approval.deny": deny,
+  it("lets the person still deny after a refused approval, and a reopened review starts fresh", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "UNAUTHORIZED", message: "no" });
     });
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve, "exec.approval.deny": deny });
     await openApproval();
     approveOnce();
     await screen.findByText(/Dewee refused this decision/);
+    expect(await screen.findByRole("button", { name: "Review again" })).toBeTruthy();
     fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    // The refusal was shown: reopening starts a new review instead of bringing it back.
     await openApproval();
-    expect(screen.getByText(/Dewee refused this decision/)).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
+    expect(screen.queryByText(/Dewee refused this decision/)).toBeNull();
+    // Cancelling the fresh review sends nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await openApproval();
+    expect(screen.queryByText(/Dewee refused this decision/)).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
     fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "Not this supplier" } });
     fireEvent.click(screen.getByRole("button", { name: "Deny request" }));

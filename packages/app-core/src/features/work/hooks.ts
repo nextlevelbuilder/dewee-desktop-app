@@ -1,6 +1,6 @@
 import type { Availability } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useRuntime } from "../../runtime";
@@ -55,6 +55,8 @@ interface Attempt {
   at: number;
   settled: boolean;
   outcome?: unknown;
+  /** A dialog has shown the answer; see `useLastSettled`. */
+  shown?: boolean;
 }
 
 type Attempts = Record<string, Attempt>;
@@ -86,6 +88,31 @@ function settleAttempt(qc: QueryClient, scope: WorkScope, kind: AttemptKind, id:
   const key = attemptKey(scope, kind, id);
   const current = store.getState()[key];
   if (current?.at === at) store.setState({ [key]: { ...current, settled: true, outcome } });
+}
+
+/** Mark an answer as shown, unless a later attempt has replaced it. */
+function markShown(qc: QueryClient, key: string, at: number) {
+  const store = attemptsOf(qc);
+  const current = store.getState()[key];
+  if (current?.at === at && current.settled && !current.shown) store.setState({ [key]: { ...current, shown: true } });
+}
+
+/** Remove one answered attempt, unless a later attempt has replaced it. */
+function forgetAttempt(qc: QueryClient, key: string, at: number) {
+  const store = attemptsOf(qc);
+  const all = store.getState();
+  const current = all[key];
+  if (current?.at !== at || !current.settled) return;
+  store.setState(Object.fromEntries(Object.entries(all).filter(([k]) => k !== key)), true);
+}
+
+/**
+ * An answer that needs no re-check. An unknown outcome is not final: it keeps coming back,
+ * with its re-check, until the person acts on it, so nothing is resent before it is reconciled.
+ */
+function isFinal(outcome: unknown): boolean {
+  const kind = (outcome as { kind?: unknown } | null | undefined)?.kind;
+  return kind !== "unknown" && kind !== "prior-unknown";
 }
 
 /**
@@ -217,14 +244,39 @@ export interface Settled<V, O> {
 }
 
 /**
- * The latest answered side effect for one item in this session, from any dialog
- * instance, so a dialog closed while its request was in flight shows the answer when
- * reopened.
+ * The latest answered side effect for one item in this session, for the dialog that
+ * calls it. Each dialog mounts this once per opening.
+ *
+ * - An answer no dialog has shown yet, such as one that arrived after its dialog closed,
+ *   is shown when the dialog reopens.
+ * - A final answer an earlier dialog already showed is not shown again: the reopened
+ *   dialog starts fresh and the entry is removed. This holds however the earlier dialog
+ *   ended, whether closed or left by navigating away.
+ * - An unknown outcome is kept and shown again with its re-check until it is reconciled.
+ *
+ * Every write happens in an effect and names the attempt's time, so a repeated effect
+ * (StrictMode) or a later attempt for the same item is never affected.
  */
 function useLastSettled<V, O>(kind: AttemptKind, id: string): Settled<V, O> | undefined {
   const scope = useWorkScope();
-  const attempt = useStore(attemptsOf(useQueryClient()), (all: Attempts) => all[attemptKey(scope, kind, id)]);
-  return attempt?.settled ? { variables: attempt.variables as V, outcome: attempt.outcome as O, at: attempt.at } : undefined;
+  const qc = useQueryClient();
+  const store = attemptsOf(qc);
+  const key = attemptKey(scope, kind, id);
+  const attempt = useStore(store, (all: Attempts) => all[key]);
+  // Decided once, when the dialog opens: the final answer an earlier dialog already showed.
+  const [staleAt] = useState(() => {
+    const a = store.getState()[key];
+    return a?.settled && a.shown && isFinal(a.outcome) ? a.at : undefined;
+  });
+  const current = attempt?.settled && attempt.at !== staleAt ? attempt : undefined;
+  const shownAt = current?.at;
+  useEffect(() => {
+    if (staleAt !== undefined) forgetAttempt(qc, key, staleAt);
+  }, [qc, key, staleAt]);
+  useEffect(() => {
+    if (shownAt !== undefined) markShown(qc, key, shownAt);
+  }, [qc, key, shownAt]);
+  return current ? { variables: current.variables as V, outcome: current.outcome as O, at: current.at } : undefined;
 }
 
 export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>("decide", id);
