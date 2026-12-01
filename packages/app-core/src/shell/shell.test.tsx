@@ -151,6 +151,20 @@ describe("AppShell navigation", () => {
     expect(screen.queryByText("Connected")).toBeNull();
   });
 
+  // Narrow top bars hide the status label, the bell and the search text; each stays reachable.
+  it("keeps status, notifications and search reachable when the top bar collapses", () => {
+    shell(runtime({ inbox: "demo" }, createSignedOutTransport("web")));
+    expect(screen.getByTitle("Signed out").getAttribute("role")).toBe("status");
+    fireEvent.click(screen.getByRole("button", { name: "Account: Duy, signed in" }));
+    const note = screen.getByRole("menu", { name: "Account" }).querySelector(".menu-note");
+    expect(note?.textContent).toContain("Signed out");
+    expect(note?.querySelector(".live")).toBeTruthy();
+    const quick = screen.getByRole("navigation", { name: "Quick navigation" });
+    expect(Array.from(quick.querySelectorAll("a")).map((a) => a.getAttribute("aria-label"))).toContain("Inbox, 3 unread");
+    fireEvent.click(screen.getByRole("button", { name: /Search/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
   it("opens shortcut help with ? but not while typing", () => {
     shell(runtime({}));
     const input = document.createElement("input");
