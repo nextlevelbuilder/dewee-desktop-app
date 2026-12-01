@@ -39,7 +39,7 @@ export function AgentProfileView({ agentId, partnerOrg }: { agentId: string; par
         <span className="av av-a" style={{ width: 64, height: 64, fontSize: 26, borderRadius: 18 }} aria-hidden="true">
           {profile.name.charAt(0).toUpperCase()}
         </span>
-        <div className="grow">
+        <div className="ak-title">
           <div className="row wrap" style={{ gap: 8 }}>
             <h1 className="h1" style={{ fontSize: 34 }}>
               {profile.name}

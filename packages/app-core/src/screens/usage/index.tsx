@@ -53,9 +53,9 @@ export default function UsageScreen() {
   return (
     <div className="ak-screen">
       <SettingsNav />
-      <main className="main ak-page" style={{ padding: "26px 32px" }}>
+      <main className="main ak-page">
         <div className="row wrap" style={{ alignItems: "flex-end", gap: 16 }}>
-          <div className="grow">
+          <div className="ak-title">
             <div className="row" style={{ gap: 8 }}>
               <div className="eyebrow">{month ? t("eyebrowMonth", { month }) : t("eyebrow")}</div>
               {demo && <LaneDemoBadge />}

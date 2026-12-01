@@ -51,9 +51,9 @@ export default function KnowledgeScreen() {
           </Link>
         ))}
       </nav>
-      <main className="main ak-page" style={{ padding: "28px 32px" }}>
+      <main className="main ak-page">
         <div className="row wrap" style={{ alignItems: "flex-end", gap: 16 }}>
-          <div className="grow">
+          <div className="ak-title">
             <div className="row" style={{ gap: 8 }}>
               <div className="eyebrow">{t("eyebrow")}</div>
               {demo && <LaneDemoBadge />}

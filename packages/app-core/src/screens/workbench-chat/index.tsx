@@ -35,7 +35,9 @@ export default function WorkbenchChatScreen() {
           </h1>
           <span className="tag tag-b">{t("structured")}</span>
           {samples && <LaneDemoBadge />}
-          <span className="small muted grow">{t("structuredHint")}</span>
+          <span className="small muted" style={{ flex: "1 1 220px" }}>
+            {t("structuredHint")}
+          </span>
           <Link className="btn btn-sm" to="/workbench">
             {t("terminalView")}
           </Link>
