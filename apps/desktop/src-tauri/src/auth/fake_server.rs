@@ -43,7 +43,8 @@ pub struct State {
     pub user: String,
     pub rate_limited: bool,
     pub run_in_progress: bool,
-    /// Answer refreshes with this status instead of rotating.
+    /// Answer refreshes with this status and a body that is not an error envelope,
+    /// as a proxy in front of the server would.
     pub refresh_status: Option<u16>,
     /// Close the connection without answering a revoke.
     pub drop_revoke: bool,
@@ -282,7 +283,7 @@ impl FakeServer {
         let answer = self.with(|s| {
             s.refresh_calls += 1;
             if let Some(status) = s.refresh_status {
-                return Err((status, error("unavailable", "Try again later.")));
+                return Err((status, json!({})));
             }
             let token = b["refresh_token"].as_str().unwrap_or_default();
             let invalid = || (400, error("invalid_grant", "The sign-in has ended."));
@@ -295,7 +296,7 @@ impl FakeServer {
             }
             entry.used = true;
             if s.revoked_families.contains(&family) || b["client_id"] != CLIENT_ID {
-                return Err(invalid());
+                return Err((401, error("token_revoked", "The sign-in was revoked.")));
             }
             s.access.retain(|_, f| *f != family);
             Ok(s.issue(&family))

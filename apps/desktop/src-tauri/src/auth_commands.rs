@@ -28,7 +28,7 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new()?,
-        accounts: Accounts::new(Box::new(KeyringStore)),
+        accounts: Accounts::new(Box::new(KeyringStore::default())),
         open_browser: Box::new(move |url: &str| {
             opener
                 .opener()
@@ -42,6 +42,8 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
         callback_timeout: CALLBACK_TIMEOUT,
     }));
     tauri::async_runtime::block_on(manager.restore());
+    let confirm = manager.clone();
+    tauri::async_runtime::spawn(async move { confirm.confirm().await });
     Ok(manager)
 }
 

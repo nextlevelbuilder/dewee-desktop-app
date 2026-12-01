@@ -19,8 +19,8 @@ const MAX_EVENT: usize = 1024 * 1024;
 /// A failed call: an answer from the server, or no usable answer at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
-    /// The server answered with this status and its error envelope (`code` is
-    /// `not_found` for a plain 404 without an envelope).
+    /// The server answered with this status and its error envelope (`code` is empty
+    /// when the body was not an envelope).
     Status {
         status: u16,
         code: String,
@@ -331,16 +331,10 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             message: error.message,
             retry_after_seconds: error.retry_after_seconds,
         },
+        // Not the server's envelope (a proxy, or a plain 404): no code to act on.
         None => ApiError::Status {
             status,
-            code: match status {
-                404 => "not_found",
-                401 => "unauthenticated",
-                429 => "rate_limited",
-                s if s >= 500 => "unavailable",
-                _ => "invalid_request",
-            }
-            .to_string(),
+            code: String::new(),
             message: String::new(),
             retry_after_seconds: None,
         },

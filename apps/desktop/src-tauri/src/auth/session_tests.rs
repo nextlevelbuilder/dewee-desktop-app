@@ -322,17 +322,50 @@ async fn a_refused_refresh_ends_the_session() {
 async fn an_unavailable_refresh_keeps_the_session() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
-    h.server.with(|s| {
-        s.expire_access_tokens();
-        s.refresh_status = Some(503);
-    });
-    let error = h.manager.workspaces().await.unwrap_err();
-    // The server did not flag it retryable, so neither does the relay.
-    assert_eq!((error.code, error.retryable), ("UNAVAILABLE", None));
-    assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
-    assert_eq!(h.stored_tokens(), 1);
+    h.server.with(|s| s.expire_access_tokens());
+    // A 503, and a 400 that is not the server's own refusal (a proxy in between).
+    for (status, expected) in [(503, "UNAVAILABLE"), (400, "INVALID_REQUEST")] {
+        h.server.with(|s| s.refresh_status = Some(status));
+        let error = h.manager.workspaces().await.unwrap_err();
+        // The server did not flag it retryable, so neither does the relay.
+        assert_eq!((error.code, error.retryable), (expected, None));
+        assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+        assert_eq!(h.stored_tokens(), 1);
+    }
     h.server.with(|s| s.refresh_status = None);
     assert!(h.manager.workspaces().await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_ended_while_the_app_was_closed_ends_at_start() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+
+    // Server unreachable at start: the stored session stays.
+    h.server.with(|s| s.refresh_status = Some(503));
+    let offline = h.restart();
+    offline.manager.restore().await;
+    offline.manager.confirm().await;
+    assert!(matches!(
+        offline.manager.session(),
+        SessionView::SignedIn { .. }
+    ));
+
+    // Signed out elsewhere: the next start ends it and tells the app.
+    h.server.with(|s| {
+        s.refresh_status = None;
+        s.revoke_all();
+    });
+    let next = h.restart();
+    next.manager.restore().await;
+    assert!(matches!(
+        next.manager.session(),
+        SessionView::SignedIn { .. }
+    ));
+    next.manager.confirm().await;
+    assert_eq!(next.manager.session(), SessionView::SignedOut);
+    assert_eq!(next.last_event(), Some(SessionView::SignedOut));
+    assert_eq!(h.stored_tokens(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -21,13 +21,22 @@ use super::api::{Api, ApiError, Probe, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback};
 use super::secret::{random_token, Pkce, Secret};
-use super::store::{AccountRecord, Accounts, WorkspaceRef};
+use super::store::{AccountRecord, Accounts, StoreError, WorkspaceRef};
 
 /// Refresh this long before the access token's stated expiry.
 const EXPIRY_SKEW: Duration = Duration::from_secs(60);
 /// How long a sign-in waits for the browser.
 pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Refresh refusals that mean the sign-in is over. Anything else, including a bare 400
+/// or 401 without the server's error envelope, keeps the session.
+const ENDED_SIGN_IN: [&str; 5] = [
+    "invalid_grant",
+    "invalid_client",
+    "unauthenticated",
+    "token_expired",
+    "token_revoked",
+];
 
 /// The session as the WebView sees it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -179,6 +188,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
             "PERMISSION_DENIED"
         }
         (_, "client_unavailable") => "NOT_IMPLEMENTED",
+        (403, _) => "PERMISSION_DENIED",
         (404, _) => "NOT_FOUND",
         (409, "run_in_progress") => "SESSION_CONFLICT",
         (429, _) => "RATE_LIMITED",
@@ -334,7 +344,8 @@ impl SessionManager {
                 version: String::new(),
                 required_version: String::new(),
                 compatible: true,
-                sign_in_method: "Dewee sign-in in your browser",
+                // The app explains the browser step in the person's language.
+                sign_in_method: "",
                 private_ca: false,
             }),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
@@ -435,18 +446,16 @@ impl SessionManager {
             }
         };
         let mut active = self.active.lock().await;
-        if self
-            .host
-            .accounts
-            .save_active(&record, &tokens.refresh)
-            .is_err()
-        {
+        if let Err(error) = self.host.accounts.save_active(&record, &tokens.refresh) {
             let _ = tokio::time::timeout(
                 REVOKE_TIMEOUT,
                 self.host.api.revoke(issuer, &tokens.refresh),
             )
             .await;
-            return Err(AuthFailure::SecureStore);
+            return Err(match error {
+                StoreError::Unavailable => AuthFailure::SecureStore,
+                StoreError::Full => AuthFailure::Failed,
+            });
         }
         *active = Some(Active {
             record: record.clone(),
@@ -498,13 +507,7 @@ impl SessionManager {
                     name: w["name"].as_str().unwrap_or(id).to_string(),
                 })
             });
-        Ok(AccountRecord {
-            id: format!("{}|{user_id}", issuer.host()),
-            issuer: issuer.as_str().to_string(),
-            user_id: user_id.to_string(),
-            name: name.to_string(),
-            workspace: pick,
-        })
+        Ok(AccountRecord::new(issuer.as_str(), user_id, name, pick))
     }
 
     /// Stop the pending sign-in; its listener closes and nothing is stored.
@@ -658,10 +661,19 @@ impl SessionManager {
                 Ok(tokens.access)
             }
             Err(ApiError::Status {
-                status: 400 | 401, ..
-            }) => Err(RefreshError::Definitive),
+                status: 400 | 401,
+                code,
+                ..
+            }) if ENDED_SIGN_IN.contains(&code.as_str()) => Err(RefreshError::Definitive),
             Err(other) => Err(RefreshError::Other(other)),
         }
+    }
+
+    /// Confirm a restored session with the server, so a sign-in that ended while the
+    /// app was closed (signed out elsewhere, expired, revoked) ends here too. Only a
+    /// definitive refusal ends it; an unreachable server keeps it.
+    pub async fn confirm(&self) {
+        let _ = self.bearer(None).await;
     }
 
     /// A valid access token for the active session, refreshing it when needed.

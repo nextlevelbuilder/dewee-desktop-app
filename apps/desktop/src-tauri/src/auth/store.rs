@@ -1,23 +1,40 @@
 //! Persistent account storage, all of it in the OS secure store. Refresh tokens and
 //! the account list live there; nothing is written to a plaintext file, and there is
 //! no fallback when the secure store is unavailable.
+//!
+//! Each value is its own small entry, because some stores cap an entry's size (Windows
+//! Credential Manager keeps at most 2,560 bytes): the list holds short account ids, and
+//! each account's record and refresh token are separate entries.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::secret::Secret;
 
 /// The keychain service name, shared by every entry this app writes.
 pub const SERVICE: &str = "sh.dewee.desktop";
 const INDEX_KEY: &str = "accounts";
+/// Most accounts one device keeps; the list of their ids stays well under any entry cap.
+pub const MAX_ACCOUNTS: usize = 20;
+/// Longest display text kept per field, so one account's record fits in one entry.
+const MAX_TEXT: usize = 128;
 
-#[derive(Debug)]
-pub struct StoreError;
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoreError {
+    /// The secure store cannot be used.
+    Unavailable,
+    /// The device already keeps `MAX_ACCOUNTS` accounts.
+    Full,
+}
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the secure store is unavailable")
+        f.write_str(match self {
+            StoreError::Unavailable => "the secure store is unavailable",
+            StoreError::Full => "too many accounts on this device",
+        })
     }
 }
 
@@ -29,33 +46,41 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// macOS Keychain, Windows Credential Manager or Linux Secret Service, through `keyring`.
-pub struct KeyringStore;
+pub struct KeyringStore {
+    service: &'static str,
+}
+
+impl Default for KeyringStore {
+    fn default() -> Self {
+        Self { service: SERVICE }
+    }
+}
 
 impl KeyringStore {
-    fn entry(key: &str) -> Result<keyring::Entry, StoreError> {
-        keyring::Entry::new(SERVICE, key).map_err(|_| StoreError)
+    fn entry(&self, key: &str) -> Result<keyring::Entry, StoreError> {
+        keyring::Entry::new(self.service, key).map_err(|_| StoreError::Unavailable)
     }
 }
 
 impl SecretStore for KeyringStore {
     fn get(&self, key: &str) -> Result<Option<String>, StoreError> {
-        match Self::entry(key)?.get_password() {
+        match self.entry(key)?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err(StoreError),
+            Err(_) => Err(StoreError::Unavailable),
         }
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), StoreError> {
-        Self::entry(key)?
+        self.entry(key)?
             .set_password(value)
-            .map_err(|_| StoreError)
+            .map_err(|_| StoreError::Unavailable)
     }
 
     fn delete(&self, key: &str) -> Result<(), StoreError> {
-        match Self::entry(key)?.delete_credential() {
+        match self.entry(key)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err(StoreError),
+            Err(_) => Err(StoreError::Unavailable),
         }
     }
 }
@@ -76,10 +101,33 @@ pub struct WorkspaceRef {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+impl AccountRecord {
+    /// A record for a person on a server; its id is short and stable for that pair.
+    pub fn new(issuer: &str, user_id: &str, name: &str, workspace: Option<WorkspaceRef>) -> Self {
+        Self {
+            id: account_id(issuer, user_id),
+            issuer: issuer.to_string(),
+            user_id: clip(user_id),
+            name: clip(name),
+            workspace: workspace.map(|w| WorkspaceRef {
+                id: clip(&w.id),
+                name: clip(&w.name),
+            }),
+        }
+    }
+}
+
+/// The stored list: which account is active, and the stored accounts in sign-in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccountIndex {
     pub active: Option<String>,
     pub accounts: Vec<AccountRecord>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct StoredIndex {
+    active: Option<String>,
+    accounts: Vec<String>,
 }
 
 /// Typed access to the account list and each account's refresh token.
@@ -97,48 +145,74 @@ impl Accounts {
         self.store.get(INDEX_KEY).map(|_| ())
     }
 
-    pub fn index(&self) -> Result<AccountIndex, StoreError> {
+    fn stored_index(&self) -> Result<StoredIndex, StoreError> {
         match self.store.get(INDEX_KEY)? {
-            // A damaged index lists no accounts rather than failing every start.
+            // A damaged list holds no accounts rather than failing every start.
             Some(raw) => Ok(serde_json::from_str(&raw).unwrap_or_default()),
-            None => Ok(AccountIndex::default()),
+            None => Ok(StoredIndex::default()),
         }
     }
 
-    fn save_index(&self, index: &AccountIndex) -> Result<(), StoreError> {
-        let raw = serde_json::to_string(index).map_err(|_| StoreError)?;
+    fn save_index(&self, index: &StoredIndex) -> Result<(), StoreError> {
+        let raw = serde_json::to_string(index).map_err(|_| StoreError::Unavailable)?;
         self.store.set(INDEX_KEY, &raw)
     }
 
+    /// The stored accounts. An account whose record is missing or damaged is left out.
+    pub fn index(&self) -> Result<AccountIndex, StoreError> {
+        let stored = self.stored_index()?;
+        let mut accounts = Vec::with_capacity(stored.accounts.len());
+        for id in &stored.accounts {
+            let record = self
+                .store
+                .get(&record_key(id))?
+                .and_then(|raw| serde_json::from_str::<AccountRecord>(&raw).ok())
+                .filter(|r| r.id == *id);
+            accounts.extend(record);
+        }
+        let active = stored
+            .active
+            .filter(|id| accounts.iter().any(|a| a.id == *id));
+        Ok(AccountIndex { active, accounts })
+    }
+
     pub fn refresh_token(&self, account_id: &str) -> Result<Option<Secret>, StoreError> {
-        Ok(self.store.get(&secret_key(account_id))?.map(Secret::new))
+        Ok(self.store.get(&token_key(account_id))?.map(Secret::new))
     }
 
     pub fn set_refresh_token(&self, account_id: &str, token: &Secret) -> Result<(), StoreError> {
-        self.store.set(&secret_key(account_id), token.expose())
+        self.store.set(&token_key(account_id), token.expose())
     }
 
     /// Store a new or refreshed account and make it the active one.
     pub fn save_active(&self, record: &AccountRecord, token: &Secret) -> Result<(), StoreError> {
+        let mut index = self.stored_index()?;
+        let known = index.accounts.contains(&record.id);
+        if !known && index.accounts.len() >= MAX_ACCOUNTS {
+            return Err(StoreError::Full);
+        }
         self.set_refresh_token(&record.id, token)?;
-        let mut index = self.index()?;
-        index.accounts.retain(|a| a.id != record.id);
-        index.accounts.push(record.clone());
+        let raw = serde_json::to_string(record).map_err(|_| StoreError::Unavailable)?;
+        self.store.set(&record_key(&record.id), &raw)?;
+        if !known {
+            index.accounts.push(record.id.clone());
+        }
         index.active = Some(record.id.clone());
         self.save_index(&index)
     }
 
     pub fn set_active(&self, account_id: Option<&str>) -> Result<(), StoreError> {
-        let mut index = self.index()?;
+        let mut index = self.stored_index()?;
         index.active = account_id.map(str::to_string);
         self.save_index(&index)
     }
 
-    /// Delete an account's token and its entry in the list.
+    /// Delete an account's token, its record and its entry in the list.
     pub fn remove(&self, account_id: &str) -> Result<(), StoreError> {
-        self.store.delete(&secret_key(account_id))?;
-        let mut index = self.index()?;
-        index.accounts.retain(|a| a.id != account_id);
+        self.store.delete(&token_key(account_id))?;
+        self.store.delete(&record_key(account_id))?;
+        let mut index = self.stored_index()?;
+        index.accounts.retain(|id| id != account_id);
         if index.active.as_deref() == Some(account_id) {
             index.active = None;
         }
@@ -146,8 +220,22 @@ impl Accounts {
     }
 }
 
-fn secret_key(account_id: &str) -> String {
+/// 24 hex characters of SHA-256 over the issuer and the user id.
+fn account_id(issuer: &str, user_id: &str) -> String {
+    let digest = Sha256::digest(format!("{issuer}\n{user_id}").as_bytes());
+    digest[..12].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_TEXT).collect()
+}
+
+fn token_key(account_id: &str) -> String {
     format!("refresh:{account_id}")
+}
+
+fn record_key(account_id: &str) -> String {
+    format!("account:{account_id}")
 }
 
 /// In-memory store for tests, with a switch that makes every call fail.
@@ -168,7 +256,7 @@ pub mod memory {
     impl MemoryStore {
         fn check(&self) -> Result<(), StoreError> {
             if self.broken.load(Ordering::SeqCst) {
-                Err(StoreError)
+                Err(StoreError::Unavailable)
             } else {
                 Ok(())
             }
@@ -194,5 +282,103 @@ pub mod memory {
             self.values.lock().unwrap().remove(key);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::memory::MemoryStore;
+    use super::*;
+
+    fn record(n: usize) -> AccountRecord {
+        let workspace = Some(WorkspaceRef {
+            id: format!("ws_{n:040}"),
+            name: "W".repeat(500),
+        });
+        AccountRecord::new(
+            "https://dewee.acme.example:8443",
+            &format!("user_{n:040}"),
+            &"N".repeat(500),
+            workspace,
+        )
+    }
+
+    fn largest_entry(store: &MemoryStore) -> usize {
+        let values = store.values.lock().unwrap();
+        values
+            .values()
+            .map(|v| v.encode_utf16().count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn keeps_every_entry_within_the_smallest_store_cap() {
+        let store = MemoryStore::default();
+        let accounts = Accounts::new(Box::new(store.clone()));
+        for n in 0..MAX_ACCOUNTS {
+            let token = Secret::new(format!("dfr_{n:043}"));
+            accounts.save_active(&record(n), &token).unwrap();
+        }
+        // Windows Credential Manager: 2,560 bytes of UTF-16, so 1,280 characters.
+        assert!(largest_entry(&store) <= 1280, "{}", largest_entry(&store));
+        assert_eq!(accounts.index().unwrap().accounts.len(), MAX_ACCOUNTS);
+        let extra = accounts.save_active(&record(MAX_ACCOUNTS), &Secret::new("dfr_x".into()));
+        assert_eq!(extra.unwrap_err(), StoreError::Full);
+        // Signing in again to a stored account is not a new account.
+        accounts
+            .save_active(&record(0), &Secret::new("dfr_again".into()))
+            .unwrap();
+        assert_eq!(accounts.index().unwrap().active, Some(record(0).id));
+    }
+
+    #[test]
+    fn removes_every_entry_of_an_account() {
+        let store = MemoryStore::default();
+        let accounts = Accounts::new(Box::new(store.clone()));
+        let (a, b) = (record(1), record(2));
+        accounts
+            .save_active(&a, &Secret::new("dfr_a".into()))
+            .unwrap();
+        accounts
+            .save_active(&b, &Secret::new("dfr_b".into()))
+            .unwrap();
+        accounts.remove(&b.id).unwrap();
+        let index = accounts.index().unwrap();
+        assert_eq!((index.active, index.accounts), (None, vec![a.clone()]));
+        assert!(!store.dump().contains(&b.id));
+        assert_eq!(a.id.len(), 24);
+    }
+
+    /// Round trip through the real OS store under a separate service name. Run it on
+    /// each platform with `cargo test -- --ignored`; it removes what it writes.
+    #[test]
+    #[ignore = "writes to the OS secure store"]
+    fn round_trips_through_the_os_secure_store() {
+        const TEST_SERVICE: &str = "sh.dewee.desktop.test";
+        let accounts = Accounts::new(Box::new(KeyringStore {
+            service: TEST_SERVICE,
+        }));
+        let records: Vec<AccountRecord> = (0..5).map(record).collect();
+        for (n, r) in records.iter().enumerate() {
+            accounts
+                .save_active(r, &Secret::new(format!("test-token-{n}")))
+                .unwrap();
+        }
+        let listed = accounts.index().unwrap().accounts;
+        let token = accounts.refresh_token(&records[4].id).unwrap();
+        let token = token.map(|s| s.expose().to_string());
+        for r in &records {
+            accounts.remove(&r.id).unwrap();
+        }
+        let left = accounts.index().unwrap().accounts.len();
+        KeyringStore {
+            service: TEST_SERVICE,
+        }
+        .delete(INDEX_KEY)
+        .unwrap();
+        assert_eq!(listed, records);
+        assert_eq!(token.as_deref(), Some("test-token-4"));
+        assert_eq!(left, 0);
     }
 }
