@@ -272,3 +272,25 @@ jobs:
             echo "::error::Release $TAG stays a draft: web=$WEB desktop=$DESKTOP"; exit 1
           fi
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false > /dev/null
+
+  back-merge:
+    # Stable tags live on main. Merging main back into dev keeps them reachable from
+    # dev, so the next beta is computed from the latest stable and never sorts below it.
+    needs: [version, publish]
+    if: needs.version.outputs.channel == 'stable' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Open a main -> dev pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          if [ -n "$(gh pr list --repo "$GITHUB_REPOSITORY" --base dev --head main --state open --json number --jq '.[].number')" ]; then
+            echo "A main -> dev pull request is already open"; exit 0
+          fi
+          gh pr create --repo "$GITHUB_REPOSITORY" --base dev --head main \
+            --title "chore(release): merge $TAG back into dev" \
+            --body "Keeps the stable tag $TAG reachable from dev so beta versions are computed from it. Merge with a merge commit."
