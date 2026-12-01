@@ -9,6 +9,15 @@ import { Recheck } from "../../features/work/recheck";
 import { useT } from "../../runtime";
 import { mcpTaskMessages } from "./messages";
 
+/** Why Dewee refused a stop, by error code; unlisted codes get the generic reason. */
+const REFUSAL_REASON: Record<string, "refusedWhy.access" | "refusedWhy.policy" | "refusedWhy.invalid" | "refusedWhy.revoked"> = {
+  UNAUTHORIZED: "refusedWhy.access",
+  PERMISSION_DENIED: "refusedWhy.access",
+  POLICY_DENIED: "refusedWhy.policy",
+  INVALID_REQUEST: "refusedWhy.invalid",
+  TENANT_ACCESS_REVOKED: "refusedWhy.revoked",
+};
+
 /** Sent as the stop reason. Fixed, not localized, so audit records read the same in every UI language. */
 export const STOP_REASON = "Cancelled from the Dewee client task view";
 
@@ -96,13 +105,9 @@ function StopResult({
   const check = useNativeTask(task.id, false);
   const current = check.data ?? task;
   const unknown = outcome.kind === "unknown" || outcome.kind === "prior-unknown";
-  // Any answer other than stopped or finished leaves a still-running task cancellable once re-checked.
-  const stillRunning =
-    outcome.kind !== "confirmed" &&
-    outcome.kind !== "finished" &&
-    check.fetchStatus === "idle" &&
-    !check.isError &&
-    current.state === "running";
+  // Only an unknown outcome may be tried again, and only once a re-check shows the task
+  // still running. A refusal is final: trying again would only be refused again.
+  const canTryAgain = unknown && check.fetchStatus === "idle" && !check.isError && current.state === "running";
   return (
     <div role="status" className="col" style={{ gap: 10 }}>
       <p className="s13" style={{ margin: 0 }}>
@@ -119,18 +124,19 @@ function StopResult({
           <>
             <Chip tone={outcome.state === "failed" ? "bad" : "ok"}>{tw(`status.${outcome.state}`)}</Chip> {t("stop.finished")}
           </>
+        ) : outcome.kind === "refused" ? (
+          <>
+            <Chip tone="bad">{tw("status.blocked")}</Chip> {t("stop.refused")} {t(REFUSAL_REASON[outcome.code] ?? "refusedWhy.invalid")}
+          </>
         ) : (
           <>
-            <Chip tone={outcome.kind === "refused" ? "bad" : "neutral"}>
-              {outcome.kind === "refused" ? tw("status.blocked") : tw("status.stale")}
-            </Chip>{" "}
-            {t(`stop.${outcome.kind}`)}
+            <Chip tone="neutral">{tw("status.stale")}</Chip> {t("stop.stale")}
           </>
         )}
       </p>
       <div className="row">
         <Button onClick={onClose}>{t("close")}</Button>
-        {stillRunning && <Button onClick={onTryAgain}>{t("stopAgain")}</Button>}
+        {canTryAgain && <Button onClick={onTryAgain}>{t("stopAgain")}</Button>}
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 import { formatTime, formatVnd } from "@dewee/core";
 import { Button, Chip, Dialog, Icon } from "@dewee/ui";
-import { useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { ApprovalOutcome } from "./approval-outcome";
 import { useIsPast } from "./clock";
@@ -16,11 +16,20 @@ import { useWorkSamples } from "./samples";
  * Dewee confirms, and an unknown outcome is re-checked, never resent.
  * `onClose` must be stable (useCallback) so focus is not reset while typing.
  */
-export function ApprovalDialog({ approval, onClose }: { approval: Approval | null; onClose: () => void }) {
+export function ApprovalDialog({
+  approval,
+  onClose,
+  returnAction,
+}: {
+  approval: Approval | null;
+  onClose: () => void;
+  /** Offered beside Close once the decision is answered, e.g. a way back to the conversation. */
+  returnAction?: ReactNode;
+}) {
   const t = useT(workMessages);
   return (
     <Dialog open={approval !== null} onClose={onClose} title={t("trustedTitle")}>
-      {approval && <ApprovalFlow key={approval.id} approval={approval} onClose={onClose} />}
+      {approval && <ApprovalFlow key={approval.id} approval={approval} onClose={onClose} returnAction={returnAction} />}
     </Dialog>
   );
 }
@@ -30,7 +39,7 @@ type Step = "review" | "approve" | "deny";
 /** Risk classes with a reviewed label; anything else gets a neutral one. */
 const RISK_LABEL: Record<string, "risk.external_send"> = { external_send: "risk.external_send" };
 
-function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () => void }) {
+function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval; onClose: () => void; returnAction?: ReactNode }) {
   const t = useT(workMessages);
   const locale = useLocale();
   const ctx = useWorkSamples()?.DEMO_APPROVAL_CONTEXT[approval.id];
@@ -38,6 +47,7 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
   const [reason, setReason] = useState("");
   const reasonId = useId();
   const blockId = useId();
+  const denyHintId = useId();
   const decision = useDecision();
   const list = useApprovals(false);
   const expired = useIsPast(approval.expiresAt);
@@ -52,6 +62,8 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
   const sending = useRef(false);
   const send = (d: Decision) => {
     if (sending.current || busy) return;
+    // The expiry timer can trail the clock slightly; never send an approval past its expiry.
+    if (d.kind === "approve" && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) return;
     sending.current = true;
     decision.mutate(d);
   };
@@ -123,7 +135,14 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
           <span className="small muted">{t("pendingHint")}</span>
         </div>
       ) : settled ? (
-        <ApprovalOutcome settled={settled} approvalId={approval.id} list={list} onClose={onClose} onReviewAgain={reviewAgain} />
+        <ApprovalOutcome
+          settled={settled}
+          approvalId={approval.id}
+          list={list}
+          onClose={onClose}
+          onReviewAgain={reviewAgain}
+          returnAction={returnAction}
+        />
       ) : step === "review" ? (
         <div className="col" style={{ gap: 6 }}>
           <div className="row wrap">
@@ -142,6 +161,17 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
             </span>
           )}
         </div>
+      ) : step === "approve" && expired ? (
+        // The request expired while the person was confirming: say so instead of offering a send.
+        <section role="status" className="card pad col" aria-label={t("expired")}>
+          <p className="s13" style={{ margin: 0 }}>
+            <Chip tone="bad">{t("expired")}</Chip> {t("expiredNote")}
+          </p>
+          <div className="row wrap">
+            <Button onClick={() => setStep("review")}>{t("back")}</Button>
+            <Button onClick={onClose}>{t("close")}</Button>
+          </div>
+        </section>
       ) : step === "approve" ? (
         <section className="card pad col" aria-label={t("confirmApproveTitle")}>
           <b>{t("confirmApproveTitle")}</b>
@@ -176,14 +206,20 @@ function ApprovalFlow({ approval, onClose }: { approval: Approval; onClose: () =
           </label>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
-            <Button
+            <GuardedButton
               variant="danger"
-              disabled={reason.trim() === ""}
+              blocked={reason.trim() === ""}
+              describedBy={denyHintId}
               onClick={() => send({ id: approval.id, kind: "deny", reason: reason.trim() })}
             >
               {t("confirmDenyBtn")}
-            </Button>
+            </GuardedButton>
           </div>
+          {reason.trim() === "" && (
+            <span id={denyHintId} className="small muted">
+              {t("addReason")}
+            </span>
+          )}
         </section>
       )}
     </div>

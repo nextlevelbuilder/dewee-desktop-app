@@ -1,4 +1,4 @@
-import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
+import type { ClientMethod, FixtureHandler } from "@dewee/core";
 
 /**
  * Demo fixtures for the agent profile and usage screens: the fictional bookstore
@@ -7,10 +7,10 @@ import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
  */
 
 const AGENTS = [
-  { id: "quote", displayName: "Quote Agent", status: "working" },
-  { id: "super", displayName: "Super Agent", status: "idle" },
-  { id: "code", displayName: "Code Agent", status: "idle" },
-  { id: "dispatch", displayName: "Dispatch Bot", status: "idle", partner: { name: "Giao Vận Nhanh" } },
+  { id: "quote", displayName: "Quote Agent", status: "active", isRunning: true },
+  { id: "super", displayName: "Super Agent", status: "active", isRunning: false },
+  { id: "code", displayName: "Code Agent", status: "active", isRunning: false },
+  { id: "dispatch", displayName: "Dispatch Bot", status: "active", isRunning: false, partner: { name: "Giao Vận Nhanh" } },
 ];
 
 const IDENTITIES: Record<string, Record<string, unknown>> = {
@@ -59,23 +59,18 @@ const IDENTITIES: Record<string, Record<string, unknown>> = {
   },
 };
 
-const SKILLS: Record<string, Array<{ name: string; enabled: boolean }>> = {
-  quote: [
-    { name: "price-sheet-lookup", enabled: true },
-    { name: "quote-draft", enabled: true },
-  ],
-  super: [
-    { name: "order-status", enabled: true },
-    { name: "policy-answer", enabled: true },
-    { name: "stock-check", enabled: true },
-  ],
-  code: [
-    { name: "repo-read", enabled: true },
-    { name: "test-runner", enabled: true },
-    { name: "deploy-preview", enabled: false },
-  ],
-  dispatch: [{ name: "delivery-booking", enabled: true }],
-};
+/** `skills.list` has no agent filter: it returns the skills visible in the workspace. */
+const SKILLS = [
+  { name: "price-sheet-lookup", enabled: true },
+  { name: "quote-draft", enabled: true },
+  { name: "order-status", enabled: true },
+  { name: "policy-answer", enabled: true },
+  { name: "stock-check", enabled: true },
+  { name: "repo-read", enabled: true },
+  { name: "test-runner", enabled: true },
+  { name: "deploy-preview", enabled: false },
+  { name: "delivery-booking", enabled: true },
+];
 
 const USAGE: Record<string, Record<string, unknown>> = {
   "this-month": {
@@ -120,12 +115,13 @@ function param(params: unknown, key: string): string | undefined {
 
 export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
   "agents.list": () => ({ agents: AGENTS }),
+  // Like the Gateway, an unknown id gets a minimal record rather than an error;
+  // the screen decides existence from the roster.
   "agent.identity.get": (params) => {
-    const identity = IDENTITIES[param(params, "agentId") ?? ""];
-    if (!identity) throw new RpcError({ code: "NOT_FOUND", message: "Agent not found" });
-    return identity;
+    const agentId = param(params, "agentId") ?? "";
+    return IDENTITIES[agentId] ?? { agentId };
   },
-  "skills.list": (params) => ({ skills: SKILLS[param(params, "agentId") ?? ""] ?? [] }),
+  "skills.list": () => ({ skills: SKILLS }),
   "usage.summary": (params) => USAGE[param(params, "period") ?? "this-month"] ?? USAGE["this-month"],
   "quota.usage": () => ({ currency: "VND", monthlyCap: 1_000_000, perAgentDaily: 200_000, atLimit: "pause-agents" }),
 };

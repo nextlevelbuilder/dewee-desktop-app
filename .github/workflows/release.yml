@@ -258,7 +258,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          # Hosted arm64 macOS runners are capacity-constrained and have repeatedly
+          # failed to start release jobs; the Intel image cross-builds the same
+          # universal (arm64 + x86_64) app.
+          - platform: macos-15-intel
             args: --target universal-apple-darwin
           - platform: ubuntu-22.04
             args: ""

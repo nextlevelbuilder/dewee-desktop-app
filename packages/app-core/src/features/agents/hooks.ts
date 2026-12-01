@@ -37,14 +37,18 @@ export function useAgentProfile(agentId: string | undefined) {
   });
 }
 
-export function useAgentSkills(agentId: string | undefined) {
+/**
+ * Skills visible in the workspace. `skills.list` has no agent filter, so no
+ * agent param is sent and the result must never be presented as one agent's
+ * skills.
+ */
+export function useWorkspaceSkills() {
   const { transport } = useRuntime();
   const ws = useScope();
   return useQuery({
-    queryKey: [ws, "skills.list", agentId],
-    enabled: Boolean(agentId),
+    queryKey: [ws, "skills.list"],
     retry: retryOnce,
-    queryFn: async () => parseSkills(await transport.request("skills.list", { agentId })),
+    queryFn: async () => parseSkills(await transport.request("skills.list")),
   });
 }
 
