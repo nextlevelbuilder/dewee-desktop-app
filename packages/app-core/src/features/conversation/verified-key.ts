@@ -119,16 +119,22 @@ export async function signOutAccount(
 }
 
 /**
- * True when `tag`'s account is signed out on this device. With no active session it is.
- * With another account active, that alone is not enough (the adapter keeps several accounts
- * and switches between them): the account must also be gone from the accounts stored here.
+ * True when `tag`'s account is signed out on this device. While it is the active account
+ * it is not. Otherwise the proof needed depends on who signed it out:
+ * - `"session"` (this window's own sign-out): no active session is enough. With another
+ *   account active it is not (the adapter keeps several accounts and switches between
+ *   them), so the account must also be gone from the accounts stored here.
+ * - `"stored"` (a sign-out heard from another window): the account must be gone from the
+ *   stored accounts even with no active session, because a session that merely expired
+ *   leaves its account stored (`SignInAdapter.listAccounts`). So a heard claim, forged or
+ *   not, never turns an expiry here into a discard.
  * A list that cannot be read, or not within `SIGN_OUT_CHECK_MS`, confirms nothing, so a
  * slow adapter never holds up a sign-out's time limit or a waiting send.
  */
-async function isSignedOut(adapter: SignInAdapter, tag: string): Promise<boolean> {
+async function isSignedOut(adapter: SignInAdapter, tag: string, proof: "session" | "stored"): Promise<boolean> {
   const decided = (): boolean | null => {
     const now = adapter.getSession();
-    if (now.status === "signed-out") return true;
+    if (now.status === "signed-out") return proof === "session" ? true : null;
     return accountTag(now.account) === tag ? false : null;
   };
   const first = decided();
@@ -181,7 +187,7 @@ export async function signOutsSettled(): Promise<void> {
 export function discardIfSignedOut(adapter: SignInAdapter, account: SignedInAccount): Promise<boolean> {
   return track(
     (async () => {
-      if (!(await isSignedOut(adapter, accountTag(account)))) return false;
+      if (!(await isSignedOut(adapter, accountTag(account), "session"))) return false;
       await announceSignOut(account);
       return true;
     })(),
@@ -236,9 +242,10 @@ async function tellOtherWindows(tag: string): Promise<void> {
 /**
  * Accounts another window said it signed out that this window's adapter has not confirmed
  * yet, with when the claim lapses. They are checked again on every session change here
- * until then. Within that time, any end of the session here confirms the claim (no session
- * counts as signed out), even an expiry; after it, a claim that was never confirmed (a
- * forged message, say) discards nothing.
+ * until then, and confirmed only once the account is gone from the accounts stored here
+ * (`isSignedOut` with `"stored"`): an expiry here leaves it stored, so a claim, forged or
+ * not, never turns an expiry into a discard. A claim not confirmed in time lapses, and
+ * what it named stays hidden until that account signs out here.
  */
 const heard = new Map<string, number>();
 /** How long a heard sign-out waits for this window's adapter to confirm it. */
@@ -257,7 +264,7 @@ function confirmHeard(): Promise<void> {
           heard.delete(tag);
           continue;
         }
-        if (!(await isSignedOut(adapter, tag))) continue;
+        if (!(await isSignedOut(adapter, tag, "stored"))) continue;
         heard.delete(tag);
         discardAccount(tag);
       }
@@ -279,8 +286,9 @@ export function setSignOutAdapter(adapter: SignInAdapter | null): void {
 /**
  * A message is a hint, never proof: any page of this origin could post one. It names the
  * account only by digest, so this window finds the account among the keys it holds, then
- * discards only once its own adapter confirms that account is signed out (now, or at a
- * later session change, since the other window's sign-out may reach this adapter later).
+ * discards only once its own adapter confirms that account is gone from this device (now,
+ * or at a later session change within `HEARD_SIGN_OUT_MS`, since the other window's
+ * sign-out may reach this adapter later; see `SignInAdapter.subscribe`).
  */
 async function heardSignOut(data: unknown): Promise<void> {
   if (!isSignOutMessage(data)) return;

@@ -242,7 +242,8 @@ describe("a sign-out in another window", () => {
     await waitFor(() => expect(heard).toHaveLength(2));
     const [forTest, forOther] = heard;
     // Here the test account is still active and stored; the other account is gone.
-    const fake = createFakeAdapter({ listAccounts: async () => [TEST_ACCOUNT] }, { status: "signed-in", account: TEST_ACCOUNT });
+    let stored: SignedInAccount[] = [TEST_ACCOUNT];
+    const fake = createFakeAdapter({ listAccounts: async () => stored }, { status: "signed-in", account: TEST_ACCOUNT });
     setSignOutAdapter(fake.adapter);
     const held = store();
     peer.postMessage(forTest);
@@ -251,9 +252,50 @@ describe("a sign-out in another window", () => {
     await signOutsSettled();
     expect(held.has(mine) && held.has(minesElsewhere)).toBe(true);
 
-    // The sign-out reaches this window's adapter later: the account it heard about goes then.
+    // The sign-out reaches this window's adapter later, its account no longer stored: it goes then.
+    stored = [];
     fake.setSession({ status: "signed-out" });
     await waitFor(() => expect([...held]).toEqual([]));
+  });
+
+  it("never lets a claim turn an expiry here into a discard while the account is still stored", async () => {
+    const { peer, heard } = otherWindow();
+    await announceSignOut(TEST_ACCOUNT);
+    await waitFor(() => expect(heard).toHaveLength(1));
+    const fake = createFakeAdapter({ listAccounts: async () => [TEST_ACCOUNT] }, { status: "signed-in", account: TEST_ACCOUNT });
+    setSignOutAdapter(fake.adapter);
+    const held = store();
+    const getSession = vi.spyOn(fake.adapter, "getSession");
+    // A forged claim while the account is active here, then a real expiry within the minute.
+    peer.postMessage(heard[0]);
+    await waitFor(() => expect(getSession).toHaveBeenCalled());
+    await signOutsSettled();
+    fake.setSession({ status: "signed-out" });
+    await signOutsSettled();
+    expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+  });
+
+  it("confirms nothing for a claim while the stored accounts cannot be read, even with no session here", async () => {
+    const { peer, heard } = otherWindow();
+    await announceSignOut(TEST_ACCOUNT);
+    await waitFor(() => expect(heard).toHaveLength(1));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fake = createFakeAdapter(
+      {
+        listAccounts: async () => {
+          throw new Error("storage locked");
+        },
+      },
+      { status: "signed-out" },
+    );
+    setSignOutAdapter(fake.adapter);
+    const held = store();
+    const getSession = vi.spyOn(fake.adapter, "getSession");
+    peer.postMessage(heard[0]);
+    await waitFor(() => expect(getSession).toHaveBeenCalled());
+    await signOutsSettled();
+    expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+    expect(warn).toHaveBeenCalled();
   });
 
   it("discards nothing on its own: a claim this window never confirmed lapses before a later expiry here", async () => {

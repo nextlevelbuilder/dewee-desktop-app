@@ -24,7 +24,12 @@ export interface SignInAdapter {
   begin(server: ServerInfo, opts: { signal: AbortSignal; onWaiting: (expiresAt: number) => void }): Promise<SignedInAccount>;
   /** Re-open the pending browser step, when the platform supports it. */
   reopen?(): void;
-  /** Accounts stored on this device (display identity only). */
+  /**
+   * Accounts stored on this device (display identity only). An account signed out with
+   * `signOut` is no longer listed; one whose session expired or was revoked stays listed
+   * until it is signed out. Other windows of the app rely on this to tell a sign-out,
+   * which discards what this device keeps for the account, from an expiry, which keeps it.
+   */
   listAccounts(): Promise<readonly SignedInAccount[]>;
   /** Make a stored account the active session; same completion rule as `begin`. */
   switchTo(id: string, signal: AbortSignal): Promise<SignedInAccount>;
@@ -43,6 +48,13 @@ export interface SignInAdapter {
    * (or, after the session ended, none). The observer refetches the open screen's data
    * inside this notification, so notifying earlier would load the new account's view
    * with the previous account's credentials.
+   *
+   * A sign-out in another window of this app must be reported here within 60 seconds
+   * (`HEARD_SIGN_OUT_MS`), with `listAccounts` no longer listing the account by then. That
+   * window's message to this one is only a claim; this window discards the account's
+   * unsent messages and drafts once its own adapter confirms the claim. A sign-out
+   * reported later is not applied here: what this window kept stays hidden, never shown
+   * to another identity, until the account signs out in this window.
    */
   subscribe(listener: () => void): () => void;
   /**
