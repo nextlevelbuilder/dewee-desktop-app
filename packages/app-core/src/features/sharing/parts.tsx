@@ -53,7 +53,7 @@ export function SettingsLayout({ children }: { children: ReactNode }) {
 
 /**
  * Reference copy of a trusted native prompt. On desktop it is labelled as a preview of
- * the separate trusted window and made inert; on web it is replaced by an explanation.
+ * the separate trusted window with every control disabled; on web it is replaced by an explanation.
  */
 export function TrustedPreview({ label, children }: { label: string; children: ReactNode }) {
   const t = useT(sharingMessages);
@@ -65,7 +65,7 @@ export function TrustedPreview({ label, children }: { label: string; children: R
         <Chip tone="neutral">{t("preview")}</Chip>
         <span className="small sub">{t("trustedWindow")}</span>
       </div>
-      <div inert>{children}</div>
+      <div>{children}</div>
       <div className="small muted">{t("trustedWindowNote")}</div>
     </section>
   );

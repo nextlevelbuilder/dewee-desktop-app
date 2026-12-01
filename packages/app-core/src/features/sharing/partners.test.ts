@@ -48,6 +48,7 @@ describe("formatters", () => {
     expect(formatRelative(new Date("2026-12-02T08:00:00Z"), now, "en")).toBe("2 hours ago");
     expect(formatRelative(new Date("2026-11-30T10:00:00Z"), now, "en")).toBe("2 days ago");
     expect(formatRelative(new Date("2026-12-02T08:00:00Z"), now, "vi")).toBe("2 giờ trước");
+    expect(formatRelative(new Date("2026-11-30T10:00:00Z"), now, "vi")).toBe("2 ngày trước");
     expect(formatRelative(new Date("2026-12-02T10:05:00Z"), now, "en")).toBe("now");
   });
 

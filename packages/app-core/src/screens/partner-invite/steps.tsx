@@ -76,6 +76,7 @@ export function PartnerStep({
             onChange={(e) => {
               setValue(e.target.value);
               setError(null);
+              if (found) onFound(null);
             }}
           />
           <Button type="submit" disabled={!partners} aria-describedby={partners ? undefined : offId}>

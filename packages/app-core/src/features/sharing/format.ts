@@ -4,9 +4,10 @@ const tag = (locale: Locale) => (locale === "vi" ? "vi-VN" : "en-GB");
 
 /** "2 hours ago" / "2 giờ trước". Future or invalid dates read as "now". */
 export function formatRelative(date: Date, now: Date, locale: Locale): string {
-  const rtf = new Intl.RelativeTimeFormat(tag(locale), { numeric: "auto" });
+  // "always" keeps mid-sentence output lowercase ("2 ngày trước", not "Hôm kia").
+  const rtf = new Intl.RelativeTimeFormat(tag(locale), { numeric: "always" });
   const seconds = Math.round((date.getTime() - now.getTime()) / 1000);
-  if (!Number.isFinite(seconds) || seconds > -45) return rtf.format(0, "second");
+  if (!Number.isFinite(seconds) || seconds > -45) return new Intl.RelativeTimeFormat(tag(locale), { numeric: "auto" }).format(0, "second");
   const minutes = Math.round(seconds / 60);
   if (minutes > -60) return rtf.format(minutes, "minute");
   const hours = Math.round(minutes / 60);

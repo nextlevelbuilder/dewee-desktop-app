@@ -69,6 +69,12 @@ describe("Devices", () => {
     expect((screen.getByRole("button", { name: "Take over" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("answers the stop shortcut", () => {
+    setup(Devices);
+    fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
+    expect(screen.getByText("Nothing is running, so there was nothing to stop.")).toBeTruthy();
+  });
+
   it("explains that consent is desktop-only on web", () => {
     setup(Devices, { platform: "web" });
     expect(screen.getByText("Permission prompts appear only in Dewee Desktop")).toBeTruthy();
@@ -151,6 +157,16 @@ describe("Partner invite", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.click(screen.getByRole("button", { name: "Send request to their owner" }));
     expect(screen.getByText("waiting for their owner")).toBeTruthy();
+  });
+
+  it("forgets a found partner when the handle is edited", () => {
+    setup(PartnerInvite);
+    const input = screen.getByRole("textbox", { name: "Partner workspace" });
+    fireEvent.change(input, { target: { value: "giaonhanmau" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "bad handle" } });
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("gates lookup and sending outside demo", () => {

@@ -53,7 +53,7 @@ function ModeB() {
         <div className="sh-preview-label">
           <Chip tone="neutral">{t("activeCaption")}</Chip>
         </div>
-        <div className="card pad col" inert>
+        <div className="card pad col">
           <div className="row">
             <span className="cu-dot" aria-hidden="true" style={{ background: "var(--seal)" }} />
             <b>{t("activeTitle")}</b>
