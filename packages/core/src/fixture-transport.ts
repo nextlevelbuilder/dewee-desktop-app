@@ -17,7 +17,8 @@ export function createFixtureTransport(handlers: Partial<Record<ClientMethod, Fi
     async request<T>(method: ClientMethod, params?: unknown): Promise<T> {
       if (disposed) throw new RpcError({ code: "DISPOSED", message: "Transport disposed" });
       const h = handlers[method];
-      if (!h) throw new RpcError({ code: "UNAVAILABLE", message: `${method} is not available in demo mode` });
+      // Retrying cannot help: demo mode never gains a handler at runtime.
+      if (!h) throw new RpcError({ code: "UNAVAILABLE", message: `${method} is not available in demo mode`, retryable: false });
       return (await h(params, emit)) as T;
     },
     subscribe(event, listener) {

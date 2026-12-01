@@ -4,12 +4,23 @@ export type ConnectionState = "connecting" | "connected" | "reconnecting" | "off
 
 export class RpcError extends Error {
   readonly code: string;
+  /** True only when the error said so; a missing flag reads as false. */
   readonly retryable: boolean;
+  /**
+   * The error's own retryable flag, or undefined when it carried none. The Gateway
+   * omits the flag unless it is true, so `classifyError` needs to tell "not sent"
+   * apart from an explicit false.
+   */
+  readonly retryableFlag: boolean | undefined;
+  /** Structured server context, such as a remediation; never shown to users as is. */
+  readonly details: unknown;
   constructor(err: ErrorShape) {
     super(err.message);
     this.name = "RpcError";
     this.code = err.code;
     this.retryable = err.retryable ?? false;
+    this.retryableFlag = err.retryable;
+    this.details = err.details;
   }
 }
 
