@@ -1,0 +1,156 @@
+import { RpcError } from "@dewee/core";
+import { describe, expect, it } from "vitest";
+import { demoHandlers } from "./demo";
+import {
+  classifyDeviceError,
+  DeviceListError,
+  deviceStatus,
+  knownPermissions,
+  shouldLoadDevices,
+  toDeviceList,
+  toDeviceView,
+} from "./devices";
+
+describe("device payload mapping", () => {
+  it("maps a complete row and counts only active grants", () => {
+    expect(
+      toDeviceView({
+        id: "d1",
+        name: "Front desk",
+        os: "Windows",
+        osVersion: "Windows 11",
+        status: "online",
+        brokerVersion: "0.3",
+        permissions: ["screen", 4, ""],
+        capabilities: { desktopControl: true },
+        grants: [{ state: "active" }, { state: "revoked" }, { status: "expired" }],
+        lastSeenAt: "2026-12-01T10:00:00Z",
+      }),
+    ).toEqual({
+      id: "d1",
+      name: "Front desk",
+      os: "windows",
+      osLabel: "Windows 11",
+      online: true,
+      lastSeenAt: new Date("2026-12-01T10:00:00Z"),
+      brokerVersion: "0.3",
+      permissions: ["screen"],
+      desktopControl: true,
+      activeGrants: 1,
+    });
+  });
+
+  it("leaves unreported facts unknown instead of guessing", () => {
+    const minimal = toDeviceView({ id: "x", label: "Kiosk", lastSeen: "not a date" });
+    expect(minimal).toMatchObject({ name: "Kiosk", os: "other", permissions: [] });
+    expect(minimal?.online).toBeUndefined();
+    expect(minimal?.desktopControl).toBeUndefined();
+    expect(minimal?.activeGrants).toBeUndefined();
+    expect(minimal?.lastSeenAt).toBeUndefined();
+    expect(minimal && deviceStatus(minimal)).toBeNull();
+  });
+
+  it("treats a grant without a state as unknown, and clamps an explicit count", () => {
+    expect(toDeviceView({ id: "x", name: "n", grants: [{ state: "active" }, {}] })?.activeGrants).toBeUndefined();
+    expect(toDeviceView({ id: "x", name: "n", activeGrants: -3 })?.activeGrants).toBe(0);
+    expect(toDeviceView({ id: "x", name: "n", activeGrants: 2, grants: [] })?.activeGrants).toBe(2);
+  });
+
+  it("reads connectivity from a boolean or a known status word only", () => {
+    expect(toDeviceView({ id: "x", name: "n", online: false })?.online).toBe(false);
+    expect(toDeviceView({ id: "x", name: "n", status: "Disconnected" })?.online).toBe(false);
+    expect(toDeviceView({ id: "x", name: "n", status: "sleeping" })?.online).toBeUndefined();
+  });
+
+  it("accepts numeric ids and Unix-second timestamps", () => {
+    const row = toDeviceView({ id: 42, name: "n", lastSeenAt: 1_764_583_200 });
+    expect(row?.id).toBe("42");
+    expect(row?.lastSeenAt?.toISOString()).toBe("2025-12-01T10:00:00.000Z");
+    expect(toDeviceView({ id: "x", name: "n", lastSeenAt: 1_764_583_200_000 })?.lastSeenAt?.toISOString()).toBe("2025-12-01T10:00:00.000Z");
+    expect(toDeviceView({ id: -1, name: "n" })).toBeNull();
+    expect(toDeviceView({ id: 1.5, name: "n" })).toBeNull();
+  });
+
+  it("drops malformed rows", () => {
+    expect(toDeviceView(null)).toBeNull();
+    expect(toDeviceView({ id: "x" })).toBeNull();
+    expect(toDeviceView({ id: " ", name: "n" })).toBeNull();
+  });
+});
+
+describe("device list envelope", () => {
+  it("accepts a wrapped or bare list and de-duplicates by id", () => {
+    expect(toDeviceList([{ id: "a", name: "A" }])).toEqual({ devices: [expect.objectContaining({ id: "a" })], skipped: 0 });
+    expect(toDeviceList([])).toEqual({ devices: [], skipped: 0 });
+    const deduped = toDeviceList([
+      { id: "a", name: "First" },
+      { id: "a", name: "Second" },
+    ]);
+    expect(deduped.devices.map((d) => d.name)).toEqual(["First"]);
+    expect(deduped.skipped).toBe(0);
+  });
+
+  it("counts unreadable rows so the screen can say some devices are missing", () => {
+    const list = toDeviceList({ devices: [{ id: "a", name: "A" }, 1, { id: "b" }] });
+    expect(list.devices).toHaveLength(1);
+    expect(list.skipped).toBe(2);
+  });
+
+  it("throws on an unrecognised envelope instead of reporting no devices", () => {
+    expect(() => toDeviceList("nope")).toThrow(DeviceListError);
+    expect(() => toDeviceList({ devices: "nope" })).toThrow(DeviceListError);
+    expect(() => toDeviceList({ items: [{ id: "a", name: "A" }] })).toThrow(DeviceListError);
+  });
+
+  it("throws when a non-empty list has no readable row", () => {
+    expect(() => toDeviceList([{ id: "a" }, null])).toThrow(DeviceListError);
+  });
+
+  it("maps every demo fixture row", async () => {
+    const payload = await demoHandlers["browser.device.list"]!(undefined, () => {});
+    expect(toDeviceList(payload).devices.map((d) => deviceStatus(d)?.kind)).toEqual(["grants", "offline", "limited"]);
+  });
+});
+
+describe("device error kinds", () => {
+  it("separates denials and unreadable responses from plain failures", () => {
+    expect(classifyDeviceError(new DeviceListError("x"))).toBe("unreadable");
+    expect(classifyDeviceError(new RpcError({ code: "PERMISSION_DENIED", message: "no" }))).toBe("denied");
+    expect(classifyDeviceError(new RpcError({ code: "FORBIDDEN", message: "no" }))).toBe("denied");
+    expect(classifyDeviceError(new RpcError({ code: "UNAVAILABLE", message: "down" }))).toBe("failed");
+    expect(classifyDeviceError(new Error("network"))).toBe("failed");
+  });
+});
+
+describe("known permissions", () => {
+  it("names only known permissions and ignores prototype keys", () => {
+    expect(knownPermissions(["screen", "constructor", "__proto__", "toString", "hasOwnProperty", "accessibility", "screen"])).toEqual([
+      "screen",
+      "accessibility",
+    ]);
+  });
+});
+
+describe("device status", () => {
+  const base = toDeviceView({ id: "d", name: "D", online: true })!;
+
+  it("puts an active grant first, then connectivity, then platform limits", () => {
+    expect(deviceStatus({ ...base, activeGrants: 1, online: false })).toEqual({ kind: "grants", tone: "warn", count: 1 });
+    expect(deviceStatus({ ...base, online: false, desktopControl: false })).toEqual({ kind: "offline", tone: "neutral" });
+    expect(deviceStatus({ ...base, desktopControl: false })).toEqual({ kind: "limited", tone: "neutral" });
+    expect(deviceStatus(base)).toEqual({ kind: "online", tone: "ok" });
+  });
+
+  it("claims nothing when connectivity and grants are unknown", () => {
+    expect(deviceStatus({ ...base, online: undefined })).toBeNull();
+  });
+});
+
+describe("device data source", () => {
+  it("reads only when live or in a demo runtime", () => {
+    expect(shouldLoadDevices("live", false)).toBe(true);
+    expect(shouldLoadDevices("dark", true)).toBe(true);
+    expect(shouldLoadDevices("dark", false)).toBe(false);
+    expect(shouldLoadDevices("gated", false)).toBe(false);
+  });
+});
