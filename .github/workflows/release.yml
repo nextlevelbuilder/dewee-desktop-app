@@ -60,7 +60,11 @@ jobs:
           # A beta tag on HEAD never blocks the stable release of that commit.
           EXISTING=$(git tag --points-at HEAD | grep -E "$SAME_CHANNEL" | head -1 || true)
           if [ -n "$EXISTING" ]; then
-            DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$EXISTING" --jq .draft 2>/dev/null || echo missing)
+            # Only "not found" means unpublished; any other API error stops the run.
+            if DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$EXISTING" --jq .draft 2>api-error.txt); then :
+            elif grep -q "HTTP 404" api-error.txt; then DRAFT=missing
+            else cat api-error.txt; echo "::error::Could not check the release for $EXISTING"; exit 1
+            fi
             if [ "$DRAFT" = false ]; then
               echo "HEAD is already released on $CHANNEL as $EXISTING"
               echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
@@ -95,11 +99,32 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
+      - name: Code signing is configured
+        # Runs before the draft job, so a stable release without signing never pushes a tag.
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          MISSING=0
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Stable macOS builds need the $v repository secret"; MISSING=1; fi
+          done
+          # Windows signing needs bundle.windows signCommand or certificateThumbprint.
+          if ! node -e "
+            const w = require('./apps/desktop/src-tauri/tauri.conf.json').bundle?.windows ?? {};
+            process.exit(w.signCommand || w.certificateThumbprint ? 0 : 1)"; then
+            echo "::error::Stable Windows builds need code signing configured in tauri.conf.json"; MISSING=1
+          fi
+          exit $MISSING
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
@@ -204,7 +229,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
@@ -243,34 +268,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Stable installers must be signed
-        # Signing secrets must be repository secrets: this job has no environment.
-        # macOS signs and notarizes through the APPLE_* variables passed to the build
-        # step below. Windows signing is not wired yet (it needs bundle.windows
-        # signCommand or certificateThumbprint in tauri.conf.json), so stable Windows
-        # builds fail until it is.
-        if: needs.version.outputs.channel == 'stable' && runner.os != 'Linux'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            for v in APPLE_CERTIFICATE APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID; do
-              if [ -z "${!v}" ]; then echo "::error::Stable macOS builds need the $v secret"; exit 1; fi
-            done
-          fi
-          if [ "$RUNNER_OS" = Windows ] && ! node -e "
-            const w = require('./apps/desktop/src-tauri/tauri.conf.json').bundle?.windows ?? {};
-            process.exit(w.signCommand || w.certificateThumbprint ? 0 : 1)"; then
-            echo "::error::Stable Windows builds need code signing configured in tauri.conf.json"; exit 1
-          fi
       - name: Linux WebView dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
@@ -288,21 +289,34 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: node .github/scripts/stamp-desktop-version.mjs "$VERSION"
+      - name: Signing variables (stable macOS only)
+        # Tauri treats a defined but empty APPLE_* variable as configured and fails,
+        # so they are exported only where they are used, right before the build so
+        # setup and install steps never see them. full-suite checked them.
+        if: needs.version.outputs.channel == 'stable' && runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            DELIM="EOF_$(openssl rand -hex 16)"
+            { echo "$v<<$DELIM"; printf '%s\n' "${!v}"; echo "$DELIM"; } >> "$GITHUB_ENV"
+          done
       - name: Build and upload installers
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VITE_APP_VERSION: ${{ needs.version.outputs.version }}
           VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
-          # Empty on beta (unsigned by decision); required and checked above for stable.
-          APPLE_CERTIFICATE: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ needs.version.outputs.channel == 'stable' && secrets.APPLE_TEAM_ID || '' }}
         with:
           projectPath: apps/desktop
+          # The workspace uses pnpm; without this the action runs `npm run tauri`.
+          tauriScript: pnpm tauri
           releaseId: ${{ needs.draft.outputs.release_id }}
           # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only.
           args: ${{ matrix.args }} ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
@@ -336,6 +350,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - name: Open a main -> dev pull request
