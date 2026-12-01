@@ -1,9 +1,9 @@
-import { SignInFailure } from "@dewee/app-core";
+import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
 import { classifyError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
-import { type BffAdapterOptions, BffSignInAdapter, openWorkspaces, WorkspaceSwitchRefused } from "./bff-sign-in-adapter";
+import { type BffAdapterOptions, BffSignInAdapter, openWorkspaces } from "./bff-sign-in-adapter";
 import { BffTransport, mapHistory } from "./bff-transport";
 
 const ISSUER = "https://issuer.example";
@@ -32,7 +32,8 @@ function fakeBff(routes: Record<string, Handler>) {
     const method = init?.method ?? "GET";
     const call = { method, path, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
-    const handler = routes[`${method} ${path}`];
+    // An explicit `fresh` read reaches the same route; tests that care look at `calls`.
+    const handler = routes[`${method} ${path}`] ?? routes[`${method} ${path.replace(/\?fresh=1$/, "")}`];
     return handler ? handler(call) : Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
   };
   return { fetch, calls };
@@ -351,10 +352,20 @@ describe("workspace switching", () => {
     expect(parts.adapter.workspaceId()).toBe("ws_1");
   });
 
-  it("throws the refusal the wiring asks for", async () => {
-    class ShellRefused extends Error {}
-    const { parts } = await boot({ "GET /bff/api/workspaces": threeWorkspaces }, { refused: () => new ShellRefused() });
-    await expect(parts.adapter.switchWorkspace("ws_9")).rejects.toBeInstanceOf(ShellRefused);
+  it("reads the list fresh on start-up and before a switch, and from the BFF cache otherwise", async () => {
+    let calls = 0;
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces": () => {
+        calls += 1;
+        return calls === 1 ? Response.json({ error: { code: "internal" } }, { status: 503 }) : threeWorkspaces();
+      },
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+    });
+    await parts.parts.transport.request("agents.list");
+    await parts.adapter.switchWorkspace("ws_2");
+    expect(
+      bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces?") || c.path === "/bff/api/workspaces").map((c) => c.path),
+    ).toEqual(["/bff/api/workspaces?fresh=1", "/bff/api/workspaces", "/bff/api/workspaces?fresh=1"]);
   });
 
   it("reads the workspace again on first use when start-up could not", async () => {

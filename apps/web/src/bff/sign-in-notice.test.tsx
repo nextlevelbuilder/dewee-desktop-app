@@ -95,7 +95,8 @@ async function mountSignedIn(path: string, answer: (path: string) => Response, n
         session: { user: { id: "u_1", email: "an@example.com", displayName: "An" }, expiresAt: "" },
         csrfToken: "c".repeat(43),
       });
-    if (p === "/bff/api/workspaces") return Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
+    if (p === "/bff/api/workspaces" || p === "/bff/api/workspaces?fresh=1")
+      return Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
     return answer(p);
   };
   const probe = await probeBff({ fetch, nav: browserNavigator(), timeoutMs: 1_000, notify });

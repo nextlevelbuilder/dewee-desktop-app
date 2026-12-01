@@ -7,6 +7,7 @@ import type { ChoiceStorage } from "./bff/bff-sign-in-adapter";
 import { type BootView, startBoot } from "./bff/boot";
 import { BootScreen, SignInNoticeBanner } from "./bff/boot-screen";
 import { NoticeStore, takeSignInReason } from "./bff/sign-in-notice";
+import { connectWorkspaces } from "./bff/workspace-bridge";
 import { createWebPwaHost } from "./pwa";
 
 const storage: PreferenceStorage & ChoiceStorage = {
@@ -61,6 +62,8 @@ async function mount(bff: BffParts | null): Promise<void> {
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     pwa,
   };
+  // The shell's workspace menu switches through the BFF adapter.
+  if (bff) connectWorkspaces(bff.adapter);
   const app = <App runtime={runtime} router={createRouter("browser")} />;
   root.render(
     <StrictMode>
