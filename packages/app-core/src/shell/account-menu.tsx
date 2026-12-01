@@ -1,7 +1,8 @@
 import type { ThemePref } from "@dewee/core";
 import { Avatar, formatShortcut, Icon, Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "@dewee/ui";
-import { useCallback } from "react";
+import { type ReactNode, useCallback } from "react";
 import { type NavigateFunction, useNavigate } from "react-router";
+import { useSignOutConfirm } from "../features/conversation/sign-out-confirm";
 import { discardIfSignedOut, signOutAccount } from "../features/conversation/verified-key";
 import { type SignInAdapter, useSignInAdapter } from "../features/start/sign-in-adapter";
 import { useRuntime, useT } from "../runtime";
@@ -78,12 +79,20 @@ export async function signOutHere(
   useSession.setState({ signingOut: false, signOutFailed: answer === "timeout" ? "timeout" : "failed" });
 }
 
-/** The account menu's sign-out, also offered as Retry when it did not happen. */
-export function useSignOutAction(): () => void {
+const signingOutNow = () => useSession.getState().signingOut;
+
+/**
+ * The account menu's sign-out, also offered as Try again when it did not happen. With
+ * unsent messages or drafts for the account it asks first, with the same confirmation as
+ * Settings (`useSignOutConfirm`); render `dialog` next to the control. While a sign-out
+ * runs, another request does nothing.
+ */
+export function useSignOutAction(): { request(): void; dialog: ReactNode } {
   const { adapter } = useSignInAdapter();
   const clearScopedData = useClearWorkspaceData();
   const navigate = useNavigate();
-  return useCallback(() => void signOutHere(adapter, clearScopedData, navigate), [adapter, clearScopedData, navigate]);
+  const signOutNow = useCallback(() => void signOutHere(adapter, clearScopedData, navigate), [adapter, clearScopedData, navigate]);
+  return useSignOutConfirm(adapter, signOutNow, signingOutNow);
 }
 
 /** Account menu from the avatar: identity, language, theme, settings, shortcuts, install, sign out. */
@@ -95,63 +104,66 @@ export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts():
   const theme = preferences((s) => s.theme);
   const user = useSession((s) => s.user);
   const workspace = useSession((s) => s.workspace);
-  const signOutNow = useSignOutAction();
+  const signOutAction = useSignOutAction();
   const signingOut = useSession((s) => s.signingOut);
   const { snapshot } = usePwa();
   const canInstall = snapshot.install === "available" || snapshot.install === "ios-manual";
 
   return (
-    <Menu
-      label={t("accountMenu")}
-      align="end"
-      triggerClassName={user ? "av-btn" : "ri av-btn"}
-      triggerLabel={user ? `${t("accountMenu")}: ${t("signedIn", { name: user.name })}` : `${t("accountMenu")}: ${t("notSignedIn")}`}
-      trigger={user ? <Avatar name={user.name} /> : <Icon name="user" size={18} />}
-    >
-      <MenuNote>
-        {user ? (
-          <>
-            <b>{user.name}</b>
-            {workspace && <span>{workspace.name}</span>}
-          </>
-        ) : (
-          <b>{t("notSignedIn")}</b>
-        )}
-      </MenuNote>
-      <MenuSeparator />
-      <MenuGroup label={t("language")}>
-        <MenuItem checked={locale === "en"} onSelect={() => preferences.getState().setLocale("en")}>
-          <span lang="en">{t("languageEn")}</span>
-        </MenuItem>
-        <MenuItem checked={locale === "vi"} onSelect={() => preferences.getState().setLocale("vi")}>
-          <span lang="vi">{t("languageVi")}</span>
-        </MenuItem>
-      </MenuGroup>
-      <MenuGroup label={t("theme")}>
-        {THEMES.map((th) => (
-          <MenuItem key={th.value} checked={theme === th.value} onSelect={() => preferences.getState().setTheme(th.value)}>
-            {t(th.key)}
+    <>
+      <Menu
+        label={t("accountMenu")}
+        align="end"
+        triggerClassName={user ? "av-btn" : "ri av-btn"}
+        triggerLabel={user ? `${t("accountMenu")}: ${t("signedIn", { name: user.name })}` : `${t("accountMenu")}: ${t("notSignedIn")}`}
+        trigger={user ? <Avatar name={user.name} /> : <Icon name="user" size={18} />}
+      >
+        <MenuNote>
+          {user ? (
+            <>
+              <b>{user.name}</b>
+              {workspace && <span>{workspace.name}</span>}
+            </>
+          ) : (
+            <b>{t("notSignedIn")}</b>
+          )}
+        </MenuNote>
+        <MenuSeparator />
+        <MenuGroup label={t("language")}>
+          <MenuItem checked={locale === "en"} onSelect={() => preferences.getState().setLocale("en")}>
+            <span lang="en">{t("languageEn")}</span>
           </MenuItem>
-        ))}
-      </MenuGroup>
-      <MenuSeparator />
-      <MenuItem keepFocus onSelect={() => navigate("/settings")}>
-        {t("settings")}
-      </MenuItem>
-      <MenuItem hint={formatShortcut("?")} onSelect={onShowShortcuts}>
-        {t("shortcuts")}
-      </MenuItem>
-      {canInstall && <MenuItem onSelect={onInstall}>{t("installApp")}</MenuItem>}
-      <MenuSeparator />
-      {user ? (
-        <MenuItem keepFocus busy={signingOut} onSelect={signOutNow}>
-          {signingOut ? t("signingOut") : t("signOut")}
+          <MenuItem checked={locale === "vi"} onSelect={() => preferences.getState().setLocale("vi")}>
+            <span lang="vi">{t("languageVi")}</span>
+          </MenuItem>
+        </MenuGroup>
+        <MenuGroup label={t("theme")}>
+          {THEMES.map((th) => (
+            <MenuItem key={th.value} checked={theme === th.value} onSelect={() => preferences.getState().setTheme(th.value)}>
+              {t(th.key)}
+            </MenuItem>
+          ))}
+        </MenuGroup>
+        <MenuSeparator />
+        <MenuItem keepFocus onSelect={() => navigate("/settings")}>
+          {t("settings")}
         </MenuItem>
-      ) : (
-        <MenuItem keepFocus onSelect={() => navigate("/login")}>
-          {t("signIn")}
+        <MenuItem hint={formatShortcut("?")} onSelect={onShowShortcuts}>
+          {t("shortcuts")}
         </MenuItem>
-      )}
-    </Menu>
+        {canInstall && <MenuItem onSelect={onInstall}>{t("installApp")}</MenuItem>}
+        <MenuSeparator />
+        {user ? (
+          <MenuItem keepFocus busy={signingOut} onSelect={signOutAction.request}>
+            {signingOut ? t("signingOut") : t("signOut")}
+          </MenuItem>
+        ) : (
+          <MenuItem keepFocus onSelect={() => navigate("/login")}>
+            {t("signIn")}
+          </MenuItem>
+        )}
+      </Menu>
+      {signOutAction.dialog}
+    </>
   );
 }

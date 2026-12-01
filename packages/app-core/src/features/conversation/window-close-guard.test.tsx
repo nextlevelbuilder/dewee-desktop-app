@@ -77,7 +77,11 @@ describe("desktop window close", () => {
     act(() => {
       answer = requestClose();
     });
-    expect(within(await screen.findByRole("dialog")).getByText(/This device has 1 draft\./)).toBeTruthy();
+    expect(
+      within(await screen.findByRole("dialog")).getByText(
+        "This device has 1 draft. It's kept only while Dewee is open, so closing discards it, and it can't be recovered.",
+      ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stay" }));
     await expect(answer).resolves.toBe(false);
 
@@ -85,7 +89,11 @@ describe("desktop window close", () => {
     act(() => {
       answer = requestClose();
     });
-    expect(within(await screen.findByRole("dialog")).getByText(/This device has 1 unsent message and 1 draft\./)).toBeTruthy();
+    expect(
+      within(await screen.findByRole("dialog")).getByText(
+        "This device has 1 unsent message and 1 draft. They're kept only while Dewee is open, so closing discards them, and they can't be recovered.",
+      ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stay" }));
     await expect(answer).resolves.toBe(false);
   });

@@ -15,6 +15,10 @@ export function WindowCloseGuard() {
   const { onCloseRequested } = useRuntime();
   const t = useT(convMessages);
   const describe = useDescribeUnsent();
+  const closeBody = (counts: UnsentCounts) => {
+    const { what, one } = describe(counts);
+    return t(one ? "closeBodyOne" : "closeBodyOther", { what });
+  };
   const [asking, setAsking] = useState<UnsentCounts | null>(null);
   const answer = useRef<((close: boolean) => void) | null>(null);
 
@@ -47,7 +51,7 @@ export function WindowCloseGuard() {
       open={asking !== null}
       destructive
       title={t("closeTitle")}
-      body={asking ? t("closeBody", { what: describe(asking) }) : ""}
+      body={asking ? closeBody(asking) : ""}
       cancelLabel={t("leaveStay")}
       confirmLabel={t("closeDiscard")}
       onCancel={stay}

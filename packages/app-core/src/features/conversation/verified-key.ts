@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useSession } from "../../shell/session";
 import { type SignInAdapter, useSignInSession } from "../start/sign-in-adapter";
 import type { SignedInAccount } from "../start/sign-in-flow";
@@ -17,7 +18,11 @@ export function verifiedKey(account: SignedInAccount, part: string): string {
  * session agrees with it, so a key never pairs two identities during a switch.
  */
 export function useVerifiedKey(part: string | null): string | null {
-  const { session } = useSignInSession();
+  const { session, adapter } = useSignInSession();
+  // The adapter that confirms sign-outs heard from other windows (see `heardSignOut`).
+  useEffect(() => {
+    if (adapter) setSignOutAdapter(adapter);
+  }, [adapter]);
   const user = useSession((s) => s.user);
   const workspace = useSession((s) => s.workspace);
   if (!part || session.status !== "signed-in" || !user) return null;
@@ -93,10 +98,10 @@ export function announceSignOut(account: SignedInAccount): Promise<void> {
 
 /**
  * Signs `account` out through the adapter, then discards what this device keeps for it
- * when the account is no longer signed in. The session decides, not the promise: a
- * sign-out that ended the session and then rejected (credentials removed, server revoke
- * failed) still discards, and one that left the account signed in discards nothing.
- * Returns whether the account is signed out.
+ * once the account is signed out (`isSignedOut`). The adapter's state decides, not the
+ * promise: a sign-out that ended the session and then rejected (credentials removed, server
+ * revoke failed) still discards; one that left the account active, or stored while another
+ * account became active, discards nothing. Returns whether the account is signed out.
  */
 export async function signOutAccount(
   adapter: SignInAdapter,
@@ -109,19 +114,66 @@ export async function signOutAccount(
     // The session read below is the outcome; the caller reports a sign-out that did not happen.
     console.warn("Sign-out did not complete", error);
   }
+  setSignOutAdapter(adapter);
   return discardIfSignedOut(adapter, account);
 }
 
 /**
- * The decision `signOutAccount` makes once the adapter answers: when `account` is no longer
- * signed in, discards what this device keeps for it and resolves true. A sign-out flow that
- * stops waiting on a slow adapter (a time limit) calls it to settle the outcome it can see.
+ * True when `tag`'s account is signed out on this device. With no active session it is.
+ * With another account active, that alone is not enough (the adapter keeps several accounts
+ * and switches between them): the account must also be gone from the accounts stored here.
+ * A list that cannot be read confirms nothing.
  */
-export async function discardIfSignedOut(adapter: SignInAdapter, account: SignedInAccount): Promise<boolean> {
-  const now = adapter.getSession();
-  const ended = now.status === "signed-out" || accountTag(now.account) !== accountTag(account);
-  if (ended) await announceSignOut(account);
-  return ended;
+async function isSignedOut(adapter: SignInAdapter, tag: string): Promise<boolean> {
+  const decided = (): boolean | null => {
+    const now = adapter.getSession();
+    if (now.status === "signed-out") return true;
+    return accountTag(now.account) === tag ? false : null;
+  };
+  const first = decided();
+  if (first !== null) return first;
+  let stored: readonly SignedInAccount[];
+  try {
+    stored = await adapter.listAccounts();
+  } catch (error) {
+    console.warn("Couldn't confirm the sign-out: the stored accounts did not load", error);
+    return false;
+  }
+  // The session may have changed while the list loaded.
+  return decided() ?? !stored.some((a) => accountTag(a) === tag);
+}
+/** Discard decisions under way; a send that could be discarded waits for them (`signOutsSettled`). */
+const settling = new Set<Promise<unknown>>();
+
+function track<T>(work: Promise<T>): Promise<T> {
+  settling.add(work);
+  const done = () => settling.delete(work);
+  work.then(done, done);
+  return work;
+}
+
+/**
+ * Resolves once every sign-out decision under way here has finished: from this window's
+ * sign-out flow or from a sign-out heard from another window. A send that must not go out
+ * for a discarded message awaits this, then checks again that the message is still kept.
+ */
+export async function signOutsSettled(): Promise<void> {
+  while (settling.size) await Promise.allSettled([...settling]);
+}
+
+/**
+ * The decision `signOutAccount` makes once the adapter answers: when `account` is signed out
+ * (`isSignedOut`), discards what this device keeps for it and resolves true. A sign-out flow
+ * that stops waiting on a slow adapter (a time limit) calls it to settle what it can see.
+ */
+export function discardIfSignedOut(adapter: SignInAdapter, account: SignedInAccount): Promise<boolean> {
+  return track(
+    (async () => {
+      if (!(await isSignedOut(adapter, accountTag(account)))) return false;
+      await announceSignOut(account);
+      return true;
+    })(),
+  );
 }
 
 // Other windows of this app (same origin) hear about an explicit sign-out too. The message
@@ -169,6 +221,46 @@ async function tellOtherWindows(tag: string): Promise<void> {
   }
 }
 
+/**
+ * Accounts another window said it signed out that this window's adapter has not confirmed
+ * yet; they are checked again on every session change here.
+ */
+const heard = new Set<string>();
+let signOutAdapter: SignInAdapter | null = null;
+let stopWatching: (() => void) | null = null;
+
+/** Discards the heard accounts this window's adapter now confirms are signed out. */
+function confirmHeard(): Promise<void> {
+  const adapter = signOutAdapter;
+  if (!adapter || heard.size === 0) return Promise.resolve();
+  return track(
+    (async () => {
+      for (const tag of [...heard]) {
+        if (!(await isSignedOut(adapter, tag))) continue;
+        heard.delete(tag);
+        discardAccount(tag);
+      }
+    })(),
+  );
+}
+
+/**
+ * The adapter that confirms sign-outs heard from other windows. `useVerifiedKey` and
+ * `signOutAccount` set it; without one, a heard sign-out discards nothing.
+ */
+export function setSignOutAdapter(adapter: SignInAdapter | null): void {
+  if (adapter === signOutAdapter) return;
+  stopWatching?.();
+  signOutAdapter = adapter;
+  stopWatching = adapter ? adapter.subscribe(() => void confirmHeard().catch(report)) : null;
+}
+
+/**
+ * A message is a hint, never proof: any page of this origin could post one. It names the
+ * account only by digest, so this window finds the account among the keys it holds, then
+ * discards only once its own adapter confirms that account is signed out (now, or at a
+ * later session change, since the other window's sign-out may reach this adapter later).
+ */
 async function heardSignOut(data: unknown): Promise<void> {
   if (!isSignOutMessage(data)) return;
   const tags = new Set<string>();
@@ -180,7 +272,8 @@ async function heardSignOut(data: unknown): Promise<void> {
   }
   for (const tag of tags) {
     if ((await digest(tag)) === data.account) {
-      discardAccount(tag);
+      heard.add(tag);
+      await confirmHeard();
       return;
     }
   }
@@ -194,7 +287,7 @@ function listen(): void {
   if (typeof window === "undefined") return;
   if (typeof BroadcastChannel === "function") {
     channel = new BroadcastChannel(CHANNEL);
-    channel.onmessage = (e: MessageEvent<unknown>) => heardSignOut(e.data).catch(report);
+    channel.onmessage = (e: MessageEvent<unknown>) => void track(heardSignOut(e.data)).catch(report);
     return;
   }
   window.addEventListener("storage", (e) => {
@@ -205,7 +298,7 @@ function listen(): void {
     } catch {
       return;
     }
-    heardSignOut(data).catch(report);
+    void track(heardSignOut(data)).catch(report);
   });
 }
 

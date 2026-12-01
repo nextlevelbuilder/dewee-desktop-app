@@ -18,7 +18,7 @@ import {
   sendsInFlight,
   settleSend,
 } from "./unsettled";
-import { useVerifiedKey } from "./verified-key";
+import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
 /** One conversation's history query, the same for the screen's observer and for a "Check and retry". */
 function historyQuery(
@@ -304,6 +304,9 @@ export function useChatSession(target: ChatTarget | null) {
       }
       if (!fresh) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       if (hasLanded(fresh, m)) return settleSend(from, id, { retired: true });
+      // A sign-out being confirmed now (here or heard from another window) may discard it:
+      // let that finish, then check again right before sending.
+      await signOutsSettled();
       // Switched away while checking: the result stays with its own conversation, unsent.
       if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.

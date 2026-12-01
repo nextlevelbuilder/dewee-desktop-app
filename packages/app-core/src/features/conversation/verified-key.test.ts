@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
-import { announceSignOut, keepUntilSignOut, signOutAccount, verifiedKey } from "./verified-key";
+import { announceSignOut, keepUntilSignOut, setSignOutAdapter, signOutAccount, signOutsSettled, verifiedKey } from "./verified-key";
 
 const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
 const CHANNEL = "dewee:sign-out";
@@ -85,16 +85,55 @@ describe("signOutAccount", () => {
     expect([...held]).toEqual([theirs]);
   });
 
-  it("counts a sign-out that left another account signed in as done", async () => {
+  it("counts a sign-out that left another account active as done once this one is no longer stored", async () => {
     const held = store();
-    const fake = createFakeAdapter({}, signedIn);
+    const fake = createFakeAdapter({ listAccounts: async () => [OTHER_ACCOUNT] }, signedIn);
     fake.adapter.signOut = vi.fn(async () => fake.setSession({ status: "signed-in", account: OTHER_ACCOUNT }));
     expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(true);
     expect([...held]).toEqual([theirs]);
   });
+
+  it("never counts another active account as signed out while this one is still stored", async () => {
+    const held = store();
+    const fake = createFakeAdapter({ listAccounts: async () => [TEST_ACCOUNT, OTHER_ACCOUNT] }, signedIn);
+    fake.adapter.signOut = vi.fn(async () => {
+      fake.setSession({ status: "signed-in", account: OTHER_ACCOUNT });
+      throw new Error("revoke failed");
+    });
+    expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(false);
+    expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+  });
+
+  it("drops nothing for a stored account that is not active when its sign-out fails", async () => {
+    const held = store();
+    const signOut = vi.fn(async () => {
+      throw new Error("server unreachable");
+    });
+    const fake = createFakeAdapter(
+      { signOut, listAccounts: async () => [TEST_ACCOUNT, OTHER_ACCOUNT] },
+      { status: "signed-in", account: OTHER_ACCOUNT },
+    );
+    expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(false);
+    expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+  });
+
+  it("confirms nothing when the stored accounts cannot be read", async () => {
+    const held = store();
+    const listAccounts = vi.fn(async (): Promise<SignedInAccount[]> => {
+      throw new Error("keychain locked");
+    });
+    const fake = createFakeAdapter({ listAccounts }, signedIn);
+    fake.adapter.signOut = vi.fn(async () => fake.setSession({ status: "signed-in", account: OTHER_ACCOUNT }));
+    expect(await signOutAccount(fake.adapter, TEST_ACCOUNT)).toBe(false);
+    expect([...held]).toEqual([mine, minesElsewhere, theirs]);
+  });
 });
 
 describe("a sign-out in another window", () => {
+  // This window's adapter confirms the sign-out: nobody is signed in here.
+  beforeEach(() => setSignOutAdapter(createFakeAdapter({}, { status: "signed-out" }).adapter));
+  afterEach(() => setSignOutAdapter(null));
+
   it("is announced with an opaque digest only, and discards that account's keys where it is heard", async () => {
     const { peer, heard } = otherWindow();
     const held = store();
@@ -137,6 +176,7 @@ describe("a sign-out in another window", () => {
     vi.stubGlobal("BroadcastChannel", undefined);
     vi.resetModules();
     const fresh = await import("./verified-key");
+    fresh.setSignOutAdapter(createFakeAdapter({}, { status: "signed-out" }).adapter);
     const held = store(fresh.keepUntilSignOut);
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
@@ -154,5 +194,26 @@ describe("a sign-out in another window", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: CHANNEL, newValue: "not json" }));
     window.dispatchEvent(new StorageEvent("storage", { key: CHANNEL, newValue: value }));
     await waitFor(() => expect([...held]).toEqual([theirs]));
+  });
+
+  it("discards only what this window's adapter confirms is signed out, so a forged message is harmless", async () => {
+    const { peer, heard } = otherWindow();
+    await announceSignOut(TEST_ACCOUNT);
+    await announceSignOut(OTHER_ACCOUNT);
+    await waitFor(() => expect(heard).toHaveLength(2));
+    const [forTest, forOther] = heard;
+    // Here the test account is still active and stored; the other account is gone.
+    const fake = createFakeAdapter({ listAccounts: async () => [TEST_ACCOUNT] }, { status: "signed-in", account: TEST_ACCOUNT });
+    setSignOutAdapter(fake.adapter);
+    const held = store();
+    peer.postMessage(forTest);
+    peer.postMessage(forOther);
+    await waitFor(() => expect(held.has(theirs)).toBe(false));
+    await signOutsSettled();
+    expect(held.has(mine) && held.has(minesElsewhere)).toBe(true);
+
+    // The sign-out reaches this window's adapter later: the account it heard about goes then.
+    fake.setSession({ status: "signed-out" });
+    await waitFor(() => expect([...held]).toEqual([]));
   });
 });

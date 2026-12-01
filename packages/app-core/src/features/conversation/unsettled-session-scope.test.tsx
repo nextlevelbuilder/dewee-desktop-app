@@ -18,7 +18,7 @@ import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { ChatRoom } from "./room";
 import { discardUnsettled, unsettledCount } from "./unsettled";
-import { announceSignOut } from "./verified-key";
+import { announceSignOut, signOutsSettled } from "./verified-key";
 
 const OTHER_WORKSPACE: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other Workspace" } };
 const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
@@ -158,7 +158,7 @@ describe("unsettled messages across the shell's session-scoped remount", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("are discarded, from the open room too, when their account signs out in another window", async () => {
+  it("are discarded once this window confirms the sign-out another window announced", async () => {
     // Capture the message another window sends for this account; nothing is kept yet.
     const heard: unknown[] = [];
     const otherWindow = new BroadcastChannel("dewee:sign-out");
@@ -167,16 +167,23 @@ describe("unsettled messages across the shell's session-scoped remount", () => {
     await announceSignOut(TEST_ACCOUNT);
     await waitFor(() => expect(heard).toHaveLength(1));
 
-    setup();
+    const { router, switchTo, expire, open } = setup();
     await type("bị bỏ khi đăng xuất ở cửa sổ khác");
     expect(await screen.findByText(QUEUED)).toBeTruthy();
+    // While the account is still signed in here, the message alone discards nothing.
     otherWindow.postMessage(heard[0]);
-    await waitFor(() => expect(screen.queryByText("bị bỏ khi đăng xuất ở cửa sổ khác")).toBeNull());
-    expect(unsettledCount()).toBe(0);
-
-    // The open room does not write the discarded message back when it changes again.
-    await type("tin mới");
-    expect(await screen.findByText("tin mới")).toBeTruthy();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await act(() => signOutsSettled());
+    expect(screen.getByText("bị bỏ khi đăng xuất ở cửa sổ khác")).toBeTruthy();
     expect(unsettledCount()).toBe(1);
+
+    // This window then sees the session end, which confirms it.
+    expire();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    await waitFor(() => expect(unsettledCount()).toBe(0));
+    switchTo(TEST_ACCOUNT);
+    await open("/chat/s-1");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Supplier quotes" })).toBeTruthy());
+    expect(screen.queryByText("bị bỏ khi đăng xuất ở cửa sổ khác")).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { Composer } from "./composer";
 import { MAX_DRAFT_CHARS, MAX_DRAFTS, peekDraft, writeDraft } from "./drafts";
-import { announceSignOut } from "./verified-key";
+import { announceSignOut, signOutsSettled } from "./verified-key";
 
 const OTHER_WORKSPACE: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other Workspace" } };
 const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
@@ -163,14 +163,17 @@ describe("composer drafts per workspace", () => {
     await waitFor(() => expect(box().value).toBe("nháp ở workspace cũ"));
   });
 
-  it("are discarded when their account signs out in another window while this composer is open", async () => {
+  it("are discarded once this window sees the sign-out another window announced while this composer was open", async () => {
     const signOutThere = await otherWindowSignsOut(TEST_ACCOUNT);
     const { router, signIn, end } = setup();
     type("nháp sẽ bị bỏ");
+    // The message alone discards nothing while the account is still signed in here.
     signOutThere();
-    await waitFor(() => expect(box().value).toBe(""));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await act(() => signOutsSettled());
+    expect(box().value).toBe("nháp sẽ bị bỏ");
 
-    // This window then sees the session end; the same account signing in again gets nothing back.
+    // This window then sees the session end, which confirms it; the same account signing in again gets nothing back.
     end();
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     signIn(TEST_ACCOUNT);

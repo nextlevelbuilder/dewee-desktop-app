@@ -2,10 +2,9 @@ import { Button, Chip, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
-import { unsentTotal, useDescribeUnsent, useUnsentCounts } from "../../features/conversation/unsent";
+import { SignOutConfirm } from "../../features/conversation/sign-out-confirm";
 import { signOutAccount } from "../../features/conversation/verified-key";
 import { formatDaysAgo, RELEASE_NOTES_URL } from "../../features/start/build-info";
-import { ConfirmDialog } from "../../features/start/confirm-dialog";
 import { startDemo } from "../../features/start/demo-registry";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
@@ -82,9 +81,6 @@ export function SignOutSection() {
   const t = useT(settingsMessages);
   const { session, adapter, simulated } = useSignInSession();
   const [confirming, setConfirming] = useState(false);
-  // Unsent messages and drafts live in memory only; signing this account out discards its own.
-  const unsent = useUnsentCounts(session.status === "signed-in" ? session.account : undefined);
-  const describeUnsent = useDescribeUnsent();
   const [phase, setPhase] = useState<"idle" | "busy" | "failed">("idle");
   const mounted = useRef(true);
   const cancel = useCallback(() => setConfirming(false), []);
@@ -120,7 +116,6 @@ export function SignOutSection() {
     // A sign-out that left the same account signed in did not happen: say so.
     if (!ended && mounted.current) setPhase("failed");
   };
-  const account = workspace ? `${user.name} · ${workspace.name}` : user.name;
   return (
     <>
       <Button variant="danger" style={{ alignSelf: "flex-start" }} disabled={phase === "busy"} onClick={() => setConfirming(true)}>
@@ -131,24 +126,10 @@ export function SignOutSection() {
           {t("signOutFailed")}
         </div>
       )}
-      <ConfirmDialog
-        open={confirming}
-        destructive
-        title={t("signOutTitle", { account })}
-        body={
-          <>
-            {t("signOutBody", { workspace: workspace?.name ?? user.name })}
-            {simulated && <span style={{ display: "block", marginTop: 6 }}>{t("signOutDemoNote")}</span>}
-            {unsentTotal(unsent) > 0 && (
-              <strong style={{ display: "block", marginTop: 6 }}>{t("signOutUnsent", { what: describeUnsent(unsent) })}</strong>
-            )}
-          </>
-        }
-        cancelLabel={t("cancel")}
-        confirmLabel={t("confirmSignOut")}
-        onCancel={cancel}
-        onConfirm={() => void signOut()}
-      />
+      <SignOutConfirm account={session.account} open={confirming} onCancel={cancel} onConfirm={() => void signOut()}>
+        {t("signOutBody", { workspace: workspace?.name ?? user.name })}
+        {simulated && <span style={{ display: "block", marginTop: 6 }}>{t("signOutDemoNote")}</span>}
+      </SignOutConfirm>
     </>
   );
 }

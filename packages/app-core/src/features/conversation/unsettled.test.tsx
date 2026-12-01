@@ -21,7 +21,7 @@ import { discardUnsettled, keptUnsettled, recordUnsettled, unsettledCount } from
 // The page-unload warning lives with the shared count; the app loads it at start.
 import "./unsent";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
-import { announceSignOut } from "./verified-key";
+import { announceSignOut, discardIfSignedOut } from "./verified-key";
 
 const ACC_A: SignedInAccount = {
   id: "acc-a",
@@ -372,6 +372,29 @@ describe("Check and retry when the user switches away during the check", () => {
     expect(result.current.messages.some((m) => m.text === "kiểm tra đơn")).toBe(false);
   });
 
+  it("checks again right before sending, after a sign-out being confirmed meanwhile has finished", async () => {
+    let decided: Promise<boolean> = Promise.resolve(false);
+    const { send, result } = await checking(() => {
+      // A sign-out decision is under way while the history check runs: the account turns out
+      // to be gone only after the history has come back.
+      let finish: (accounts: SignedInAccount[]) => void = () => {};
+      const elsewhere = createFakeAdapter(
+        {
+          listAccounts: () =>
+            new Promise<SignedInAccount[]>((resolve) => {
+              finish = resolve;
+            }),
+        },
+        { status: "signed-in", account: ACC_OTHER_USER },
+      );
+      decided = discardIfSignedOut(elsewhere.adapter, ACC_A);
+      setTimeout(() => finish([ACC_OTHER_USER]), 30);
+    }, false);
+    expect(await decided).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(unsettledCount()).toBe(0);
+    expect(result.current.messages.some((m) => m.text === "kiểm tra đơn")).toBe(false);
+  });
   it("brings a message whose check was lost back as checkable, not stuck on Sending", () => {
     const key = JSON.stringify([ACC_A.server, ACC_A.where, ACC_A.id, ACC_A.user.id, ACC_A.workspace?.id ?? null, "c"]);
     recordUnsettled(key, [{ id: "m1", author: { kind: "me", name: "Duy" }, text: "x", delivery: "sending" }], true);

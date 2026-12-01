@@ -316,12 +316,13 @@ function SignOutBanner() {
   return (
     <div className="sysbanner bad">
       <span className="grow">{failed === "timeout" ? t("signOutTimeout") : t("signOutFailed")}</span>
-      <Button small variant="primary" onClick={retry}>
+      <Button small variant="primary" onClick={retry.request}>
         {t("retry")}
       </Button>
       <Button small onClick={() => useSession.setState({ signOutFailed: null })}>
         {t("close")}
       </Button>
+      {retry.dialog}
     </div>
   );
 }

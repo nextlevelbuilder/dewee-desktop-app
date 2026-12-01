@@ -99,14 +99,17 @@ describe("the reload and page-close warning", () => {
 describe("the words every warning uses", () => {
   it("names unsent messages and drafts with their counts, in English", () => {
     const { result } = renderHook(() => useDescribeUnsent(), { wrapper: wrapper("en") });
-    expect(result.current({ messages: 1, drafts: 0 })).toBe("1 unsent message");
-    expect(result.current({ messages: 0, drafts: 3 })).toBe("3 drafts");
-    expect(result.current({ messages: 2, drafts: 1 })).toBe("2 unsent messages and 1 draft");
+    expect(result.current({ messages: 1, drafts: 0 })).toEqual({ what: "1 unsent message", one: true });
+    expect(result.current({ messages: 0, drafts: 1 })).toEqual({ what: "1 draft", one: true });
+    expect(result.current({ messages: 0, drafts: 3 })).toEqual({ what: "3 drafts", one: false });
+    expect(result.current({ messages: 2, drafts: 1 })).toEqual({ what: "2 unsent messages and 1 draft", one: false });
+    expect(result.current({ messages: 1, drafts: 1 })).toEqual({ what: "1 unsent message and 1 draft", one: false });
   });
 
   it("and in Vietnamese", () => {
     const { result } = renderHook(() => useDescribeUnsent(), { wrapper: wrapper("vi") });
-    expect(result.current({ messages: 2, drafts: 1 })).toBe("2 tin nhắn chưa gửi và 1 bản nháp");
-    expect(result.current({ messages: 0, drafts: 1 })).toBe("1 bản nháp");
+    expect(result.current({ messages: 2, drafts: 1 }).what).toBe("2 tin nhắn chưa gửi xong và 1 bản nháp");
+    expect(result.current({ messages: 1, drafts: 0 }).what).toBe("1 tin nhắn chưa gửi xong");
+    expect(result.current({ messages: 0, drafts: 1 }).what).toBe("1 bản nháp");
   });
 });

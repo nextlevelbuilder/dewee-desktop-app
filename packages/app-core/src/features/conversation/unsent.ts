@@ -49,8 +49,14 @@ export function useUnsentCounts(account?: SignedInAccount): UnsentCounts {
   return useMemo(() => ({ messages, drafts }), [messages, drafts]);
 }
 
-/** Words for counts, the same in every warning: "2 unsent messages and 1 draft". */
-export function useDescribeUnsent(): (counts: UnsentCounts) => string {
+/** Words for counts, the same in every warning ("2 unsent messages and 1 draft"), and whether they name one thing. */
+export interface UnsentWords {
+  what: string;
+  /** Exactly one message or draft: the sentence around `what` says "it", not "them". */
+  one: boolean;
+}
+
+export function useDescribeUnsent(): (counts: UnsentCounts) => UnsentWords {
   const t = useT(convMessages);
   const locale = useLocale();
   return useCallback(
@@ -59,7 +65,10 @@ export function useDescribeUnsent(): (counts: UnsentCounts) => string {
       const one = (n: number) => plural.select(n) === "one";
       const messages = counts.messages ? t(one(counts.messages) ? "unsentMessage" : "unsentMessages", { n: counts.messages }) : "";
       const drafts = counts.drafts ? t(one(counts.drafts) ? "unsentDraft" : "unsentDrafts", { n: counts.drafts }) : "";
-      return messages && drafts ? t("unsentBoth", { messages, drafts }) : messages || drafts;
+      return {
+        what: messages && drafts ? t("unsentBoth", { messages, drafts }) : messages || drafts,
+        one: unsentTotal(counts) === 1,
+      };
     },
     [t, locale],
   );
