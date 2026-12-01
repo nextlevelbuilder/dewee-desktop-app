@@ -2,6 +2,7 @@ import { Button, Icon, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { startDemo } from "../../features/start/demo-registry";
 import { startMessages } from "../../features/start/messages";
 import { SampleBadge } from "../../features/start/page-header";
 import { useRuntime, useT } from "../../runtime";
@@ -9,7 +10,7 @@ import { useSession } from "../../shell/session";
 import { ConciergeCard } from "./concierge-card";
 import { onboardingMessages } from "./messages";
 import { type CreatedWorkspace, checkWorkspaceName, createIdempotentCreator, type NameCheck } from "./onboarding-logic";
-import { type Mode, type WorkspaceOptions, WorkspaceStep } from "./workspace-step";
+import { type Mode, WorkspaceStep } from "./workspace-step";
 
 type StepState = "done" | "current" | "pending";
 
@@ -38,10 +39,7 @@ export default function OnboardingScreen() {
   const options = useQuery({
     queryKey: ["start", "onboarding-options"],
     enabled: demo,
-    queryFn: async (): Promise<WorkspaceOptions> => {
-      const { DEMO_INVITES, DEMO_REGIONS, demoDelay } = await import("../../features/start/sample-data");
-      return demoDelay({ regions: DEMO_REGIONS, invites: DEMO_INVITES }, 300);
-    },
+    queryFn: async () => (await startDemo()).workspaceOptions(),
   });
   const [mode, setMode] = useState<Mode>("create");
   const [name, setName] = useState("");

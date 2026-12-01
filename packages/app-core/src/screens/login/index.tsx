@@ -1,6 +1,7 @@
 import { logoUrl, mascotUrl } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
 import { useSignIn } from "../../features/start/use-sign-in";
@@ -18,10 +19,22 @@ export default function LoginScreen() {
   const navigate = useNavigate();
   const setSession = useSession((s) => s.setSession);
   const [kind, setKind] = useState<ServerChoice["kind"]>(demo ? "self-hosted" : "cloud");
-  const [address, setAddress] = useState(demo ? "dewee.nhasachmay.example" : "");
+  const [address, setAddress] = useState("");
   const noticeRef = useRef<HTMLDivElement>(null);
   const target = resolveServer(kind === "cloud" ? { kind } : { kind, address });
   const { status, account, reset } = signIn;
+
+  // Demo builds prefill a sample self-hosted address; stable bundles never contain it.
+  useEffect(() => {
+    if (!demo) return;
+    let cancelled = false;
+    void startDemo().then((d) => {
+      if (!cancelled) setAddress((current) => current || d.sampleServer);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [demo]);
 
   // A completed sign-in carries display identity only; the session itself stays with the host.
   useEffect(() => {

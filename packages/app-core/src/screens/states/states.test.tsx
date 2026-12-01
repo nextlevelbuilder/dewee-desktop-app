@@ -11,9 +11,17 @@ afterEach(() => {
 });
 
 describe("system states catalog", () => {
+  it("shows no sample content outside the demo runtime", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <StatesScreen />, "/design/states");
+    expect(screen.getByText("This reference is available in preview builds")).toBeTruthy();
+    expect(screen.queryByText("DEMO DATA")).toBeNull();
+    expect(screen.queryByText(/Undo ·/)).toBeNull();
+  });
+
   it("labels sample content and closes the undo window after five seconds", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { runtime } = createTestRuntime({ demo: false });
+    const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <StatesScreen />, "/design/states");
     expect(screen.getByText("DEMO DATA")).toBeTruthy();
     expect(screen.getByText(/Undo · [45]s/)).toBeTruthy();
@@ -25,7 +33,7 @@ describe("system states catalog", () => {
   });
 
   it("undo changes the toast without moving focus", () => {
-    const { runtime } = createTestRuntime({ demo: false });
+    const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <StatesScreen />, "/design/states");
     const before = document.activeElement;
     fireEvent.click(screen.getByText(/Undo ·/));

@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { DEMO_USER, DEMO_WORKSPACE } from "../../features/start/sample-data";
-import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime";
+import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER, TEST_WORKSPACE } from "../../features/start/test-runtime";
 import { useSession } from "../../shell/session";
 import SettingsScreen from "./index";
 
@@ -49,7 +48,7 @@ describe("settings", () => {
   });
 
   it("signs out only after confirmation and clears the session", async () => {
-    useSession.getState().setSession(DEMO_USER, DEMO_WORKSPACE);
+    useSession.getState().setSession(TEST_USER, TEST_WORKSPACE);
     const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <SettingsScreen />, "/settings");
     fireEvent.click(screen.getByText("Sign out of this account"));

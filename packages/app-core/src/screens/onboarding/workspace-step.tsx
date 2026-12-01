@@ -1,12 +1,8 @@
 import { useId } from "react";
+import type { WorkspaceOptions } from "../../features/start/demo-registry";
 import { useT } from "../../runtime";
 import { onboardingMessages } from "./messages";
 import { type NameCheck, WORKSPACE_NAME_MAX } from "./onboarding-logic";
-
-export interface WorkspaceOptions {
-  regions: readonly { id: string; label: string; closest: boolean }[];
-  invites: readonly { id: string; workspace: string }[];
-}
 
 export type Mode = "create" | "join";
 

@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { DEMO_USER } from "../../features/start/sample-data";
-import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime";
+import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER } from "../../features/start/test-runtime";
 import { useSession } from "../../shell/session";
 import OnboardingScreen from "./index";
 import { checkWorkspaceName, createIdempotentCreator, readiness } from "./onboarding-logic";
@@ -39,7 +38,7 @@ describe("onboarding logic", () => {
 describe("onboarding screen", () => {
   it("validates the name, then creates the workspace and opens Dewee", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    useSession.getState().setSession(DEMO_USER, null);
+    useSession.getState().setSession(TEST_USER, null);
     const { runtime } = createTestRuntime({ demo: true });
     const { router } = renderScreen(runtime, <OnboardingScreen />, "/onboarding");
     await act(async () => {

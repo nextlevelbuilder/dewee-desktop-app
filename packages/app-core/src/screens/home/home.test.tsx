@@ -2,8 +2,7 @@
 import { createSignedOutTransport } from "@dewee/core";
 import { cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { DEMO_USER, DEMO_WORKSPACE } from "../../features/start/sample-data";
-import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/start/test-runtime";
+import { createTestRuntime, renderScreen, stubMatchMedia, TEST_USER, TEST_WORKSPACE } from "../../features/start/test-runtime";
 import { useSession } from "../../shell/session";
 import { dayPart, formatDuration } from "./home-format";
 import HomeScreen from "./index";
@@ -44,7 +43,7 @@ describe("home screen", () => {
   });
 
   it("renders labelled sample cards in the demo runtime", async () => {
-    useSession.getState().setSession(DEMO_USER, DEMO_WORKSPACE);
+    useSession.getState().setSession(TEST_USER, TEST_WORKSPACE);
     const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <HomeScreen />, "/");
     expect(await screen.findByText("4 things wait for you.", {}, { timeout: 2000 })).toBeTruthy();

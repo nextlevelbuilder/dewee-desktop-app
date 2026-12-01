@@ -1,6 +1,6 @@
 const rawVersion: unknown = import.meta.env.VITE_DEWEE_VERSION;
 
-/** Version injected at build time, or null for local development builds. */
+/** Version injected at build time (VITE_DEWEE_VERSION), or null when the build does not set one. */
 export const BUILD_VERSION: string | null = typeof rawVersion === "string" && rawVersion.trim() !== "" ? rawVersion.trim() : null;
 
 /** Public release notes for this open-source client. */

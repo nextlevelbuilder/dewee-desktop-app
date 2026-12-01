@@ -1,5 +1,6 @@
 import { createContext, createElement, type ReactNode, useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
+import { startDemo } from "./demo-registry";
 import {
   initialSignInState,
   resolveServer,
@@ -75,7 +76,7 @@ export function useSignIn(): SignInApi {
   const adapter = useCallback(async (): Promise<SignInAdapter | null> => {
     if (provided) return provided;
     if (!demo) return null;
-    return (await import("./demo-sign-in")).demoSignInAdapter;
+    return (await startDemo()).signIn;
   }, [provided, demo]);
 
   /** Abandon any pending attempt and start a new one. */

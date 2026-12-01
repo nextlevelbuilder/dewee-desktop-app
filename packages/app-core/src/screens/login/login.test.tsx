@@ -5,11 +5,7 @@ import { createTestRuntime, renderScreen, stubMatchMedia } from "../../features/
 import { useSession } from "../../shell/session";
 import LoginScreen from "./index";
 
-beforeAll(async () => {
-  stubMatchMedia();
-  // Warm the lazily imported demo adapter so fake timers drive the whole flow.
-  await import("../../features/start/demo-sign-in");
-});
+beforeAll(stubMatchMedia);
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -51,6 +47,7 @@ describe("login in the demo runtime", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime, opened } = createTestRuntime({ demo: true });
     renderScreen(runtime, <LoginScreen />, "/login");
+    await screen.findByDisplayValue("dewee.nhasachmay.example");
     fireEvent.click(screen.getByText("Continue with company SSO"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500);
@@ -70,6 +67,7 @@ describe("login in the demo runtime", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { runtime } = createTestRuntime({ demo: true });
     const { router } = renderScreen(runtime, <LoginScreen />, "/login");
+    await screen.findByDisplayValue("dewee.nhasachmay.example");
     fireEvent.click(screen.getByText("Continue with company SSO"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(8000);

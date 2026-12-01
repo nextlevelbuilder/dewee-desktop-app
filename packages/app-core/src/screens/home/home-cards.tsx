@@ -1,7 +1,7 @@
 import { Avatar, appAgentWikiUrl, Chip, Tag } from "@dewee/ui";
 import { Link } from "react-router";
+import type { HomeSummary } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
-import type { HomeSummary } from "../../features/start/sample-data";
 import { useLocale, useT } from "../../runtime";
 import { CardEmpty, type CardLoad, HomeCard } from "./home-card";
 import { formatDuration } from "./home-format";

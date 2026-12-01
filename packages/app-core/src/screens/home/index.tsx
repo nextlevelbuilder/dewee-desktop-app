@@ -2,6 +2,7 @@ import { formatDate } from "@dewee/core";
 import { mascotUrl, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate } from "react-router";
+import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useConnectionState, useLocale, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -12,17 +13,14 @@ import { homeMessages } from "./messages";
 
 /**
  * Home summary. No client method serves it yet, so only the demo runtime has data;
- * sample data is loaded lazily so stable builds never execute it.
+ * demo content arrives through the start demo registry, never in stable bundles.
  */
 function useHomeSummary() {
   const { demo } = useRuntime();
   return useQuery({
     queryKey: ["start", "home-summary"],
     enabled: demo,
-    queryFn: async () => {
-      const { DEMO_HOME, demoDelay } = await import("../../features/start/sample-data");
-      return demoDelay(DEMO_HOME);
-    },
+    queryFn: async () => (await startDemo()).home(),
   });
 }
 
