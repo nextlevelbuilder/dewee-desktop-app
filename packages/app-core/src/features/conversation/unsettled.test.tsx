@@ -329,11 +329,20 @@ describe("Check and retry when the user switches away during the check", () => {
   const toRoom2 = ({ rerender }: ReturnType<typeof setup>) => rerender(ROOM_2);
   const toWorkspaceB = ({ switchTo }: ReturnType<typeof setup>) => switchTo(ACC_B_WORKSPACE);
   const toOtherAccount = ({ switchTo }: ReturnType<typeof setup>) => switchTo(ACC_OTHER_USER);
+  /** As the shell does it: the identity changes and the session-scoped route remounts. */
+  const remountedIn =
+    (account: SignedInAccount) =>
+    ({ switchTo, remount }: ReturnType<typeof setup>) => {
+      switchTo(account);
+      remount(ROOM_1);
+    };
 
   for (const [name, switchAway] of [
     ["conversation", toRoom2],
     ["workspace", toWorkspaceB],
     ["account", toOtherAccount],
+    ["workspace (remounted)", remountedIn(ACC_B_WORKSPACE)],
+    ["account (remounted)", remountedIn(ACC_OTHER_USER)],
   ] as const) {
     it(`checks its own conversation's history after a ${name} switch and retires it there`, async () => {
       const { send } = await checking(switchAway, true);
@@ -353,6 +362,13 @@ describe("Check and retry when the user switches away during the check", () => {
       expect(send).toHaveBeenCalledTimes(1);
     });
   }
+
+  it("never sends a message whose account signed out while it was being checked", async () => {
+    const { send, result } = await checking(() => act(() => announceSignOut(ACC_A)), false);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(unsettledCount()).toBe(0);
+    expect(result.current.messages.some((m) => m.text === "kiểm tra đơn")).toBe(false);
+  });
 
   it("brings a message whose check was lost back as checkable, not stuck on Sending", () => {
     const key = JSON.stringify([ACC_A.server, ACC_A.where, ACC_A.id, ACC_A.user.id, ACC_A.workspace?.id ?? null, "c"]);

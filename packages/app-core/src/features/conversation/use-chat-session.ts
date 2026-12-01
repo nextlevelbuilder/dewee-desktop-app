@@ -281,6 +281,7 @@ export function useChatSession(target: ChatTarget | null) {
   const retry = useCallback(
     async (id: string) => {
       const from = stateRef.current.owner;
+      const kept = !!stateRef.current.keep;
       const m = stateRef.current.local.find((x) => x.id === id);
       if (!m || !from || !agentId || !sessionKey) return;
       if (m.delivery === "failed") {
@@ -305,6 +306,8 @@ export function useChatSession(target: ChatTarget | null) {
       if (hasLanded(fresh, m)) return settleSend(from, id, { retired: true });
       // Switched away while checking: the result stays with its own conversation, unsent.
       if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.
+      if (kept && !keptUnsettled(from).some((x) => x.id === id)) return;
       await dispatchSend(from, id, m.text, m.toAgentId);
     },
     [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
