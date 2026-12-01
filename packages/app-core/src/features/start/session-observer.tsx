@@ -2,7 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, Fragment, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { createStore, type StoreApi, useStore } from "zustand";
-import { resetSessionScope, useSession } from "../../shell/session";
+import { resetSessionState, useSession } from "../../shell/session";
 import { type SignInSession, useSignInAdapter } from "./sign-in-adapter";
 import type { SignedInAccount } from "./sign-in-flow";
 
@@ -35,7 +35,7 @@ const SessionScopeContext = createContext<SessionScopeStore | null>(null);
 
 /**
  * Forget everything that belongs to the previous account, then show `next` (if any).
- * The shell's session-end routine (`resetSessionScope`) handles the shell side: display
+ * The shell's session-end routine (`resetSessionState`) handles the shell side: display
  * identity, inbox count, the mini-app dock and its catalog, switch banners, workspace
  * status, and stopping device control when the principal leaves. This adds mutations and
  * every cached query.
@@ -50,7 +50,7 @@ const SessionScopeContext = createContext<SessionScopeStore | null>(null);
  */
 export function resetAccountState(queryClient: QueryClient, next: SignedInAccount | null, previous?: SignedInAccount | null): void {
   const principalChanged = previous === undefined ? undefined : previous?.id !== next?.id;
-  resetSessionScope(next ? { user: next.user, workspace: next.workspace ?? null } : null, principalChanged);
+  resetSessionState(next ? { user: next.user, workspace: next.workspace ?? null } : null, principalChanged);
   const mutations = queryClient.getMutationCache();
   for (const mutation of mutations.getAll()) {
     mutation.setOptions({ ...mutation.options, onMutate: undefined, onSuccess: undefined, onError: undefined, onSettled: undefined });

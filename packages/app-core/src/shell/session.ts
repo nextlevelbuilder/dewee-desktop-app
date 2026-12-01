@@ -88,7 +88,7 @@ export interface SessionState {
   switcher: WorkspaceSwitcher | null;
   /**
    * Show who is signed in. A different principal (or none) after a signed-in one runs the
-   * whole session-end routine, `resetSessionScope`; any identity change invalidates a switch
+   * whole session-end routine, `resetSessionState`; any identity change invalidates a switch
    * in flight.
    */
   setSession(user: SessionUser | null, workspace: SessionWorkspace | null): void;
@@ -136,7 +136,7 @@ export const useSession = create<SessionState>((set, get) => ({
   setSession: (user, workspace) => {
     const s = get();
     if (s.user && s.user.id !== user?.id) {
-      resetSessionScope(user ? { user, workspace } : null);
+      resetSessionState(user ? { user, workspace } : null);
       return;
     }
     const changed = s.user?.id !== user?.id || s.workspace?.id !== workspace?.id;
@@ -187,7 +187,7 @@ function clearRegistered(): void {
  * observer compares sign-in accounts, which differ across servers even when a user id
  * repeats) passes it.
  */
-export function resetSessionScope(
+export function resetSessionState(
   next: { user: SessionUser | null; workspace: SessionWorkspace | null } | null,
   principalChanged: boolean = useSession.getState().user?.id !== next?.user?.id,
 ): void {
@@ -320,7 +320,7 @@ export async function switchWorkspace(
  * Credentials never live in UI code, so there is nothing else to revoke from here.
  */
 export function signOut(clearScopedData: () => void = clearRegistered): void {
-  resetSessionScope(null);
+  resetSessionState(null);
   clearScopedData();
 }
 

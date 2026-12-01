@@ -4,7 +4,7 @@ import { controlStarted, useDeviceControl } from "./device-control";
 import { type DockApp, useDock } from "./mini-app-dock";
 import {
   confirmActiveWorkspace,
-  resetSessionScope,
+  resetSessionState,
   type SessionWorkspace,
   signOut,
   switchWorkspace,
@@ -276,9 +276,9 @@ describe("session end", () => {
     const control = { id: "c1", agent: "Mây", device: "MacBook", stop };
     start(async () => w2);
     controlStarted(control);
-    resetSessionScope({ user: duy, workspace: w2 });
+    resetSessionState({ user: duy, workspace: w2 });
     expect(stop).not.toHaveBeenCalled();
-    resetSessionScope({ user: { id: "u2", name: "An" }, workspace: w1 });
+    resetSessionState({ user: { id: "u2", name: "An" }, workspace: w1 });
     expect(stop).toHaveBeenCalledTimes(1);
     expect(useDeviceControl.getState().redacted).toBe(true);
 
