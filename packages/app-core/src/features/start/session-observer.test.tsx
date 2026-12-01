@@ -52,6 +52,13 @@ function MountProbe({ label, mounts }: { label: string; mounts: Record<string, n
   return <output>{label}</output>;
 }
 
+/** What a root's chrome reads from the app-wide shell state. */
+function ShellStateProbe({ label }: { label: string }) {
+  const workspace = useSession((s) => s.workspace?.name ?? "none");
+  const inbox = useSession((s) => s.inboxCount);
+  const dock = useDock((s) => s.apps.length);
+  return <output aria-label={label}>{`${workspace} · inbox ${inbox} · dock ${dock}`}</output>;
+}
 /** Account A's state as the app would hold it: identity, inbox count, dock and a cached query. */
 function seedAccountA(queryClient: ReturnType<ReturnType<typeof renderScreen>["queryClient"]>) {
   act(() => {
@@ -346,6 +353,42 @@ describe("session observer", () => {
       expect(screen.getByText("root two")).toBeTruthy();
       expect(mounts["root two"]).toBe(before["root two"]);
       expect(two.router.state.location.pathname).toBe("/chat");
+    });
+
+    // Intended: the shell's session state is one app-wide store, so whichever root follows
+    // a change resets it for every root. Only the per-root counter decides what remounts.
+    it.each([
+      ["changes workspace", { status: "signed-in", account: { ...TEST_ACCOUNT, workspace: { id: "ws-2", name: "Second" } } }, "Second"],
+      ["ends its session", { status: "signed-out" }, "none"],
+    ] as const)("resets the shell state the other root sees when one root %s", (_case, next, workspace) => {
+      const mounts: Record<string, number> = {};
+      const one = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const two = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      renderScreen(createTestRuntime({ demo: false }).runtime, <SessionScoped>{null}</SessionScoped>, "/chat", { adapter: one.adapter });
+      renderScreen(
+        createTestRuntime({ demo: false }).runtime,
+        <SessionScoped>
+          <MountProbe label="root two" mounts={mounts} />
+          <ShellStateProbe label="root two shell" />
+        </SessionScoped>,
+        "/chat",
+        { adapter: two.adapter },
+      );
+      act(() => {
+        useSession.getState().setInboxCount(4);
+        useDock.setState({ apps: [DOCK_APP], activeId: "kho" });
+        useSession.setState({ switchFailed: { target: { id: "ws-x", name: "X" }, reason: "timeout" }, workspaceUnconfirmed: true });
+      });
+      expect(screen.getByLabelText("root two shell").textContent).toBe("Test Workspace · inbox 4 · dock 1");
+      const before = mounts["root two"];
+
+      act(() => one.setSession(next));
+
+      expect(screen.getByLabelText("root two shell").textContent).toBe(`${workspace} · inbox 0 · dock 0`);
+      expect(useSession.getState()).toMatchObject({ switchFailed: null, workspaceUnconfirmed: false });
+      expect(useDock.getState().activeId).toBeNull();
+      // Root two's own counter did not move: its screens stay mounted.
+      expect(mounts["root two"]).toBe(before);
     });
   });
 });
