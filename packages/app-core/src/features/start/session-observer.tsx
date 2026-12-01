@@ -1,5 +1,5 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useRef } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { create } from "zustand";
 import { useDock } from "../../shell/mini-app-dock";
@@ -12,14 +12,29 @@ const accountOf = (session: SignInSession): SignedInAccount | null => (session.s
 /** Identity of a session for change detection: the account and the workspace it is in. */
 const keyOf = (account: SignedInAccount | null): string | null => (account ? `${account.id}\u0000${account.workspace?.id ?? ""}` : null);
 
+/**
+ * Where a session ended: nothing scoped renders on that entry while sign-in replaces it.
+ * It belongs to one observer (one app instance) and one scope, because entry keys are
+ * only unique within a router: every router's first entry has the same key.
+ */
+interface EndedMarker {
+  owner: symbol;
+  epoch: number;
+  entry: string;
+}
+
 interface SessionScope {
   /** Increases on every account or workspace change and on every session end. */
   epoch: number;
-  /** The history entry the session ended on; nothing scoped renders there while sign-in replaces it. */
-  endedEntry: string | null;
+  ended: EndedMarker | null;
 }
 
-const useSessionScope = create<SessionScope>(() => ({ epoch: 0, endedEntry: null }));
+const useSessionScope = create<SessionScope>(() => ({ epoch: 0, ended: null }));
+
+/** Remove the ended marker when `matches` says it is stale. */
+function clearEnded(matches: (ended: EndedMarker) => boolean): void {
+  useSessionScope.setState((scope) => (scope.ended && matches(scope.ended) ? { ended: null } : scope));
+}
 
 /**
  * Forget everything that belongs to the previous account, then show `next` (if any):
@@ -94,8 +109,8 @@ function showIdentity(account: SignedInAccount): void {
  */
 export function SessionScoped({ children }: { children: ReactNode }) {
   const { key } = useLocation();
-  const { epoch, endedEntry } = useSessionScope();
-  if (endedEntry === key) return null;
+  const { epoch, ended } = useSessionScope();
+  if (ended && ended.epoch === epoch && ended.entry === key) return null;
   return <Fragment key={epoch}>{children}</Fragment>;
 }
 
@@ -123,6 +138,19 @@ export function SessionObserver(): null {
   navigateRef.current = navigate;
   const locationRef = useRef(location);
   locationRef.current = location;
+  const [owner] = useState(() => Symbol("session observer"));
+
+  // A marker left by another app instance is stale here, and this instance's own marker
+  // goes with it. Cleared before paint, so a stale marker never shows a blank page.
+  useLayoutEffect(() => {
+    clearEnded((ended) => ended.owner !== owner);
+    return () => clearEnded((ended) => ended.owner === owner);
+  }, [owner]);
+
+  // Sign-in took over: the entry where the session ended is gone.
+  useEffect(() => {
+    clearEnded((ended) => ended.owner === owner && ended.entry !== location.key);
+  }, [owner, location.key]);
 
   useEffect(() => {
     if (!adapter) return;
@@ -136,14 +164,17 @@ export function SessionObserver(): null {
       if (next) runSeeds(next);
       const { pathname, search, hash, key } = locationRef.current;
       const leave = !next && pathname !== "/login";
-      useSessionScope.setState((scope) => ({ epoch: scope.epoch + 1, endedEntry: leave ? key : null }));
+      useSessionScope.setState((scope) => {
+        const epoch = scope.epoch + 1;
+        return { epoch, ended: leave ? { owner, epoch, entry: key } : null };
+      });
       if (leave) navigateRef.current("/login", { replace: true, state: { from: `${pathname}${search}${hash}` } });
     };
     const unsubscribe = adapter.subscribe(sync);
     // A change between the first read and subscribing is not missed.
     sync();
     return unsubscribe;
-  }, [adapter, queryClient]);
+  }, [adapter, queryClient, owner]);
 
   return null;
 }
