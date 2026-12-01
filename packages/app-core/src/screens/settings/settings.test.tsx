@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { recordUnsettled, unsettledCount } from "../../features/conversation/unsettled";
 import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import { SignInFailure } from "../../features/start/sign-in-flow";
 import {
@@ -95,6 +96,30 @@ describe("settings", () => {
     expect(signOut).toHaveBeenCalledWith(TEST_ACCOUNT.id, expect.any(AbortSignal));
     expect(useSession.getState().user?.name).toBe("Lan");
     expect(router.state.location.pathname).toBe("/settings");
+  });
+
+  it("warns before sign-out discards unsent messages, and discards them only once it completes", async () => {
+    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    recordUnsettled("conversation", [{ id: "m1", author: { kind: "me", name: "Lan" }, text: "chưa gửi", delivery: "unknown" }], true);
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(
+      runtime,
+      <SignInAdapterProvider adapter={fake.adapter}>
+        <SettingsScreen />
+      </SignInAdapterProvider>,
+      "/settings",
+    );
+    fireEvent.click(screen.getByText("Sign out of this account"));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/Unsent messages on this device: 1\./)).toBeTruthy();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(unsettledCount()).toBe(1);
+
+    fireEvent.click(screen.getByText("Sign out of this account"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(useSession.getState().user).toBeNull());
+    expect(unsettledCount()).toBe(0);
   });
 
   it("clears the local session even when Settings closes before sign-out finishes", async () => {

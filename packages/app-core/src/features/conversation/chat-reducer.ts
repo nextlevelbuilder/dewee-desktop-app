@@ -32,10 +32,15 @@ export interface ChatState {
   /** Messages typed or streamed on this device since the last history load. */
   local: ChatMessage[];
   run: RunState | null;
+  /** Conversation and identity this state belongs to (set on reset). */
+  owner?: string;
+  /** True when `owner` is a verified key, so unsettled messages are kept for the app session. */
+  keep?: boolean;
 }
 
 export type ChatAction =
-  | { type: "reset" }
+  /** A new conversation or identity: start clean, with any unsettled messages kept for it. */
+  | { type: "reset"; owner?: string; keep?: boolean; local?: ChatMessage[] }
   | { type: "history"; messages: ChatMessage[] }
   /** The server reports a run already in flight when the conversation opens (reload, second device). */
   | { type: "resume"; runId?: string }
@@ -136,7 +141,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "reset":
-      return initialChatState;
+      return { ...initialChatState, owner: action.owner, keep: action.keep, local: action.local ?? [] };
     case "resume":
       return state.run ? state : { ...state, run: emptyRun(action.runId) };
     case "history":

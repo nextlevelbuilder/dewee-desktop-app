@@ -6,6 +6,8 @@ import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, 
 import { retryOnce, sendFailure } from "./errors";
 import { parseAgentEvent, parseHistory } from "./parse";
 import { useConversationScope } from "./scope";
+import type { ChatMessage } from "./types";
+import { forgetUnkept, keptUnsettled, onSendSettled, recordUnsettled, sendsInFlight, settleSend, useUnsettledKey } from "./unsettled";
 
 export interface ChatTarget {
   agentId: string;
@@ -25,6 +27,8 @@ export interface ChatTarget {
    */
   routing?: boolean;
 }
+
+const NO_MESSAGES: ChatMessage[] = [];
 
 function newClientId(): string {
   return `c-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -58,13 +62,18 @@ export function useChatSession(target: ChatTarget | null) {
   const [stopError, setStopError] = useState(false);
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
-  const inflight = useRef(new Set<string>());
   /** What the user last asked and of whom, so "Ask again" reaches the same agent. */
   const lastAsk = useRef<{ text: string; to: string } | null>(null);
   const agentId = target?.agentId;
   const sessionKey = target?.sessionKey;
   const ownSession = !!target?.ownSession;
   const routing = !!target?.routing;
+  const conversation = agentId && sessionKey ? JSON.stringify([agentId, sessionKey]) : null;
+  // Unsettled messages are kept across switches only under a verified identity key.
+  const keepKey = useUnsettledKey(conversation);
+  const owner = keepKey ?? (conversation ? JSON.stringify(["unverified", scope, conversation]) : undefined);
+  /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
+  const current = state.owner === owner;
 
   const history = useQuery({
     queryKey: ["conversation", scope, "chat.history", agentId, sessionKey],
@@ -75,13 +84,31 @@ export function useChatSession(target: ChatTarget | null) {
     networkMode: "always",
   });
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new conversation or account starts from a clean slate
+  // A new conversation or identity starts clean, apart from its own kept unsettled messages.
   useEffect(() => {
-    dispatch({ type: "reset" });
+    const keep = !!keepKey && keepKey === owner;
+    dispatch({ type: "reset", owner, keep, local: keep && owner ? keptUnsettled(owner) : [] });
     setStopError(false);
-    inflight.current.clear();
     lastAsk.current = null;
-  }, [scope, agentId, sessionKey]);
+    return () => {
+      // Without a verified key nothing is kept: closing the conversation ends its messages.
+      if (owner && !keep) forgetUnkept(owner);
+    };
+  }, [owner, keepKey]);
+
+  // Keep the store in step with this conversation, under the owner the state belongs to.
+  useEffect(() => {
+    if (state.owner) recordUnsettled(state.owner, state.local, !!state.keep);
+  }, [state.owner, state.keep, state.local]);
+
+  // A send outcome reaches the conversation it was sent from, even after a switch and back.
+  useEffect(
+    () =>
+      onSendSettled((from, id, patch) => {
+        if (from === stateRef.current.owner) dispatch({ type: "delivery", id, ...patch });
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (history.data) dispatch({ type: "history", messages: history.data });
@@ -124,18 +151,22 @@ export function useChatSession(target: ChatTarget | null) {
   const dispatchSend = useCallback(
     async (id: string, text: string, toAgentId?: string) => {
       const to = (routing && toAgentId) || agentId;
-      if (!to || !sessionKey || inflight.current.has(id)) return;
-      inflight.current.add(id);
+      const from = stateRef.current.owner;
+      if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
+      sendsInFlight.add(id);
       lastAsk.current = { text, to };
       dispatch({ type: "delivery", id, delivery: "sending" });
       try {
         await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true });
-        dispatch({ type: "delivery", id, delivery: "sent" });
+        settleSend(from, id, { delivery: "sent" });
       } catch (err) {
         const f = sendFailure(err, transport.state() === "connected");
-        dispatch({ type: "delivery", id, delivery: f.delivery, failure: f.delivery === "failed" ? f : undefined });
+        settleSend(from, id, {
+          delivery: f.delivery,
+          failure: f.delivery === "failed" ? { retryable: f.retryable, reason: f.reason } : undefined,
+        });
       } finally {
-        inflight.current.delete(id);
+        sendsInFlight.delete(id);
       }
     },
     [transport, agentId, sessionKey, routing],
@@ -153,6 +184,14 @@ export function useChatSession(target: ChatTarget | null) {
     },
     [transport, agentId, me?.name, dispatchSend, routing],
   );
+
+  // Kept messages that were waiting for a connection go out once their conversation reopens
+  // while connected; only the current identity's messages ever reach this transport.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the restored conversation changes
+  useEffect(() => {
+    if (!state.owner || transport.state() !== "connected") return;
+    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(m.id, m.text, m.toAgentId);
+  }, [state.owner]);
 
   // Back online: re-check the run, refresh history, then send what never left this device.
   const wasConnected = useRef(connection === "connected");
@@ -210,13 +249,13 @@ export function useChatSession(target: ChatTarget | null) {
     if (text) send(text, to && to !== agentId ? to : undefined);
   }, [send, agentId]);
 
-  const messages = useMemo(() => visibleMessages(state), [state]);
+  const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
   const discard = useCallback((id: string) => dispatch({ type: "remove", id }), []);
   const dismissRun = useCallback(() => dispatch({ type: "dismissRun" }), []);
 
   return {
     messages,
-    run: state.run,
+    run: current ? state.run : null,
     connection,
     historyStatus: history.status,
     historyError: history.error,

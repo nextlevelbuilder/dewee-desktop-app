@@ -2,6 +2,7 @@ import { Button, Chip, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { useUnsettledCount } from "../../features/conversation/unsettled";
 import { formatDaysAgo, RELEASE_NOTES_URL } from "../../features/start/build-info";
 import { ConfirmDialog } from "../../features/start/confirm-dialog";
 import { startDemo } from "../../features/start/demo-registry";
@@ -81,6 +82,8 @@ export function SignOutSection() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
+  // Messages whose delivery is not settled live in memory only; sign-out discards them.
+  const unsettled = useUnsettledCount();
   const [phase, setPhase] = useState<"idle" | "busy" | "failed">("idle");
   const mounted = useRef(true);
   const cancel = useCallback(() => setConfirming(false), []);
@@ -143,6 +146,7 @@ export function SignOutSection() {
           <>
             {t("signOutBody", { workspace: workspace?.name ?? user.name })}
             {simulated && <span style={{ display: "block", marginTop: 6 }}>{t("signOutDemoNote")}</span>}
+            {unsettled > 0 && <strong style={{ display: "block", marginTop: 6 }}>{t("signOutUnsettled", { n: unsettled })}</strong>}
           </>
         }
         cancelLabel={t("cancel")}
