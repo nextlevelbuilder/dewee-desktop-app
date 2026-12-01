@@ -201,8 +201,78 @@ describe("task stop flow", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     const reopened = await openStop();
     expect(await within(reopened).findByText(/the task now shows as: Running/)).toBeTruthy();
-    expect(within(reopened).getByRole("button", { name: "Cancel again…" })).toBeTruthy();
+    expect(await within(reopened).findByRole("button", { name: "Cancel again…" })).toBeTruthy();
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("keeps an earlier attempt that may not have finished through reopening (StrictMode: %s)", async (strict) => {
+    const stop = vi.fn(() => {
+      throw new RpcError({ code: "FAILED_PRECONDITION", message: "earlier attempt" });
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop }, strict);
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    for (let i = 0; i < 2; i++) {
+      const reopened = await openStop();
+      // Not a fresh confirmation: the earlier attempt is shown with its re-check.
+      expect(await within(reopened).findByText(/the task now shows as: Running/)).toBeTruthy();
+      expect(within(reopened).queryByRole("button", { name: "Cancel task" })).toBeNull();
+      fireEvent.click(within(reopened).getByRole("button", { name: "Close" }));
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the task again when a reopened dialog shows an unknown outcome", async () => {
+    let task = TASK;
+    const get = vi.fn(() => task);
+    const stop = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    renderTask({ "native_task.get": get, "native_task.stop": stop }, true);
+    const dialog = await confirmStop();
+    expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    // Meanwhile the stop took effect on the server.
+    task = { ...TASK, status: "cancelled" };
+    const reads = get.mock.calls.length;
+    const reopened = await openStop();
+    expect(await within(reopened).findByText(/the task now shows as: Stopped/)).toBeTruthy();
+    expect(get.mock.calls.length).toBeGreaterThan(reads);
+    expect(within(reopened).queryByRole("button", { name: "Cancel again…" })).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("closes the confirmation when Back or Forward moves to another task (StrictMode: %s)", async (strict) => {
+    const tasks: Record<string, typeof TASK> = {
+      "task-1": TASK,
+      "task-2": { ...TASK, task_id: "task-2", subject: "Price check" },
+    };
+    const stop = vi.fn();
+    const { router } = renderScreen(McpTaskScreen, {
+      path: "/tasks/task-1",
+      pattern: "/tasks/:taskId",
+      capabilities: { tasks: "live" },
+      strict,
+      handlers: {
+        "native_task.get": (params) => tasks[(params as { taskId: string }).taskId],
+        "native_task.stop": stop,
+      },
+    });
+    await screen.findByText("Restock report");
+    await act(async () => router.navigate("/tasks/task-2"));
+    const dialog = await openStop();
+    expect(within(dialog).getByText(/Price check/)).toBeTruthy();
+
+    // Back to the first task: the confirmation for the second one does not follow.
+    await act(async () => router.navigate(-1));
+    expect(await screen.findByRole("heading", { name: "Restock report" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Forward again: it does not come back by itself either.
+    await act(async () => router.navigate(1));
+    expect(await screen.findByRole("heading", { name: "Price check" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it("never queues a stop while offline or replays it on reconnect", async () => {

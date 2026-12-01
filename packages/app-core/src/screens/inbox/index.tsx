@@ -1,9 +1,10 @@
 import { Button, Dialog, Skeleton, StateNotice } from "@dewee/ui";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
-import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope } from "../../features/work/hooks";
+import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
@@ -61,12 +62,29 @@ export default function InboxScreen() {
   // The snapshot belongs to the session it was taken in; a workspace or account switch drops it.
   const selected = picked?.scope === scope ? picked.approval : null;
 
-  // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is known.
+  // A review opens only on a list read that finished after it was asked for. A cached list,
+  // such as the one a Tasks board link arrives with, may still hold a request decided in the
+  // meantime, which must be explained as no longer waiting rather than offered for approval.
+  const qc = useQueryClient();
+  const canRead = approvalsOn && signedIn;
+  const reads = qc.getQueryState(workKeys.approvals(scope))?.dataUpdateCount ?? 0;
+  const [asked, setAsked] = useState<{ id: string; reads: number } | null>(null);
+  useEffect(() => {
+    if (!reviewId || !canRead) return;
+    const key = workKeys.approvals(scope);
+    setAsked({ id: reviewId, reads: qc.getQueryState(key)?.dataUpdateCount ?? 0 });
+    // A read already under way is joined rather than restarted.
+    void qc.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+  }, [reviewId, canRead, qc, scope]);
+  const freshReview =
+    reviewId !== null && asked?.id === reviewId && approvals.isSuccess && !approvals.isFetching && reads > asked.reads ? reviewId : null;
+
+  // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is read.
   // The selected approval is a snapshot, so the dialog keeps its outcome after a refetch drops it.
   useEffect(() => {
-    const found = reviewId ? approvals.data?.find((a) => a.id === reviewId) : undefined;
+    const found = freshReview ? approvals.data?.find((a) => a.id === freshReview) : undefined;
     if (found) setPicked({ scope, approval: found });
-  }, [reviewId, approvals.data, scope]);
+  }, [freshReview, approvals.data, scope]);
 
   // Remove what this session may not use, once its identity and list are known, and never
   // while the dialog shows a request.
@@ -110,7 +128,7 @@ export default function InboxScreen() {
   }, [setParam]);
 
   // A request this session opened that is no longer in the list gets an explanation, not silence.
-  const missing = owned && !!reviewId && !selected && approvals.isSuccess && !reviewKnown;
+  const missing = owned && !!reviewId && !selected && freshReview === reviewId && !reviewKnown;
   // Nothing is read without a signed-in identity: where the screen would wait for data,
   // say so instead of loading forever.
   const signedOut = useWorkSignedOut();

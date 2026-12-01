@@ -221,6 +221,35 @@ describe("approval decision flow", () => {
     expect(deny).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { name: "an unknown outcome", error: () => new Error("socket closed"), text: /Dewee didn't confirm the outcome/ },
+    {
+      name: "an earlier attempt that may not have finished",
+      error: () => new RpcError({ code: "FAILED_PRECONDITION", message: "earlier attempt" }),
+      text: /an earlier attempt of this request may not have finished/,
+    },
+  ])("keeps $name through reopening, read again and never resent", async ({ error, text }) => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    const approve = vi.fn(() => {
+      throw error();
+    });
+    renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(text)).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    for (let i = 0; i < 2; i++) {
+      const reads = list.mock.calls.length;
+      const dialog = await openApproval();
+      // Not a fresh review: the earlier answer is shown, on a list read when the review opened.
+      expect(within(dialog).getByText(text)).toBeTruthy();
+      expect(list.mock.calls.length).toBeGreaterThan(reads);
+      expect(within(dialog).queryByRole("button", { name: "Approve once…" })).toBeNull();
+      fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    }
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
   it("explains a request that was already decided or expired", async () => {
     renderInbox({
       "exec.approval.list": () => ({ pending: [APPROVAL] }),
