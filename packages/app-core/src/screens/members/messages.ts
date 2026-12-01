@@ -32,6 +32,7 @@ export const membersMessages = defineMessages({
     "reason_insufficient-role": "Only owners and admins can change members, and only an owner can change another owner.",
     "reason_not-active": "Only active members can change role or be removed.",
     reason_unknown: "This person is no longer in the list. Refresh and try again.",
+    "reason_no-op": "They already have this role, so there is nothing to change.",
     readOnly: "You can see members, but only owners and admins can change them.",
     consequence:
       "Removing someone signs them out everywhere, ends their devbox sessions, and pauses their agents’ tasks for an owner to reassign.",
@@ -94,6 +95,7 @@ export const membersMessages = defineMessages({
       "Chỉ chủ sở hữu và quản trị viên mới thay đổi được thành viên, và chỉ chủ sở hữu mới thay đổi được chủ sở hữu khác.",
     "reason_not-active": "Chỉ thành viên đang hoạt động mới đổi được vai trò hoặc bị xóa.",
     reason_unknown: "Người này không còn trong danh sách. Hãy tải lại rồi thử lại.",
+    "reason_no-op": "Người này đã có vai trò này, nên không có gì để thay đổi.",
     readOnly: "Bạn có thể xem thành viên, nhưng chỉ chủ sở hữu và quản trị viên mới thay đổi được.",
     consequence:
       "Khi xóa một người, họ sẽ bị đăng xuất ở mọi nơi, các phiên devbox của họ kết thúc và công việc của agent của họ tạm dừng để chủ sở hữu giao lại.",
