@@ -4,7 +4,7 @@ Version 0.9 | 2026-12-01 | Design baseline, not release approval.
 
 ## Executive decision
 
-Build a public, greenfield Dewee collaboration client in nextlevelbuilder/dewee-desktop-app: Dewee Desktop and Dewee Chat (chat.dewee.sh, mobile-first PWA). Shared application core, simultaneous delivery, capability-based parity; native iOS/Android is a later roadmap. Optimize completed and accepted team work, not message volume or number of agents. Do not fork Buzz, OpenAgents, agentes.chat or a previous desktop application. Study their solutions but implement original code against public contracts. Dewee remains the sole authority for identity, organization, permissions, shared tasks, agent execution and data. Dewee client adds the user experience, safe device execution and extensibility.
+Build a public, greenfield Dewee collaboration client in nextlevelbuilder/dewee-desktop-app: Dewee Desktop and Dewee Chat (chat.dewee.sh, mobile-first PWA). Shared application core, simultaneous delivery, capability-based parity; native iOS/Android develops in parallel in [dewee-mobile-app](https://github.com/nextlevelbuilder/dewee-mobile-app) with independent release gates. Optimize completed and accepted team work, not message volume or number of agents. Do not fork Buzz, OpenAgents, agentes.chat or a previous desktop application. Study their solutions but implement original code against public contracts. Dewee remains the sole authority for identity, organization, permissions, shared tasks, agent execution and data. Dewee client adds the user experience, safe device execution and extensibility.
 
 ### Tóm tắt quyết định
 
@@ -37,7 +37,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D19 | Baseline | First-class MCP host and server interoperability; modern stable protocol, native Apps, Tasks, MRTR/forms, stable authorization extensions | Dewee owns invocation and policy, Dewee client renders; legacy explicit; beta/drafts gated. See [MCP](docs/MCP.md). |
 | D20 | Baseline | Agent Plugins 1.0.0 portable format and Claude/ChatGPT/Codex adapters; native UI SDK is host-specific overlay | No vendor credential import or blanket hook/runtime parity; standard Apps before OpenAI extensions. See [compatibility](docs/PLUGIN-COMPATIBILITY.md). |
 | D21 | Baseline | MVP-first vertical releases; G1 real existing Dewee chat before native room, G2 self-service onboarding, G3–G5 real collaboration/MCP; separately gated G6 DevBox | Retain target scope; [MVP roadmap](plans/MVP.md) governs first pilot sequencing; [gap audit](docs/MVP-GAP-AUDIT.md), [evidence ledger](plans/EVIDENCE.md). No mock counts as product readiness. |
-| D22 | Baseline | Simultaneous web/PWA and desktop delivery from G0, shared capability-based G1–G7 gates; no separate account, backend or repo | Compatible independent hotfixes/rollbacks; public launch coordinated. Native mobile is deferred, platform-neutral logic and adapters now. |
+| D22 | Baseline | Simultaneous web/PWA and desktop delivery from G0, shared capability-based G1–G7 gates; no separate account, backend or repo for web/desktop | Compatible independent hotfixes/rollbacks; public launch coordinated. Native mobile is a separate public Apache-2.0 Swift/Kotlin repository, parallel delivery with independent release gates and progressive parity; shared versioned Gateway contracts, fixtures and design specs, not React UI. See [mobile decisions](https://github.com/nextlevelbuilder/dewee-mobile-app/blob/main/DECISIONS.md). |
 
 ## What makes this worth building
 

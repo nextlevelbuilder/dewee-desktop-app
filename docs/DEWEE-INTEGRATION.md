@@ -45,6 +45,10 @@ For each operable feature: authoritative Gateway route and policy; documented CL
 
 [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227) coordinates new native contracts #3228–#3236; [MVP roadmap](../plans/MVP.md) maps each consumer and [gap audit](MVP-GAP-AUDIT.md) records the current evidence. Reuse existing MCP Tasks #1855, Agent Store #2615/#800, DevBox #3121/#2863/#2864/#2865 and safety prerequisites, rather than duplicate. Verify upstream media/isolation security prerequisites (tracked privately) before enabling affected paths.
 
+## Mobile coordination
+
+[Dewee Mobile](https://github.com/nextlevelbuilder/dewee-mobile-app) is an independent public Apache-2.0 Swift/Kotlin client repository. It shares canonical Gateway contracts and golden conformance fixtures, not the React application core. [#3227](https://github.com/nextlevelbuilder/dewee/issues/3227) coordinates cross-client contracts; [#3228](https://github.com/nextlevelbuilder/dewee/issues/3228) includes separate mobile session issuance; [#3231](https://github.com/nextlevelbuilder/dewee/issues/3231) owns task/inbox projections; [#3345](https://github.com/nextlevelbuilder/dewee/issues/3345) owns shared notification delivery (APNs/FCM/Web Push). Preserve existing domain issue ownership and desktop/web G7. Mobile releases are independent; no new identity store, task engine or backend.
+
 ## Sequencing and ownership
 
 Dewee maintainers own Gateway/worker/database changes and backward compatibility. Dewee client maintainers own UI/native client/SDK, local broker, fixtures and release. Joint contract review precedes coding. Use mock service for parallel UI development, mark mock explicitly and block production claim until real integration tests pass. No changes to Dewee repository are part of this documentation bootstrap.

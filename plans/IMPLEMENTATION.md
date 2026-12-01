@@ -6,7 +6,7 @@ Version 0.9 | 2026-12-01 | Proposed, not started. Universal client and Computer 
 
 ## Universal client amendment (owner decision)
 
-G0 builds shared React/TS/Vite core with web/PWA (chat.dewee.sh) and desktop shell; separate platform adapters and auth/session implementations, one canonical Dewee backend. G1–G5 shared feature gates exercise both hosts; G6 independent remote Workbench on both, G7 coordinated launch. Mobile PWA from G0–G7: adaptive layout, manifest/service worker, safe offline shell, supported push/deep links, scoped drafts. Native iOS/Android later; no framework commitment. Re-estimate delivery slices after G0; prior tables are historical scenarios, not a new delivery forecast. See [MVP roadmap](MVP.md).
+G0 builds shared React/TS/Vite core with web/PWA (chat.dewee.sh) and desktop shell; separate platform adapters and auth/session implementations, one canonical Dewee backend. G1–G5 shared feature gates exercise both hosts; G6 independent remote Workbench on both, G7 coordinated launch. Mobile PWA from G0–G7: adaptive layout, manifest/service worker, safe offline shell, supported push/deep links, scoped drafts. Native mobile Swift/Kotlin develops separately in nextlevelbuilder/dewee-mobile-app, sharing versioned upstream contracts and fixtures. Independent mobile gates do not block G7. Re-estimate delivery slices after G0; prior tables are historical scenarios, not a new delivery forecast. See [MVP roadmap](MVP.md).
 
 ## 1. Agent-first delivery model
 
