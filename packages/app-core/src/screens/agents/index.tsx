@@ -16,8 +16,9 @@ import { AgentProfileView } from "./profile";
  * linked agent can be shown. The roster lists only agents that are switched
  * on, so a miss says nothing about why (off, still being set up, removed or
  * not shared), and a cached roster may be stale: on a miss the roster is
- * fetched again once for that id, and the cause-neutral notice appears only
- * if the fresh roster still lacks it. Its identity is never read meanwhile.
+ * fetched again once for that id (once per visit to it), and the
+ * cause-neutral notice appears only if the fresh roster still lacks it. Its
+ * identity is never read meanwhile.
  */
 export default function AgentsScreen() {
   const t = useT(agentsMessages);
@@ -28,6 +29,11 @@ export default function AgentsScreen() {
   const selected = agentId ? list.find((a) => a.id === agentId) : list.find((a) => !a.partner);
   const missing = Boolean(agentId) && isSuccess && !selected;
   const [recheckedFor, setRecheckedFor] = useState<string>();
+  // A check holds only while the route stays on that agent: moving to another
+  // id clears it, so returning later checks a fresh roster again.
+  useEffect(() => {
+    if (recheckedFor !== undefined && recheckedFor !== agentId) setRecheckedFor(undefined);
+  }, [agentId, recheckedFor]);
   useEffect(() => {
     if (!missing || !agentId || recheckedFor === agentId) return;
     setRecheckedFor(agentId);
