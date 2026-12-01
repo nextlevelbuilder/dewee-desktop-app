@@ -84,8 +84,21 @@ export function formatShortcut(shortcut: string, platform: ShortcutPlatform = de
   return platform === "mac" ? parts.join("") : parts.join("+");
 }
 
+const PUNCTUATION_CODE: Record<string, string> = {
+  ".": "Period",
+  ",": "Comma",
+  "/": "Slash",
+  ";": "Semicolon",
+  "-": "Minus",
+  "=": "Equal",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+};
+
 interface KeyEventLike {
   key: string;
+  /** Physical key; used for punctuation whose `key` changes with Shift (Shift+. gives ">"). */
+  code?: string;
   metaKey: boolean;
   ctrlKey: boolean;
   altKey: boolean;
@@ -106,5 +119,6 @@ export function matchesShortcut(event: KeyEventLike, shortcut: string, platform:
   const k = key.toLowerCase();
   const ek = event.key.toLowerCase();
   if (k === "esc" || k === "escape") return ek === "escape";
-  return ek === k;
+  const code = PUNCTUATION_CODE[k];
+  return ek === k || (code !== undefined && event.code === code);
 }

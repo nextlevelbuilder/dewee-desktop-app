@@ -30,6 +30,10 @@
   --term: oklch(0.15 0.022 278);
   --shadow-2: 0 1px 2px oklch(0.3 0.06 275 / 0.05), 0 6px 18px -6px oklch(0.3 0.08 275 / 0.14);
   --shadow-3: 0 2px 4px oklch(0.3 0.06 275 / 0.05), 0 18px 48px -16px oklch(0.3 0.1 275 / 0.24);
+  --statusbar: oklch(0.235 0.065 272);
+  --statusbar-ink: oklch(0.985 0.005 290);
+  --stop: oklch(0.7 0.16 30);
+  --stop-ink: oklch(0.16 0.03 278);
   min-height: 100vh;
   background: var(--paper);
   color: var(--ink);
@@ -62,6 +66,7 @@
   --warning-soft: oklch(0.32 0.05 80);
   --danger: oklch(0.72 0.16 25);
   --danger-soft: oklch(0.32 0.06 25);
+  --statusbar: oklch(0.3 0.07 282);
 }
 * {
   box-sizing: border-box;
@@ -756,9 +761,6 @@ textarea {
 [data-theme="dark"] .apppanel {
   border-color: var(--rule);
 }
-[data-theme="dark"] .statusbar {
-  background: oklch(0.3 0.07 282) !important;
-}
 .btn {
   color: var(--ink);
 }
@@ -839,6 +841,26 @@ body {
     animation: none !important;
     transition: none !important;
   }
+}
+/* User preferences mirrored on <html> by the runtime: data-motion, data-ornaments, data-density. */
+[data-motion="reduce"] * {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+[data-ornaments="off"] .drum,
+[data-ornaments="off"] .drum-face {
+  display: none;
+}
+[data-ornaments="off"] .drum-corner::after,
+[data-ornaments="off"] .rail .foot {
+  background: none;
+}
+[data-density="compact"] .pad {
+  padding: 10px 12px;
+}
+[data-density="compact"] .list-i {
+  padding: 5px 10px;
 }
 @media (max-width: 767px) {
   .rail {
@@ -1079,6 +1101,30 @@ body {
   min-width: 0;
   max-width: 100%;
 }
+.topbar .ws .mono,
+.searchbox .grow {
+  white-space: nowrap;
+}
+.searchbox {
+  min-width: 0;
+}
+.searchbox .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Tablet widths: the brand word and the connection text give way to search. */
+@media (max-width: 1023px) {
+  .topbar .brand b {
+    display: none;
+  }
+  .topbar .conn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
 @media (max-width: 767px) {
   .topbar {
     gap: 8px;
@@ -1108,5 +1154,119 @@ body {
   }
   .topbar .bell {
     display: none;
+  }
+}
+/* Computer Use status bar (device control). Colours come from tokens; no theme override. */
+.statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 20px;
+  background: var(--statusbar);
+  color: var(--statusbar-ink);
+}
+.statusbar .stop-dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--stop);
+  box-shadow: 0 0 0 4px oklch(0.7 0.16 30 / 0.3);
+}
+.statusbar .btn-stop {
+  border: 0;
+  border-radius: 10px;
+  padding: 6px 14px;
+  background: var(--stop);
+  color: var(--stop-ink);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.statusbar .btn {
+  background: transparent;
+  color: inherit;
+  border-color: oklch(1 0 0 / 0.35);
+}
+/* Focusable "can't act yet" buttons: aria-disabled keeps them reachable. */
+.btn[aria-disabled="true"],
+.btn-p[aria-disabled="true"],
+.btn-g[aria-disabled="true"],
+.btn-d[aria-disabled="true"],
+.btn-ok[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.reason-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+/* Tabs with roving focus. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--rule);
+  overflow-x: auto;
+}
+.tab {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab.on {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+  font-weight: 500;
+}
+.tab-badge {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+/* Workspace settings side navigation shared by the settings pages. */
+.settings-layout {
+  display: flex;
+  min-height: 100%;
+}
+.settings-layout > .settings-body {
+  flex: 1;
+  min-width: 0;
+}
+.settings-nav {
+  width: 230px;
+  flex: none;
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+@media (max-width: 767px) {
+  .settings-layout {
+    flex-direction: column;
+  }
+  .settings-nav {
+    width: auto;
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 4px;
+    padding: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .settings-nav .eyebrow {
+    display: none;
+  }
+  .settings-nav .list-i {
+    white-space: nowrap;
   }
 }

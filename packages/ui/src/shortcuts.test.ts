@@ -59,6 +59,8 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut(ev("k", { ctrlKey: true, altKey: true }), "Mod+K", "other")).toBe(false);
     expect(matchesShortcut(ev(".", { ctrlKey: true }), "Mod+Shift+.", "other")).toBe(false);
     expect(matchesShortcut(ev(".", { ctrlKey: true, shiftKey: true }), "Mod+Shift+.", "other")).toBe(true);
+    // Shift turns "." into ">" on many layouts; the physical key still matches.
+    expect(matchesShortcut({ ...ev(">", { metaKey: true, shiftKey: true }), code: "Period" }, "Mod+Shift+.", "mac")).toBe(true);
   });
   it("matches symbol keys regardless of the shift needed to type them", () => {
     expect(matchesShortcut(ev("?", { shiftKey: true }), "?", "other")).toBe(true);

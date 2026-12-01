@@ -1,5 +1,15 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useId, useRef } from "react";
+
+export type UiLocale = "en" | "vi";
+
+/** UI language for the few strings primitives carry by default. The app provides it from preferences. */
+export const UiLocaleContext = createContext<UiLocale>("en");
+
+const DEFAULTS: Record<UiLocale, { demo: string; demoTitle: string }> = {
+  en: { demo: "DEMO DATA", demoTitle: "Sample business data for this preview" },
+  vi: { demo: "DỮ LIỆU MẪU", demoTitle: "Dữ liệu doanh nghiệp mẫu cho bản xem trước này" },
+};
 
 type Tone = "accent" | "ok" | "warn" | "bad" | "neutral";
 const chipTone: Record<Tone, string> = {
@@ -76,10 +86,43 @@ export function Card({ children, className, pad = true }: { children: ReactNode;
 }
 
 /** Visible marker for fixture content. Required on every screen that renders demo data. */
-export function DemoBadge({ label = "DEMO DATA", title }: { label?: string; title?: string }) {
+export function DemoBadge({ label, title }: { label?: string; title?: string }) {
+  const d = DEFAULTS[useContext(UiLocaleContext)];
   return (
-    <span className="demo" title={title}>
-      {label}
+    <span className="demo" title={title ?? d.demoTitle}>
+      {label ?? d.demo}
+    </span>
+  );
+}
+
+/**
+ * A button that cannot act right now but stays focusable, so keyboard and screen-reader
+ * users reach it and hear why (aria-disabled plus a described-by reason). The reason is
+ * shown under the button unless `hideReason` is set, in which case it is announced only.
+ */
+export function ReasonButton({
+  reason,
+  variant = "secondary",
+  small,
+  hideReason,
+  children,
+}: {
+  reason: string;
+  variant?: Variant;
+  small?: boolean;
+  hideReason?: boolean;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const cls = [btnClass[variant], small ? "btn-sm" : ""].filter(Boolean).join(" ");
+  return (
+    <span className="reason-btn">
+      <button type="button" className={cls} aria-disabled="true" aria-describedby={id} title={reason} onClick={(e) => e.preventDefault()}>
+        {children}
+      </button>
+      <span id={id} className={hideReason ? "sr" : "small muted"}>
+        {reason}
+      </span>
     </span>
   );
 }
