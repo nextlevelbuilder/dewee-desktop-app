@@ -3,8 +3,20 @@ import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
 import type { ServerChoice, ServerInfo, SignedInAccount } from "./sign-in-flow";
 
+/**
+ * Something the person should know about how the last session ended.
+ * - `local-copy-pending`: signed out, but the device's secure store refused to delete
+ *   the saved sign-in; the app deletes it once the store answers again while it runs.
+ * - `ended-for-safety`: the server ended the sign-in to protect the account (a refresh
+ *   answer was lost and the retry looked like a reused token).
+ */
+export type SignedOutNotice = "local-copy-pending" | "ended-for-safety";
+
+/** Which OS secure store keeps a native app's sign-in, so messages can name it. */
+export type SecureStoreKind = "keychain" | "credential-manager" | "secret-service";
+
 /** The host's view of the session. Display identity only, never a token. */
-export type SignInSession = { status: "signed-out" } | { status: "signed-in"; account: SignedInAccount };
+export type SignInSession = { status: "signed-out"; notice?: SignedOutNotice } | { status: "signed-in"; account: SignedInAccount };
 
 /**
  * One sign-in implementation. Desktop (loopback PKCE run by the native host) and web
@@ -13,6 +25,8 @@ export type SignInSession = { status: "signed-out" } | { status: "signed-in"; ac
  * display identity. Failures reject with `SignInFailure` so the UI can explain them.
  */
 export interface SignInAdapter {
+  /** Where this adapter keeps sign-ins on the device, when it uses an OS secure store. */
+  readonly secureStore?: SecureStoreKind;
   /** Check a server: reachable, version and the minimum this app needs, supported sign-in method. */
   discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
   /**

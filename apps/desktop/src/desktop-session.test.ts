@@ -40,6 +40,17 @@ function fakeHost(handlers: Record<string, Handler>) {
 
 const reject = (value: unknown) => () => Promise.reject(value);
 
+const SERVER = {
+  origin: "https://dewee.acme.example",
+  host: "dewee.acme.example",
+  kind: "self-hosted" as const,
+  version: "",
+  requiredVersion: "",
+  compatible: true,
+  signInMethod: "",
+  privateCa: false,
+};
+
 /** The fake channel a command received as `key`. */
 function channelArg<T>(args: Record<string, unknown> | undefined, key: string): { send: (value: T) => void } {
   const channel = args?.[key];
@@ -123,6 +134,68 @@ describe("desktop session", () => {
     expect(host.calls.find((c) => c.command === "auth_begin")?.args).toMatchObject({ origin: server.origin, kind: "self-hosted" });
   });
 
+  it("asks for the browser's result page in the app's language", async () => {
+    const host = fakeHost({ auth_session: () => signedOut(0), auth_begin: () => LAN });
+    let locale: "en" | "vi" = "en";
+    const { adapter } = await createDesktopSession(host.bridge, () => locale);
+    locale = "vi";
+    await adapter.begin(SERVER, { signal: new AbortController().signal, onWaiting: () => {} });
+    expect(host.calls.find((c) => c.command === "auth_begin")?.args).toMatchObject({ locale: "vi" });
+  });
+
+  it("never signs out an account when a sign-in finishes just as it is cancelled", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      auth_begin: () => new Promise((resolve) => (finish = resolve)),
+      auth_cancel: () => undefined,
+    });
+    const { adapter } = await createDesktopSession(host.bridge);
+    const ctrl = new AbortController();
+    const pending = adapter.begin(SERVER, { signal: ctrl.signal, onWaiting: () => {} });
+    ctrl.abort();
+    finish(LAN);
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(host.calls.map((c) => c.command)).not.toContain("auth_sign_out");
+  });
+
+  it("shows how a session ended and names the platform's secure store", async () => {
+    const host = fakeHost({ auth_session: () => ({ ...signedIn(1), secureStore: "keychain" }) });
+    const { adapter } = await createDesktopSession(host.bridge);
+    expect(adapter.secureStore).toBe("keychain");
+    const listener = vi.fn();
+    adapter.subscribe(listener);
+    host.emit({ generation: 2, session: { status: "signed-out", notice: "local-copy-pending" }, secureStore: "keychain" });
+    expect(adapter.getSession()).toEqual({ status: "signed-out", notice: "local-copy-pending" });
+    // The deletion went through: same signed-out session, without the notice.
+    host.emit({ generation: 3, session: { status: "signed-out" }, secureStore: "keychain" });
+    expect(adapter.getSession()).toEqual({ status: "signed-out" });
+    expect(listener).toHaveBeenCalledTimes(2);
+    // A notice this app does not know is not shown.
+    host.emit({ generation: 4, session: { status: "signed-out", notice: "something-new" }, secureStore: "elsewhere" });
+    expect(adapter.getSession()).toEqual({ status: "signed-out" });
+    expect(adapter.secureStore).toBe("keychain");
+  });
+
+  it.each([
+    ["en", "You switched accounts while this was running, so Dewee stopped it."],
+    ["vi", "Bạn đã chuyển tài khoản trong lúc việc này đang chạy, nên Dewee đã dừng lại."],
+  ] as const)("explains a request stopped by an account switch (%s)", async (locale, message) => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_workspaces: reject({
+        code: "ACCOUNT_CHANGED",
+        message: "host text",
+        details: { relay_code: "account_changed" },
+      }),
+    });
+    const { relay } = await createDesktopSession(host.bridge, () => locale);
+    const error = await relay.workspaces().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpcError);
+    expect((error as RpcError).message).toContain(message);
+    expect(classifyError(error)).toMatchObject({ kind: "unknown", code: "ACCOUNT_CHANGED", retryable: false });
+  });
+
   it("cancels the browser step on abort and leaves nothing behind", async () => {
     let finish: (value: unknown) => void = () => {};
     const host = fakeHost({
@@ -151,6 +224,7 @@ describe("desktop session", () => {
   it.each([
     ["not-offered", "not-offered"],
     ["secure-store", "secure-store"],
+    ["account-limit", "account-limit"],
     ["unreachable", "unreachable"],
     ["something-new", "failed"],
   ])("explains a host failure %s as %s", async (reason, expected) => {

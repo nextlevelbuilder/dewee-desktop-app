@@ -1,5 +1,7 @@
 export { App, createRouter } from "./app";
 export {
+  type SecureStoreKind,
+  type SignedOutNotice,
   type SignInAdapter,
   SignInAdapterProvider,
   type SignInSession,

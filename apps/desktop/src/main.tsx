@@ -1,5 +1,5 @@
 import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
-import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
+import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createDesktopSession, type DesktopSession } from "./desktop-session";
@@ -11,9 +11,9 @@ const storage: PreferenceStorage = {
 };
 
 /** The native session, loaded before the first render; without one nobody is signed in. */
-async function loadSession(): Promise<DesktopSession | null> {
+async function loadSession(locale: () => Locale): Promise<DesktopSession | null> {
   try {
-    return await createDesktopSession(hostBridge);
+    return await createDesktopSession(hostBridge, locale);
   } catch (error) {
     console.error("Dewee could not load the native session", error);
     return null;
@@ -26,7 +26,7 @@ async function boot(): Promise<void> {
   // no demo module, and the host keeps its session off in the same builds.
   const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
   const preferences = createPreferences(storage, detectLocale(navigator.languages));
-  const session = demo ? null : await loadSession();
+  const session = demo ? null : await loadSession(() => preferences.getState().locale);
   const parts = demo
     ? (await import("@dewee/app-core/demo")).createDemoParts()
     : session

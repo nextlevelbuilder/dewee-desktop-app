@@ -1,10 +1,33 @@
+import { type SecureStoreKind, type SignedOutNotice, useSignInAdapter } from "../../features/start/sign-in-adapter";
 import type { ServerInfo, SignInError } from "../../features/start/sign-in-flow";
 import { useT } from "../../runtime";
 import { loginMessages } from "./messages";
 
+const STORE_NAME = {
+  keychain: "storeKeychain",
+  "credential-manager": "storeCredentialManager",
+  "secret-service": "storeSecretService",
+} as const satisfies Record<SecureStoreKind, keyof (typeof loginMessages)["en"]>;
+
+/** The name of the secure store the current adapter uses, as the person knows it. */
+function useStoreName(): string {
+  const t = useT(loginMessages);
+  const kind = useSignInAdapter().adapter?.secureStore;
+  return t(kind ? STORE_NAME[kind] : "storeGeneric");
+}
+
+/** What to tell the person about how their last session ended. */
+export function useNoticeText() {
+  const t = useT(loginMessages);
+  const store = useStoreName();
+  return (notice: SignedOutNotice): string =>
+    notice === "local-copy-pending" ? t("noticeLocalCopyPending", { store }) : t("noticeEndedForSafety");
+}
+
 /** Human explanation for each sign-in failure. */
 export function useErrorText() {
   const t = useT(loginMessages);
+  const store = useStoreName();
   return (error: SignInError, host: string | null, server?: ServerInfo | null): string => {
     switch (error) {
       case "invalid-address":
@@ -22,7 +45,9 @@ export function useErrorText() {
       case "denied":
         return t("errDenied");
       case "secure-store":
-        return t("errSecureStore");
+        return t("errSecureStore", { store });
+      case "account-limit":
+        return t("errAccountLimit");
       case "failed":
         return t("errFailed");
     }

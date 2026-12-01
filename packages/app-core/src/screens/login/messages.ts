@@ -53,7 +53,17 @@ export const loginMessages = defineMessages({
     errExpired: "The sign-in link expired. Nothing was saved.",
     errDenied: "Sign-in was declined in the browser. Nothing was saved.",
     errSecureStore:
-      "This device's secure storage isn't available, so Dewee can't keep you signed in. Unlock your keychain, then try again. Nothing was saved.",
+      "Dewee can't use {store}, so it can't keep you signed in. Make sure {store} is unlocked and running, then try again. Nothing was saved.",
+    errAccountLimit: "This computer already keeps as many Dewee accounts as it can. Sign out of one you no longer use, then try again.",
+    storeKeychain: "your Keychain",
+    storeCredentialManager: "Windows Credential Manager",
+    storeSecretService: "your keyring (Secret Service)",
+    storeGeneric: "this device's secure storage",
+    noticeTitle: "Signed out",
+    noticeLocalCopyPending:
+      "You're signed out. Dewee couldn't delete the saved sign-in from {store} yet; it deletes it as soon as {store} answers again while Dewee is open.",
+    noticeEndedForSafety:
+      "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed. Sign in again to continue.",
     errFailed: "Sign-in didn't finish. Nothing was saved.",
     errTitle: "Not signed in",
     startAgain: "Start again",
@@ -121,7 +131,17 @@ export const loginMessages = defineMessages({
     errExpired: "Liên kết đăng nhập đã hết hạn. Không có gì được lưu.",
     errDenied: "Đăng nhập bị từ chối trong trình duyệt. Không có gì được lưu.",
     errSecureStore:
-      "Kho bảo mật của thiết bị chưa sẵn sàng nên Dewee không thể giữ đăng nhập. Hãy mở khóa keychain rồi thử lại. Không có gì được lưu.",
+      "Dewee không dùng được {store} nên không thể giữ đăng nhập. Hãy kiểm tra {store} đã mở khóa và đang chạy, rồi thử lại. Không có gì được lưu.",
+    errAccountLimit: "Máy tính này đã lưu số tài khoản Dewee tối đa. Hãy đăng xuất một tài khoản không còn dùng rồi thử lại.",
+    storeKeychain: "Keychain",
+    storeCredentialManager: "Windows Credential Manager",
+    storeSecretService: "kho khóa (Secret Service)",
+    storeGeneric: "kho bảo mật của thiết bị",
+    noticeTitle: "Đã đăng xuất",
+    noticeLocalCopyPending:
+      "Bạn đã đăng xuất. Dewee chưa xóa được thông tin đăng nhập đã lưu trong {store}; Dewee sẽ xóa ngay khi {store} phản hồi trở lại trong lúc ứng dụng đang mở.",
+    noticeEndedForSafety:
+      "Dewee đã đăng xuất bạn để bảo vệ tài khoản: kết nối bị ngắt trong lúc gia hạn đăng nhập. Hãy đăng nhập lại để tiếp tục.",
     errFailed: "Đăng nhập chưa hoàn tất. Không có gì được lưu.",
     errTitle: "Chưa đăng nhập",
     startAgain: "Bắt đầu lại",
