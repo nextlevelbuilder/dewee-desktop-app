@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
-import { onlineManager } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { onlineManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
+import { LOAD_TIMEOUT_MS } from "../../shell/app-status";
 import { expectBlocked, renderScreen } from "./test-utils";
 
 const APPROVAL = {
@@ -22,10 +24,12 @@ const APPROVAL = {
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function renderInbox(handlers: Partial<Record<ClientMethod, FixtureHandler>>, path = "/inbox") {
@@ -221,6 +225,62 @@ describe("approval decision flow", () => {
     expect(deny).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { name: "an unknown outcome", error: () => new Error("socket closed"), text: /Dewee didn't confirm the outcome/ },
+    {
+      name: "an earlier attempt that may not have finished",
+      error: () => new RpcError({ code: "FAILED_PRECONDITION", message: "earlier attempt" }),
+      text: /an earlier attempt of this request may not have finished/,
+    },
+  ])("keeps $name through reopening, read again and never resent", async ({ error, text }) => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    const approve = vi.fn(() => {
+      throw error();
+    });
+    renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(text)).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    for (let i = 0; i < 2; i++) {
+      const reads = list.mock.calls.length;
+      const dialog = await openApproval();
+      // Not a fresh review: the earlier answer is shown, on a list read when the review opened.
+      expect(within(dialog).getByText(text)).toBeTruthy();
+      expect(list.mock.calls.length).toBeGreaterThan(reads);
+      expect(within(dialog).queryByRole("button", { name: "Approve once…" })).toBeNull();
+      fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    }
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the request again when its review is reopened, and explains one decided meanwhile", async () => {
+    let pending = [APPROVAL];
+    renderInbox({ "exec.approval.list": () => ({ pending }) });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    // Decided elsewhere while the review was closed: the list on screen still shows it.
+    pending = [];
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "This request is no longer waiting" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+  });
+
+  it("says it is offline instead of opening a review from the cached list", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    renderInbox({ "exec.approval.list": list });
+    const review = await screen.findByRole("button", { name: "Review" });
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(review);
+    expect(await screen.findByText(/You're offline/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Recovery: back online, the request is read and the review opens.
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(screen.queryByText(/You're offline/)).toBeNull();
+  });
+
   it("explains a request that was already decided or expired", async () => {
     renderInbox({
       "exec.approval.list": () => ({ pending: [APPROVAL] }),
@@ -280,9 +340,291 @@ describe("approval decision flow", () => {
     // The card's Review stays reachable but inert while the decision is in flight.
     expectBlocked(await screen.findByRole("button", { name: "Review" }), "Waiting for Dewee to confirm…", request);
     await act(async () => router.navigate("/inbox?review=apv-1"));
-    expect(await within(screen.getByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    // The review opens once the request is read again.
+    expect(await within(await screen.findByRole("dialog")).findByText("Waiting for Dewee to confirm…")).toBeTruthy();
     pending = [];
     await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
     expect(await screen.findByText("Approved · runs once")).toBeTruthy();
   });
 });
+
+describe("opening a review from the Inbox", () => {
+  /** The first list read answers at once; every later one is held until the test answers it. */
+  function heldReads(first: unknown = { pending: [APPROVAL] }) {
+    const held: ReturnType<typeof deferred<unknown>>[] = [];
+    let calls = 0;
+    const list = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return first;
+      const read = deferred<unknown>();
+      held.push(read);
+      return read.promise;
+    });
+    const answer = (i: number, value: unknown) => {
+      const read = held[i];
+      if (!read) throw new Error(`list read ${i} was never sent`);
+      return act(async () => read.resolve(value));
+    };
+    return { list, answer };
+  }
+
+  it("does not count a list read sent before Review was clicked", async () => {
+    const { list, answer } = heldReads();
+    renderInbox({ "exec.approval.list": list });
+    const review = await screen.findByRole("button", { name: "Review" });
+    // A background read is under way when the person clicks.
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    fireEvent.click(review);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    // The earlier read still holds the request; the one sent after the click finds it decided.
+    await answer(0, { pending: [APPROVAL] });
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+    await answer(1, { pending: [] });
+    expect(await screen.findByRole("dialog", { name: "This request is no longer waiting" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve once…" })).toBeNull();
+  });
+
+  it("waits for a list read still under way before saying a request is no longer waiting", async () => {
+    const { list, answer } = heldReads();
+    renderScreen(InboxWithClient, {
+      path: "/inbox",
+      handlers: { "native_task.list": () => ({ tasks: [], count: 0 }), "exec.approval.list": list },
+    });
+    const review = await screen.findByRole("button", { name: "Review" });
+    const client = inboxClient;
+    // As the read for this opening lands, another read starts before the screen updates.
+    const unsubscribe = client?.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success" || list.mock.calls.length !== 2) return;
+      const { queryKey } = event.query;
+      queueMicrotask(() => void client?.refetchQueries({ queryKey, exact: true }));
+    });
+    fireEvent.click(review);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await answer(0, { pending: [] });
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    unsubscribe?.();
+    await act(async () => {});
+    expect(screen.getByText("Checking with Dewee…")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The newer read still finds the request waiting: the review opens.
+    await answer(1, { pending: [APPROVAL] });
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "This request is no longer waiting" })).toBeNull();
+  });
+
+  it("adds one history entry however often Review is clicked while the request is read", async () => {
+    const { list, answer } = heldReads();
+    const { router } = renderInbox({ "exec.approval.list": list });
+    const review = await screen.findByRole("button", { name: "Review" });
+    fireEvent.click(review);
+    fireEvent.click(review);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await answer(0, { pending: [APPROVAL] });
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Dewee approval" })).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // One Back leaves for the plain Inbox and does not reopen the review.
+    await act(async () => router.navigate(-1));
+    expect(router.state.location.search).toBe("");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a review waiting offline when the person moves to another tab", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    const { router } = renderInbox({ "exec.approval.list": list });
+    const review = await screen.findByRole("button", { name: "Review" });
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(review);
+    expect(await screen.findByText(/You're offline/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Done" }));
+    expect(router.state.location.search).toBe("?tab=done");
+    expect(screen.queryByText(/You're offline/)).toBeNull();
+    // Back online the list is read again, and nothing opens by itself.
+    const reads = list.mock.calls.length;
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(router.state.location.search).toBe("?tab=done");
+  });
+
+  it("does not open a review waiting offline after the person left the Inbox", async () => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    const { router } = renderScreen(InboxOrChat, {
+      path: "/inbox",
+      pattern: "*",
+      handlers: { "native_task.list": () => ({ tasks: [], count: 0 }), "exec.approval.list": list },
+    });
+    const review = await screen.findByRole("button", { name: "Review" });
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(review);
+    expect(await screen.findByText(/You're offline/)).toBeTruthy();
+    await act(async () => router.navigate("/chat"));
+    const reads = list.mock.calls.length;
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
+    await act(async () => {});
+    expect(screen.getByText("Chat")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    { locale: "en" as const, checking: "Checking with Dewee…", failed: "Couldn't load this", retry: "Try again", review: "Review" },
+    { locale: "vi" as const, checking: "Đang kiểm tra với Dewee…", failed: "Không tải được", retry: "Thử lại", review: "Xem xét" },
+  ])("ends the wait for a list read that never answers and offers to try again ($locale)", async (copy) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { list, answer } = heldReads();
+      renderScreen(InboxScreen, {
+        path: "/inbox",
+        locale: copy.locale,
+        handlers: { "native_task.list": () => ({ tasks: [], count: 0 }), "exec.approval.list": list },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: copy.review }));
+      expect(await screen.findByText(copy.checking)).toBeTruthy();
+      // The clock also moves with real time here, so stop a margin short of the limit.
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS - 1_000));
+      expect(screen.getByText(copy.checking)).toBeTruthy();
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.queryByText(copy.checking)).toBeNull();
+      expect(screen.getByText(copy.failed)).toBeTruthy();
+      // A late answer updates the list but does not open the review by itself.
+      await answer(0, { pending: [{ ...APPROVAL, commandSummary: "Send revised restock quote" }] });
+      expect(await screen.findByText("Send revised restock quote")).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      // Trying again sends a new read, and the review opens on its answer.
+      fireEvent.click(screen.getByRole("button", { name: copy.retry }));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      await answer(1, { pending: [APPROVAL] });
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect(screen.queryByText(copy.failed)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends the wait and the list skeleton for a link whose first read never answers, and recovers on Try again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const hung = deferred<unknown>();
+      let calls = 0;
+      const list = vi.fn(() => (++calls === 1 ? hung.promise : { pending: [APPROVAL] }));
+      const { container } = renderInbox({ "exec.approval.list": list }, "/inbox?review=apv-1");
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      expect(screen.getByText("Couldn't load this")).toBeTruthy();
+      expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+      // The read that never answered is dropped, not joined again.
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText("Couldn't load this")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows one notice when a read that ran out of time then fails, and its Try again opens the review", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const reads: ReturnType<typeof deferred<unknown>>[] = [];
+      let calls = 0;
+      const list = vi.fn(() => {
+        if (++calls === 1) return { pending: [APPROVAL] };
+        if (calls > 3) return { pending: [APPROVAL] };
+        const read = deferred<unknown>();
+        reads.push(read);
+        return read.promise;
+      });
+      renderInbox({ "exec.approval.list": list });
+      fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      expect(screen.getAllByText("Couldn't load this")).toHaveLength(1);
+      // The transport gives up on the read later, and on its one retry.
+      await act(async () => reads[0]?.reject(new Error("socket closed")));
+      await act(async () => vi.advanceTimersByTime(1_000));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      await act(async () => reads[1]?.reject(new Error("socket closed")));
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Couldn't load this"));
+      expect(screen.getAllByText("Couldn't load this")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+      expect(screen.queryByText("Couldn't load this")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tries again, without a new history entry, when Review is clicked after the wait ran out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { list, answer } = heldReads();
+      const { router } = renderInbox({ "exec.approval.list": list });
+      const review = await screen.findByRole("button", { name: "Review" });
+      fireEvent.click(review);
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      expect(screen.getByText("Couldn't load this")).toBeTruthy();
+      const entry = router.state.location.key;
+      fireEvent.click(review);
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      expect(router.state.location.key).toBe(entry);
+      await answer(1, { pending: [APPROVAL] });
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows no wait behind an open review while the list is read again", async () => {
+    const { list, answer } = heldReads();
+    renderInbox({ "exec.approval.list": list });
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await answer(0, { pending: [APPROVAL] });
+    expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(screen.queryByText("Checking with Dewee…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve once…" })).toBeTruthy();
+  });
+
+  it("keeps the waiting line's status region mounted, so the line is announced when it appears", async () => {
+    const { list, answer } = heldReads();
+    renderInbox({ "exec.approval.list": list });
+    const review = await screen.findByRole("button", { name: "Review" });
+    const before = screen.getAllByRole("status");
+    fireEvent.click(review);
+    const line = await screen.findByText("Checking with Dewee…");
+    // The same, already mounted region receives the text.
+    expect(line.getAttribute("role")).toBe("status");
+    expect(line.getAttribute("aria-live")).toBe("polite");
+    expect(before).toContain(line);
+    await answer(0, { pending: [APPROVAL] });
+    expect(await screen.findByRole("dialog", { name: "Dewee approval" })).toBeTruthy();
+    expect(line.isConnected).toBe(true);
+    expect(line.textContent).toBe("");
+  });
+});
+
+/** The query client of the last rendered `InboxWithClient`. */
+let inboxClient: QueryClient | undefined;
+function InboxWithClient() {
+  inboxClient = useQueryClient();
+  return <InboxScreen />;
+}
+
+/** The Inbox, and a stand-in for the room the person moves to. */
+function InboxOrChat() {
+  return useLocation().pathname === "/inbox" ? <InboxScreen /> : <p>Chat</p>;
+}
