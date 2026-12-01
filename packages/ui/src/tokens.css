@@ -830,7 +830,9 @@ body {
   background: var(--overlay);
   display: grid;
   place-items: start center;
-  padding-top: 12vh;
+  /* Dialogs open below the device stop bar when one is shown (its bottom edge is published
+     by the stop lane), so the bar never covers a dialog's controls. */
+  padding-top: max(12vh, calc(var(--stop-bar-bottom, 0px) + 12px));
   z-index: 50;
 }
 .dialog {
@@ -1193,16 +1195,15 @@ body {
 }
 /* The device stop lane stays above dialog backdrops (z-index 50) so Stop is always visible
    and clickable. Inside the shell it sits under the top bar; elsewhere (sign-in, start-up,
-   a workspace switch) it is pinned to the top of the window. */
+   a workspace switch) it comes first on the page, pushing content down rather than
+   covering it, and stays at the top while the page scrolls. */
 .stop-slot {
   position: relative;
   z-index: 51;
 }
-.stop-lane-fixed {
-  position: fixed;
+.stop-lane-top {
+  position: sticky;
   top: 0;
-  left: 0;
-  right: 0;
   z-index: 51;
 }
 /* Short visible confirmation of a stop (also the announcement); empty when idle. */

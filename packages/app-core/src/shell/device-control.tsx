@@ -151,9 +151,28 @@ export function DeviceStopLane() {
     document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')?.focus();
   }, [session]);
 
+  // Publish where the bar ends, so dialogs open below it instead of under it.
+  const barRef = useRef<HTMLElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the bar appears or moves into or out of the shell
+  useEffect(() => {
+    const el = barRef.current;
+    const root = document.documentElement;
+    if (!el) return;
+    const measure = () => root.style.setProperty("--stop-bar-bottom", `${Math.ceil(el.getBoundingClientRect().bottom)}px`);
+    measure();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+      root.style.removeProperty("--stop-bar-bottom");
+    };
+  }, [session !== null, slot]);
+
   const keys = formatShortcut(STOP_SHORTCUT);
   const bar = session && (
-    <section className="statusbar" aria-label={t("deviceControl")}>
+    <section ref={barRef} className="statusbar" aria-label={t("deviceControl")}>
       <span className="stop-dot" aria-hidden="true" />
       <b>{t("stopBarActive", { agent: session.agent, device: session.device })}</b>
       {session.detail && (
@@ -190,7 +209,7 @@ export function DeviceStopLane() {
         {/* A new node per report, so a repeated outcome is announced again. */}
         {note && <span key={note.seq}>{note.text}</span>}
       </div>
-      {bar && (slot ? createPortal(bar, slot) : <div className="stop-lane-fixed">{bar}</div>)}
+      {bar && (slot ? createPortal(bar, slot) : <div className="stop-lane-top">{bar}</div>)}
     </div>
   );
 }

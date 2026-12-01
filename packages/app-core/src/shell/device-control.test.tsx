@@ -123,6 +123,16 @@ describe("device stop lane", () => {
     expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();
   });
 
+  it("publishes where the bar ends while it is shown, so dialogs open below it", async () => {
+    renderLane();
+    const bottom = () => document.documentElement.style.getPropertyValue("--stop-bar-bottom");
+    expect(bottom()).toBe("");
+    await act(async () => controlStarted(session(async () => {})));
+    expect(bottom()).toMatch(/^\d+px$/);
+    await act(async () => controlEnded("s1"));
+    expect(bottom()).toBe("");
+  });
+
   it("keeps the bar and reports failure when the broker cannot stop", async () => {
     controlStarted(session(async () => Promise.reject(new Error("broker unreachable"))));
     renderLane();

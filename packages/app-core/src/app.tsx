@@ -120,11 +120,11 @@ export function App({ runtime, router }: { runtime: Runtime; router: ReturnType<
   const observed = useMemo<Runtime>(() => ({ ...runtime, transport: withAppStatus(runtime.transport) }), [runtime]);
   return (
     <RuntimeProvider runtime={observed}>
+      {/* Outside the router and the status gate: the stop control works on every screen. */}
+      <DeviceStopLane />
       <StatusGate>
         <RouterProvider router={router} />
       </StatusGate>
-      {/* Outside the router and the status gate: the stop control works on every screen. */}
-      <DeviceStopLane />
     </RuntimeProvider>
   );
 }
