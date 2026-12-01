@@ -272,6 +272,19 @@ describe("workspace menu", () => {
 });
 
 describe("account menu", () => {
+  it("returns focus to the account button after closing shortcut help opened from it", () => {
+    shell(runtime({}));
+    const trigger = screen.getByRole("button", { name: "Account: Duy, signed in" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Keyboard shortcuts/ }));
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("changes language and signs out to the sign-in page", () => {
     const rt = runtime({});
     const router = shell(rt);

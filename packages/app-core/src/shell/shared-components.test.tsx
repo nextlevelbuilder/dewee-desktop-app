@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createCapabilities, createPreferences, createSignedOutTransport, memoryStorage } from "@dewee/core";
-import { ReasonButton, Tabs } from "@dewee/ui";
+import { Dialog, ReasonButton, Tabs } from "@dewee/ui";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -96,5 +96,103 @@ describe("SettingsLayout", () => {
     ]);
     expect(links.filter((a) => a.getAttribute("aria-current") === "page").map((a) => a.textContent)).toEqual(["Members & roles"]);
     expect(screen.getByText("members body")).toBeTruthy();
+  });
+});
+
+function DialogHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open details
+      </button>
+      <a href="#behind">Behind link</a>
+      <Dialog open={open} onClose={() => setOpen(false)} title="Details">
+        <button type="button">First</button>
+        <input aria-label="Middle" />
+        <button type="button" onClick={() => setOpen(false)}>
+          Last
+        </button>
+      </Dialog>
+    </>
+  );
+}
+
+describe("Dialog focus management", () => {
+  const openDialog = () => {
+    render(<DialogHarness />);
+    const opener = screen.getByRole("button", { name: "Open details" });
+    opener.focus();
+    fireEvent.click(opener);
+    return opener;
+  };
+
+  it("moves focus in and wraps Tab from the last control to the first", () => {
+    openDialog();
+    const first = screen.getByRole("button", { name: "First" });
+    const last = screen.getByRole("button", { name: "Last" });
+    expect(document.activeElement).toBe(first);
+    last.focus();
+    const tab = fireEvent.keyDown(last, { key: "Tab" });
+    expect(tab).toBe(false);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("wraps Shift+Tab from the first control to the last", () => {
+    openDialog();
+    const first = screen.getByRole("button", { name: "First" });
+    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Last" }));
+  });
+
+  it("lets Tab move normally between inner controls", () => {
+    openDialog();
+    const first = screen.getByRole("button", { name: "First" });
+    expect(fireEvent.keyDown(first, { key: "Tab" })).toBe(true);
+  });
+
+  it("makes the page behind inert and hidden, then restores it", () => {
+    const opener = openDialog();
+    const behind = screen.getByText("Behind link");
+    expect(opener.hasAttribute("inert")).toBe(true);
+    expect(behind.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryByRole("link", { name: "Behind link" })).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opener.hasAttribute("inert")).toBe(false);
+    expect(behind.hasAttribute("aria-hidden")).toBe(false);
+  });
+
+  it("pulls stray focus back inside", () => {
+    openDialog();
+    screen.getByText("Behind link").focus();
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+  });
+
+  it("returns focus to the opener after Escape or an inner close button", () => {
+    const opener = openDialog();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Middle" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByRole("button", { name: "Last" }));
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("keeps an attribute the page set itself", () => {
+    render(
+      <>
+        <div aria-hidden="false" data-testid="pre">
+          pre
+        </div>
+        <Dialog open onClose={() => {}} title="T">
+          <button type="button">Only</button>
+        </Dialog>
+      </>,
+    );
+    const pre = screen.getByTestId("pre");
+    expect(pre.getAttribute("aria-hidden")).toBe("true");
+    cleanup();
+    expect(pre.getAttribute("aria-hidden")).toBe("false");
   });
 });
