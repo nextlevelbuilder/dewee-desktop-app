@@ -5,6 +5,7 @@ import {
   createFixtureTransport,
   createPreferences,
   type FixtureHandler,
+  type Locale,
   memoryStorage,
 } from "@dewee/core";
 import { act, fireEvent, render } from "@testing-library/react";
@@ -20,10 +21,11 @@ export const WORK_TEST_USER = { id: "u-work", name: "Lan" };
 export const WORK_TEST_WORKSPACE = { id: "ws-work", name: "Workspace" };
 
 /**
- * Test-only: render one screen on a non-demo runtime with the given method handlers.
+ * Test-only: render one screen on a runtime with the given method handlers (not a demo unless `demo`).
  * `state` is the history state of the first entry, such as a review link's stamp.
  * `signedOut` leaves the session without an identity; `adapter` is the host's sign-in
- * adapter, if any; `strict` renders in StrictMode, as both apps do.
+ * adapter, if any; `strict` renders in StrictMode, as both apps do. `demo` marks the runtime as a demo,
+ * whose simulated sign-in adapter stays loading in tests. `locale` is the UI language, English unless set.
  */
 export function renderScreen(
   Screen: ComponentType,
@@ -36,6 +38,8 @@ export function renderScreen(
     signedOut = false,
     adapter,
     strict = false,
+    demo = false,
+    locale = "en",
   }: {
     path: string;
     pattern?: string;
@@ -45,6 +49,8 @@ export function renderScreen(
     signedOut?: boolean;
     adapter?: SignInAdapter;
     strict?: boolean;
+    demo?: boolean;
+    locale?: Locale;
   },
 ) {
   if (signedOut) useSession.getState().setSession(null, null);
@@ -53,10 +59,10 @@ export function renderScreen(
   const request = vi.spyOn(transport, "request");
   const runtime: Runtime = {
     platform: "web",
-    demo: false,
+    demo,
     transport,
     capabilities: createCapabilities(capabilities),
-    preferences: createPreferences(memoryStorage(), "en"),
+    preferences: createPreferences(memoryStorage(), locale),
     openExternal: () => {},
   };
   const q = path.indexOf("?");

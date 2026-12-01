@@ -1,4 +1,5 @@
-import { type Availability, RpcError } from "@dewee/core";
+import type { Availability } from "@dewee/core";
+import { UnreadableReplyError } from "../../shared/read-failure";
 
 /**
  * Device list as read by the Devices screen. The `browser.device.list` payload shape
@@ -27,7 +28,8 @@ export interface DeviceView {
   activeGrants?: number;
 }
 
-export class DeviceListError extends Error {
+/** The server answered `browser.device.list`, but not in a shape this client understands. */
+export class DeviceListError extends UnreadableReplyError {
   constructor(message: string) {
     super(message);
     this.name = "DeviceListError";
@@ -137,18 +139,21 @@ export function toDeviceList(payload: unknown): DeviceList {
 }
 
 /**
- * How a failed device read is explained. `denied` and `unreadable` are not retried:
- * the same request gives the same answer. The denial codes are a proposal until the
- * Gateway documents them for this method.
+ * A failed device read is explained with the shared read helpers (`readFailure`,
+ * `useReadRetry` and `RetryAction` in `shared/`), on top of `classifyError` in
+ * @dewee/core. Error codes are mapped only there, including its PROPOSAL notes on
+ * codes the Gateway has not confirmed; `browser.device.list` adds none, and a reply
+ * this client cannot read is a `DeviceListError`.
+ *
+ * - Listing devices is a read, so retries follow the shared read rule. Nothing here has
+ *   a side effect: a device side effect added later (such as revoking a grant) must
+ *   gate its retry on the shared `serverRetryable` instead.
+ * - A session-ambiguous code such as UNAUTHORIZED reads as signed out once the
+ *   transport is signed out, and as a denial while it is connected. Until a transport
+ *   reports `signed-out` after an expiry, an expired session that answers UNAUTHORIZED
+ *   still shows the access-denied state. This is accepted: the desktop sign-in work
+ *   (#83) ends the session through the session observer, which then opens sign-in.
  */
-export type DeviceErrorKind = "denied" | "unreadable" | "failed";
-const DENIED_CODES = new Set(["PERMISSION_DENIED", "FORBIDDEN", "UNAUTHORIZED", "ACCESS_DENIED"]);
-
-export function classifyDeviceError(error: unknown): DeviceErrorKind {
-  if (error instanceof DeviceListError) return "unreadable";
-  if (error instanceof RpcError && DENIED_CODES.has(error.code)) return "denied";
-  return "failed";
-}
 
 /** Only known OS permissions are named; prototype keys and unknown values are ignored. */
 const PERMISSIONS: Record<KnownPermission, true> = { screen: true, accessibility: true };

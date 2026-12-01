@@ -1,5 +1,5 @@
 import { Skeleton, StateNotice } from "@dewee/ui";
-import { useCallback, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BoardCard, nativeCard, teamCard } from "../../features/work/board";
 import { canQuery, useNativeTask, useRunTimeline, useTeamTask, useWorkScope, type WorkScope } from "../../features/work/hooks";
@@ -30,9 +30,14 @@ export default function McpTaskScreen() {
   const timeline = useRunTimeline(native.data?.runId, on && !!native.data);
   const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
   const scope = useWorkScope();
-  // The stop confirmation belongs to the session that opened it; it never reopens for the next account.
-  const [stopOpenFor, setStopOpenFor] = useState<WorkScope | null>(null);
-  const stopOpen = stopOpenFor === scope;
+  // The stop confirmation belongs to the session and the task it was opened for. It never
+  // reopens for the next account, and Back or Forward to another task closes it rather
+  // than retargeting it.
+  const [stopOpenFor, setStopOpenFor] = useState<{ scope: WorkScope; taskId: string } | null>(null);
+  const stopOpen = stopOpenFor !== null && stopOpenFor.scope === scope && stopOpenFor.taskId === native.data?.id;
+  useEffect(() => {
+    setStopOpenFor((open) => (open && open.taskId !== taskId ? null : open));
+  }, [taskId]);
   const closeStop = useCallback(() => setStopOpenFor(null), []);
   const cancelOffId = useId();
   const workSamples = useWorkSamples();
@@ -119,7 +124,7 @@ export default function McpTaskScreen() {
             <GuardedButton
               blocked={!running}
               describedBy={cancelOffId}
-              onClick={() => setStopOpenFor(scope)}
+              onClick={() => setStopOpenFor({ scope, taskId: native.data?.id ?? "" })}
               style={{ color: "var(--danger)" }}
             >
               {t("cancelTask")}

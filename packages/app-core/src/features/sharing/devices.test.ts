@@ -1,15 +1,8 @@
 import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
+import { readFailure } from "../../shared/read-failure";
 import { demoHandlers } from "./demo";
-import {
-  classifyDeviceError,
-  DeviceListError,
-  deviceStatus,
-  knownPermissions,
-  shouldLoadDevices,
-  toDeviceList,
-  toDeviceView,
-} from "./devices";
+import { DeviceListError, deviceStatus, knownPermissions, shouldLoadDevices, toDeviceList, toDeviceView } from "./devices";
 
 describe("device payload mapping", () => {
   it("maps a complete row and counts only active grants", () => {
@@ -113,12 +106,16 @@ describe("device list envelope", () => {
 });
 
 describe("device error kinds", () => {
-  it("separates denials and unreadable responses from plain failures", () => {
-    expect(classifyDeviceError(new DeviceListError("x"))).toBe("unreadable");
-    expect(classifyDeviceError(new RpcError({ code: "PERMISSION_DENIED", message: "no" }))).toBe("denied");
-    expect(classifyDeviceError(new RpcError({ code: "FORBIDDEN", message: "no" }))).toBe("denied");
-    expect(classifyDeviceError(new RpcError({ code: "UNAVAILABLE", message: "down" }))).toBe("failed");
-    expect(classifyDeviceError(new Error("network"))).toBe("failed");
+  const read = (error: unknown) => readFailure(error, "connected");
+
+  it("reads an unreadable device list as an unreadable reply that retrying cannot fix", () => {
+    expect(read(new DeviceListError("x"))).toEqual({ kind: "unreadable", retryable: false });
+  });
+
+  it("keeps no device-specific code table: the shared read helper maps every code", () => {
+    for (const code of ["MEMBERSHIP_REVOKED", "FORBIDDEN", "SESSION_EXPIRED"]) {
+      expect(read(new RpcError({ code, message: code })).kind).toBe("unknown");
+    }
   });
 });
 
