@@ -6,11 +6,17 @@
 //!   the server ends the whole sign-in when a refresh token is used twice.
 //! - Rotated refresh tokens are written to the secure store before they are used; when
 //!   that fails the session ends instead of continuing on a token no restart could use.
-//! - Only a definitive refusal (400/401 from refresh) ends a session. Network errors,
-//!   5xx and 429 keep it.
+//! - Only a definitive refusal (400/401 from refresh) ends a session; 5xx and 429 keep
+//!   it. A refresh whose answer never arrived is sent once more with the same token: if
+//!   the first one did reach the server, the server reads the second as reuse and ends
+//!   the sign-in, so the session ends here too, with a notice saying why.
+//! - A request and its retry run as one account: when the active account changed in
+//!   between, the retry is not sent and the answer is not handed back.
+//! - Secure-store calls run on blocking threads; listing reads a cached copy.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex as SyncMutex;
+use std::sync::{Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +27,7 @@ use super::api::{Api, ApiError, Probe, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale};
 use super::secret::{random_token, Pkce, Secret};
-use super::store::{AccountRecord, Accounts, StoreError, WorkspaceRef};
+use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 
 /// Refresh this long before the access token's stated expiry.
 const EXPIRY_SKEW: Duration = Duration::from_secs(60);
@@ -38,20 +44,64 @@ const ENDED_SIGN_IN: [&str; 5] = [
     "token_revoked",
 ];
 
+/// Where this platform's secure store keeps the sign-in, so the app can name it.
+pub const SECURE_STORE: &str = if cfg!(target_os = "macos") {
+    "keychain"
+} else if cfg!(windows) {
+    "credential-manager"
+} else {
+    "secret-service"
+};
+
+/// Something the person should know about a session that ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignedOutNotice {
+    /// Signed out, but the secure store refused to delete the saved sign-in. It is
+    /// deleted the next time the store answers while the app runs.
+    LocalCopyPending,
+    /// A refresh answer was lost and the server then read the retry as token reuse,
+    /// which ends the sign-in to protect the account.
+    EndedForSafety,
+}
+
 /// The session as the WebView sees it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum SessionView {
-    SignedOut,
-    SignedIn { account: AccountView },
+    SignedOut {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<SignedOutNotice>,
+    },
+    SignedIn {
+        account: AccountView,
+    },
+}
+
+impl SessionView {
+    pub const SIGNED_OUT: Self = Self::SignedOut { notice: None };
 }
 
 /// The session with a number that grows on every change, so the WebView can drop an
 /// older notification that arrives after a newer answer.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionSnapshot {
     pub generation: u64,
     pub session: SessionView,
+    /// Which secure store this platform uses, for messages that name it.
+    pub secure_store: &'static str,
+}
+
+impl SessionSnapshot {
+    /// The answer when this build keeps no session at all.
+    pub fn signed_out() -> Self {
+        Self {
+            generation: 0,
+            session: SessionView::SIGNED_OUT,
+            secure_store: SECURE_STORE,
+        }
+    }
 }
 
 /// Display identity of an account. Never a token.
@@ -104,6 +154,8 @@ pub enum AuthFailure {
     Cancelled,
     /// The OS secure store is unavailable, so the app will not keep a session.
     SecureStore,
+    /// The device already keeps the most accounts it can.
+    AccountLimit,
     Failed,
 }
 
@@ -144,6 +196,11 @@ impl ClientError {
         }
     }
 
+    fn with_relay_code(mut self, relay_code: &str) -> Self {
+        self.details = Some(json!({ "relay_code": relay_code }));
+        self
+    }
+
     pub fn signed_out() -> Self {
         Self::new("UNAUTHENTICATED", "Sign in to Dewee to continue.")
     }
@@ -153,12 +210,34 @@ impl ClientError {
     }
 
     fn secure_store() -> Self {
-        let mut error = Self::new(
+        Self::new(
             "UNAUTHENTICATED",
             "The secure store is unavailable, so the sign-in was not kept.",
-        );
-        error.details = Some(json!({ "relay_code": "secure_store_unavailable" }));
-        error
+        )
+        .with_relay_code("secure_store_unavailable")
+    }
+
+    fn ended_for_safety() -> Self {
+        Self::new(
+            "UNAUTHENTICATED",
+            "Dewee signed you out to keep your account safe. Sign in again to continue.",
+        )
+        .with_relay_code("signed_out_for_safety")
+    }
+
+    /// The active account changed while the request ran, so nothing more was sent and
+    /// the answer, if any, was dropped. The screen that sent it decides what to do.
+    pub fn account_changed() -> Self {
+        Self::new(
+            "ACCOUNT_CHANGED",
+            "You switched accounts while this was running, so Dewee stopped it. Check the result before you try again.",
+        )
+        .with_relay_code("account_changed")
+    }
+
+    /// This build keeps no session (demo and beta builds use sample data).
+    pub fn not_in_this_build() -> Self {
+        Self::new("NOT_IMPLEMENTED", "Sign-in is off in this build.")
     }
 }
 
@@ -239,19 +318,41 @@ struct Pending {
 enum RefreshError {
     /// The server refused the refresh token: this sign-in is over.
     Definitive,
+    /// The first answer was lost and the server refused the same token again: the
+    /// first refresh did reach it, and it ended the sign-in as reuse.
+    LostThenRefused,
     /// The rotated token could not be stored; it was revoked.
     StoreFailed,
     Other(ApiError),
+}
+
+/// The stored account list as last read. `version` grows on every store write, so a
+/// read that raced a write is not cached.
+#[derive(Default)]
+struct Listed {
+    version: u64,
+    index: Option<AccountIndex>,
 }
 
 pub struct SessionManager {
     host: Host,
     active: Mutex<Option<Active>>,
     view: SyncMutex<SessionSnapshot>,
-    /// Changes whenever the session changes; a running stream stops forwarding then.
+    /// Changes whenever the session changes; a running stream stops forwarding then,
+    /// and a request's retry or answer is dropped.
     generation: AtomicU64,
     pending: SyncMutex<Option<Pending>>,
     attempts: AtomicU64,
+    listed: SyncMutex<Listed>,
+    /// Accounts signed out while the secure store refused to delete them. They are
+    /// hidden, and deleted at the next store access that succeeds.
+    doomed: SyncMutex<HashSet<String>>,
+}
+
+/// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
+/// value behind these locks stays valid if a holder panicked.
+fn lock<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SessionManager {
@@ -259,34 +360,72 @@ impl SessionManager {
         Self {
             host,
             active: Mutex::new(None),
-            view: SyncMutex::new(SessionSnapshot {
-                generation: 0,
-                session: SessionView::SignedOut,
-            }),
+            view: SyncMutex::new(SessionSnapshot::signed_out()),
             generation: AtomicU64::new(0),
             pending: SyncMutex::new(None),
             attempts: AtomicU64::new(0),
+            listed: SyncMutex::new(Listed::default()),
+            doomed: SyncMutex::new(HashSet::new()),
+        }
+    }
+
+    /// Run a secure-store call on a blocking thread, so an OS prompt or a slow store
+    /// never stalls the async runtime or the main thread.
+    async fn store<T, F>(&self, call: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Accounts) -> Result<T, StoreError> + Send + 'static,
+    {
+        let accounts = self.host.accounts.clone();
+        tokio::task::spawn_blocking(move || call(&accounts))
+            .await
+            .unwrap_or(Err(StoreError::Unavailable))
+    }
+
+    /// Drop the cached list after a store write.
+    fn forget_list(&self) {
+        let mut listed = lock(&self.listed);
+        listed.version += 1;
+        listed.index = None;
+    }
+
+    fn is_doomed(&self, id: &str) -> bool {
+        lock(&self.doomed).contains(id)
+    }
+
+    /// Delete the stored entries of accounts signed out while the store refused. The
+    /// caller holds the session lock, so this never races another store write.
+    async fn flush_removals(&self, active: &Option<Active>) {
+        let ids: Vec<String> = lock(&self.doomed).iter().cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            let target = id.clone();
+            if self.store(move |a| a.remove(&target)).await.is_ok() {
+                lock(&self.doomed).remove(&id);
+            }
+        }
+        self.forget_list();
+        let pending_shown = matches!(
+            self.snapshot().session,
+            SessionView::SignedOut {
+                notice: Some(SignedOutNotice::LocalCopyPending)
+            }
+        );
+        if active.is_none() && pending_shown && lock(&self.doomed).is_empty() {
+            self.publish(active, None);
         }
     }
 
     /// Load the active account stored on this device, without contacting the server.
+    /// Reads only the list, the active record and its token.
     pub async fn restore(&self) {
         let mut active = self.active.lock().await;
-        let Ok(index) = self.host.accounts.index() else {
+        let Ok(Some((record, refresh))) = self.store(|a| a.active()).await else {
             return;
         };
-        let Some(record) = index
-            .active
-            .as_deref()
-            .and_then(|id| index.accounts.iter().find(|a| a.id == id))
-            .cloned()
-        else {
-            return;
-        };
-        let (Ok(Some(refresh)), Ok(issuer)) = (
-            self.host.accounts.refresh_token(&record.id),
-            (self.host.resolve_issuer)("self-hosted", &record.issuer),
-        ) else {
+        let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) else {
             return;
         };
         *active = Some(Active {
@@ -295,14 +434,11 @@ impl SessionManager {
             refresh,
             access: None,
         });
-        self.publish(&active);
+        self.publish(&active, None);
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
-        match self.view.lock() {
-            Ok(snapshot) => snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        lock(&self.view).clone()
     }
 
     #[cfg(test)]
@@ -310,23 +446,22 @@ impl SessionManager {
         self.snapshot().session
     }
 
-    fn publish(&self, active: &Option<Active>) {
+    /// Announce the session. Callers hold the session lock, so publications never
+    /// interleave. `notice` applies only when nobody is signed in.
+    fn publish(&self, active: &Option<Active>, notice: Option<SignedOutNotice>) {
         let view = match active {
             Some(a) => SessionView::SignedIn {
                 account: account_view(&a.record),
             },
-            None => SessionView::SignedOut,
+            None => SessionView::SignedOut { notice },
         };
-        // Callers hold the session lock, so publications never interleave.
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let snapshot = SessionSnapshot {
             generation,
             session: view,
+            secure_store: SECURE_STORE,
         };
-        match self.view.lock() {
-            Ok(mut current) => *current = snapshot.clone(),
-            Err(poisoned) => *poisoned.into_inner() = snapshot.clone(),
-        }
+        *lock(&self.view) = snapshot.clone();
         (self.host.notify)(&snapshot);
     }
 
@@ -364,11 +499,14 @@ impl SessionManager {
         on_waiting: impl FnOnce(u64),
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
-        // Refuse before the browser opens: a session we could not keep is no session.
-        self.host
-            .accounts
-            .check_available()
-            .map_err(|_| AuthFailure::SecureStore)?;
+        // Refuse before the browser opens: a session we could not keep is no session,
+        // and a full device is explained before the person consents.
+        self.store(|a| a.check_can_add())
+            .await
+            .map_err(|e| match e {
+                StoreError::Full => AuthFailure::AccountLimit,
+                StoreError::Unavailable => AuthFailure::SecureStore,
+            })?;
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
         let loopback = Loopback::bind().await.map_err(|_| AuthFailure::Failed)?;
@@ -385,14 +523,12 @@ impl SessionManager {
 
         let (cancel, cancelled) = oneshot::channel();
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Ok(mut pending) = self.pending.lock() {
-            // A newer sign-in replaces an older one; dropping its sender cancels it.
-            *pending = Some(Pending {
-                attempt,
-                cancel,
-                url: url.to_string(),
-            });
-        }
+        // A newer sign-in replaces an older one; dropping its sender cancels it.
+        *lock(&self.pending) = Some(Pending {
+            attempt,
+            cancel,
+            url: url.to_string(),
+        });
         let outcome = async {
             (self.host.open_browser)(url.as_str()).map_err(|_| AuthFailure::Failed)?;
             on_waiting(now_ms().saturating_add(duration_ms(self.host.callback_timeout)));
@@ -405,16 +541,25 @@ impl SessionManager {
                     CallbackError::Cancelled => AuthFailure::Cancelled,
                     CallbackError::Refused(_) | CallbackError::Io => AuthFailure::Failed,
                 })?;
-            self.complete(&issuer, &code, &pkce.verifier, &redirect_uri)
+            self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)
                 .await
         }
         .await;
-        if let Ok(mut pending) = self.pending.lock() {
-            if pending.as_ref().is_some_and(|p| p.attempt == attempt) {
-                *pending = None;
-            }
+        let mut pending = lock(&self.pending);
+        if pending.as_ref().is_some_and(|p| p.attempt == attempt) {
+            *pending = None;
         }
         outcome
+    }
+
+    fn is_pending(&self, attempt: u64) -> bool {
+        lock(&self.pending)
+            .as_ref()
+            .is_some_and(|p| p.attempt == attempt)
+    }
+
+    async fn revoke(&self, issuer: &Issuer, token: &Secret) {
+        let _ = tokio::time::timeout(REVOKE_TIMEOUT, self.host.api.revoke(issuer, token)).await;
     }
 
     async fn complete(
@@ -423,6 +568,7 @@ impl SessionManager {
         code: &Secret,
         verifier: &Secret,
         redirect_uri: &str,
+        attempt: u64,
     ) -> Result<AccountView, AuthFailure> {
         let tokens = self
             .host
@@ -437,33 +583,50 @@ impl SessionManager {
         let record = match self.identify(issuer, &tokens.access).await {
             Ok(record) => record,
             Err(failure) => {
-                let _ = tokio::time::timeout(
-                    REVOKE_TIMEOUT,
-                    self.host.api.revoke(issuer, &tokens.refresh),
-                )
-                .await;
+                self.revoke(issuer, &tokens.refresh).await;
                 return Err(failure);
             }
         };
         let mut active = self.active.lock().await;
-        if let Err(error) = self.host.accounts.save_active(&record, &tokens.refresh) {
-            let _ = tokio::time::timeout(
-                REVOKE_TIMEOUT,
-                self.host.api.revoke(issuer, &tokens.refresh),
-            )
-            .await;
-            return Err(match error {
-                StoreError::Unavailable => AuthFailure::SecureStore,
-                StoreError::Full => AuthFailure::Failed,
-            });
+        // A cancel that arrived while the code was exchanged wins: nothing is kept.
+        if !self.is_pending(attempt) {
+            drop(active);
+            self.revoke(issuer, &tokens.refresh).await;
+            return Err(AuthFailure::Cancelled);
         }
+        self.flush_removals(&active).await;
+        let (id, saved, token) = (record.id.clone(), record.clone(), tokens.refresh.clone());
+        let saved = self
+            .store(move |a| {
+                let replaced = a.refresh_token(&id)?;
+                a.save_active(&saved, &token)?;
+                Ok(replaced)
+            })
+            .await;
+        self.forget_list();
+        let replaced = match saved {
+            Ok(replaced) => replaced,
+            Err(error) => {
+                drop(active);
+                self.revoke(issuer, &tokens.refresh).await;
+                return Err(match error {
+                    StoreError::Unavailable => AuthFailure::SecureStore,
+                    StoreError::Full => AuthFailure::AccountLimit,
+                });
+            }
+        };
         *active = Some(Active {
             record: record.clone(),
             issuer: issuer.clone(),
             refresh: tokens.refresh,
             access: Some((tokens.access, expiry(tokens.expires_in))),
         });
-        self.publish(&active);
+        self.publish(&active, None);
+        drop(active);
+        // One sign-in per account on this device: end the one this sign-in replaced.
+        if let Some(old) = replaced {
+            self.revoke(issuer, &old).await;
+        }
         Ok(account_view(&record))
     }
 
@@ -512,51 +675,65 @@ impl SessionManager {
 
     /// Stop the pending sign-in; its listener closes and nothing is stored.
     pub fn cancel(&self) {
-        if let Ok(mut pending) = self.pending.lock() {
-            if let Some(p) = pending.take() {
-                let _ = p.cancel.send(());
-            }
+        if let Some(p) = lock(&self.pending).take() {
+            let _ = p.cancel.send(());
         }
     }
 
     /// Open the pending sign-in page again.
     pub fn reopen(&self) -> Result<(), AuthFailure> {
-        let url = self
-            .pending
-            .lock()
-            .ok()
-            .and_then(|p| p.as_ref().map(|p| p.url.clone()))
+        let url = lock(&self.pending)
+            .as_ref()
+            .map(|p| p.url.clone())
             .ok_or(AuthFailure::Failed)?;
         (self.host.open_browser)(&url).map_err(|_| AuthFailure::Failed)
     }
 
-    pub fn accounts(&self) -> Result<Vec<AccountView>, AuthFailure> {
-        let index = self
-            .host
+    /// The accounts stored on this device, from the cached list when it is current.
+    pub async fn accounts(&self) -> Result<Vec<AccountView>, AuthFailure> {
+        let deletions_pending = !lock(&self.doomed).is_empty();
+        if deletions_pending {
+            let active = self.active.lock().await;
+            self.flush_removals(&active).await;
+        }
+        let (version, cached) = {
+            let listed = lock(&self.listed);
+            (listed.version, listed.index.clone())
+        };
+        let index = match cached {
+            Some(index) => index,
+            None => {
+                let index = self
+                    .store(|a| a.index())
+                    .await
+                    .map_err(|_| AuthFailure::SecureStore)?;
+                let mut listed = lock(&self.listed);
+                if listed.version == version {
+                    listed.index = Some(index.clone());
+                }
+                index
+            }
+        };
+        let doomed = lock(&self.doomed);
+        Ok(index
             .accounts
-            .index()
-            .map_err(|_| AuthFailure::SecureStore)?;
-        Ok(index.accounts.iter().map(account_view).collect())
+            .iter()
+            .filter(|a| !doomed.contains(&a.id))
+            .map(account_view)
+            .collect())
     }
 
     /// Make a stored account active, after the server confirms its sign-in still holds.
     pub async fn switch_to(&self, id: &str) -> Result<AccountView, AuthFailure> {
         let mut active = self.active.lock().await;
-        let index = self
-            .host
-            .accounts
-            .index()
-            .map_err(|_| AuthFailure::SecureStore)?;
-        let record = index
-            .accounts
-            .iter()
-            .find(|a| a.id == id)
-            .cloned()
-            .ok_or(AuthFailure::Failed)?;
-        let refresh = self
-            .host
-            .accounts
-            .refresh_token(id)
+        self.flush_removals(&active).await;
+        if self.is_doomed(id) {
+            return Err(AuthFailure::Failed);
+        }
+        let target = id.to_string();
+        let (record, refresh) = self
+            .store(move |a| a.account(&target))
+            .await
             .map_err(|_| AuthFailure::SecureStore)?
             .ok_or(AuthFailure::Failed)?;
         let issuer = (self.host.resolve_issuer)("self-hosted", &record.issuer)
@@ -567,22 +744,24 @@ impl SessionManager {
             refresh,
             access: None,
         };
-        match self.refresh(&mut candidate).await {
+        let refreshed = self.refresh(&mut candidate).await;
+        let target = id.to_string();
+        match refreshed {
             Ok(_) => {
-                self.host
-                    .accounts
-                    .set_active(Some(id))
+                self.store(move |a| a.set_active(Some(&target)))
+                    .await
                     .map_err(|_| AuthFailure::SecureStore)?;
+                self.forget_list();
                 *active = Some(candidate);
-                self.publish(&active);
+                self.publish(&active, None);
                 Ok(account_view(&record))
             }
-            Err(RefreshError::Definitive) => {
-                let _ = self.host.accounts.remove(id);
+            Err(RefreshError::Definitive | RefreshError::LostThenRefused) => {
+                self.remove_stored(id).await;
                 Err(AuthFailure::Expired)
             }
             Err(RefreshError::StoreFailed) => {
-                let _ = self.host.accounts.remove(id);
+                self.remove_stored(id).await;
                 Err(AuthFailure::SecureStore)
             }
             Err(RefreshError::Other(ApiError::Network)) => Err(AuthFailure::Unreachable),
@@ -590,70 +769,82 @@ impl SessionManager {
         }
     }
 
-    /// Sign an account out of this device: revoke its sign-in on the server (best
-    /// effort, bounded), then delete its token and list entry. The local deletion always
-    /// happens; a revoke that could not reach the server leaves a token nobody holds.
+    /// Delete an account's stored entries; when the store refuses, hide the account
+    /// and delete it at the next store access that succeeds. Returns whether it is
+    /// gone already. Callers hold the session lock.
+    async fn remove_stored(&self, id: &str) -> bool {
+        let target = id.to_string();
+        let removed = self.store(move |a| a.remove(&target)).await.is_ok();
+        self.forget_list();
+        if !removed {
+            lock(&self.doomed).insert(id.to_string());
+        }
+        removed
+    }
+
+    /// Sign an account out of this device. For the active account the session ends
+    /// here first, whatever the secure store does: the app stops using it, tells the
+    /// WebView, deletes the stored copy (or marks it for deletion when the store
+    /// refuses), then revokes the sign-in on the server with the token it held, within
+    /// a bounded wait. A stored account not in use needs the store to read its token.
     pub async fn sign_out(&self, id: &str) -> Result<(), AuthFailure> {
         let mut active = self.active.lock().await;
-        let index = self
-            .host
-            .accounts
-            .index()
-            .map_err(|_| AuthFailure::SecureStore)?;
-        let is_active = active.as_ref().is_some_and(|a| a.record.id == id);
-        if !is_active && !index.accounts.iter().any(|a| a.id == id) {
-            return Err(AuthFailure::Failed);
-        }
-        let held = match active.as_ref() {
-            Some(a) if is_active => Some((a.issuer.clone(), a.refresh.clone())),
-            _ => {
-                let issuer = index
-                    .accounts
-                    .iter()
-                    .find(|a| a.id == id)
-                    .and_then(|a| (self.host.resolve_issuer)("self-hosted", &a.issuer).ok());
-                let refresh = self
-                    .host
-                    .accounts
-                    .refresh_token(id)
-                    .map_err(|_| AuthFailure::SecureStore)?;
-                issuer.zip(refresh)
+        let held = if active.as_ref().is_some_and(|a| a.record.id == id) {
+            let ended = active.take().map(|a| (a.issuer, a.refresh));
+            let removed = self.remove_stored(id).await;
+            let notice = (!removed).then_some(SignedOutNotice::LocalCopyPending);
+            self.publish(&active, notice);
+            ended
+        } else {
+            if self.is_doomed(id) {
+                // Already signed out; only the local deletion is waiting for the store.
+                return Ok(());
             }
+            let target = id.to_string();
+            let (record, refresh) = self
+                .store(move |a| a.account(&target))
+                .await
+                .map_err(|_| AuthFailure::SecureStore)?
+                .ok_or(AuthFailure::Failed)?;
+            if !self.remove_stored(id).await {
+                drop(active);
+                if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
+                    self.revoke(&issuer, &refresh).await;
+                }
+                return Err(AuthFailure::SecureStore);
+            }
+            (self.host.resolve_issuer)("self-hosted", &record.issuer)
+                .ok()
+                .map(|issuer| (issuer, refresh))
         };
+        drop(active);
         if let Some((issuer, refresh)) = held {
-            let _ =
-                tokio::time::timeout(REVOKE_TIMEOUT, self.host.api.revoke(&issuer, &refresh)).await;
+            self.revoke(&issuer, &refresh).await;
         }
-        let removed = self.host.accounts.remove(id);
-        // The server side has ended; the app stops using the session even when the
-        // secure store refused the deletion, and reports that deletion failure.
-        if is_active {
-            *active = None;
-            self.publish(&active);
-        }
-        removed.map_err(|_| AuthFailure::SecureStore)
+        Ok(())
     }
 
     /// Rotate `account`'s tokens. Callers hold the session lock, so refreshes never overlap.
     async fn refresh(&self, account: &mut Active) -> Result<Secret, RefreshError> {
-        match self
-            .host
-            .api
-            .refresh(&account.issuer, &account.refresh)
-            .await
-        {
+        let api = &self.host.api;
+        let mut answer = api.refresh(&account.issuer, &account.refresh).await;
+        let lost = matches!(answer, Err(ApiError::Network));
+        if lost {
+            // The server may have rotated the token and the answer been lost on the way.
+            // Asking again with the same token settles it now: either the first request
+            // never arrived and this one works, or the server reads it as reuse and ends
+            // the sign-in, which nothing on this side can prevent.
+            answer = api.refresh(&account.issuer, &account.refresh).await;
+        }
+        match answer {
             Ok(tokens) => {
+                let (id, token) = (account.record.id.clone(), tokens.refresh.clone());
                 if self
-                    .host
-                    .accounts
-                    .set_refresh_token(&account.record.id, &tokens.refresh)
+                    .store(move |a| a.set_refresh_token(&id, &token))
+                    .await
                     .is_err()
                 {
-                    let _ = tokio::time::timeout(
-                        REVOKE_TIMEOUT,
-                        self.host.api.revoke(&account.issuer, &tokens.refresh),
-                    )
-                    .await;
+                    self.revoke(&account.issuer, &tokens.refresh).await;
                     return Err(RefreshError::StoreFailed);
                 }
                 account.refresh = tokens.refresh;
@@ -664,7 +855,11 @@ impl SessionManager {
                 status: 400 | 401,
                 code,
                 ..
-            }) if ENDED_SIGN_IN.contains(&code.as_str()) => Err(RefreshError::Definitive),
+            }) if ENDED_SIGN_IN.contains(&code.as_str()) => Err(if lost {
+                RefreshError::LostThenRefused
+            } else {
+                RefreshError::Definitive
+            }),
             Err(other) => Err(RefreshError::Other(other)),
         }
     }
@@ -677,11 +872,23 @@ impl SessionManager {
     }
 
     /// A valid access token for the active session, refreshing it when needed.
-    /// `failed` is a token the server just refused; it is not handed out again.
-    async fn bearer(&self, failed: Option<&Secret>) -> Result<(Issuer, Secret, u64), ClientError> {
+    /// `retry` is set when the server just refused a token: the generation the request
+    /// was first sent under, and the refused token, which is not handed out again. A
+    /// retry for a session that changed since is refused before anything is refreshed.
+    async fn bearer(
+        &self,
+        retry: Option<(u64, &Secret)>,
+    ) -> Result<(Issuer, Secret, u64), ClientError> {
         let mut guard = self.active.lock().await;
         let generation = self.generation.load(Ordering::SeqCst);
         let account = guard.as_mut().ok_or_else(ClientError::signed_out)?;
+        let failed = match retry {
+            Some((sent_under, _)) if sent_under != generation => {
+                return Err(ClientError::account_changed())
+            }
+            Some((_, token)) => Some(token),
+            None => None,
+        };
         if let Some((token, expires)) = &account.access {
             let refused = failed.is_some_and(|f| f.same_as(token));
             if !refused && Instant::now() + EXPIRY_SKEW < *expires {
@@ -693,34 +900,54 @@ impl SessionManager {
             Ok(token) => Ok((account.issuer.clone(), token, generation)),
             Err(RefreshError::Other(e)) => Err(map_api_error(&e, false)),
             Err(ended) => {
+                let mut notice = None;
                 if let Some(account) = guard.take() {
-                    let _ = self.host.accounts.remove(&account.record.id);
+                    if !self.remove_stored(&account.record.id).await {
+                        notice = Some(SignedOutNotice::LocalCopyPending);
+                    }
                 }
-                self.publish(&guard);
+                if matches!(ended, RefreshError::LostThenRefused) {
+                    notice = Some(SignedOutNotice::EndedForSafety);
+                }
+                self.publish(&guard, notice);
                 Err(match ended {
                     RefreshError::StoreFailed => ClientError::secure_store(),
+                    RefreshError::LostThenRefused => ClientError::ended_for_safety(),
                     _ => ClientError::signed_out(),
                 })
             }
         }
     }
 
-    /// Run a relay call with the current token; after a 401 retry once with a fresh one.
+    /// Fails when the session changed since `generation`: an answer for an account
+    /// that is no longer active is never handed back.
+    fn check_unchanged(&self, generation: u64) -> Result<(), ClientError> {
+        if self.generation.load(Ordering::SeqCst) == generation {
+            return Ok(());
+        }
+        Err(match self.snapshot().session {
+            SessionView::SignedIn { .. } => ClientError::account_changed(),
+            SessionView::SignedOut { .. } => ClientError::signed_out(),
+        })
+    }
+
+    /// Run a relay call with the current token; after a 401 retry once with a fresh
+    /// one, as the same account only.
     async fn call<F, Fut>(&self, side_effect: bool, request: F) -> Result<Value, ClientError>
     where
         F: Fn(Issuer, Secret) -> Fut,
         Fut: std::future::Future<Output = Result<Value, ApiError>>,
     {
-        let (issuer, token, _) = self.bearer(None).await?;
-        match request(issuer, token.clone()).await {
+        let (issuer, token, generation) = self.bearer(None).await?;
+        let answer = match request(issuer, token.clone()).await {
             Err(e) if e.status() == Some(401) => {
-                let (issuer, token, _) = self.bearer(Some(&token)).await?;
-                request(issuer, token)
-                    .await
-                    .map_err(|e| map_api_error(&e, side_effect))
+                let (issuer, token, _) = self.bearer(Some((generation, &token))).await?;
+                request(issuer, token).await
             }
-            other => other.map_err(|e| map_api_error(&e, side_effect)),
-        }
+            other => other,
+        };
+        self.check_unchanged(generation)?;
+        answer.map_err(|e| map_api_error(&e, side_effect))
     }
 
     pub async fn workspaces(&self) -> Result<Value, ClientError> {
@@ -814,8 +1041,9 @@ impl SessionManager {
     }
 
     /// Send a chat turn and forward its events. Forwarding stops when the session
-    /// changes. Only a 401 before any event is retried: any other failure leaves the
-    /// turn's outcome unknown, so it is reported, never resent.
+    /// changes. Only a 401 before any event is retried, and only while the same account
+    /// is active: any other failure leaves the turn's outcome unknown, so it is
+    /// reported, never resent.
     pub async fn stream(
         &self,
         request: &StreamRequest,
@@ -836,33 +1064,20 @@ impl SessionManager {
         }
         let api = &self.host.api;
         let (issuer, token, generation) = self.bearer(None).await?;
-        let same_session = |g: u64| move || self.generation.load(Ordering::SeqCst) == g;
-        match api
-            .stream(
-                &issuer,
-                &path,
-                &body,
-                &token,
-                &same_session(generation),
-                on_frame,
-            )
+        let same_session = || self.generation.load(Ordering::SeqCst) == generation;
+        let outcome = match api
+            .stream(&issuer, &path, &body, &token, &same_session, on_frame)
             .await
         {
             Err(e) if e.status() == Some(401) => {
-                let (issuer, token, generation) = self.bearer(Some(&token)).await?;
-                api.stream(
-                    &issuer,
-                    &path,
-                    &body,
-                    &token,
-                    &same_session(generation),
-                    on_frame,
-                )
-                .await
-                .map_err(|e| map_api_error(&e, true))
+                // Refused before the turn was accepted: send it again, as the same account only.
+                let (issuer, token, _) = self.bearer(Some((generation, &token))).await?;
+                api.stream(&issuer, &path, &body, &token, &same_session, on_frame)
+                    .await
             }
-            other => other.map_err(|e| map_api_error(&e, true)),
-        }
+            other => other,
+        };
+        outcome.map_err(|e| map_api_error(&e, true))
     }
 }
 

@@ -1,7 +1,8 @@
 //! A stateful fake of the issuer's client API for tests, following the published
 //! contract: exact token bodies, PKCE S256, single-use codes, strict refresh rotation
 //! (a reused refresh token ends the whole sign-in), the 404/401 availability probe,
-//! the Gateway flag, membership checks and an SSE chat stream that re-checks the flag.
+//! the server-side switch for this client, membership checks and an SSE chat stream
+//! that re-checks that switch.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -34,9 +35,9 @@ struct Family {
 
 /// Server state and the switches tests turn.
 pub struct State {
-    /// The client surface is mounted (`DEWEE_CLIENT_OAUTH_ENABLED`).
+    /// The server offers the client sign-in and API at all.
     pub enabled: bool,
-    /// The Gateway `first_party_clients` flag.
+    /// The server lets this client reach workspaces (its operator switch).
     pub gateway_on: bool,
     pub suspended: bool,
     /// The person who approves the next consent.
@@ -48,6 +49,18 @@ pub struct State {
     pub refresh_status: Option<u16>,
     /// Close the connection without answering a revoke.
     pub drop_revoke: bool,
+    /// Rotate on the next refresh, then close the connection without answering, as when
+    /// the answer is lost on the way back.
+    pub lose_refresh_answer: bool,
+    /// Close the connection of the next refresh before reading it, as when the request
+    /// never arrives.
+    pub drop_refresh: bool,
+    /// Hold the next workspace request after its sign-in check until `proceed` is
+    /// notified (`arrived` is notified when it is held), then answer with this status:
+    /// 401 refuses its token, anything else answers it normally.
+    pub hold_once: Option<u16>,
+    /// Each workspace request that passed the sign-in check: its route and its person.
+    pub calls: Vec<(String, String)>,
     /// Hold a chat stream after its first frame until released or the flag goes off.
     pub hold_stream: bool,
     pub refresh_calls: u32,
@@ -116,6 +129,8 @@ pub struct FakeServer {
     pub port: u16,
     pub state: Arc<Mutex<State>>,
     pub release: Arc<Notify>,
+    pub arrived: Arc<Notify>,
+    pub proceed: Arc<Notify>,
 }
 
 impl FakeServer {
@@ -133,6 +148,10 @@ impl FakeServer {
                 run_in_progress: false,
                 refresh_status: None,
                 drop_revoke: false,
+                lose_refresh_answer: false,
+                drop_refresh: false,
+                hold_once: None,
+                calls: Vec::new(),
                 hold_stream: false,
                 refresh_calls: 0,
                 revoked: Vec::new(),
@@ -146,6 +165,8 @@ impl FakeServer {
                 next: 0,
             })),
             release: Arc::new(Notify::new()),
+            arrived: Arc::new(Notify::new()),
+            proceed: Arc::new(Notify::new()),
         };
         let accept = server.clone();
         tokio::spawn(async move {
@@ -222,7 +243,11 @@ impl FakeServer {
             .map(str::to_string);
         match (method.as_str(), route) {
             ("POST", "/api/client/v1/auth/exchange") => self.exchange(&mut stream, &body).await,
-            ("POST", "/api/client/v1/auth/refresh") => self.refresh(&mut stream, &body).await,
+            ("POST", "/api/client/v1/auth/refresh") => {
+                if !self.with(|s| std::mem::take(&mut s.drop_refresh)) {
+                    self.refresh(&mut stream, &body).await
+                }
+            }
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
             (_, r) if r.starts_with("/api/client/v1/") => {
                 self.member(&mut stream, &method, r, bearer, &body).await
@@ -301,6 +326,9 @@ impl FakeServer {
             s.access.retain(|_, f| *f != family);
             Ok(s.issue(&family))
         });
+        if self.with(|s| std::mem::take(&mut s.lose_refresh_answer)) {
+            return;
+        }
         match answer {
             Ok(tokens) => respond(stream, 200, &tokens).await,
             Err((status, body)) => respond(stream, status, &body).await,
@@ -339,6 +367,17 @@ impl FakeServer {
         let Some(user) = user else {
             return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
         };
+        let hold = self.with(|s| {
+            s.calls.push((route.to_string(), user.clone()));
+            s.hold_once.take()
+        });
+        if let Some(status) = hold {
+            self.arrived.notify_one();
+            self.proceed.notified().await;
+            if status == 401 {
+                return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
+            }
+        }
         if self.with(|s| s.rate_limited) {
             let mut body = error("rate_limited", "Slow down.");
             body["error"]["retry_after_seconds"] = json!(7);

@@ -13,23 +13,47 @@ use crate::auth::api::{Api, StreamFrame};
 use crate::auth::issuer::Issuer;
 use crate::auth::loopback::PageLocale;
 use crate::auth::session::{
-    AbortRequest, AccountView, AuthError, ClientError, HistoryRequest, Host, ServerView,
-    SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
+    AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
+    ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 
 /// The event the WebView follows for session changes, including ones the host starts.
 pub const SESSION_EVENT: &str = "dewee://session";
 
-pub type Session = Arc<SessionManager>;
+/// The native session, or none in a demo build.
+pub struct Session(Option<Arc<SessionManager>>);
+
+impl Session {
+    fn auth(&self) -> Result<&SessionManager, AuthError> {
+        self.0
+            .as_deref()
+            .ok_or(AuthError::from(AuthFailure::NotOffered))
+    }
+
+    fn relay(&self) -> Result<&SessionManager, ClientError> {
+        self.0.as_deref().ok_or_else(ClientError::not_in_this_build)
+    }
+}
+
+/// Development and beta builds show labelled sample data in the WebView, and they share
+/// this app's identifier and secure-store entries with stable builds. They keep no
+/// session, so they never restore, refresh or use a real stored sign-in. The condition
+/// matches the WebView's: `tauri dev`, or `VITE_DEWEE_DEMO=1` in the build environment.
+fn demo_build(dev: bool, demo_flag: Option<&str>) -> bool {
+    dev || demo_flag == Some("1")
+}
 
 /// The session manager for this app, with its stored session already loaded so the
 /// first `auth_session` answer is the real one.
 pub fn create(app: &AppHandle) -> Result<Session, String> {
+    if demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO")) {
+        return Ok(Session(None));
+    }
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new()?,
-        accounts: Accounts::new(Box::new(KeyringStore::default())),
+        accounts: Accounts::new(Arc::new(KeyringStore::default())),
         open_browser: Box::new(move |url: &str| {
             opener
                 .opener()
@@ -45,12 +69,15 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();
     tauri::async_runtime::spawn(async move { confirm.confirm().await });
-    Ok(manager)
+    Ok(Session(Some(manager)))
 }
 
 #[tauri::command]
 pub fn auth_session(session: State<'_, Session>) -> SessionSnapshot {
-    session.snapshot()
+    match &session.0 {
+        Some(manager) => manager.snapshot(),
+        None => SessionSnapshot::signed_out(),
+    }
 }
 
 #[tauri::command]
@@ -59,10 +86,11 @@ pub async fn auth_discover(
     origin: String,
     kind: String,
 ) -> Result<ServerView, AuthError> {
-    Ok(session.discover(&origin, &kind).await?)
+    Ok(session.auth()?.discover(&origin, &kind).await?)
 }
 
-/// Sign in through the system browser; `on_waiting` receives when the browser step expires.
+/// Sign in through the system browser; `on_waiting` receives when the browser step
+/// expires, and `locale` picks the language of the page the browser shows at the end.
 #[tauri::command]
 pub async fn auth_begin(
     session: State<'_, Session>,
@@ -75,22 +103,27 @@ pub async fn auth_begin(
         let _ = on_waiting.send(expires_at);
     };
     let locale = PageLocale::parse(locale.as_deref());
-    Ok(session.begin(&origin, &kind, locale, notify).await?)
+    Ok(session
+        .auth()?
+        .begin(&origin, &kind, locale, notify)
+        .await?)
 }
 
 #[tauri::command]
 pub fn auth_cancel(session: State<'_, Session>) {
-    session.cancel();
+    if let Ok(manager) = session.auth() {
+        manager.cancel();
+    }
 }
 
 #[tauri::command]
 pub fn auth_reopen(session: State<'_, Session>) -> Result<(), AuthError> {
-    Ok(session.reopen()?)
+    Ok(session.auth()?.reopen()?)
 }
 
 #[tauri::command]
-pub fn auth_accounts(session: State<'_, Session>) -> Result<Vec<AccountView>, AuthError> {
-    Ok(session.accounts()?)
+pub async fn auth_accounts(session: State<'_, Session>) -> Result<Vec<AccountView>, AuthError> {
+    Ok(session.auth()?.accounts().await?)
 }
 
 #[tauri::command]
@@ -98,7 +131,7 @@ pub async fn auth_switch(
     session: State<'_, Session>,
     account_id: String,
 ) -> Result<AccountView, AuthError> {
-    Ok(session.switch_to(&account_id).await?)
+    Ok(session.auth()?.switch_to(&account_id).await?)
 }
 
 #[tauri::command]
@@ -106,12 +139,12 @@ pub async fn auth_sign_out(
     session: State<'_, Session>,
     account_id: String,
 ) -> Result<(), AuthError> {
-    Ok(session.sign_out(&account_id).await?)
+    Ok(session.auth()?.sign_out(&account_id).await?)
 }
 
 #[tauri::command]
 pub async fn client_workspaces(session: State<'_, Session>) -> Result<Value, ClientError> {
-    session.workspaces().await
+    session.relay()?.workspaces().await
 }
 
 #[tauri::command]
@@ -119,7 +152,7 @@ pub async fn client_agents(
     session: State<'_, Session>,
     workspace_id: String,
 ) -> Result<Value, ClientError> {
-    session.agents(&workspace_id).await
+    session.relay()?.agents(&workspace_id).await
 }
 
 #[tauri::command]
@@ -127,7 +160,7 @@ pub async fn client_sessions(
     session: State<'_, Session>,
     request: SessionsRequest,
 ) -> Result<Value, ClientError> {
-    session.sessions(&request).await
+    session.relay()?.sessions(&request).await
 }
 
 #[tauri::command]
@@ -135,7 +168,7 @@ pub async fn client_history(
     session: State<'_, Session>,
     request: HistoryRequest,
 ) -> Result<Value, ClientError> {
-    session.history(&request).await
+    session.relay()?.history(&request).await
 }
 
 #[tauri::command]
@@ -143,7 +176,7 @@ pub async fn client_abort(
     session: State<'_, Session>,
     request: AbortRequest,
 ) -> Result<Value, ClientError> {
-    session.abort(&request).await
+    session.relay()?.abort(&request).await
 }
 
 /// Send a chat turn; its events arrive on `on_event` and the command resolves when it ends.
@@ -154,8 +187,26 @@ pub async fn client_stream(
     on_event: Channel<StreamFrame>,
 ) -> Result<(), ClientError> {
     session
+        .relay()?
         .stream(&request, &mut |frame| {
             let _ = on_event.send(frame);
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::demo_build;
+
+    #[test]
+    fn keeps_no_session_in_demo_builds() {
+        assert!(demo_build(true, None), "tauri dev");
+        assert!(demo_build(false, Some("1")), "beta build");
+        assert!(!demo_build(false, None), "stable build");
+        assert!(
+            !demo_build(false, Some("")),
+            "stable build with the flag cleared"
+        );
+        assert!(!demo_build(false, Some("0")));
+    }
 }

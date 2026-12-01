@@ -7,6 +7,7 @@
 //! each account's record and refresh token are separate entries.
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -130,19 +131,26 @@ struct StoredIndex {
     accounts: Vec<String>,
 }
 
-/// Typed access to the account list and each account's refresh token.
+/// Typed access to the account list and each account's refresh token. Every call is
+/// synchronous and may block (an OS access prompt, a slow D-Bus call), so async code
+/// runs it on a blocking thread; cloning shares the same store.
+#[derive(Clone)]
 pub struct Accounts {
-    store: Box<dyn SecretStore>,
+    store: Arc<dyn SecretStore>,
 }
 
 impl Accounts {
-    pub fn new(store: Box<dyn SecretStore>) -> Self {
+    pub fn new(store: Arc<dyn SecretStore>) -> Self {
         Self { store }
     }
 
-    /// Fails when the secure store cannot be used at all, before any sign-in starts.
-    pub fn check_available(&self) -> Result<(), StoreError> {
-        self.store.get(INDEX_KEY).map(|_| ())
+    /// Fails before any sign-in starts when the secure store cannot be used at all, or
+    /// when the device already keeps `MAX_ACCOUNTS` accounts.
+    pub fn check_can_add(&self) -> Result<(), StoreError> {
+        if self.stored_index()?.accounts.len() >= MAX_ACCOUNTS {
+            return Err(StoreError::Full);
+        }
+        Ok(())
     }
 
     fn stored_index(&self) -> Result<StoredIndex, StoreError> {
@@ -158,22 +166,51 @@ impl Accounts {
         self.store.set(INDEX_KEY, &raw)
     }
 
+    fn record(&self, id: &str) -> Result<Option<AccountRecord>, StoreError> {
+        Ok(self
+            .store
+            .get(&record_key(id))?
+            .and_then(|raw| serde_json::from_str::<AccountRecord>(&raw).ok())
+            .filter(|r| r.id == id))
+    }
+
     /// The stored accounts. An account whose record is missing or damaged is left out.
     pub fn index(&self) -> Result<AccountIndex, StoreError> {
         let stored = self.stored_index()?;
         let mut accounts = Vec::with_capacity(stored.accounts.len());
         for id in &stored.accounts {
-            let record = self
-                .store
-                .get(&record_key(id))?
-                .and_then(|raw| serde_json::from_str::<AccountRecord>(&raw).ok())
-                .filter(|r| r.id == *id);
-            accounts.extend(record);
+            accounts.extend(self.record(id)?);
         }
         let active = stored
             .active
             .filter(|id| accounts.iter().any(|a| a.id == *id));
         Ok(AccountIndex { active, accounts })
+    }
+
+    /// The active account's record and refresh token, reading only those entries.
+    pub fn active(&self) -> Result<Option<(AccountRecord, Secret)>, StoreError> {
+        let stored = self.stored_index()?;
+        match stored.active.filter(|id| stored.accounts.contains(id)) {
+            Some(id) => self.entries(&id),
+            None => Ok(None),
+        }
+    }
+
+    /// A listed account's record and refresh token, reading only those entries.
+    pub fn account(&self, account_id: &str) -> Result<Option<(AccountRecord, Secret)>, StoreError> {
+        if !self
+            .stored_index()?
+            .accounts
+            .iter()
+            .any(|id| id == account_id)
+        {
+            return Ok(None);
+        }
+        self.entries(account_id)
+    }
+
+    fn entries(&self, id: &str) -> Result<Option<(AccountRecord, Secret)>, StoreError> {
+        Ok(self.record(id)?.zip(self.refresh_token(id)?))
     }
 
     pub fn refresh_token(&self, account_id: &str) -> Result<Option<Secret>, StoreError> {
@@ -238,23 +275,31 @@ fn record_key(account_id: &str) -> String {
     format!("account:{account_id}")
 }
 
-/// In-memory store for tests, with a switch that makes every call fail.
+/// In-memory store for tests.
 #[cfg(test)]
 pub mod memory {
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use super::{SecretStore, StoreError};
 
+    /// Test store. `broken` makes every call fail; `delay_ms` makes every call block
+    /// the calling thread first, as an OS prompt or a slow store would.
     #[derive(Clone, Default)]
     pub struct MemoryStore {
         pub values: Arc<Mutex<HashMap<String, String>>>,
         pub broken: Arc<AtomicBool>,
+        pub delay_ms: Arc<AtomicU64>,
     }
 
     impl MemoryStore {
         fn check(&self) -> Result<(), StoreError> {
+            let delay = self.delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
             if self.broken.load(Ordering::SeqCst) {
                 Err(StoreError::Unavailable)
             } else {
@@ -315,7 +360,7 @@ mod tests {
     #[test]
     fn keeps_every_entry_within_the_smallest_store_cap() {
         let store = MemoryStore::default();
-        let accounts = Accounts::new(Box::new(store.clone()));
+        let accounts = Accounts::new(Arc::new(store.clone()));
         for n in 0..MAX_ACCOUNTS {
             let token = Secret::new(format!("dfr_{n:043}"));
             accounts.save_active(&record(n), &token).unwrap();
@@ -325,6 +370,8 @@ mod tests {
         assert_eq!(accounts.index().unwrap().accounts.len(), MAX_ACCOUNTS);
         let extra = accounts.save_active(&record(MAX_ACCOUNTS), &Secret::new("dfr_x".into()));
         assert_eq!(extra.unwrap_err(), StoreError::Full);
+        // A new sign-in is refused before it starts.
+        assert_eq!(accounts.check_can_add().unwrap_err(), StoreError::Full);
         // Signing in again to a stored account is not a new account.
         accounts
             .save_active(&record(0), &Secret::new("dfr_again".into()))
@@ -335,7 +382,7 @@ mod tests {
     #[test]
     fn removes_every_entry_of_an_account() {
         let store = MemoryStore::default();
-        let accounts = Accounts::new(Box::new(store.clone()));
+        let accounts = Accounts::new(Arc::new(store.clone()));
         let (a, b) = (record(1), record(2));
         accounts
             .save_active(&a, &Secret::new("dfr_a".into()))
@@ -343,7 +390,11 @@ mod tests {
         accounts
             .save_active(&b, &Secret::new("dfr_b".into()))
             .unwrap();
+        let (active, token) = accounts.active().unwrap().unwrap();
+        assert_eq!((active, token.expose()), (b.clone(), "dfr_b"));
         accounts.remove(&b.id).unwrap();
+        assert!(accounts.active().unwrap().is_none());
+        assert_eq!(accounts.check_can_add(), Ok(()));
         let index = accounts.index().unwrap();
         assert_eq!((index.active, index.accounts), (None, vec![a.clone()]));
         assert!(!store.dump().contains(&b.id));
@@ -356,7 +407,7 @@ mod tests {
     #[ignore = "writes to the OS secure store"]
     fn round_trips_through_the_os_secure_store() {
         const TEST_SERVICE: &str = "sh.dewee.desktop.test";
-        let accounts = Accounts::new(Box::new(KeyringStore {
+        let accounts = Accounts::new(Arc::new(KeyringStore {
             service: TEST_SERVICE,
         }));
         let records: Vec<AccountRecord> = (0..5).map(record).collect();
