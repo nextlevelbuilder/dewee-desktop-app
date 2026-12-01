@@ -12,8 +12,11 @@ export const MCP_APPS_PROTOCOL = "2026-01-26";
 const REQUESTS = ["ui/initialize", "ping"] as const;
 /** View-to-host notifications this host acts on. */
 const NOTIFICATIONS = ["ui/notifications/initialized", "ui/notifications/size-changed"] as const;
-/** Host-to-view notifications callers may send once the view reports it is initialized. */
-export type HostNotification = "ui/notifications/tool-result" | "ui/notifications/host-context-changed";
+/**
+ * Host-to-view notifications callers may send once the view reports it is initialized.
+ * Theme and language are sent once, in the handshake; a change applies from the next open.
+ */
+export type HostNotification = "ui/notifications/tool-result";
 
 /** Every method the frame can reach. Exported so tests can prove nothing else is. */
 export const VIEW_METHODS: readonly string[] = [...REQUESTS, ...NOTIFICATIONS];

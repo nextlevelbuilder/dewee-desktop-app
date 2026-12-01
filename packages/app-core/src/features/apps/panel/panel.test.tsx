@@ -106,8 +106,13 @@ describe("mini-app panel host", () => {
     fromView(el, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
     expect(sent.mock.calls.map(([m]) => (m as { id?: unknown }).id)).toEqual([1]);
     fromView(el, { jsonrpc: "2.0", method: "ui/notifications/initialized" });
-    const result = sent.mock.calls.at(-1)?.[0] as { method: string; params: { structuredContent: { title: string; marker: string } } };
+    const result = sent.mock.calls.at(-1)?.[0] as {
+      method: string;
+      params: { content: { type: string }[]; structuredContent: { title: string; marker: string } };
+    };
     expect(result.method).toBe("ui/notifications/tool-result");
+    // A CallToolResult: a text fallback plus the structured sample.
+    expect(result.params.content.map((c) => c.type)).toEqual(["text"]);
     expect(result.params.structuredContent).toMatchObject({ title: "Lịch", marker: "DEMO DATA" });
     expect(el.getAttribute("srcdoc")).not.toContain("Lịch");
   });
@@ -196,6 +201,29 @@ describe("mini-app panel host", () => {
     act(() => useDock.getState().setApps([]));
     expect(document.querySelector("iframe")).toBeNull();
     expect(remove).toHaveBeenCalledWith("message", expect.any(Function));
+    remove.mockRestore();
+  });
+
+  it("switching to another app ends the first session and starts a fresh one", async () => {
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    const notes: DockApp = { id: "ghi-chu", name: "Ghi chú", mono: "GHI", trust: "official", href: "/apps/ghi-chu" };
+    const { rerender, runtime } = show();
+    useDock.getState().setApps([LICH, notes]);
+    const first = await frame();
+    const firstListener = add.mock.calls.filter(([type]) => type === "message").at(-1)?.[1];
+    rerender(
+      <RuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <MiniAppPanel appId="ghi-chu" onClose={() => {}} variant="panel" />
+        </MemoryRouter>
+      </RuntimeProvider>,
+    );
+    const second = await screen.findByTitle("Ghi chú mini-app");
+    expect(second).not.toBe(first);
+    expect(first.isConnected).toBe(false);
+    expect(remove).toHaveBeenCalledWith("message", firstListener);
+    add.mockRestore();
     remove.mockRestore();
   });
 

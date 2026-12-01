@@ -1,5 +1,5 @@
 import { Button, StateNotice } from "@dewee/ui";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useT } from "../../../runtime";
 import { type AppBridge, createAppBridge, type HostContext, type Violation } from "./bridge";
 import { panelHostMessages } from "./messages";
@@ -78,11 +78,6 @@ export function AppFrame({
       bridge.current = null;
     };
   }, [session]);
-
-  // The view keeps the host's theme and language while it is open.
-  useEffect(() => {
-    bridge.current?.notify("ui/notifications/host-context-changed", { theme: currentTheme(), locale });
-  }, [locale]);
 
   if (stopped) {
     return (

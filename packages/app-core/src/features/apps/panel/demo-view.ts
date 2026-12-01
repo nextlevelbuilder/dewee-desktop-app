@@ -60,9 +60,6 @@ export const SAMPLE_VIEW_DOCUMENT = `<!doctype html>
       send({ method: "ui/notifications/initialized" });
     } else if (m.method === "ui/notifications/tool-result") {
       render((m.params || {}).structuredContent);
-    } else if (m.method === "ui/notifications/host-context-changed") {
-      var next = m.params || {};
-      if (next.theme) document.documentElement.dataset.theme = next.theme === "dark" ? "dark" : "light";
     } else if (m.method === "ui/resource-teardown" && m.id !== undefined) {
       send({ id: m.id, result: {} });
     }
@@ -73,9 +70,13 @@ export const SAMPLE_VIEW_DOCUMENT = `<!doctype html>
 </body>
 </html>`;
 
-/** The tool result a demo view renders: the catalog entry's own sample text, in the UI language. */
+/**
+ * The tool result a demo view renders: the catalog entry's own sample text, in the UI
+ * language. Shaped as an MCP `CallToolResult`, so `content` carries a text fallback.
+ */
 export function sampleToolResult(entry: CatalogEntry, profile: AppProfile | undefined, locale: Locale, marker: string) {
   return {
+    content: [{ type: "text", text: `${marker} · ${entry.name}: ${entry.summary[locale]}` }],
     structuredContent: {
       marker,
       title: entry.name,
