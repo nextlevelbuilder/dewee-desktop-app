@@ -1,10 +1,193 @@
-import { StateNotice } from "@dewee/ui";
+import { Button, Icon, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { startMessages } from "../../features/start/messages";
+import { SampleBadge } from "../../features/start/page-header";
+import { useRuntime, useT } from "../../runtime";
+import { useSession } from "../../shell/session";
+import { ConciergeCard } from "./concierge-card";
+import { onboardingMessages } from "./messages";
+import { type CreatedWorkspace, checkWorkspaceName, createIdempotentCreator, type NameCheck } from "./onboarding-logic";
+import { type Mode, type WorkspaceOptions, WorkspaceStep } from "./workspace-step";
 
-/** Placeholder until the "onboarding" screen from the design lands. */
-export default function Screen() {
+type StepState = "done" | "current" | "pending";
+
+function Step({ n, state, children }: { n: number; state: StepState; children: ReactNode }) {
+  const t = useT(onboardingMessages);
+  const label = state === "done" ? t("stepDone") : state === "current" ? t("stepCurrent") : t("stepPending");
   return (
-    <main className="main" style={{ padding: 28 }}>
-      <StateNotice title="onboarding" body="This screen is being implemented." />
-    </main>
+    <li className="row st-step" aria-current={state === "current" ? "step" : undefined}>
+      <span className={`av st-step-mark ${state === "pending" ? "" : state}`} aria-hidden="true">
+        {state === "done" ? <Icon name="check" size={16} strokeWidth={2.4} /> : n}
+      </span>
+      <span className="sr">{label}</span>
+      {children}
+    </li>
+  );
+}
+
+/** Onboarding + Setup Concierge (design board 02). Sample data only; the server owns real setup. */
+export default function OnboardingScreen() {
+  const t = useT(onboardingMessages);
+  const ts = useT(startMessages);
+  const { demo } = useRuntime();
+  const navigate = useNavigate();
+  const user = useSession((s) => s.user);
+  const setSession = useSession((s) => s.setSession);
+  const options = useQuery({
+    queryKey: ["start", "onboarding-options"],
+    enabled: demo,
+    queryFn: async (): Promise<WorkspaceOptions> => {
+      const { DEMO_INVITES, DEMO_REGIONS, demoDelay } = await import("../../features/start/sample-data");
+      return demoDelay({ regions: DEMO_REGIONS, invites: DEMO_INVITES }, 300);
+    },
+  });
+  const [mode, setMode] = useState<Mode>("create");
+  const [name, setName] = useState("");
+  const [region, setRegion] = useState("");
+  const [inviteId, setInviteId] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<Extract<NameCheck, { ok: false }>["reason"] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState<CreatedWorkspace | null>(null);
+  // One key per form: pressing twice or retrying returns the same workspace.
+  const key = useRef(`ws-${Date.now().toString(36)}`);
+  const create = useMemo(() => createIdempotentCreator((n, r, k) => ({ id: k, name: n, region: r })), []);
+
+  const opts = options.data;
+  const invite = opts?.invites.find((i) => i.id === inviteId) ?? opts?.invites[0] ?? null;
+  const chosenRegion = region || opts?.regions[0]?.id || "";
+
+  const submit = () => {
+    if (!opts || busy) return;
+    let result: { name: string; region: string };
+    if (mode === "create") {
+      const check = checkWorkspaceName(name);
+      if (!check.ok) return setNameError(check.reason);
+      result = { name: check.name, region: chosenRegion };
+    } else {
+      if (!invite) return;
+      result = { name: invite.workspace, region: "" };
+    }
+    setNameError(null);
+    setBusy(true);
+    setTimeout(() => {
+      setCreated(create(result.name, result.region, mode === "create" ? key.current : `join-${invite?.id}`));
+      setBusy(false);
+    }, 600);
+  };
+
+  const open = () => {
+    if (!created || !user) return;
+    setSession(user, { id: created.id, name: created.name, region: created.region || undefined });
+    navigate("/", { replace: true });
+  };
+
+  const step2: StepState = !user ? "pending" : created ? "done" : "current";
+  return (
+    <div className="st-bare">
+      <span className="drum-face strong" aria-hidden="true" style={{ width: 980, right: -300, top: -300 }} />
+      <main className="st-bare-left" style={{ flex: "1 1 440px", maxWidth: 580, justifyContent: "flex-start", gap: 24 }}>
+        <div className="row">
+          <Link className="brand" to="/login" aria-label={t("brandHome")}>
+            <img src={logoUrl} alt="" />
+            <b>dewee</b>
+          </Link>
+          <SampleBadge />
+        </div>
+        <div>
+          <div className="eyebrow">— {t("eyebrow")}</div>
+          <h1 className="h1" style={{ marginTop: 8, fontSize: 44 }}>
+            {t("title")} <span className="em">{t("titleEm")}</span>
+          </h1>
+          <p className="sub" style={{ margin: "12px 0 0", fontSize: 16, maxWidth: "46ch" }}>
+            {t("lead")}
+          </p>
+        </div>
+        {!demo ? (
+          <StateNotice title={ts("signInUnavailableTitle")} body={ts("signInUnavailableBody")} />
+        ) : (
+          <>
+            <ol style={{ listStyle: "none", margin: 0, padding: 0 }} className="col" aria-label={t("stepsLabel")}>
+              <Step n={1} state={user ? "done" : "current"}>
+                <div className="col" style={{ gap: 4 }}>
+                  <b>{user ? t("signedIn") : t("signInFirst")}</b>
+                  {user ? (
+                    <div className="s13 muted">{user.name}</div>
+                  ) : (
+                    <Link className="btn btn-sm" to="/login" style={{ alignSelf: "flex-start" }}>
+                      {t("signIn")}
+                    </Link>
+                  )}
+                </div>
+              </Step>
+              <Step n={2} state={step2}>
+                {created ? (
+                  <div>
+                    <b>{t("createOrJoin")}</b>
+                    <div className="s13 muted">{t("created", { workspace: created.name, region: created.region || "—" })}</div>
+                  </div>
+                ) : opts ? (
+                  <WorkspaceStep
+                    options={opts}
+                    mode={mode}
+                    onMode={setMode}
+                    name={name}
+                    onName={(v) => {
+                      setName(v);
+                      setNameError(null);
+                    }}
+                    region={chosenRegion}
+                    onRegion={setRegion}
+                    inviteId={invite?.id ?? null}
+                    onInvite={setInviteId}
+                    nameError={nameError}
+                    disabled={busy || !user}
+                  />
+                ) : options.isError ? (
+                  <div className="grow row wrap s13" role="alert">
+                    <span className="chip chip-bad">{ts("cardFailed")}</span>
+                    <Button small onClick={() => void options.refetch()}>
+                      {ts("retry")}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="grow">
+                    <Skeleton lines={3} />
+                  </div>
+                )}
+              </Step>
+              <Step n={3} state={created ? "current" : "pending"}>
+                <div>
+                  <b className={created ? undefined : "sub"}>{t("finish")}</b>
+                  <div className="s13 muted">{t("finishHint")}</div>
+                </div>
+              </Step>
+            </ol>
+            <div className="row wrap">
+              {created ? (
+                <Button variant="primary" style={{ padding: "12px 22px" }} onClick={open}>
+                  {t("openDewee")}
+                </Button>
+              ) : (
+                <Button variant="primary" style={{ padding: "12px 22px" }} disabled={busy || !user || !opts} onClick={submit}>
+                  {mode === "create"
+                    ? busy
+                      ? t("creating")
+                      : t("createWorkspace")
+                    : busy
+                      ? t("joining")
+                      : t("joinWorkspace", { workspace: invite?.workspace ?? "" })}
+                </Button>
+              )}
+              {!created && mode === "create" && <span className="small muted">{t("idempotent")}</span>}
+            </div>
+          </>
+        )}
+      </main>
+      <section className="st-bare-right" style={{ flex: "999 1 560px" }}>
+        {demo && <ConciergeCard userName={user?.name ?? ""} workspace={created?.name ?? null} />}
+      </section>
+    </div>
   );
 }

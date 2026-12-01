@@ -103,6 +103,13 @@
 .st-choice.on {
   border: 1.5px solid var(--accent);
 }
+.st-choice:has(input:disabled) {
+  cursor: default;
+}
+.st-choice:has(input.sr:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* Settings: side nav on wide screens, horizontal tabs on narrow ones. */
 .st-settings-side {
@@ -131,17 +138,17 @@
 .st-step:last-child {
   border-bottom: 0;
 }
-.st-step-mark {
+.av.st-step-mark {
   background: transparent;
   border: 1.5px solid var(--rule-strong);
   color: var(--ink-3);
 }
-.st-step-mark.done {
+.av.st-step-mark.done {
   background: var(--success);
   border-color: var(--success);
   color: var(--accent-contrast);
 }
-.st-step-mark.current {
+.av.st-step-mark.current {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);
