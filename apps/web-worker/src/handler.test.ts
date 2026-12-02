@@ -1226,23 +1226,55 @@ describe("relay allowlist", () => {
     }
   });
 
-  it("still answers an upstream 5xx that is not JSON as an unexpected answer, without its text", async () => {
+  it.each<[number, string | null, number | undefined]>([
+    [503, "45", 45],
+    [500, null, undefined],
+    // An HTTP-date wait is not whole seconds, so it is dropped.
+    [502, "Wed, 02 Dec 2026 12:00:00 GMT", undefined],
+  ])(
+    "answers an upstream %i that is not JSON as unavailable, keeping the status and a whole-seconds wait",
+    async (status, retryAfter, kept) => {
+      const h = createHarness();
+      const headers: Record<string, string> = { "content-type": "text/html", "x-upstream-node": "db-7" };
+      if (retryAfter !== null) headers["retry-after"] = retryAfter;
+      h.upstream.routes.set(
+        "GET /api/client/v1/workspaces/ws_1/agents",
+        () => new Response("<h1>Internal Server Error: pq: db-7 at 10.0.0.5</h1>", { status, headers }),
+      );
+      const c = await signIn(h);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const res = await handle(req("/bff/api/workspaces/ws_1/agents", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+        expect(res.status).toBe(status);
+        const text = `${[...res.headers].map(([k, v]) => `${k}: ${v}`).join("\n")}\n${await res.clone().text()}`;
+        expect(text).not.toMatch(LEAK);
+        expect(await res.json()).toEqual({ error: { ...UNAVAILABLE.error, ...(kept === undefined ? {} : { retry_after_seconds: kept }) } });
+        expect(res.headers.get("retry-after")).toBe(kept === undefined ? null : String(kept));
+        expect(res.headers.get("content-type")).toMatch(/^application\/json/);
+        expect(res.headers.get(ACCOUNT_HEADER)).toBe(ACCOUNT);
+        expect(warn.mock.calls.map(([line]) => String(line)).join("\n")).not.toMatch(LEAK);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it.each<[number, string]>([
+    [200, "text/plain"],
+    [400, "text/html"],
+  ])("still answers an upstream %i that is neither JSON nor a stream as an unexpected answer", async (status, type) => {
     const h = createHarness();
     h.upstream.routes.set(
       "GET /api/client/v1/workspaces/ws_1/agents",
-      () => new Response("Internal Server Error: pq: db-7", { status: 500, headers: { "content-type": "text/html" } }),
+      () => new Response("pq: db-7", { status, headers: { "content-type": type, "retry-after": "30" } }),
     );
     const c = await signIn(h);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const res = await handle(req("/bff/api/workspaces/ws_1/agents", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
-      expect(res.status).toBe(502);
-      const text = await res.text();
-      expect(text).not.toMatch(LEAK);
-      expect((JSON.parse(text) as { error: { code: string } }).error.code).toBe("upstream_invalid");
-    } finally {
-      warn.mockRestore();
-    }
+    const res = await handle(req("/bff/api/workspaces/ws_1/agents", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(res.status).toBe(502);
+    expect(res.headers.get("retry-after")).toBeNull();
+    const text = await res.text();
+    expect(text).not.toMatch(LEAK);
+    expect((JSON.parse(text) as { error: { code: string } }).error.code).toBe("upstream_invalid");
   });
 
   it("passes documented 4xx answers through unchanged, with a numeric retry hint", async () => {

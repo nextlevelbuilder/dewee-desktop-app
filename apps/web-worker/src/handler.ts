@@ -426,8 +426,8 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
 
 /**
  * Passes the upstream answer through with only its content type, retry hint and status. An
- * upstream failure (5xx) keeps its status and retry hint but gets the BFF's own envelope, so
- * nothing of its body, whatever its shape, reaches the browser.
+ * upstream failure (any 5xx, JSON or not) keeps its status and whole-seconds retry hint but gets
+ * the BFF's own envelope, so nothing of its body, whatever its shape, reaches the browser.
  */
 function relayResponse(upstream: Response): Response {
   const type = upstream.headers.get("content-type") ?? "";
@@ -436,18 +436,19 @@ function relayResponse(upstream: Response): Response {
     void upstream.body?.cancel();
     return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
   }
+  const retryAfter = upstream.headers.get("retry-after");
+  const retryHint = retryAfter && /^\d{1,6}$/.test(retryAfter) ? retryAfter : null;
+  // Any 5xx, whatever its content type (an edge or proxy often answers HTML), is an outage.
+  if (upstream.status >= 500) {
+    void upstream.body?.cancel();
+    return upstreamUnavailable(upstream.status, retryHint ? { retryAfterSeconds: Number(retryHint) } : {});
+  }
   if (!known) {
     void upstream.body?.cancel();
     // The client API answers a plain 404 when it is switched off on this server.
     if (upstream.status === 404)
       return errorResponse(404, "client_api_unavailable", "Sign-in for this app is not available on this server.");
     return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
-  }
-  const retryAfter = upstream.headers.get("retry-after");
-  const retryHint = retryAfter && /^\d{1,6}$/.test(retryAfter) ? retryAfter : null;
-  if (upstream.status >= 500) {
-    void upstream.body?.cancel();
-    return upstreamUnavailable(upstream.status, retryHint ? { retryAfterSeconds: Number(retryHint) } : {});
   }
   const headers = new Headers({ "content-type": type, "cache-control": "no-store" });
   if (retryHint) headers.set("retry-after", retryHint);
