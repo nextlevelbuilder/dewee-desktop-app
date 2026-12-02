@@ -25,7 +25,11 @@ Date: 2026-12-02 (Asia/Saigon). This is a design only; nothing is implemented. I
 ## Design
 
 1. **Scheme handler `dewee-app`** (`register_uri_scheme_protocol`)
-   - It serves `GET /` only, and only for webview label `main`. Every other request gets a 404.
+   - It follows the shared contract in `contracts/app-view/README.md` (#133), and answers only webview label `main`:
+     - `GET` and `HEAD` of `/` get the proxy; the query string is ignored, and `HEAD` has no body;
+     - any other method on `/` gets 405 with `Allow: GET, HEAD`;
+     - every other path, and every request from another webview, gets 404 with `default-src 'none'; frame-ancestors 'none'`.
+   - The coordinator accepted this change from the original "`GET /` only" design on #134.
    - The body is the #93 proxy document, embedded at compile time from one shared source, with the host origin filled in. The host origin is `http://tauri.localhost` on Windows, `tauri://localhost` on macOS and Linux, and the dev URL's origin in development.
    - Headers:
      - the #93 baseline policy with `frame-ancestors <host>`;
@@ -50,7 +54,7 @@ Date: 2026-12-02 (Asia/Saigon). This is a design only; nothing is implemented. I
    - A typed native command fetches the entry through the relay and checks its SHA-256 against the digest the Gateway supplies. It returns the HTML only when the Gateway reports the package signed and review-approved.
    - Blocked on a Gateway route.
 6. **X29, hot reload**
-   - Dev builds only; the command is compiled out of release builds. Refined on #114: it sits behind an explicit Cargo feature (`dev-reload`), not `debug_assertions`, because the debug artifacts used by the escape test keep debug assertions on.
+   - Dev builds only; the command is compiled out of release builds.
    - The file path comes from an environment variable read by the native host, never from the WebView.
    - The host polls the file's modification time and remounts the panel through the same proxy.
    - No CSP change.
