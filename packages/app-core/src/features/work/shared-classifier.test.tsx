@@ -454,6 +454,21 @@ describe("an answered Try again leaves focus on the new content, never on the pa
     await waitFor(() => expect(document.activeElement).toBe(title));
   }, 10_000);
 
+  it("task detail: focus the person moved off Try again during the retry stays where they left it", async () => {
+    const { handler, held } = failsThenHolds();
+    renderTask({ "native_task.get": handler });
+    const button = await startRetry();
+    // Like clicking empty space: focus falls to the page body while the retry is still in flight.
+    act(() => button.blur());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => held.answer?.(TASK));
+    await screen.findByRole("heading", { name: "Restock report" });
+    expect(button.isConnected).toBe(false);
+    // Give a focus move every chance to run before checking it did not happen.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(document.activeElement).toBe(document.body);
+  }, 10_000);
+
   it.each([
     ["NOT_FOUND", "Task not found"],
     ["PERMISSION_DENIED", "You don't have access to this"],
