@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Transport } from "@dewee/core";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import UsageScreen from ".";
@@ -92,6 +92,21 @@ describe("Usage screen outside demo builds", () => {
     expect(request.mock.calls.length).toBe(before);
   });
 
+  it("asks for a fresh answer when a person tries usage or limits again", async () => {
+    const callsOf = (request: { mock: { calls: unknown[][] } }, method: string) => request.mock.calls.filter((c) => c[0] === method);
+    for (const method of ["usage.summary", "quota.usage"] as const) {
+      const failing = rejectWith("UNAVAILABLE", true);
+      const { request } = show({ "usage.summary": () => ({ spent: 10 }), "quota.usage": quota, [method]: failing });
+      const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+      const before = callsOf(request, method).length;
+      fireEvent.click(retry);
+      await waitFor(() => expect(callsOf(request, method).length).toBeGreaterThan(before));
+      expect(callsOf(request, method)[before]?.[2], method).toMatchObject({ fresh: true });
+      // The screen's own first read is not a person's press.
+      expect((callsOf(request, method)[0]?.[2] as { fresh?: boolean } | undefined)?.fresh, method).toBeUndefined();
+      cleanup();
+    }
+  });
   it("names values the server did not report, and never guesses the currency", async () => {
     show({ "usage.summary": () => ({ spent: 512_000 }), "quota.usage": () => ({ monthlyCap: 1_000_000 }) });
     await screen.findByText("512,000");
