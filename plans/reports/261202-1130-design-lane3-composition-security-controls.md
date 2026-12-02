@@ -17,7 +17,7 @@ Both were decided under the owner's mini-app delegation ("Advisor tự quyết n
 - Consent (a) still applies to everything that sends data to the agent (`action.context`, an `agent.message` event, pushed context) and to every effect. `sendDataModel` cannot be consented to; it is rejected outright (B1).
 - **In beta, lane 3 runs only in personal DMs.** Shared rooms open only after these controls pass an independent re-QA. This narrows beta scope A for lane 3, and it is the fifth reversible point of the D23 amendment (follow-up in §6).
 
-**U2. Signing keys.** The core catalog verifies only against Dewee's catalog key, which is built into the client. A self-hosted Gateway signs its own published compositions with its own deployment key. That signature never verifies on another deployment, and a deployment key can never sign catalog content (mechanism in B6).
+**U2. Signing keys.** The core catalog verifies only against Dewee's catalog key, which is built into the client. A self-hosted Gateway signs its own published compositions with its own deployment key. That signature never verifies on another deployment, and a deployment key can never sign catalog content (mechanism in B6). On Dewee's hosted deployment, community compositions are signed with a Dewee composition-publishing key. That key is separate from the catalog-signing key and is distinguished by the `purpose` field, so it never verifies as a catalog.
 
 **Personal DM**, as in the bridge note: a room whose only human member is the requester, with the agent as the other party. The Gateway decides this, never the client. Any other room is *shared*.
 
@@ -140,7 +140,7 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   - A per-node `@catalogId` that differs from the surface pin is rejected, at Gateway compile and again at render. This rules out basic `openUrl`, URL `Image` and `Modal`.
   - **U2 mechanism.**
     - Signatures carry a `purpose` (`catalog` or `composition`).
-    - Catalog signatures verify only against Dewee's key.
+    - Catalog signatures verify only against Dewee's catalog-signing key. Composition signatures verify only against a composition key: Dewee's composition-publishing key on the hosted deployment, or the deployment's own key when self-hosted. A key is accepted only for its own purpose.
     - A composition signature covers `{compositionDigest, catalogPin, issuer, workspace, reviewScope}`, where `issuer` is the deployment's verified server identity.
     - The host verifies with the composition key that deployment serves over its authenticated session, stored under that server identity, and requires `issuer` to equal the current server. A signature from deployment A therefore never verifies on deployment B.
 - *Enforced at:* signed catalog, host runtime, Gateway contract.
@@ -148,7 +148,7 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
 - *Test:*
   - A tampered digest, a validly signed denylisted digest, a version below the minimum, a definition flipping `requiresUserActivation`, and per-node `@catalogId` pointing at the basic catalog: each renders `textFallback`.
   - A composition signed on deployment A fails on B.
-  - A deployment key signing a catalog fails.
+  - A catalog signed by a deployment key, or by Dewee's composition-publishing key, fails.
 
 **B7. Code paths from data.**
 - *Control:*
@@ -224,9 +224,21 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - *Test:* each cap plus one fails, including a template that expands past 500 nodes and a cycle through `{componentId, path}` children.
 
 **S3. `navOpen`.**
-- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`, which must be `https`. A user-initiated host interstitial (docs/MCP.md external-link confirmation) shows the full URL. It also shows the host prominently, in both its Unicode and punycode forms when they differ, and flags query strings built from data. OAuth, SSO and device-grant URLs are refused. The URL opens in the system browser on desktop or a `noopener` tab on web; the main WebView never navigates. All checks run at click time.
-- *Enforced at:* signed catalog (argument schema), host runtime (interstitial), Gateway contract (ref resolution). *Denial:* a refused target shows a named reason and opens nothing.
-- *Test:* `javascript:`, `http:`, a homograph host, an IdP authorize URL and a data-built query are each refused or flagged; the main WebView's location never changes.
+- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`. A URL is refused when any of these holds:
+  - it is not `https`;
+  - its origin is an identity endpoint the Gateway knows: Dewee SSO and every configured connector IdP, covering their authorize, token, device-grant and verification pages;
+  - it carries a credential-shaped query parameter: `code`, `token`, `access_token`, `id_token`, `client_secret` or `password`.
+
+  The Gateway maintains the list, and the host applies the copy it reads. An allowed URL opens in the external browser (on web, a `noopener` tab) only after a user-initiated host-chrome confirmation (docs/MCP.md). The confirmation shows the full URL with the full origin prominent, in both Unicode and punycode forms when they differ, and flags query strings built from data. The main WebView never navigates. All checks run at click time.
+- *Enforced at:* signed catalog (argument schema), Gateway contract (identity-endpoint list, ref resolution, recheck at dispatch), host runtime (confirmation). *Denial:* `EFFECT_DENIED` with reason `nav_refused` (proposal); the host shows the named reason and opens nothing.
+- *Test:* each of these is refused or flagged:
+  - `javascript:` and `http:`;
+  - the SSO authorize page and a connector IdP's device-verification page;
+  - an otherwise allowed URL with `?access_token=` or `?code=`;
+  - a homograph host;
+  - a data-built query.
+
+  In every case, the main WebView's location never changes.
 
 **S4. `mediaPlay` (images only in the first slice).**
 - *Control:* `mediaRef` is an attachment id, never a URL. Each fetch is authorized per viewer and per requester, through the dewee#3234 pipeline (sniff, re-encode, strip metadata). Only still PNG, JPEG and WebP up to 40 MP (proposal) are accepted; SVG, animation, audio and video are refused. Nothing loads before the gesture: the media widget shows a placeholder until `mediaPlay`.
@@ -285,12 +297,12 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - PRD "Beta DONE (option A)": lane 3 is personal-DM-only in beta. Shared rooms follow an independent re-QA.
 - The D23 amendment gains a fifth reversible point: lane 3 is DM-only in beta, and agent writes to its own surface are output (U1).
 - The PRD "always allow this tool in this app" becomes "always allow this control", keyed on the binding digest (B5).
-- The PRD names the signing-key split (U2).
+- The PRD names the signing-key split (U2), including the separate Dewee composition-publishing key.
+- Final values for every limit and delay (S2, B8, B10, S4), from staging measurements; until then each stays a proposal.
 - N1: "snapshot or patch" becomes `updateDataModel` path and value, and the dotted effect names become the dewee#3419 names.
 
-## Unresolved questions
+## Dependencies
 
-1. Which key signs community compositions published on Dewee's own hosted deployment? This design assumes a deployment composition key that is separate from the catalog key.
-2. The final cap values (S2) and dwell times (B8) come from staging measurements.
-3. B3 and S5 depend on dewee#3434 adding a non-user author kind. S4 depends on the dewee#3234 attachment pipeline. Until those land, the matching controls cannot ship.
-4. Which IdP and device-grant URL patterns does S3 refuse? The list is owned with the Gateway SSO configuration.
+There are no open design questions. The hosted-deployment signing key (U2), the `navOpen` refusal list (S3) and the treatment of limits were decided on 2026-12-02 under the mini-app delegation, and the owner can reverse them. Limits and delays stay proposals until staging, as listed in §6.
+
+B3 and S5 depend on dewee#3434 adding a non-user author kind, and S4 depends on the dewee#3234 attachment pipeline. Until those land, the matching controls cannot ship.
