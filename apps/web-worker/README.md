@@ -251,7 +251,8 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
   for another account. It learns the account changed from any of these:
   - a session read for another account. An idle page reads the session again when another tab of
-    the app announces a sign-out, and when it is shown or focused (at most once every 5 seconds,
+    the app announces a sign-out (once more after a read already under way, which may have been
+    sent before the sign-out), and when it is shown or focused (at most once every 5 seconds,
     because session reads count against the per-address session limit that relay requests share);
     a busy page finds out from its next request;
   - a `409 account_changed`;

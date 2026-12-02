@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+
+import { SIGN_OUT_CHANNEL } from "@dewee/app-core";
 import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // The cross-window sign-out rules are app-core internals; this checks them against the real web adapter.
@@ -20,18 +22,23 @@ const B: Person = { id: "u_2", email: "binh@example.com", displayName: "Bình", 
 function sharedSession() {
   let current: Person | null = A;
   let failing = false;
+  let held: Promise<void> | null = null;
   const sessionReads: (string | null)[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = String(input);
     if (path === "/bff/session") {
       sessionReads.push(new Headers(init?.headers).get("x-dewee-account"));
-      if (failing) return Response.json({ error: { code: "rate_limited" } }, { status: 429 });
-      return Response.json({
-        signIn: "available",
-        issuer: ISSUER,
-        session: current ? { user: { id: current.id, email: current.email, displayName: current.displayName }, expiresAt: "" } : null,
-        csrfToken: current?.csrf ?? null,
-      });
+      // The answer is the session as it was when the read arrived, however late it is delivered.
+      const answer = failing
+        ? Response.json({ error: { code: "rate_limited" } }, { status: 429 })
+        : Response.json({
+            signIn: "available",
+            issuer: ISSUER,
+            session: current ? { user: { id: current.id, email: current.email, displayName: current.displayName }, expiresAt: "" } : null,
+            csrfToken: current?.csrf ?? null,
+          });
+      if (held) await held;
+      return answer;
     }
     if (path.startsWith("/bff/api/workspaces") && current) {
       const res = Response.json({ workspaces: [{ id: "ws_1", name: "Acme", status: "active" }] });
@@ -48,6 +55,17 @@ function sharedSession() {
     },
     fail: (on: boolean) => {
       failing = on;
+    },
+    /** Holds session answers back until the returned function is called. */
+    hold: () => {
+      let release = () => {};
+      held = new Promise((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        held = null;
+        release();
+      };
     },
   };
 }
@@ -70,6 +88,8 @@ function tabEnvironment() {
       doc.dispatchEvent(new Event("visibilitychange"));
     },
     focus: () => win.dispatchEvent(new Event("focus")),
+    /** The announcement of engines without BroadcastChannel: a storage entry, removed at once. */
+    storageSignOut: () => win.dispatchEvent(new StorageEvent("storage", { key: SIGN_OUT_CHANNEL, newValue: "t" })),
   };
 }
 
@@ -78,7 +98,20 @@ afterEach(() => {
   for (const c of cleanups.splice(0)) c();
   setSignOutAdapter(null);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
+
+/** Resolves once a sign-out announcement has reached the pages listening for it. */
+function announcementDelivered(): Promise<void> {
+  const probe = new BroadcastChannel(SIGN_OUT_CHANNEL);
+  return new Promise<void>((resolve) => {
+    probe.onmessage = () => resolve();
+  }).finally(async () => {
+    probe.close();
+    // Every listener gets the message in the same round; let the page's handler run too.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+}
 
 async function tab() {
   const server = sharedSession();
@@ -180,6 +213,67 @@ describe("an idle page and the tabs around it", () => {
     server.signInAs(B);
     await otherTabSignsOut(account);
     await waitFor(() => expect(adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
+  });
+
+  it("reads an announced sign-out once more when it arrives while a read sent before it is under way", async () => {
+    const { server, adapter, account, tabs } = await tab();
+    const release = server.hold();
+    tabs.focus();
+    await waitFor(() => expect(server.sessionReads.length).toBe(2));
+    // The focus read is on its way back with A; meanwhile another tab signs A out and B in.
+    server.signInAs(B);
+    const delivered = announcementDelivered();
+    await otherTabSignsOut(account);
+    await delivered;
+    release();
+    // No further focus, visibility change or time: the announcement alone reads again.
+    await waitFor(() => expect(adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
+    expect(server.sessionReads.length).toBe(3);
+  });
+
+  it("does the same for a sign-out announced through storage, where BroadcastChannel is missing", async () => {
+    vi.stubGlobal("BroadcastChannel", undefined);
+    const { server, adapter, tabs } = await tab();
+    const release = server.hold();
+    tabs.focus();
+    await waitFor(() => expect(server.sessionReads.length).toBe(2));
+    server.signInAs(B);
+    tabs.storageSignOut();
+    tabs.storageSignOut();
+    release();
+    await waitFor(() => expect(adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
+    // Announcements during one read share the one read after it.
+    expect(server.sessionReads.length).toBe(3);
+  });
+
+  it("an announced sign-out does not hold back the next focus read", async () => {
+    const { server, account, tabs } = await tab();
+    const before = server.sessionReads.length;
+    await otherTabSignsOut(account);
+    await waitFor(() => expect(server.sessionReads.length).toBe(before + 1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    tabs.focus();
+    await waitFor(() => expect(server.sessionReads.length).toBe(before + 2));
+  });
+
+  it("reads nothing more once stopped, including a read queued for an announced sign-out", async () => {
+    const { server, account, tabs, stop } = await tab();
+    const release = server.hold();
+    tabs.focus();
+    await waitFor(() => expect(server.sessionReads.length).toBe(2));
+    const delivered = announcementDelivered();
+    await otherTabSignsOut(account);
+    await delivered;
+    stop();
+    release();
+
+    tabs.clock.now += RECHECK_INTERVAL_MS;
+    tabs.focus();
+    tabs.show();
+    const again = announcementDelivered();
+    await otherTabSignsOut(account);
+    await again;
+    expect(server.sessionReads.length).toBe(2);
   });
 
   it("makes one session read for reasons that arrive while one is under way", async () => {

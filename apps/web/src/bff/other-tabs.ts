@@ -9,7 +9,9 @@
  * Session reads count against the BFF's per-address session limit, which relay requests share
  * (and which people behind one address share). A page switched to and from often reads again
  * at most once per `RECHECK_INTERVAL_MS` for focus and visibility; an announced sign-out is
- * always read, since it is the signal that matters most.
+ * always read, since it is the signal that matters most. One read is under way at a time, and
+ * other reasons join it; an announced sign-out arriving meanwhile is read once more after it,
+ * since the read under way may have been sent before the sign-out.
  */
 import { SIGN_OUT_CHANNEL } from "@dewee/app-core";
 import type { BffSignInAdapter } from "./bff-sign-in-adapter";
@@ -31,13 +33,31 @@ const browser = (): TabEnvironment => ({ win: window, doc: document });
 /** Starts watching; the returned function stops it (the page stops it once its account ended). */
 export function watchOtherTabs(adapter: Source, env: TabEnvironment = browser()): () => void {
   const now = env.now ?? Date.now;
+  let watching = true;
   let lastRead = Number.NEGATIVE_INFINITY;
+  /** The read under way, which a reason to read joins. */
+  let reading: Promise<void> | null = null;
+  /** A sign-out was announced while a read was under way, which may have been sent before it. */
+  let readAgain = false;
   const read = () => {
-    lastRead = now();
-    void adapter.recheckSession();
+    if (reading) return;
+    reading = adapter.recheckSession().finally(() => {
+      reading = null;
+      if (readAgain && watching) {
+        readAgain = false;
+        read();
+      }
+    });
+  };
+  /** An announced sign-out: read now, or once more after the read under way. */
+  const readAnnounced = () => {
+    if (reading) readAgain = true;
+    else read();
   };
   const readIfDue = () => {
-    if (now() - lastRead >= RECHECK_INTERVAL_MS) read();
+    if (now() - lastRead < RECHECK_INTERVAL_MS) return;
+    lastRead = now();
+    read();
   };
   const onVisibility = () => {
     if (env.doc.visibilityState === "visible") readIfDue();
@@ -46,17 +66,19 @@ export function watchOtherTabs(adapter: Source, env: TabEnvironment = browser())
     // Engines without BroadcastChannel announce through a storage entry that is removed at
     // once. A "storage" event is always a StorageEvent.
     const { key, newValue } = e as StorageEvent;
-    if (key === SIGN_OUT_CHANNEL && newValue) read();
+    if (key === SIGN_OUT_CHANNEL && newValue) readAnnounced();
   };
   let channel: BroadcastChannel | null = null;
   if (typeof BroadcastChannel === "function") {
     channel = new BroadcastChannel(SIGN_OUT_CHANNEL);
-    channel.onmessage = read;
+    channel.onmessage = readAnnounced;
   } else env.win.addEventListener("storage", onStorage);
   env.doc.addEventListener("visibilitychange", onVisibility);
   env.win.addEventListener("focus", readIfDue);
 
   return () => {
+    watching = false;
+    readAgain = false;
     channel?.close();
     channel = null;
     env.win.removeEventListener("storage", onStorage);
