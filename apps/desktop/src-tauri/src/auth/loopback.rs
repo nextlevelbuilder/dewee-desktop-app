@@ -3,7 +3,8 @@
 //! read deadline, so an idle or speculative connection never holds up the next one.
 //! Before anything is read, a connection must be owned by this app's OS account (see
 //! `peer`); any other is closed without an answer. Only `GET /callback` with the exact
-//! `state` ends the wait; any other request gets a 400 and the listener keeps waiting
+//! `state` ends the wait. When served, `GET /start` redirects to the authorization URL
+//! and the wait goes on. Any other request gets a 400 and the listener keeps waiting
 //! until that callback, the timeout or a cancel.
 
 use std::collections::VecDeque;
@@ -20,6 +21,8 @@ use super::peer::{SameUser, Unchecked};
 use super::secret::{constant_time_eq, Secret};
 
 const CALLBACK_PATH: &str = "/callback";
+/// Redirects to the authorization URL, when served (see `Loopback::serve_start`).
+const START_PATH: &str = "/start";
 /// A browser's request head is far smaller; anything bigger is not our callback.
 const MAX_HEAD: usize = 8 * 1024;
 /// A connection that has not sent its request head by then is closed.
@@ -115,6 +118,8 @@ pub struct Loopback {
     listener: TcpListener,
     port: u16,
     same_user: SameUser,
+    /// Where `GET /start` redirects, when it is served.
+    start: Option<Arc<str>>,
 }
 
 impl Loopback {
@@ -126,12 +131,23 @@ impl Loopback {
             listener,
             port,
             same_user,
+            start: None,
         })
     }
 
     /// The exact redirect URI the issuer must match: `http://127.0.0.1:<port>/callback`.
     pub fn redirect_uri(&self) -> String {
         format!("http://127.0.0.1:{}{CALLBACK_PATH}", self.port)
+    }
+
+    /// Serve `GET /start` as a redirect to `authorize_url`, and return that start address
+    /// (`http://127.0.0.1:<port>/start`). It carries no secret, so the browser can be
+    /// opened at it instead of the authorization URL. Like every request, it is answered
+    /// only on connections `same_user` accepts, as often as asked, and it never holds a
+    /// slot or ends the wait.
+    pub fn serve_start(&mut self, authorize_url: &str) -> String {
+        self.start = Some(Arc::from(authorize_url));
+        format!("http://127.0.0.1:{}{START_PATH}", self.port)
     }
 
     /// Wait for the callback carrying `state`, until `timeout` or `cancel`. Consumes the
@@ -143,7 +159,12 @@ impl Loopback {
         mut cancel: oneshot::Receiver<()>,
         locale: PageLocale,
     ) -> Result<Secret, CallbackError> {
-        let state: Arc<str> = Arc::from(state);
+        let expect = Arc::new(Expect {
+            state: Arc::from(state),
+            start: self.start.clone(),
+            locale,
+            same_user: self.same_user.clone(),
+        });
         let (outcome_tx, mut outcomes) = mpsc::channel(1);
         let mut connections = JoinSet::new();
         // Running connections, oldest first.
@@ -173,14 +194,11 @@ impl Loopback {
                             None => continue,
                         }
                     }
-                    let (state, outcome_tx) = (state.clone(), outcome_tx.clone());
-                    let same_user = self.same_user.clone();
+                    let (expect, outcome_tx) = (expect.clone(), outcome_tx.clone());
                     let progress = Arc::new(AtomicU8::new(IDLE));
                     let shared = progress.clone();
                     let task = connections.spawn(async move {
-                        if let Some(outcome) =
-                            handle(stream, &state, locale, &shared, same_user).await
-                        {
+                        if let Some(outcome) = handle(stream, &expect, &shared).await {
                             let _ = outcome_tx.send(outcome).await;
                         }
                     });
@@ -191,10 +209,21 @@ impl Loopback {
     }
 }
 
+/// What every connection of one wait is checked against.
+struct Expect {
+    state: Arc<str>,
+    /// Where `GET /start` redirects, when it is served.
+    start: Option<Arc<str>>,
+    locale: PageLocale,
+    same_user: SameUser,
+}
+
 /// What a connection's request line turned out to be.
 enum Request {
     /// The callback for this sign-in, with its head read in full.
     Callback(Result<Secret, CallbackError>),
+    /// `GET /start` while it is served, with its head read in full.
+    Start,
     /// Any other request line, including a bare line break or a wrong `state`.
     Other,
 }
@@ -202,21 +231,26 @@ enum Request {
 /// `None` when the request was not the callback for this sign-in, so the wait goes on.
 async fn handle(
     mut stream: TcpStream,
-    state: &str,
-    locale: PageLocale,
+    expect: &Expect,
     progress: &AtomicU8,
-    same_user: SameUser,
 ) -> Option<Result<Secret, CallbackError>> {
-    // Another account's connection is closed before a byte is read or sent: not even
-    // the exact `state` lets it hold a slot or end the wait.
-    match owned_here(&stream, same_user).await {
+    // Another account's connection is closed before a byte is read or sent: it gets
+    // neither the start redirect nor a slot, and not even the exact `state` ends the wait.
+    match owned_here(&stream, expect.same_user.clone()).await {
         Ok(true) => {}
         Ok(false) => return None,
         Err(Unchecked) => return Some(Err(CallbackError::Unchecked)),
     }
-    let request = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, state, progress));
+    let locale = expect.locale;
+    let request = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, expect, progress));
     let outcome = match request.await {
         Ok(Some(Request::Callback(outcome))) => outcome,
+        Ok(Some(Request::Start)) => {
+            if let Some(target) = &expect.start {
+                redirect(&mut stream, target).await;
+            }
+            return None;
+        }
         Ok(Some(Request::Other)) => {
             respond(&mut stream, "400 Bad Request", locale, Page::NotThisRequest).await;
             return None;
@@ -243,17 +277,27 @@ async fn owned_here(stream: &TcpStream, same_user: SameUser) -> Result<bool, Unc
         .map_err(|_| Unchecked)?
 }
 
-/// Read the request line and decide on it alone: anything but this sign-in's callback is
-/// `Other` straight away, without waiting for the rest of the head. The callback marks
-/// the connection busy, which keeps it from being evicted, then its head is read in full
-/// before the answer. `None` if the connection closed, sent too much, or was evicted.
-async fn read_request(stream: &mut TcpStream, state: &str, progress: &AtomicU8) -> Option<Request> {
+/// Read the request line and decide on it alone: anything but this sign-in's callback or
+/// a served `GET /start` is `Other` straight away, without waiting for the rest of the
+/// head. The callback marks the connection busy, which keeps it from being evicted;
+/// `/start` does not. Either has its head read in full before the answer, so closing
+/// after it leaves nothing unread. `None` if the connection closed, sent too much, or
+/// was evicted.
+async fn read_request(
+    stream: &mut TcpStream,
+    expect: &Expect,
+    progress: &AtomicU8,
+) -> Option<Request> {
     let mut buf = Vec::with_capacity(1024);
     let line_end = read_until(stream, &mut buf, b"\r\n").await?;
-    let outcome = std::str::from_utf8(&buf[..line_end])
-        .ok()
+    let line = std::str::from_utf8(&buf[..line_end]).ok();
+    if expect.start.is_some() && line.is_some_and(is_start) {
+        read_until(stream, &mut buf, b"\r\n\r\n").await?;
+        return Some(Request::Start);
+    }
+    let outcome = line
         .and_then(callback_target)
-        .and_then(|target| parse_callback(&target, state));
+        .and_then(|target| parse_callback(&target, &expect.state));
     let Some(outcome) = outcome else {
         return Some(Request::Other);
     };
@@ -281,6 +325,15 @@ async fn read_until(stream: &mut TcpStream, buf: &mut Vec<u8>, marker: &[u8]) ->
         }
         buf.extend_from_slice(&chunk[..n]);
     }
+}
+
+/// Whether the request line is exactly `GET /start HTTP/1.x`: no query, no other path.
+fn is_start(line: &str) -> bool {
+    let mut parts = line.split(' ');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("GET"), Some(START_PATH), Some(version), None) if version.starts_with("HTTP/1.")
+    )
 }
 
 /// The request target when the request line is `GET /callback?...`, else `None`.
@@ -326,6 +379,16 @@ fn parse_callback(target: &str, expected_state: &str) -> Option<Result<Secret, C
         Some(code) if !code.is_empty() && code.len() <= 512 => Some(Ok(Secret::new(code))),
         _ => None,
     }
+}
+
+/// Send the browser on to `target`. Nothing caches the redirect, and the next page is
+/// not told where the browser came from.
+async fn redirect(stream: &mut TcpStream, target: &str) {
+    let response = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
 }
 
 async fn respond(stream: &mut TcpStream, status: &str, locale: PageLocale, page: Page) {
@@ -735,6 +798,145 @@ mod tests {
         let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
         assert_eq!(page, "");
         assert_eq!(waiter.await.unwrap().err(), Some(CallbackError::Unchecked));
+    }
+
+    const AUTHORIZE: &str =
+        "https://issuer.example/oauth/client/authorize?code_challenge=c&state=expected-state";
+
+    /// Send `request` as is and read the whole answer.
+    async fn send(port: u16, request: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        let _ = stream.read_to_string(&mut out).await;
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_start_page_redirects_this_account_to_the_authorization_url_every_time() {
+        let mut loopback = Loopback::bind(anyone()).await.unwrap();
+        let port = loopback.port;
+        assert_eq!(
+            loopback.serve_start(AUTHORIZE),
+            format!("http://127.0.0.1:{port}/start")
+        );
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        // A reload, Back or "open again" asks again, and gets the same answer.
+        for _ in 0..3 {
+            let answer = get(port, "/start").await;
+            assert!(answer.starts_with("HTTP/1.1 302 Found\r\n"), "{answer}");
+            assert!(
+                answer.contains(&format!("\r\nLocation: {AUTHORIZE}\r\n")),
+                "{answer}"
+            );
+            assert!(
+                answer.contains("\r\nCache-Control: no-store\r\n"),
+                "{answer}"
+            );
+            assert!(
+                answer.contains("\r\nReferrer-Policy: no-referrer\r\n"),
+                "{answer}"
+            );
+            assert!(!answer.contains("Set-Cookie"), "{answer}");
+        }
+        // Only the exact request line is the start page.
+        for request in [
+            "GET /start?x=1 HTTP/1.1\r\n\r\n",
+            "GET /start/ HTTP/1.1\r\n\r\n",
+            "POST /start HTTP/1.1\r\n\r\n",
+        ] {
+            let answer = send(port, request).await;
+            assert!(answer.starts_with("HTTP/1.1 400"), "{request:?}: {answer}");
+        }
+        // None of it ended the wait; the callback does.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished());
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_account_gets_no_answer_from_the_start_page() {
+        let (foreign, asked) = Default::default();
+        let mut loopback = bind_with_others(&foreign, &asked).await;
+        loopback.serve_start(AUTHORIZE);
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        let mut other = connect_as_other(port, &foreign).await;
+        // The connection may already be closed when this is sent.
+        let _ = other
+            .write_all(b"GET /start HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await;
+        let mut answer = Vec::new();
+        let _ = other.read_to_end(&mut answer).await;
+        assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+
+        // This account still gets the redirect, and the sign-in goes on.
+        assert!(get(port, "/start").await.starts_with("HTTP/1.1 302"));
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_start_page_never_holds_a_slot() {
+        let mut loopback = Loopback::bind(anyone()).await.unwrap();
+        loopback.serve_start(AUTHORIZE);
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        assert!(get(port, "/start").await.starts_with("HTTP/1.1 302"));
+        // Every slot taken by a start request whose head is still arriving.
+        let mut starts = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(b"GET /start HTTP/1.1\r\n").await.unwrap();
+            starts.push(stream);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // The browser's one and only callback gets through at once.
+        let started = Instant::now();
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_start_page_is_not_served_unless_asked() {
+        let loopback = Loopback::bind(anyone()).await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let _waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        assert!(get(port, "/start").await.starts_with("HTTP/1.1 400"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

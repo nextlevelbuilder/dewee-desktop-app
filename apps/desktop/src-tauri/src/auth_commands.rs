@@ -84,6 +84,7 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
                 .map(|dir| dir.join(tombstones::FILE_NAME)),
         ),
         same_user: peer::for_this_platform(),
+        start_page: browser::START_PAGE,
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();

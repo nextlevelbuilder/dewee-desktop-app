@@ -319,6 +319,9 @@ pub struct Host {
     pub tombstones: Tombstones,
     /// Whether a connection to the sign-in listener is owned by this app's OS account.
     pub same_user: SameUser,
+    /// Open the browser at the listener's `/start`, which redirects to the authorization
+    /// URL, instead of at that URL itself.
+    pub start_page: bool,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -738,7 +741,7 @@ impl SessionManager {
             .map_err(|_| AuthFailure::LocalCheck)?;
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
-        let loopback = Loopback::bind(same_user)
+        let mut loopback = Loopback::bind(same_user)
             .await
             .map_err(|_| AuthFailure::Failed)?;
         let redirect_uri = loopback.redirect_uri();
@@ -751,6 +754,13 @@ impl SessionManager {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             .append_pair("scope", "workspaces chat");
+        // With a start page, the browser opens a loopback address without the secrets and
+        // is redirected from there, so they never travel as a process argument.
+        let open_at = if self.host.start_page {
+            loopback.serve_start(url.as_str())
+        } else {
+            url.to_string()
+        };
 
         let (cancel, cancelled) = oneshot::channel();
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
@@ -758,10 +768,10 @@ impl SessionManager {
         *lock(&self.pending) = Some(Pending {
             attempt,
             cancel,
-            url: url.to_string(),
+            url: open_at.clone(),
         });
         let outcome = async {
-            (self.host.open_browser)(url.as_str()).map_err(|_| AuthFailure::Failed)?;
+            (self.host.open_browser)(&open_at).map_err(|_| AuthFailure::Failed)?;
             on_waiting(now_ms().saturating_add(duration_ms(self.host.callback_timeout)));
             let code = loopback
                 .wait(&state, self.host.callback_timeout, cancelled, locale)

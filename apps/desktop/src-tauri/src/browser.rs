@@ -1,12 +1,15 @@
 //! How the sign-in address reaches the system browser.
 //!
 //! The opener plugin starts a helper process with the address as an argument
-//! (`/usr/bin/open` on macOS, `xdg-open` on Linux), and other accounts on the computer
-//! may be able to read process arguments. On macOS the address goes to the system
-//! directly instead, so no helper process carries it. On Windows other standard
-//! accounts cannot read another account's process arguments, so the opener stays. On
-//! Linux the browser itself is started with the address too, so the listener checks
-//! each connection's account instead (see `auth::peer`).
+//! (`/usr/bin/open` on macOS, `xdg-open` and then the browser on Linux), and other
+//! accounts on the computer may be able to read process arguments.
+//! - **macOS:** the address goes to the system directly instead, so no helper process
+//!   carries it.
+//! - **Linux:** the browser is opened at the sign-in listener's `/start`, which carries
+//!   no secret. The listener redirects only this account's connections to the real
+//!   address (see `auth::peer`).
+//! - **Windows:** other standard accounts cannot read another account's process
+//!   arguments, so the opener stays.
 
 /// Which way an address goes to the browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +26,10 @@ pub const SIGN_IN: Handoff = if cfg!(target_os = "macos") {
 } else {
     Handoff::Opener
 };
+
+/// Whether the browser opens at the sign-in listener's `/start` rather than at the
+/// authorization URL.
+pub const START_PAGE: bool = cfg!(target_os = "linux");
 
 /// Open `url` through `handoff`; only that path ever sees the address.
 pub fn open(
@@ -100,12 +107,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_hands_the_sign_in_address_to_the_system() {
-        assert_eq!(SIGN_IN, Handoff::System);
+        assert_eq!((SIGN_IN, START_PAGE), (Handoff::System, false));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     #[test]
-    fn other_platforms_keep_the_opener() {
-        assert_eq!(SIGN_IN, Handoff::Opener);
+    fn linux_opens_the_start_page_through_the_opener() {
+        assert_eq!((SIGN_IN, START_PAGE), (Handoff::Opener, true));
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[test]
+    fn other_platforms_keep_the_opener_and_the_address() {
+        assert_eq!((SIGN_IN, START_PAGE), (Handoff::Opener, false));
     }
 }
