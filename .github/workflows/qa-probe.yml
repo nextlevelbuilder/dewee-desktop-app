@@ -1,0 +1,54 @@
+name: QA probe
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Mutants
+        working-directory: apps/desktop/src-tauri
+        run: |
+          mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
+          cargo test --lib --no-run > /dev/null 2>&1
+          for m in control batch-reversed untrusted-not-sticky unreadable-uid-skipped notify-one stale-batch-after-read; do
+            git checkout -- src/auth/peer.rs
+            python3 ../../../.github/qa/mutate.py "$m" || { echo "RESULT $m: NOT APPLIED"; continue; }
+            git diff --stat -- src/auth/peer.rs
+            if timeout 600 cargo test --lib auth:: > "/tmp/mutant-$m.log" 2>&1; then
+              echo "RESULT $m: all tests passed (survived)"
+            else
+              echo "RESULT $m: tests failed (killed)"
+              grep -E '^test .* FAILED|^error|panicked' "/tmp/mutant-$m.log" | head -15
+            fi
+            grep -E '^test result' "/tmp/mutant-$m.log" | head -3
+          done
+          git checkout -- src/auth/peer.rs
+
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Build
+        working-directory: apps/desktop/src-tauri
+        run: |
+          mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
+          cargo test --lib --no-run
+      - name: Load
+        run: bash .github/qa/load.sh
