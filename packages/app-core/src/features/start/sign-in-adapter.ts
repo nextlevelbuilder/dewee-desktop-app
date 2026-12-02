@@ -56,8 +56,11 @@ export interface SignInAdapter {
    * - Web: all tabs share one first-party session cookie, so the adapter lists only the
    *   active account. A session that ends after this tab heard another tab's sign-out
    *   claim for the same account (within `HEARD_SIGN_OUT_MS`) counts as that sign-out: the
-   *   cookie this tab used is the one the sign-out cleared. A session that ends with no
-   *   claim heard is an expiry and keeps unsent work.
+   *   cookie this tab used is the one the sign-out cleared. A claim that arrives after the
+   *   session already ended counts the same way, at once and with no time bound: the adapter
+   *   lists no account by then, and the claim is an explicit sign-out of that account. A
+   *   session that ends with no claim heard, before or after, is an expiry and keeps unsent
+   *   work.
    * - Desktop: a single window, so no claim from another window exists. The native host
    *   removes an account once its sign-in has ended for good.
    */

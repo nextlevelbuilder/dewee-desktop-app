@@ -131,7 +131,8 @@ export async function signOutAccount(
  *   one that merely expired leaves its account stored, so a heard claim, forged or not,
  *   never turns an expiry there into a discard. On the web host every tab shares one
  *   session and only the active account is listed, so a session ending after a claim for
- *   the same account counts as that sign-out (`SignInAdapter.listAccounts`).
+ *   the same account counts as that sign-out, and so does a claim arriving after the
+ *   session ended (`SignInAdapter.listAccounts`).
  * A list that cannot be read, or not within `SIGN_OUT_CHECK_MS`, confirms nothing, so a
  * slow adapter never holds up a sign-out's time limit or a waiting send.
  */
@@ -249,7 +250,8 @@ async function tellOtherWindows(tag: string): Promise<void> {
  * until then, and confirmed only once the account is gone from the accounts stored here
  * (`isSignedOut` with `"stored"`). Where an expiry leaves the account stored, a claim, forged
  * or not, never turns an expiry into a discard; on the web host, whose tabs share one
- * session, the session ending after a claim confirms it. A claim not confirmed in time
+ * session, the session ending after a claim confirms it, and a claim heard after the
+ * session ended is confirmed at once. A claim not confirmed in time
  * lapses, and what it named stays hidden until that account signs out here. With no claim
  * heard, a session that ends discards nothing.
  */

@@ -103,6 +103,25 @@ describe("web: a sign-out in another tab and this tab's shared session", () => {
     expect(work.keys.has(work.theirs)).toBe(true);
   });
 
+  it("discards this tab's unsent work when a claim for the same account arrives after its session ended", async () => {
+    const { adapter, account, endSession } = await tab();
+    const claim = await claimFor(account);
+    setSignOutAdapter(adapter);
+    const work = held(account);
+    const otherTab = new BroadcastChannel(CHANNEL);
+    cleanups.push(() => otherTab.close());
+
+    // The session ends first, with no claim heard: an expiry, so the work is kept.
+    await endSession();
+    await signOutsSettled();
+    expect(work.keys.has(work.mine)).toBe(true);
+
+    // The other tab's sign-out of this account then arrives, and this tab's adapter already lists no account.
+    otherTab.postMessage(claim);
+    await waitFor(() => expect(work.keys.has(work.mine)).toBe(false));
+    expect(work.keys.has(work.theirs)).toBe(true);
+  });
+
   it("keeps this tab's unsent work when its session ends with no claim heard, and asks to sign in again", async () => {
     const { adapter, account, notify, endSession } = await tab();
     setSignOutAdapter(adapter);

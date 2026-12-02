@@ -282,6 +282,22 @@ describe("focus returns only to the control whose own click opened the panel", (
     expect(document.activeElement).toBe(composer());
   });
 
+  it("a click that claims one app is not the opener of a different app", async () => {
+    const router = show("/chat/ops-don-hang");
+    const control = await attach();
+    // The click marks itself as Kho's opener, but Lịch is what opens.
+    const claimKho = () => markPanelOpener("kho");
+    control.addEventListener("click", claimKho);
+    fireEvent.click(control);
+    control.removeEventListener("click", claimKho);
+    act(() => composer().focus());
+    await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+    await panel();
+    closeFromInside("Lịch");
+    expect(document.activeElement).not.toBe(control);
+    expect(document.activeElement).toBe(composer());
+  });
+
   it("a later click drops a claim the panel never took", async () => {
     const router = show("/chat/ops-don-hang?app=kho");
     await screen.findByRole("complementary", { name: "Kho hàng" });

@@ -328,12 +328,15 @@ mod tests {
         WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
             .build()
             .unwrap();
-        let requests = Arc::new(AtomicUsize::new(0));
-        let window_after_request = Arc::new(Mutex::new(None));
-        let (counted, seen) = (requests.clone(), window_after_request.clone());
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let turns = Arc::new(AtomicUsize::new(0));
+        let (seen, turn) = (log.clone(), turns.clone());
 
-        // The mock runtime reports a close request to the app's run callback; `destroy()`
-        // would remove the window without one.
+        // The mock runtime handles one window message per turn of its loop, then reports
+        // `MainEventsCleared`. It reports a close request to the run callback, and `destroy()`
+        // removes the window without one. Quit's close request is answered in the first turn;
+        // the user discards only after a second, quiet turn, so anything Quit sent with or
+        // after its request (a `destroy()`, say) ends the app while the prompt is still open.
         app.run_return(move |handle, event| match event {
             RunEvent::Ready => on_menu_event(handle, QUIT_MENU_ID),
             RunEvent::WindowEvent {
@@ -341,26 +344,27 @@ mod tests {
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
             } if label == MAIN_WINDOW => {
-                counted.fetch_add(1, Ordering::SeqCst);
+                seen.lock().unwrap().push("close requested");
                 // As the WebView's unsent-work prompt does until the user answers.
                 api.prevent_close();
             }
             RunEvent::MainEventsCleared => {
-                let window = handle.get_webview_window(MAIN_WINDOW);
-                seen.lock().unwrap().get_or_insert(window.is_some());
-                // Then the user discards: the WebView destroys the window and the app ends.
-                if let Some(window) = window {
-                    window.destroy().unwrap();
+                if turn.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                    // The user discards: the WebView destroys the window and the app ends.
+                    seen.lock().unwrap().push("discarded");
+                    if let Some(window) = handle.get_webview_window(MAIN_WINDOW) {
+                        window.destroy().unwrap();
+                    }
                 }
             }
+            RunEvent::ExitRequested { .. } => seen.lock().unwrap().push("exit requested"),
             _ => {}
         });
 
-        assert_eq!(requests.load(Ordering::SeqCst), 1, "one close request");
         assert_eq!(
-            *window_after_request.lock().unwrap(),
-            Some(true),
-            "the window stays while the prompt is open"
+            *log.lock().unwrap(),
+            vec!["close requested", "discarded", "exit requested"],
+            "one close request, and the app stays until the prompt is answered"
         );
     }
     /// Records the calls Quit makes on the main window; `fail` makes one of them fail.
