@@ -6,8 +6,11 @@
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
+mod app_menu;
 mod auth;
 mod auth_commands;
+
+use app_menu::QUIT_MENU_ID;
 
 /// Only absolute http(s) URLs with a host may leave the app for the system browser.
 /// URLs with user info are rejected: `https://dewee.sh@evil.example` looks like a
@@ -31,13 +34,95 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Label of the main window (`tauri.conf.json`).
+const MAIN_WINDOW: &str = "main";
+
+/// What a menu item asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum MenuAction {
+    /// Ask the main window to close, as its close button does: the WebView's
+    /// unsent-work prompt answers, and the app ends once the last window is gone.
+    CloseMainWindow,
+    /// No window is left to ask: end the app.
+    Exit,
+}
+
+fn menu_action(menu_id: &str, has_main_window: bool) -> Option<MenuAction> {
+    if menu_id != QUIT_MENU_ID {
+        return None;
+    }
+    Some(if has_main_window {
+        MenuAction::CloseMainWindow
+    } else {
+        MenuAction::Exit
+    })
+}
+
+fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
+    let window = app.get_webview_window(MAIN_WINDOW);
+    match menu_action(menu_id, window.is_some()) {
+        Some(MenuAction::CloseMainWindow) => {
+            if let Some(window) = window {
+                request_close(&window);
+            }
+        }
+        Some(MenuAction::Exit) => app.exit(0),
+        None => {}
+    }
+}
+
+/// What Quit needs from the main window. A trait so tests can record the order of the
+/// calls, which the mock runtime does not keep.
+trait QuitWindow {
+    fn unminimize(&self) -> tauri::Result<()>;
+    fn show(&self) -> tauri::Result<()>;
+    fn set_focus(&self) -> tauri::Result<()>;
+    fn close(&self) -> tauri::Result<()>;
+}
+
+impl<R: tauri::Runtime> QuitWindow for tauri::WebviewWindow<R> {
+    fn unminimize(&self) -> tauri::Result<()> {
+        tauri::WebviewWindow::unminimize(self)
+    }
+    fn show(&self) -> tauri::Result<()> {
+        tauri::WebviewWindow::show(self)
+    }
+    fn set_focus(&self) -> tauri::Result<()> {
+        tauri::WebviewWindow::set_focus(self)
+    }
+    fn close(&self) -> tauri::Result<()> {
+        tauri::WebviewWindow::close(self)
+    }
+}
+
+/// Ask the window to close, as its close button does, so the WebView's unsent-work prompt
+/// answers. The window is restored, shown and focused first: a prompt inside a minimized
+/// or hidden window cannot be seen, and Quit would look like it did nothing.
+fn request_close(window: &impl QuitWindow) {
+    let steps = [
+        ("restore", window.unminimize()),
+        ("show", window.show()),
+        ("focus", window.set_focus()),
+    ];
+    for (step, result) in steps {
+        if let Err(error) = result {
+            eprintln!("Quit: could not {step} the main window: {error}");
+        }
+    }
+    // Never end the app behind the prompt's back: if the close request cannot be sent,
+    // the app stays open and the user can quit again.
+    if let Err(error) = window.close() {
+        eprintln!("Quit: could not ask the main window to close: {error}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // First: a second launch hands over to the running app instead of starting
         // another process that would refresh the same stored sign-in.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
@@ -65,13 +150,143 @@ pub fn run() {
             auth_commands::client_abort,
             auth_commands::client_stream,
         ])
+        .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu::macos_menu);
+    builder
         .run(tauri::generate_context!())
         .expect("error while running Dewee Desktop");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_external_url;
+    use super::{
+        menu_action, on_menu_event, request_close, validate_external_url, MenuAction, QuitWindow,
+        MAIN_WINDOW, QUIT_MENU_ID,
+    };
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+    #[test]
+    fn quit_sends_a_close_request_the_prompt_can_refuse_instead_of_destroying_the_window() {
+        let app = tauri::test::mock_app();
+        WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
+            .build()
+            .unwrap();
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let turns = Arc::new(AtomicUsize::new(0));
+        let (seen, turn) = (log.clone(), turns.clone());
+
+        // The mock runtime handles one window message per turn of its loop, then reports
+        // `MainEventsCleared`. It reports a close request to the run callback, and `destroy()`
+        // removes the window without one. Quit's close request is answered in the first turn;
+        // the user discards only after a second, quiet turn, so anything Quit sent with or
+        // after its request (a `destroy()`, say) ends the app while the prompt is still open.
+        app.run_return(move |handle, event| match event {
+            RunEvent::Ready => on_menu_event(handle, QUIT_MENU_ID),
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == MAIN_WINDOW => {
+                seen.lock().unwrap().push("close requested");
+                // As the WebView's unsent-work prompt does until the user answers.
+                api.prevent_close();
+            }
+            RunEvent::MainEventsCleared => {
+                if turn.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                    // The user discards: the WebView destroys the window and the app ends.
+                    seen.lock().unwrap().push("discarded");
+                    if let Some(window) = handle.get_webview_window(MAIN_WINDOW) {
+                        window.destroy().unwrap();
+                    }
+                }
+            }
+            RunEvent::ExitRequested { .. } => seen.lock().unwrap().push("exit requested"),
+            _ => {}
+        });
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["close requested", "discarded", "exit requested"],
+            "one close request, and the app stays until the prompt is answered"
+        );
+    }
+    /// Records the calls Quit makes on the main window; `fail` makes one of them fail.
+    struct Recorder {
+        calls: RefCell<Vec<&'static str>>,
+        fail: Option<&'static str>,
+    }
+
+    impl Recorder {
+        fn new(fail: Option<&'static str>) -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                fail,
+            }
+        }
+        fn record(&self, call: &'static str) -> tauri::Result<()> {
+            self.calls.borrow_mut().push(call);
+            if self.fail == Some(call) {
+                Err(tauri::Error::WindowNotFound)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl QuitWindow for Recorder {
+        fn unminimize(&self) -> tauri::Result<()> {
+            self.record("unminimize")
+        }
+        fn show(&self) -> tauri::Result<()> {
+            self.record("show")
+        }
+        fn set_focus(&self) -> tauri::Result<()> {
+            self.record("set_focus")
+        }
+        fn close(&self) -> tauri::Result<()> {
+            self.record("close")
+        }
+    }
+
+    #[test]
+    fn quit_brings_the_window_forward_before_its_prompt_opens() {
+        let window = Recorder::new(None);
+        request_close(&window);
+        assert_eq!(
+            *window.calls.borrow(),
+            vec!["unminimize", "show", "set_focus", "close"]
+        );
+    }
+
+    #[test]
+    fn quit_still_asks_to_close_when_the_window_cannot_be_brought_forward() {
+        let window = Recorder::new(Some("show"));
+        request_close(&window);
+        assert_eq!(window.calls.borrow().last(), Some(&"close"));
+    }
+
+    #[test]
+    fn quit_closes_the_main_window_so_its_prompt_answers() {
+        assert_eq!(
+            menu_action(QUIT_MENU_ID, true),
+            Some(MenuAction::CloseMainWindow)
+        );
+    }
+
+    #[test]
+    fn quit_ends_the_app_when_no_window_is_left_to_ask() {
+        assert_eq!(menu_action(QUIT_MENU_ID, false), Some(MenuAction::Exit));
+    }
+
+    #[test]
+    fn other_menu_items_are_left_to_the_platform() {
+        assert_eq!(menu_action("copy", true), None);
+        assert_eq!(menu_action("", false), None);
+    }
 
     #[test]
     fn allows_only_http_links() {

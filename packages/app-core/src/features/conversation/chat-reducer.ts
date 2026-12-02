@@ -32,10 +32,20 @@ export interface ChatState {
   /** Messages typed or streamed on this device since the last history load. */
   local: ChatMessage[];
   run: RunState | null;
+  /** Conversation and identity this state belongs to (set on reset). */
+  owner?: string;
+  /** True when `owner` is a verified key, so unsettled messages are kept for the app session. */
+  keep?: boolean;
 }
 
 export type ChatAction =
-  | { type: "reset" }
+  /** A new conversation or identity: start clean, with any unsettled messages kept for it. */
+  | { type: "reset"; owner?: string; keep?: boolean; local?: ChatMessage[] }
+  /**
+   * Same conversation and account, but whether it has a verified key changed (the sign-in
+   * adapter finished loading, say): keep everything and adopt any kept messages for the key.
+   */
+  | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[] }
   | { type: "history"; messages: ChatMessage[] }
   /** The server reports a run already in flight when the conversation opens (reload, second device). */
   | { type: "resume"; runId?: string }
@@ -136,24 +146,21 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "reset":
-      return initialChatState;
+      return { ...initialChatState, owner: action.owner, keep: action.keep, local: action.local ?? [] };
+    case "retag": {
+      const extra = (action.local ?? []).filter((k) => !state.local.some((m) => m.id === k.id));
+      return { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
+    }
     case "resume":
       return state.run ? state : { ...state, run: emptyRun(action.runId) };
     case "history":
-      // Keep what history cannot contain yet: unconfirmed messages typed on this device.
-      // An uncertain one that has landed is done. One still in flight is only hidden: its
-      // own outcome decides, so a refusal can never make the message silently disappear.
+      // Agent replies streamed on this device are in history now; own messages follow the rule.
       return {
         ...state,
         history: action.messages,
         local: state.local.flatMap((m) => {
-          if (!m.delivery || m.delivery === "sent") return [];
-          if (m.delivery !== "unknown" && m.delivery !== "sending") return [m];
-          // A count match already proved ambiguous for this message: only the user's check settles it.
-          if (m.unconfirmed && m.delivery === "unknown") return [m];
-          const landed = hasLanded(action.messages, m);
-          if (m.delivery === "unknown") return landed ? [] : [{ ...m, landed: undefined }];
-          return [{ ...m, landed: landed || undefined }];
+          const kept = m.delivery ? reconcileLocal(m, action.messages) : null;
+          return kept ? [kept] : [];
         }),
       };
     case "send":
@@ -174,7 +181,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               ownCount(state.history, action.text) +
               state.local.filter(
                 (m) =>
-                  m.text === action.text &&
+                  sameWords(m.text) === sameWords(action.text) &&
                   !m.landed &&
                   !m.unconfirmed &&
                   (m.delivery === "queued" || m.delivery === "sending" || m.delivery === "unknown" || m.delivery === "sent"),
@@ -183,23 +190,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ],
       };
     case "delivery":
+      // The same rule as a history load, against the history this state already holds.
       return {
         ...state,
-        local: state.local.map((m) =>
-          m.id === action.id
-            ? {
-                ...m,
-                delivery: action.delivery,
-                failure: action.failure,
-                checkFailed: action.checkFailed,
-                // A refused send was not the copy history showed: bring it back with its reason.
-                // An unknown outcome cannot be settled by that match either: bring it back and
-                // let the user check, without resending.
-                landed: action.delivery === "failed" || action.delivery === "unknown" ? undefined : m.landed,
-                unconfirmed: action.delivery === "unknown" ? m.unconfirmed || m.landed || undefined : m.unconfirmed,
-              }
-            : m,
-        ),
+        local: state.local.flatMap((m) => {
+          if (m.id !== action.id) return [m];
+          const kept = reconcileLocal(
+            { ...m, delivery: action.delivery, failure: action.failure, checkFailed: action.checkFailed },
+            state.history,
+          );
+          return kept ? [kept] : [];
+        }),
       };
     case "serverIdle":
       return isRunActive(state.run) ? { ...state, run: null } : state;
@@ -218,10 +219,52 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   }
 }
 
+/**
+ * The one reconciliation rule for a message typed on this device, given its own delivery
+ * state and the history currently known. It depends only on those two, never on which of
+ * them arrived first, so a history load and a send reply give the same result in either order.
+ *
+ * A history match is evidence, not proof: it is counted (see `hasLanded`), and a message
+ * from someone else with the same words can look the same.
+ * - `sent`: the server acknowledged it. Retired once history holds it (compared with
+ *   `sameWords`), shown until then.
+ * - `sending`: hidden while history appears to hold it (no duplicate on screen); its own
+ *   reply still decides, so it can reappear.
+ * - `unknown`: always shown and never resent on its own. Marked "Couldn't confirm" while
+ *   history appears to hold it. Only the user's check retires it (`hasLanded` in `retry`).
+ * - `queued`, `failed`: always shown. A queued message has not left this device; a refusal
+ *   outranks any match.
+ * Returns null when the message is retired.
+ */
+export function reconcileLocal(m: ChatMessage, history: ChatMessage[]): ChatMessage | null {
+  const clean = { ...m, landed: undefined, unconfirmed: undefined };
+  switch (m.delivery) {
+    case "sent":
+      return hasLanded(history, m) ? null : clean;
+    case "sending":
+      return { ...clean, landed: hasLanded(history, m) || undefined };
+    case "unknown":
+      return { ...clean, unconfirmed: hasLanded(history, m) || undefined };
+    default:
+      return clean;
+  }
+}
+
 /** Messages in display order: confirmed history, then this device's local tail. */
 export function visibleMessages(state: ChatState): ChatMessage[] {
   const shown = state.local.filter((m) => !m.landed);
   return shown.length ? [...state.history, ...shown] : state.history;
+}
+
+/**
+ * The form two copies of the same message are compared in. `chat.send` carries no client
+ * message id the server echoes back, so a copy is recognised by its words. The server may
+ * store them slightly differently: Unicode composition (Vietnamese text typed as
+ * decomposed characters), line endings, and spacing are therefore ignored. Anything else
+ * (another word, different case) is a different message.
+ */
+export function sameWords(text: string): string {
+  return text.normalize("NFC").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -230,7 +273,9 @@ export function visibleMessages(state: ChatState): ChatMessage[] {
  * a message must be treated as landed rather than sent twice; a named other person never does.
  */
 export function ownCount(history: ChatMessage[], text: string): number {
-  return history.filter((h) => h.text === text && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name))).length;
+  const words = sameWords(text);
+  return history.filter((h) => sameWords(h.text) === words && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name)))
+    .length;
 }
 
 /** True when history holds more copies of the message than it did when it was sent. */

@@ -157,16 +157,71 @@ function holdsText(target: EventTarget | null): boolean {
   return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value !== "";
 }
 
+// A tap does not focus a button in every browser (Safari on iOS), so the focused element
+// cannot always say which control opened the panel. The control being pressed can, but
+// only while its own click is handled, and only if that click opens the panel
+// (`markPanelOpener`): a press that opens nothing is never remembered.
+let pressed: HTMLElement | null = null;
+let claimed: { appId: string; control: WeakRef<HTMLElement> } | null = null;
+
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "click",
+    (e) => {
+      const control = e.target instanceof Element ? e.target.closest<HTMLElement>("button, a[href], [role='menuitem']") : null;
+      pressed = control;
+      // Any later click supersedes an opening the panel never took.
+      claimed = null;
+      // After every handler of this click has run.
+      setTimeout(() => {
+        if (pressed === control) pressed = null;
+      }, 0);
+    },
+    true,
+  );
+}
+
+/**
+ * Call from the click handler that opens `appId`'s panel: the control being pressed is
+ * where focus returns when the panel closes. Opening from a shortcut or from code calls
+ * nothing, and the panel then uses the focused element.
+ */
+export function markPanelOpener(appId: string): void {
+  claimed = pressed ? { appId, control: new WeakRef(pressed) } : null;
+}
+
+/** The control that opened `appId`'s panel, if a click claimed it; used once. */
+function takeClaimedOpener(appId: string): HTMLElement | null {
+  const claim = claimed;
+  if (!claim || claim.appId !== appId) return null;
+  claimed = null;
+  const control = claim.control.deref();
+  return control?.isConnected ? control : null;
+}
+
+/** The control that opened the panel: the claimed press, else the focused element. */
+function currentOpener(appId: string): HTMLElement | null {
+  const control = takeClaimedOpener(appId);
+  if (control) return control;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
 /**
  * Where focus goes when the panel closes while it held focus: the control that opened it
- * if it is still on screen, else this app's dock entry, else the room's composer.
+ * if it is still on screen. Otherwise the side panel tries this app's dock entry, then the
+ * room's composer. The bottom sheet (narrow screens) goes to the room header instead: on a
+ * touch device, focusing the composer would raise the on-screen keyboard.
  */
-function focusAfterClose(opener: HTMLElement | null, panel: Element | null, appId: string) {
-  const candidates = [
-    opener,
-    document.querySelector<HTMLElement>(`nav.dock a[href*="app=${CSS.escape(appId)}"]`),
-    document.querySelector<HTMLElement>(".cv-room .cv-main textarea"),
-  ];
+function focusAfterClose(opener: HTMLElement | null, panel: Element | null, appId: string, variant: "panel" | "sheet") {
+  const candidates =
+    variant === "sheet"
+      ? [opener, document.querySelector<HTMLElement>(".cv-room .cv-head h1")]
+      : [
+          opener,
+          document.querySelector<HTMLElement>(`nav.dock a[href*="app=${CSS.escape(appId)}"]`),
+          document.querySelector<HTMLElement>(".cv-room .cv-main textarea"),
+        ];
   for (const el of candidates) {
     if (el?.isConnected && !panel?.contains(el)) {
       el.focus();
@@ -191,19 +246,26 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
   const closeRef = useRef<HTMLButtonElement>(null);
   const latestId = useRef(appId);
   latestId.current = appId;
+  const latestVariant = useRef(variant);
+  latestVariant.current = variant;
 
   // Captured before the sheet moves focus in. A layout effect, so on close the panel is
   // still attached and we can tell whether it held focus.
+  const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const opener =
-      document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    opener.current = currentOpener(latestId.current);
     return () => {
       const panel = ref.current;
       const active = document.activeElement;
       const lost = !active || active === document.body || !!panel?.contains(active) || !!active.closest(".cv-sheet-scrim");
-      if (lost) focusAfterClose(opener, panel, latestId.current);
+      if (lost) focusAfterClose(opener.current, panel, latestId.current, latestVariant.current);
     };
   }, []);
+  // Another app opened into the same panel: the control that opened it takes over.
+  useLayoutEffect(() => {
+    const control = takeClaimedOpener(appId);
+    if (control) opener.current = control;
+  }, [appId]);
 
   // The bottom sheet is modal: focus moves in and Tab stays inside, unless a dialog is
   // open above it, which then owns the keyboard.

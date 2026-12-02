@@ -27,6 +27,12 @@ export interface Runtime {
   preferences: UseBoundStore<StoreApi<PreferencesState>>;
   /** Opens a URL in the system browser (desktop) or a new tab (web). */
   openExternal(url: string): void;
+  /**
+   * Desktop only: the host calls `confirm` when the user asks to close the window, and
+   * closes it only if that resolves true, so the app can warn before in-memory work is
+   * lost. Returns an unsubscribe function. Web leaves it unset; `beforeunload` covers it.
+   */
+  onCloseRequested?(confirm: () => Promise<boolean>): () => void;
   /** Install and update adapter; the web/PWA host provides one, desktop has none. */
   pwa?: PwaHost;
 }

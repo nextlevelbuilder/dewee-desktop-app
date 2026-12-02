@@ -28,6 +28,20 @@ Trusted: Dewee identity and authorization, authoritative storage, verified nativ
 
 Web BFF enforces same-origin secure HttpOnly sessions, CSRF/origin checks, scoped current authorization and no generic Gateway proxy, master token or persistent bearer/refresh secret in JS/storage. CSP and isolated MCP Apps origin/iframe, no privileged bridge. Service worker caches versioned public shell assets, not credentials, sensitive API history or attachments by default; scoped drafts only by policy, logout/revoke/account switch purges cached projections; offline approvals/device input denied. Push payloads minimal and privacy-safe; deep links reauthorize. Test session fixation, CSRF, XSS, cross-tab account switch, cache/push leak, revoke/reconnect, service-worker update/rollback and supported mobile browsers alongside native IPC and signing gates.
 
+## Unsent work on this device
+
+Unsent messages and drafts are kept in memory only, under a key built from the verified identity (server, account, user, workspace). They are hidden through an expiry or revocation and come back only for the same identity. They are discarded only when that account is signed out on purpose.
+
+- **Another window of the app.** Its sign-out reaches this window as a message that carries only a digest of the account. The message is a claim, not proof. This window discards only after its own sign-in adapter shows that the account is no longer stored on the device. The adapter must report the sign-out within 60 seconds (`SignInAdapter.subscribe` and `listAccounts`). After that the claim lapses, and the data stays hidden until the account signs out in this window.
+  - On the web, every tab shares one session cookie, and the adapter lists only the active account. So when this tab's session ends after it heard a claim for the same account, that counts as the sign-out: the cookie it used is the one the other tab's sign-out cleared. The other order counts too: when a claim for the same account arrives after this tab's session has already ended, the work is discarded at once, with no time bound, because the adapter then lists no account and the claim is an explicit sign-out. A session that ends with no claim heard, before or after, is an expiry, and the work is kept.
+  - Desktop runs a single window, so no claim from another window reaches it.
+- **Closing and quitting.** Closing or reloading asks first when unsent work would be lost. On desktop, the window-close prompt also covers Cmd+Q and the app menu's Quit on macOS, which close the main window instead of ending the app at once.
+- **Known gap (#98).** No prompt runs for:
+  - the macOS Dock's Quit, and logging out, restarting or shutting down on macOS, because the runtime ends the app without a hook;
+  - logging off or shutting down on Windows and Linux.
+
+  Unsent work is lost in those cases. The macOS quit path has not yet been checked on a real Mac.
+
 ## Native onboarding and federation boundaries
 
 SSO token audience isolation is preserved: first-party native login requires separate scoped session issuance, validated redirect and linked revocation. No browser cookie scraping. See [ONBOARDING.md](ONBOARDING.md). Federation does not grant tenant membership; require verified issuer/workspace/actor, bilateral relationship and resource-owner policy at each share/send/read/execute, deny conflicts and unknown policy, audit both sides. On partition fail closed for new effects; cannot recall delivered copies. See [FEDERATION.md](FEDERATION.md).
