@@ -4,6 +4,7 @@ import { useT } from "../../runtime";
 import type { Decision, Settled, useApprovals } from "./hooks";
 import { workMessages } from "./messages";
 import type { SideEffectOutcome } from "./outcome";
+import { SignInAgain } from "./parts";
 import { Recheck } from "./recheck";
 
 const OUTCOME_CHIP = {
@@ -11,6 +12,7 @@ const OUTCOME_CHIP = {
   refused: { tone: "bad", label: "status.blocked" },
   "prior-unknown": { tone: "warn", label: "status.outcome-unknown" },
   paused: { tone: "warn", label: "status.paused" },
+  "signed-out": { tone: "warn", label: "status.signed-out" },
 } as const;
 
 /**
@@ -56,11 +58,13 @@ export function ApprovalOutcome({
       ) : (
         <p className="s13" style={{ margin: 0 }}>
           <Chip tone={OUTCOME_CHIP[outcome.kind].tone}>{t(OUTCOME_CHIP[outcome.kind].label)}</Chip> {t(`outcome.${outcome.kind}`)}
+          {outcome.kind === "refused" && <> {t(`refusedWhy.${outcome.reason}`)}</>}
         </p>
       )}
       <div className="row">
         <Button onClick={onClose}>{t("close")}</Button>
         {canReviewAgain && <Button onClick={onReviewAgain}>{t("reviewAgain")}</Button>}
+        {outcome.kind === "signed-out" && <SignInAgain />}
         {returnAction}
       </div>
     </div>

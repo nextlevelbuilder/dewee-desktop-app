@@ -57,9 +57,11 @@ export interface ClassifyContext {
   /** The transport's state when the error is handled, from `Transport.state()`. */
   connection?: ConnectionState;
   /**
-   * What the failed request did; defaults to `read`. It changes only `retryable`, for
-   * codes in `TRANSIENT_ON_READ`. A side effect's retry gates on `serverRetryable`, which
-   * this never changes.
+   * What the failed request did; defaults to `effect`, the safe reading: a caller that
+   * does not say never gets the read retry rules for a request that changed something.
+   * Pass `read` for a request with no side effect. It changes only `retryable`, for
+   * codes in `TRANSIENT_ON_READ`. A side effect's retry gates on `serverRetryable`,
+   * which this never changes.
    */
   operation?: RequestOperation;
 }
@@ -127,6 +129,9 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["NOT_IMPLEMENTED", "unsupported"],
   // Catalog only (an HTTP refusal of an outdated client contract).
   ["INCOMPATIBLE_VERSION", "unsupported"],
+  // The web client's own: its BFF refused a request from a page older than itself (nothing
+  // reached the server). Reloading is the fix, which the page offers.
+  ["CLIENT_OUTDATED", "unsupported"],
   // PROPOSAL: the Gateway answers an unknown method with INVALID_REQUEST today, the same
   // code as a malformed request. A distinct "method not supported" code is requested in
   // nextlevelbuilder/dewee#3361; METHOD_NOT_FOUND is this client's placeholder name.
@@ -240,7 +245,7 @@ function asksToReauthenticate(details: unknown): boolean {
  */
 export function classifyError(error: unknown, context: ClassifyContext = {}): ClassifiedError {
   const { code, retryableFlag, details } = readFields(error);
-  const { connection, operation = "read" } = context;
+  const { connection, operation = "effect" } = context;
   let kind: ErrorKind = (code !== undefined && KIND_BY_CODE.get(code)) || "unknown";
   if (code !== undefined && SESSION_AMBIGUOUS.has(code) && connection === "signed-out") kind = "signed-out";
   if (asksToReauthenticate(details)) kind = "signed-out";

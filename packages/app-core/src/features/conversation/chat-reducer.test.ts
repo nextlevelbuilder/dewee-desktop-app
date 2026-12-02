@@ -275,4 +275,13 @@ describe("sendFailure", () => {
     expect(sendFailure(held, true)).toEqual({ delivery: "failed", retryable: true });
     expect(sendFailure(held, false)).toEqual({ delivery: "failed", retryable: true });
   });
+
+  it("is failed, not unknown, when the web BFF refused a page older than itself, with its reason", () => {
+    const outdated = new RpcError({ code: "CLIENT_OUTDATED", message: "Dewee Chat was updated. Reload to continue.", retryable: false });
+    expect(sendFailure(outdated, true)).toEqual({
+      delivery: "failed",
+      retryable: false,
+      reason: "Dewee Chat was updated. Reload to continue.",
+    });
+  });
 });

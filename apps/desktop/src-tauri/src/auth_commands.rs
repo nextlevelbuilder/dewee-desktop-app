@@ -11,13 +11,15 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, StreamFrame};
 use crate::auth::issuer::Issuer;
-use crate::auth::loopback::PageLocale;
+use crate::auth::loopback::{PageLocale, WaitHint};
+use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
     ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tombstones::{self, Tombstones};
+use crate::browser;
 
 /// The event the WebView follows for session changes, including ones the host starts.
 pub const SESSION_EVENT: &str = "dewee://session";
@@ -56,10 +58,17 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
         api: Api::new()?,
         accounts: Accounts::new(Arc::new(KeyringStore::default())),
         open_browser: Box::new(move |url: &str| {
-            opener
-                .opener()
-                .open_url(url, None::<&str>)
-                .map_err(|e| e.to_string())
+            browser::open(
+                browser::SIGN_IN,
+                url,
+                |url| {
+                    opener
+                        .opener()
+                        .open_url(url, None::<&str>)
+                        .map_err(|e| e.to_string())
+                },
+                browser::open_with_system,
+            )
         }),
         notify: Box::new(move |snapshot: &SessionSnapshot| {
             let _ = emitter.emit_to("main", SESSION_EVENT, snapshot);
@@ -74,6 +83,8 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
                 .ok()
                 .map(|dir| dir.join(tombstones::FILE_NAME)),
         ),
+        owner_lookups: peer::for_this_platform(),
+        start_page: browser::START_PAGE,
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();
@@ -99,7 +110,9 @@ pub async fn auth_discover(
 }
 
 /// Sign in through the system browser; `on_waiting` receives when the browser step
-/// expires, and `locale` picks the language of the page the browser shows at the end.
+/// expires, `on_hint` what the person should know while it is pending
+/// (`"other-account"`, then `"cleared"` if it no longer applies), and `locale` picks the
+/// language of the page the browser shows at the end.
 #[tauri::command]
 pub async fn auth_begin(
     session: State<'_, Session>,
@@ -107,14 +120,21 @@ pub async fn auth_begin(
     kind: String,
     locale: Option<String>,
     on_waiting: Channel<u64>,
+    on_hint: Channel<&'static str>,
 ) -> Result<AccountView, AuthError> {
     let notify = move |expires_at: u64| {
         let _ = on_waiting.send(expires_at);
     };
+    let hint = move |hint: WaitHint| {
+        let _ = on_hint.send(match hint {
+            WaitHint::OtherAccount => "other-account",
+            WaitHint::Cleared => "cleared",
+        });
+    };
     let locale = PageLocale::parse(locale.as_deref());
     Ok(session
         .auth()?
-        .begin(&origin, &kind, locale, notify)
+        .begin(&origin, &kind, locale, notify, hint)
         .await?)
 }
 

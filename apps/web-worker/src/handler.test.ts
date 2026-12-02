@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { ACCOUNT_HEADER } from "./account-header";
 import { handle } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
-import { pkceChallenge } from "./oauth";
+import { loggableCode, pkceChallenge } from "./oauth";
 import { safeReturnPath } from "./return-path";
 import { EMPTY_WORKSPACES_TTL_MS } from "./session-store";
 import { SIGN_IN_FAILURES, SIGN_IN_QUERY } from "./sign-in-reasons";
@@ -29,10 +30,20 @@ async function signIn(h: Harness, returnTo = "/chat"): Promise<{ session: string
   return { session: cookieValue(back, SESSION_COOKIE)!, csrf: cookieValue(back, CSRF_COOKIE)! };
 }
 
+/** The account the fake issuer signs in by default. */
+const ACCOUNT = "u_1";
+
 const postJson = (path: string, body: unknown, c: { session: string; csrf: string }, headers: Record<string, string> = {}) =>
   req(path, {
     method: "POST",
-    headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, "sec-fetch-site": "same-origin", ...headers },
+    headers: {
+      "content-type": "application/json",
+      origin: APP,
+      [CSRF_HEADER]: c.csrf,
+      [ACCOUNT_HEADER]: ACCOUNT,
+      "sec-fetch-site": "same-origin",
+      ...headers,
+    },
     body: JSON.stringify(body),
     cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
   });
@@ -450,6 +461,214 @@ describe("CSRF and origin checks on state-changing requests", () => {
     const forged = "f".repeat(43);
     const res = await handle(postJson(abort, body, { session: c.session, csrf: forged }), h.deps);
     expect(res.status).toBe(403);
+  });
+});
+
+describe("the account a state-changing request acts for", () => {
+  const B = "u_2";
+  const ROUTES: Array<[string, string, Record<string, unknown>]> = [
+    ["history", "/bff/api/workspaces/ws_1/chat/history", { session_key: "k", limit: 50 }],
+    ["stream", "/bff/api/workspaces/ws_1/chat/stream", { agent_key: "super-agent", message: "Hi", session_key: "k" }],
+    ["abort", "/bff/api/workspaces/ws_1/chat/abort", { session_key: "k" }],
+    ["logout", "/bff/auth/logout", {}],
+  ];
+
+  /**
+   * Account A signs in; then, as another tab would, A signs out and B signs in. The browser's
+   * one cookie jar now holds B's session and CSRF cookies, which every tab sends.
+   */
+  async function switchToB() {
+    const h = createHarness();
+    for (const op of ["history", "stream", "abort"]) {
+      h.upstream.routes.set(`POST /api/client/v1/workspaces/ws_1/chat/${op}`, () =>
+        op === "stream"
+          ? new Response('event: chat.started\ndata: {"run_id":"r1"}\n\n', { headers: { "content-type": "text/event-stream" } })
+          : Response.json({ ok: true }),
+      );
+    }
+    const a = await signIn(h);
+    expect((await handle(postJson("/bff/auth/logout", {}, a), h.deps)).status).toBe(200);
+    h.upstream.routes.set("GET /api/client/v1/me", () =>
+      Response.json({ user: { id: B, email: "binh@example.com", display_name: "Bình" } }),
+    );
+    const b = await signIn(h);
+    // The fake issuer tracks one revocation for all sign-ins; A's must not end B's.
+    h.upstream.revoked = false;
+    // B's access token is due for a refresh, so even a refresh would show up as an upstream call.
+    h.clock.now += 16 * 60_000;
+    return { h, a, b, before: h.upstream.calls.length };
+  }
+
+  const code = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
+
+  it.each(ROUTES)("refuses %s for an account the session does not belong to, and sends nothing upstream", async (_op, path, body) => {
+    const { h, a, b, before } = await switchToB();
+    // A stale tab that re-read the CSRF token (B's) and one that did not (A's), both still acting for A.
+    for (const csrf of [b.csrf, a.csrf]) {
+      const res = await handle(postJson(path, body, b, { [CSRF_HEADER]: csrf }), h.deps);
+      expect(res.status).toBe(409);
+      expect(await code(res)).toBe("account_changed");
+    }
+    expect(h.upstream.calls.length).toBe(before);
+    // B's session is untouched.
+    const session = (await (await handle(req("/bff/session", { cookies: { [SESSION_COOKIE]: b.session } }), h.deps)).json()) as {
+      session: { user: { id: string } } | null;
+    };
+    expect(session.session?.user.id).toBe(B);
+  });
+
+  it.each(ROUTES)("refuses %s that names the right account only after decoding, and sends nothing upstream", async (_op, path, body) => {
+    const { h, b, before } = await switchToB();
+    const res = await handle(postJson(path, body, b, { [ACCOUNT_HEADER]: "u_%32" }), h.deps);
+    expect(res.status).toBe(409);
+    expect(await code(res)).toBe("account_changed");
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it.each(ROUTES)(
+    "tells a page that names no account for %s that it is out of date, and sends nothing upstream",
+    async (_op, path, body) => {
+      const { h, b, before } = await switchToB();
+      for (const named of [null, ""]) {
+        const r = postJson(path, body, b, { [ACCOUNT_HEADER]: named ?? "" });
+        if (named === null) r.headers.delete(ACCOUNT_HEADER);
+        const res = await handle(r, h.deps);
+        expect(res.status).toBe(409);
+        expect(await res.json()).toEqual({ error: { code: "client_outdated", message: "Dewee Chat was updated. Reload to continue." } });
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    },
+  );
+
+  const READS = [
+    "/bff/api/me",
+    "/bff/api/workspaces",
+    "/bff/api/workspaces?fresh=1",
+    "/bff/api/workspaces/ws_1/agents",
+    "/bff/api/workspaces/ws_1/sessions",
+  ];
+  const read = (path: string, session: string, named?: string) =>
+    req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
+
+  it.each(READS)("refuses the read %s for another account before any refresh or upstream call", async (path) => {
+    const { h, b, before } = await switchToB();
+    const res = await handle(read(path, b.session, ACCOUNT), h.deps);
+    expect(res.status).toBe(409);
+    expect(await code(res)).toBe("account_changed");
+    expect(res.headers.get(ACCOUNT_HEADER)).toBeNull();
+    expect(h.upstream.calls.length).toBe(before);
+    expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(0);
+  });
+
+  it.each(READS)("answers the read %s for the session's own account, and for a page that names none", async (path) => {
+    const { h, b } = await switchToB();
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () => Response.json({ sessions: [] }));
+    for (const named of [B, undefined]) {
+      const res = await handle(read(path, b.session, named), h.deps);
+      expect(res.status).toBe(200);
+      expect(res.headers.get(ACCOUNT_HEADER)).toBe(B);
+    }
+  });
+
+  it("tells a page acting for another account who is signed in, without refreshing that account's token", async () => {
+    const { h, b, before } = await switchToB();
+    const stale = await handle(read("/bff/session", b.session, ACCOUNT), h.deps);
+    const body = (await stale.json()) as { session: { user: { id: string; displayName: string } } | null };
+    expect(body.session?.user).toMatchObject({ id: B, displayName: "Bình" });
+    expect(h.upstream.calls.length).toBe(before);
+    // The page acting for B itself, or one naming no account, reads it as before: due tokens refresh.
+    await handle(read("/bff/session", b.session, B), h.deps);
+    expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+  });
+
+  it.each(ROUTES)("accepts %s for the session's own account", async (_op, path, body) => {
+    const { h, b, before } = await switchToB();
+    const res = await handle(postJson(path, body, b, { [ACCOUNT_HEADER]: B }), h.deps);
+    expect(res.status).toBe(200);
+    expect(h.upstream.calls.length).toBeGreaterThan(before);
+    // The token due for a refresh was refreshed only once the request was accepted.
+    if (path !== "/bff/auth/logout") expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+  });
+
+  it("refuses a cross-site request as such, before it learns anything about the account", async () => {
+    const { h, b, before } = await switchToB();
+    const res = await handle(postJson(ROUTES[0]![1], ROUTES[0]![2], b, { origin: "https://evil.example" }), h.deps);
+    expect(res.status).toBe(403);
+    expect(await code(res)).toBe("csrf_failed");
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("matches an account id that needs encoding exactly, never loosely", async () => {
+    const h = createHarness();
+    const id = "user:Bình/1";
+    h.upstream.routes.set("GET /api/client/v1/me", () => Response.json({ user: { id, email: "", display_name: "" } }));
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/abort", () => Response.json({ aborted: true }));
+    const c = await signIn(h);
+    const abort = "/bff/api/workspaces/ws_1/chat/abort";
+    expect((await handle(postJson(abort, { session_key: "k" }, c, { [ACCOUNT_HEADER]: id.replace("ì", "i") }), h.deps)).status).toBe(409);
+    const ok = await handle(postJson(abort, { session_key: "k" }, c, { [ACCOUNT_HEADER]: encodeURIComponent(id) }), h.deps);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get(ACCOUNT_HEADER)).toBe(encodeURIComponent(id));
+  });
+
+  it("names the session's account on every relay answer, including a cached workspace list", async () => {
+    const { h, b } = await switchToB();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () => Response.json({ workspaces: [] }));
+    const get = (p: string) => handle(req(p, { cookies: { [SESSION_COOKIE]: b.session } }), h.deps);
+    expect((await get("/bff/api/me")).headers.get(ACCOUNT_HEADER)).toBe(B);
+    expect((await get("/bff/api/workspaces")).headers.get(ACCOUNT_HEADER)).toBe(B);
+    const cachedBefore = h.upstream.callsTo("/api/client/v1/workspaces").length;
+    expect((await get("/bff/api/workspaces")).headers.get(ACCOUNT_HEADER)).toBe(B);
+    expect(h.upstream.callsTo("/api/client/v1/workspaces")).toHaveLength(cachedBefore);
+    const stream = await handle(postJson(ROUTES[1]![1], ROUTES[1]![2], b, { [ACCOUNT_HEADER]: B }), h.deps);
+    expect(stream.headers.get(ACCOUNT_HEADER)).toBe(B);
+  });
+
+  it("names the session's account on relayed error answers too, so a page can tell whose error it is", async () => {
+    const { h, b } = await switchToB();
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () =>
+      Response.json({ error: { code: "membership_suspended", message: "Suspended" } }, { status: 403 }),
+    );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () =>
+      Response.json({ error: { code: "internal", message: "Broken" } }, { status: 500 }),
+    );
+    const get = (p: string) => handle(req(p, { cookies: { [SESSION_COOKIE]: b.session } }), h.deps);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const forbidden = await get("/bff/api/workspaces/ws_1/agents");
+      expect(forbidden.status).toBe(403);
+      expect(forbidden.headers.get(ACCOUNT_HEADER)).toBe(B);
+      const broken = await get("/bff/api/workspaces/ws_1/sessions");
+      expect(broken.status).toBe(500);
+      expect(broken.headers.get(ACCOUNT_HEADER)).toBe(B);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("logs the refusal by event and operation only, never an account id", async () => {
+    const { h, b } = await switchToB();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await handle(postJson(ROUTES[2]![1], ROUTES[2]![2], b), h.deps);
+      const outdated = postJson(ROUTES[2]![1], ROUTES[2]![2], b);
+      outdated.headers.delete(ACCOUNT_HEADER);
+      await handle(outdated, h.deps);
+      await handle(read("/bff/api/me", b.session, ACCOUNT), h.deps);
+      const lines = warn.mock.calls.map((args) => String(args[0]));
+      expect(lines).toContain(JSON.stringify({ event: "bff.account_changed", op: "chat.abort" }));
+      expect(lines).toContain(JSON.stringify({ event: "bff.client_outdated", op: "chat.abort" }));
+      expect(lines).toContain(JSON.stringify({ event: "bff.account_changed", op: "me" }));
+      for (const line of lines) {
+        expect(line).not.toContain(ACCOUNT);
+        expect(line).not.toContain(B);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+    expect(loggableCode("account_changed")).toBe("account_changed");
+    expect(loggableCode("client_outdated")).toBe("client_outdated");
   });
 });
 
