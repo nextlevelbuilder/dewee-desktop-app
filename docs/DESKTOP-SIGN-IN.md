@@ -41,8 +41,11 @@ calls the client API. The WebView sees display identity and server answers only.
      (`sock_diag`), so a check costs the same however many sockets the computer has. Where the
      kernel does not offer that, the listener reads the socket table instead (`/proc/net/tcp`,
      and `/proc/net/tcp6` for a dual-stack socket), matching only the established connection;
-     that costs more the more sockets the computer has. Each sign-in uses the first of the two
-     that passes the self-connection check in step 3.
+     each read costs more the more sockets the computer has. Checks running at once share
+     reads: one read runs at a time, and a check uses the first read that started after the
+     check did, so a check waits for the read under way and the next one, not for one read per
+     check. Each sign-in uses the first of the two lookups that passes the self-connection
+     check in step 3.
    - A connection owned by another account is closed without a byte read or sent. It gets no
      redirect from `/start`, never takes a slot, and even with the exact `state` cannot end the
      wait.
@@ -86,10 +89,13 @@ calls the client API. The WebView sees display identity and server answers only.
    - **Linux:** only the start address, which carries no secret, is on the command line. The
      account check keeps other accounts from getting the redirect, from taking a slot and from
      completing the sign-in. It cannot keep them from connecting: their connections wait in the
-     same queue as the browser's, so another account can still slow a sign-in down, by seconds
-     when the socket-table fallback is in use. Measured runs are listed below; they do not
-     prove that no load could ever stop a sign-in. The person's browser must run under the
-     same computer account as the app.
+     same queue as the browser's, so another account can still slow a sign-in down. With the
+     socket-table fallback, it can also make one of the browser's requests fail: if another
+     account fills the socket table until the check cannot finish within 2 seconds, that request
+     is closed unanswered, and reloading the page in the browser tries again. The sign-in never
+     accepts a request whose owner is unknown. Measured runs are listed below; they do not prove
+     that no load could ever stop a sign-in. The person's browser must run under the same
+     computer account as the app.
    - **macOS:** no helper process carries the address on its command line.
    - **Windows:** other standard accounts cannot read another account's process arguments, so
      nothing changes there.
@@ -105,8 +111,19 @@ calls the client API. The WebView sees display identity and server answers only.
      browser: the other account got no byte back from `/start` or the callback, even with the
      exact `state`, over IPv4 and dual-stack. While it also flooded the listener with
      connections and held many sockets, the browser's first request to `/start` and to the
-     callback succeeded in every trial. With the socket-table fallback forced, the requests
-     also succeeded but some took a few seconds;
+     callback succeeded in every trial. With the socket-table fallback forced and a large
+     socket table, 1 of 20 callbacks was closed unanswered because its check passed the
+     2-second limit, and the slowest success took over 3 seconds. That run used the earlier
+     fallback, in which every check read the table on its own; the shared reads described in
+     step 5 have not been re-run on that two-account setup;
+   - unit tests that checks share table reads and never use a read that began before they
+     asked, that exactly 16 checks run at once while later connections wait their turn, and
+     that a failed accept is retried after a pause instead of ending the sign-in;
+   - for the shared reads, a development-machine measurement only (WSL on Windows, pinned to
+     two cores, about 200,000 table rows), not a CI or release gate: one read took about 0.2 s,
+     and the slowest of 16 reads at once took 1.5 to 1.7 s before any lookup work. A script
+     that shared reads the same way measured the slowest of 16 checks at about 0.4 s, with one
+     noisy trial at 1.6 s;
    - on macOS CI, the real `NSWorkspace` hand-off called off the main thread, with addresses
      that open nothing.
 
