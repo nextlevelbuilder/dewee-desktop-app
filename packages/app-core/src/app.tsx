@@ -1,6 +1,7 @@
 import { DemoBadge, StateNotice } from "@dewee/ui";
 import { type ReactElement, type ReactNode, Suspense, useMemo } from "react";
 import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type RouteObject, RouterProvider } from "react-router";
+import { WindowCloseGuard } from "./features/conversation/window-close-guard";
 import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
 import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useRuntime, useT } from "./runtime";
@@ -157,6 +158,8 @@ export function App({ runtime, router }: { runtime: Runtime; router: ReturnType<
       <StatusGate>
         <RouterProvider router={router} />
       </StatusGate>
+      {/* Desktop: asks before the window closes while unsent text would be lost. */}
+      <WindowCloseGuard />
     </RuntimeProvider>
   );
 }

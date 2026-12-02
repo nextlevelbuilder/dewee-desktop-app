@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, NavLink, useParams, useSearchParams } from "react-router";
 import { ConversationView, useLocalConversation } from "../../features/conversation/conversation-view";
 import type { DemoPeer } from "../../features/conversation/demo-store";
+import { LeaveGuard } from "../../features/conversation/leave-guard";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
 import { useConversationSamples } from "../../features/conversation/samples";
@@ -91,6 +92,8 @@ export default function ThreadScreen() {
       ? { agentId: peer.agentId, sessionKey: peer.sessionKey, agentName: peer.name }
       : null;
   const agentChat = useChatSession(agentTarget);
+  // Only the agent conversation sends anything; the sample people threads stay on this device.
+  const guard = <LeaveGuard count={agentChat.unkept} onDiscard={agentChat.discardUnkept} />;
   const threadId = search.get("thread");
   const openThread = useCallback((id: string) => setSearch({ thread: id }), [setSearch]);
   const closeThread = useCallback(() => setSearch({}), [setSearch]);
@@ -113,15 +116,24 @@ export default function ThreadScreen() {
   if (samplesStatus !== "ready") {
     return (
       <div className="cv-room">
+        {guard}
         <SamplesNotice status={samplesStatus === "pending" ? "pending" : "error"} />
       </div>
     );
   }
   if (!peerId) {
     const first = peers[0];
-    if (!compact && first) return <Navigate replace to={`/dm/${first.id}`} />;
+    if (!compact && first) {
+      return (
+        <>
+          {guard}
+          <Navigate replace to={`/dm/${first.id}`} />
+        </>
+      );
+    }
     return (
       <div className="cv-room">
+        {guard}
         <DirectList peers={peers} alone />
       </div>
     );
@@ -129,6 +141,7 @@ export default function ThreadScreen() {
   if (!peer) {
     return (
       <div className="cv-room">
+        {guard}
         {!compact && <DirectList peers={peers} />}
         <main className="cv-main" style={{ padding: 28 }}>
           <StateNotice
@@ -173,6 +186,7 @@ export default function ThreadScreen() {
 
   return (
     <div className={threadId ? "cv-room has-panel" : "cv-room"}>
+      {guard}
       {!compact && <DirectList peers={peers} />}
       <ConversationView
         key={peer.id}

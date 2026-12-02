@@ -8,13 +8,15 @@ import {
   memoryStorage,
   type Transport,
 } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, buildRoutes, Gate } from "../app";
 import { Composer } from "../features/conversation/composer";
-import { announceSignOut, onSignOut } from "../features/conversation/verified-key";
+import { peekDraft } from "../features/conversation/drafts";
+import { discardUnsettled, recordUnsettled, unsettledCount } from "../features/conversation/unsettled";
+import { announceSignOut, keepUntilSignOut, SIGN_OUT_CHECK_MS, verifiedKey } from "../features/conversation/verified-key";
 import { SessionScoped } from "../features/start/session-observer";
 import { type SignInAdapter, SignInAdapterProvider } from "../features/start/sign-in-adapter";
 import { createFakeAdapter, createTestRuntime, renderScreen, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
@@ -474,6 +476,93 @@ describe("session end in the real app", () => {
     }
   });
 
+  /** Something this device keeps for the test account, as drafts and unsent messages are kept. */
+  const keptForTestAccount = () => {
+    const held = new Set([verifiedKey(TEST_ACCOUNT, "room:s-1")]);
+    const stopKeeping = keepUntilSignOut({
+      keys: () => held.keys(),
+      discard: (keys) => {
+        for (const key of keys) held.delete(key);
+      },
+    });
+    return { held, stopKeeping };
+  };
+
+  it("reports a hanging sign-out and discards nothing when another account becomes active during the wait", async () => {
+    const other = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
+    const signOut = vi.fn(() => new Promise<void>(() => {}));
+    // The test account's sign-out never completes, so it is still stored on this device.
+    const fake = createFakeAdapter(
+      { signOut, listAccounts: async () => [TEST_ACCOUNT, other] },
+      { status: "signed-in", account: TEST_ACCOUNT },
+    );
+    realApp(fake.adapter);
+    const { held, stopKeeping } = keptForTestAccount();
+    vi.useFakeTimers();
+    try {
+      await chooseSignOut();
+      // Another window or the host makes another stored account active meanwhile.
+      await act(async () => fake.setSession({ status: "signed-in", account: other }));
+      await act(() => vi.advanceTimersByTimeAsync(SIGN_OUT_TIMEOUT_MS));
+      expect(useSession.getState().signOutFailed).toBe("timeout");
+      expect(screen.getAllByText("Signing out didn't finish in time. You're still signed in on this device.").length).toBeGreaterThan(0);
+      expect(held.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      stopKeeping();
+    }
+  });
+
+  it("ends the wait in time even when the stored accounts never load", async () => {
+    const other = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
+    const holder: { fake?: ReturnType<typeof createFakeAdapter> } = {};
+    const signOut = vi.fn(() => {
+      holder.fake?.setSession({ status: "signed-in", account: other });
+      return new Promise<void>(() => {});
+    });
+    holder.fake = createFakeAdapter(
+      { signOut, listAccounts: () => new Promise<never>(() => {}) },
+      { status: "signed-in", account: TEST_ACCOUNT },
+    );
+    const { held, stopKeeping } = keptForTestAccount();
+    vi.useFakeTimers();
+    try {
+      const done = signOutHere(holder.fake.adapter, () => {}, vi.fn(), 1_000);
+      await vi.advanceTimersByTimeAsync(1_000 + SIGN_OUT_CHECK_MS);
+      await done;
+      expect(useSession.getState()).toMatchObject({ signingOut: false, signOutFailed: "timeout" });
+      expect(held.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      stopKeeping();
+    }
+  });
+
+  it("settles a sign-out whose session ended though the adapter never answered, once the time is up", async () => {
+    const holder: { fake?: ReturnType<typeof createFakeAdapter> } = {};
+    const signOut = vi.fn(() => {
+      // The session ends at once; the promise never settles.
+      holder.fake?.setSession({ status: "signed-out" });
+      return new Promise<void>(() => {});
+    });
+    holder.fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const navigate = vi.fn();
+    const { held, stopKeeping } = keptForTestAccount();
+    vi.useFakeTimers();
+    try {
+      const done = signOutHere(holder.fake.adapter, () => {}, navigate, 1_000);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(held.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(useSession.getState()).toMatchObject({ signingOut: false, signOutFailed: null });
+      expect(held.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      stopKeeping();
+    }
+  });
+
   it("does not wait on a hanging adapter: control stops at once, presses do not pile up, and it gives up in time", async () => {
     let finish: () => void = () => {};
     const signOut = vi.fn(
@@ -486,8 +575,7 @@ describe("session end in the real app", () => {
     const stop = vi.fn(async () => {});
     const router = realApp(fake.adapter);
     await act(async () => controlStarted({ ...CONTROL, stop }));
-    const announced = vi.fn();
-    const stopListening = onSignOut(announced);
+    const { held, stopKeeping } = keptForTestAccount();
     vi.useFakeTimers();
     try {
       await chooseSignOut();
@@ -506,6 +594,8 @@ describe("session end in the real app", () => {
       expect(screen.getAllByText("Signing out didn't finish in time. You're still signed in on this device.").length).toBeGreaterThan(0);
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
       expect(router.state.location.pathname).toBe("/");
+      // Still signed in after the time limit: nothing is discarded.
+      expect(held.size).toBe(1);
 
       // It finished after all: the session ends and the account's kept data is discarded.
       await act(async () => {
@@ -514,10 +604,10 @@ describe("session end in the real app", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(router.state.location.pathname).toBe("/login");
-      expect(announced).toHaveBeenCalledWith(TEST_ACCOUNT);
+      expect(held.size).toBe(0);
     } finally {
       vi.useRealTimers();
-      stopListening();
+      stopKeeping();
     }
   });
 });
@@ -540,23 +630,113 @@ describe("drafts on sign-out from the account menu", () => {
   }
   const box = () => screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
 
-  /** Type a draft, sign out from the avatar menu, sign the same account back in and return to the room. */
-  async function draftAfterMenuSignOut(fake: ReturnType<typeof createFakeAdapter>) {
-    const { router } = composerInShell(fake.adapter);
+  const OTHER_ACCOUNT = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
+  const unsent = (id: string) => ({ id, author: { kind: "me" as const, name: "Lan" }, text: "chưa gửi", delivery: "unknown" as const });
+  const keptDraft = () => peekDraft(verifiedKey(TEST_ACCOUNT, "room:s-1"), "");
+
+  /** Type a draft and keep one unsent message for this account and one for another, then sign out from the avatar menu. */
+  async function menuSignOut(fake: ReturnType<typeof createFakeAdapter>) {
+    const view = composerInShell(fake.adapter);
     fireEvent.change(box(), { target: { value: "nháp của Lan" } });
+    recordUnsettled(verifiedKey(TEST_ACCOUNT, "room:s-1"), [unsent("m-lan")], true);
+    recordUnsettled(verifiedKey(OTHER_ACCOUNT, "room:s-1"), [unsent("m-minh")], true);
     fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
     await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+    // Something unsent would be lost: the shared confirmation asks first, with the shared counts.
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByText("This device has 1 unsent message and 1 draft. Signing out discards them, and they can't be recovered."),
+    ).toBeTruthy();
+    expect(fake.adapter.signOut).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Sign out" })));
+    return view;
+  }
+
+  /** Sign out from the avatar menu, sign the same account back in and return to the room. */
+  async function draftAfterMenuSignOut(fake: ReturnType<typeof createFakeAdapter>) {
+    const { router } = await menuSignOut(fake);
     expect(router.state.location.pathname).toBe("/login");
     await act(async () => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT }));
     await act(() => router.navigate("/chat/s-1"));
     return box().value;
   }
 
-  afterEach(() => announceSignOut(TEST_ACCOUNT));
+  afterEach(async () => {
+    discardUnsettled();
+    await announceSignOut(TEST_ACCOUNT);
+    await announceSignOut(OTHER_ACCOUNT);
+  });
 
-  it("discards the account's drafts, as signing out from Settings does", async () => {
+  it("discards the account's drafts and unsent messages, as signing out from Settings does", async () => {
     const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
     expect(await draftAfterMenuSignOut(fake)).toBe("");
+    // Only the account that signed out loses its unsent messages.
+    expect(unsettledCount()).toBe(1);
+    expect(unsettledCount(OTHER_ACCOUNT)).toBe(1);
+  });
+
+  it("keeps everything and sends no sign-out when the confirmation is cancelled", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    const { router } = composerInShell(fake.adapter);
+    fireEvent.change(box(), { target: { value: "nháp của Lan" } });
+    recordUnsettled(verifiedKey(TEST_ACCOUNT, "room:s-1"), [unsent("m-lan")], true);
+    fireEvent.click(screen.getByRole("button", { name: "Account: Lan, signed in" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" })));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Sign out of Lan · Test Workspace?" })).toBeTruthy();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fake.adapter.signOut).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe("/chat/s-1");
+    expect(keptDraft()).toBe("nháp của Lan");
+    expect(unsettledCount()).toBe(1);
+  });
+
+  it("returns focus to the avatar button after Cancel, since the menu item that asked has closed", async () => {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    composerInShell(fake.adapter);
+    recordUnsettled(verifiedKey(TEST_ACCOUNT, "room:s-1"), [unsent("m-lan")], true);
+    const trigger = screen.getByRole("button", { name: "Account: Lan, signed in" });
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    const item = screen.getByRole("menuitem", { name: "Sign out" });
+    act(() => item.focus());
+    await act(async () => fireEvent.click(item));
+    const dialog = screen.getByRole("dialog");
+    expect(item.isConnected).toBe(false);
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(fake.adapter.signOut).not.toHaveBeenCalled();
+  });
+
+  it("asks first again from Try again, and signs out only on confirm", async () => {
+    const signOut = vi.fn(async () => {
+      throw new Error("server unreachable");
+    });
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    await menuSignOut(fake);
+    expect(signOut).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/This device has 1 unsent message and 1 draft\./)).toBeTruthy();
+    expect(signOut).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Sign out" })));
+    expect(signOut).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the account's drafts and unsent messages when the sign-out fails", async () => {
+    const signOut = vi.fn(async () => {
+      throw new Error("server unreachable");
+    });
+    const fake = createFakeAdapter({ signOut }, { status: "signed-in", account: TEST_ACCOUNT });
+    const { router } = await menuSignOut(fake);
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(router.state.location.pathname).toBe("/chat/s-1");
+    expect(screen.getAllByText("Couldn't sign out. You're still signed in on this device.").length).toBeGreaterThan(0);
+    expect(box().value).toBe("nháp của Lan");
+    expect(keptDraft()).toBe("nháp của Lan");
+    expect(unsettledCount()).toBe(2);
   });
 
   it("discards them when the adapter rejects but the session did end", async () => {

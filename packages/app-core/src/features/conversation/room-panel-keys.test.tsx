@@ -10,6 +10,7 @@ import { type DockApp, useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { demoHandlers } from "./demo";
 import { DEMO_ME } from "./demo-data";
+import { markPanelOpener } from "./mini-app-panel";
 import { ChatRoom } from "./room";
 
 const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
@@ -150,6 +151,84 @@ describe("Escape and a room's mini-app panel", () => {
     expect(document.activeElement?.isConnected).toBe(true);
   });
 
+  describe("at 390px, closing the sheet returns focus to the control that opened it, never the composer", () => {
+    const KHO: DockApp = { id: "kho", name: "Kho hàng", mono: "KHO", trust: "official", href: "/apps/kho" };
+    const composer = () => document.querySelector(".cv-main textarea");
+
+    /** Taps a message's "Open live" action. A tap does not focus a button on iOS Safari, so neither does this. */
+    async function tapOpenLive() {
+      useDock.setState({ apps: [LICH, KHO] });
+      viewport(390);
+      const router = show("/chat/ops-don-hang");
+      const opener = (await screen.findAllByRole("button", { name: "Open live" }))[0] as HTMLElement;
+      expect(document.activeElement).not.toBe(opener);
+      fireEvent.click(opener);
+      const sheet = await screen.findByRole("dialog", { name: "Kho hàng" });
+      expect(sheet.contains(document.activeElement)).toBe(true);
+      return { router, opener, sheet };
+    }
+
+    it("with Escape", async () => {
+      const { router, opener } = await tapOpenLive();
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+      expect(router.state.location.search).toBe("");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+      expect(document.activeElement).not.toBe(composer());
+    });
+
+    it("with the close button", async () => {
+      const { router, opener, sheet } = await tapOpenLive();
+      fireEvent.click(closeButton(sheet));
+      expect(router.state.location.search).toBe("");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+      expect(document.activeElement).not.toBe(composer());
+    });
+
+    it("from the room header when the opener is gone (a mini-app picked from the composer's menu)", async () => {
+      viewport(390);
+      const router = show("/chat/ops-don-hang");
+      fireEvent.click(await screen.findByRole("button", { name: "Mini-app" }));
+      const item = await screen.findByRole("menuitem", { name: /Lịch/ });
+      act(() => item.focus());
+      fireEvent.click(item);
+      const sheet = await screen.findByRole("dialog", { name: "Lịch" });
+      expect(item.isConnected).toBe(false);
+      fireEvent.click(closeButton(sheet));
+      expect(router.state.location.search).toBe("");
+      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+      expect(document.activeElement).not.toBe(composer());
+    });
+
+    it("never returns focus to a control that was pressed but did not open the panel", async () => {
+      viewport(390);
+      const router = show("/chat/ops-don-hang");
+      // A tap on something else, then the panel opens from code (a shortcut, a link handler) right after.
+      const unrelated = await screen.findByRole("button", { name: /Attach/ });
+      fireEvent.click(unrelated);
+      await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+      const sheet = await screen.findByRole("dialog", { name: "Lịch" });
+      fireEvent.keyDown(within(sheet).getAllByRole("button")[0] as HTMLElement, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).not.toBe(unrelated);
+      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+    });
+
+    it("a wide window still falls back to the dock entry and then the composer, as before", async () => {
+      const router = show("/chat/ops-don-hang");
+      fireEvent.click(await screen.findByRole("button", { name: "Mini-app" }));
+      const item = await screen.findByRole("menuitem", { name: /Lịch/ });
+      act(() => item.focus());
+      fireEvent.click(item);
+      const aside = await panel();
+      fireEvent.click(closeButton(aside));
+      expect(router.state.location.search).toBe("");
+      const active = document.activeElement as HTMLElement;
+      expect(active.closest("nav.dock")).toBeTruthy();
+      expect(active.getAttribute("aria-label")).toBe("Lịch");
+    });
+  });
   it("an id that is not a catalog id never reaches a link or the panel", async () => {
     viewport(1024);
     const router = show("/chat?app=x%26evil%3D1%23frag");
@@ -167,6 +246,88 @@ describe("Escape and a room's mini-app panel", () => {
     expect(within(aside).getByRole("link", { name: "Browse apps" }).getAttribute("href")).toBe("/apps");
     fireEvent.click(closeButton(aside));
     expect(router.state.location.search).toBe("");
+  });
+});
+
+describe("focus returns only to the control whose own click opened the panel", () => {
+  const KHO: DockApp = { id: "kho", name: "Kho hàng", mono: "KHO", trust: "official", href: "/apps/kho" };
+  const composer = () => document.querySelector(".cv-main textarea") as HTMLTextAreaElement;
+  const attach = () => screen.findByRole("button", { name: /Attach/ });
+  const openLive = async () => (await screen.findAllByRole("button", { name: "Open live" }))[0] as HTMLElement;
+  /** After every handler of the last click has run. */
+  const afterClick = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+  /** Escape from inside the side panel, as a keyboard user closes it. */
+  function closeFromInside(name: string) {
+    const close = closeButton(screen.getByRole("complementary", { name }));
+    act(() => close.focus());
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(screen.queryByRole("complementary", { name })).toBeNull();
+  }
+
+  beforeEach(() => useDock.setState({ apps: [LICH, KHO] }));
+
+  it("a press is forgotten once its click is handled, so an opening outside a click claims nothing", async () => {
+    const router = show("/chat/ops-don-hang");
+    const unrelated = await attach();
+    fireEvent.click(unrelated);
+    await afterClick();
+    // A later opening outside any click (a shortcut, code) that still marks an opener.
+    act(() => composer().focus());
+    markPanelOpener("lich");
+    await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+    await panel();
+    closeFromInside("Lịch");
+    expect(document.activeElement).not.toBe(unrelated);
+    expect(document.activeElement).toBe(composer());
+  });
+
+  it("a click that claims one app is not the opener of a different app", async () => {
+    const router = show("/chat/ops-don-hang");
+    const control = await attach();
+    // The click marks itself as Kho's opener, but Lịch is what opens.
+    const claimKho = () => markPanelOpener("kho");
+    control.addEventListener("click", claimKho);
+    fireEvent.click(control);
+    control.removeEventListener("click", claimKho);
+    act(() => composer().focus());
+    await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+    await panel();
+    closeFromInside("Lịch");
+    expect(document.activeElement).not.toBe(control);
+    expect(document.activeElement).toBe(composer());
+  });
+
+  it("a later click drops a claim the panel never took", async () => {
+    const router = show("/chat/ops-don-hang?app=kho");
+    await screen.findByRole("complementary", { name: "Kho hàng" });
+    // Kho is already open, so this click's claim is never taken.
+    const live = await openLive();
+    fireEvent.click(live);
+    await afterClick();
+    fireEvent.click(await attach());
+    await afterClick();
+    closeFromInside("Kho hàng");
+    // Reopened by a shortcut while the composer has focus.
+    act(() => composer().focus());
+    await act(() => router.navigate("/chat/ops-don-hang?app=kho"));
+    await screen.findByRole("complementary", { name: "Kho hàng" });
+    closeFromInside("Kho hàng");
+    expect(document.activeElement).not.toBe(live);
+    expect(document.activeElement).toBe(composer());
+  });
+
+  it("another app opened into the open panel hands its close back to the control that opened it", async () => {
+    const router = show("/chat/ops-don-hang");
+    const live = await openLive();
+    act(() => composer().focus());
+    await act(() => router.navigate("/chat/ops-don-hang?app=lich"));
+    await panel();
+    fireEvent.click(live);
+    await screen.findByRole("complementary", { name: "Kho hàng" });
+    expect(router.state.location.search).toBe("?app=kho");
+    closeFromInside("Kho hàng");
+    expect(document.activeElement).toBe(live);
   });
 });
 

@@ -10,13 +10,20 @@ import {
   RpcError,
   type Transport,
 } from "@dewee/core";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { failureKind } from "./errors";
+import { discardUnsettled } from "./unsettled";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
+
+// No hook or unsent message from one test reaches the next (they live in module stores).
+afterEach(() => {
+  cleanup();
+  discardUnsettled();
+});
 
 const target = { agentId: "a1", sessionKey: "s1", agentName: "Agent" };
 

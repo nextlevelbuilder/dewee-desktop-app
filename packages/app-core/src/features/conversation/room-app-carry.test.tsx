@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage } from "@dewee/core";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
 import { useDock } from "../../shell/mini-app-dock";
@@ -43,21 +43,24 @@ function show(path: string) {
   };
   useSession.getState().setSession({ id: DEMO_ME.id, name: DEMO_ME.name }, { id: "ws", name: "Demo" });
   useDock.getState().setApps([{ id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" }]);
+  // A data router, as the app uses: the room's leave guard needs one.
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/chat/:roomId?",
+        element: (
+          <>
+            <ChatRoom />
+            <Where />
+          </>
+        ),
+      },
+    ],
+    { initialEntries: [path] },
+  );
   return render(
     <RuntimeProvider runtime={runtime}>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route
-            path="/chat/:roomId?"
-            element={
-              <>
-                <ChatRoom />
-                <Where />
-              </>
-            }
-          />
-        </Routes>
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </RuntimeProvider>,
   );
 }

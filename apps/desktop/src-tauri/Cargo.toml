@@ -36,6 +36,14 @@ base64 = "0.23"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt-multi-thread"] }
+# Tauri's mock runtime, to build the app menu and drive Quit in tests.
+tauri = { version = "2", features = ["test"] }
+
+# AppKit menus can only be built on the main thread, where a test without the standard
+# harness runs its own `main`.
+[[test]]
+name = "app_menu"
+harness = false
 
 [profile.release]
 lto = true
