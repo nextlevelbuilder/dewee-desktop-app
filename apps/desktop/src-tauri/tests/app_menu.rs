@@ -65,6 +65,35 @@ fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
         1
     );
 
+    // About, Hide, Hide Others and Quit, with no Services submenu: with Services in this
+    // menu, AppKit acted on the first Cmd+Q of each process about 3 s late.
+    let kinds: Vec<&str> = app_items
+        .iter()
+        .map(|item| match item {
+            MenuItemKind::Predefined(_) => "predefined",
+            MenuItemKind::MenuItem(_) => "item",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "predefined",
+            "predefined",
+            "predefined",
+            "predefined",
+            "predefined",
+            "item"
+        ],
+        "About, separator, Hide, Hide Others, separator, Quit"
+    );
+    assert!(
+        !app_items.iter().any(|item| item
+            .as_predefined_menuitem()
+            .is_some_and(|p| p.text().is_ok_and(|t| t.contains("Services")))),
+        "no Services submenu in the app menu"
+    );
+
     // Every other standard menu (Edit, Window, ...) is kept, in order.
     let others: Vec<String> = submenu_texts(&standard)
         .into_iter()
