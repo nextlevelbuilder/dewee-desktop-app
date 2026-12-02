@@ -283,7 +283,8 @@ mod table {
     ///   while it ran is looked up by the next read, together with every other lookup that
     ///   asked by then, whichever of them starts it.
     /// - A failed read decides nothing. Its error goes to the lookup that ran it; the others
-    ///   wait for the next read.
+    ///   wait for the next read. A read that panics ends the same way, so the lookups it was
+    ///   reading for are not left waiting for a read that never ends.
     ///
     /// So, while reads succeed, a lookup waits for at most the read under way when it asked
     /// and one more read, however many lookups arrive.
@@ -298,7 +299,9 @@ mod table {
     struct Turns {
         /// The number of the next lookup to ask.
         next: u64,
-        /// Whether a read is under way.
+        /// Whether a read is under way. This, not the mutex, keeps a second read out: it
+        /// stays set while the table is read with the mutex released, and only `Reading`
+        /// clears it.
         reading: bool,
         /// Lookups that asked and are in no read yet: the number, and the connecting end and
         /// the end it is connected to, as the table writes them.
@@ -309,6 +312,54 @@ mod table {
 
     /// A lookup that has asked and not yet had its answer.
     pub struct Asked(u64);
+
+    /// The read under way, run by lookup `number` for every lookup in `batch`. Dropping it
+    /// ends the read, however the lookup leaves `wait`: by returning, by an error or by a
+    /// panic. In one lock hold it clears `reading`, then hands each lookup in `batch` its
+    /// owner from `found`; without `found` (a failed or panicking read) it puts the other
+    /// lookups back to wait for the next read. Then it wakes every waiting lookup.
+    struct Reading<'a, O> {
+        shared: &'a Shared<O>,
+        number: u64,
+        batch: Vec<(u64, String, String)>,
+        found: Option<Vec<Option<u32>>>,
+    }
+
+    impl<O> Drop for Reading<'_, O> {
+        fn drop(&mut self) {
+            let mut turns = self.shared.turns();
+            turns.reading = false;
+            match self.found.take() {
+                Some(found) => {
+                    for ((asked, _, _), owner) in
+                        std::mem::take(&mut self.batch).into_iter().zip(found)
+                    {
+                        if asked != self.number {
+                            turns.decided.insert(asked, owner);
+                        }
+                    }
+                }
+                None => {
+                    let number = self.number;
+                    turns.waiting.extend(
+                        std::mem::take(&mut self.batch)
+                            .into_iter()
+                            .filter(|(asked, _, _)| *asked != number),
+                    );
+                }
+            }
+            drop(turns);
+            self.shared.ended.notify_all();
+        }
+    }
+
+    impl<O> Shared<O> {
+        fn turns(&self) -> MutexGuard<'_, Turns> {
+            // Nothing that can panic runs while the lock is held, so the state is whole even
+            // if the lock was poisoned.
+            self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
 
     impl<O, T> Shared<O>
     where
@@ -321,12 +372,6 @@ mod table {
                 turns: Mutex::new(Turns::default()),
                 ended: Condvar::new(),
             }
-        }
-
-        fn turns(&self) -> MutexGuard<'_, Turns> {
-            // Nothing that can panic runs while the lock is held, so the state is whole even
-            // if the lock was poisoned.
-            self.turns.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
         /// The uid that owns the established socket at `peer` connected to `remote`, from
@@ -363,36 +408,28 @@ mod table {
             let batch = std::mem::take(&mut turns.waiting);
             turns.reading = true;
             drop(turns);
-            let wanted: Vec<(&str, &str)> = batch
+            // From here the read ends when `read` is dropped, on every way out.
+            let mut read = Reading {
+                shared: self,
+                number,
+                batch,
+                found: None,
+            };
+            let wanted: Vec<(&str, &str)> = read
+                .batch
                 .iter()
                 .map(|(_, peer, remote)| (peer.as_str(), remote.as_str()))
                 .collect();
-            let read = (self.open)()
-                .and_then(|table| owners(BufReader::with_capacity(CHUNK, table), &wanted));
-            let mut turns = self.turns();
-            turns.reading = false;
-            let mine = match read {
-                Ok(found) => {
-                    let mut mine = None;
-                    for ((asked, _, _), owner) in batch.into_iter().zip(found) {
-                        if asked == number {
-                            mine = owner;
-                        } else {
-                            turns.decided.insert(asked, owner);
-                        }
-                    }
-                    Ok(mine)
-                }
-                Err(error) => {
-                    turns
-                        .waiting
-                        .extend(batch.into_iter().filter(|(asked, _, _)| *asked != number));
-                    Err(error)
-                }
-            };
-            drop(turns);
-            self.ended.notify_all();
-            mine
+            let found = (self.open)()
+                .and_then(|table| owners(BufReader::with_capacity(CHUNK, table), &wanted))?;
+            let mine = read
+                .batch
+                .iter()
+                .zip(&found)
+                .find_map(|((asked, _, _), owner)| (*asked == number).then_some(*owner))
+                .flatten();
+            read.found = Some(found);
+            Ok(mine)
         }
     }
 
@@ -697,12 +734,32 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(owner(&disagree, &peer, &listener), None);
-        let unreadable = [
+        // Once rows disagree, later rows that agree with one another do not restore trust.
+        let disagree_then_agree = [
             HEADER.to_string(),
-            row(0, &peer, &listener, "01", 1000).replace(" 1000 ", " x "),
+            row(0, &peer, &listener, "01", 1000),
+            row(1, &peer, &listener, "01", 1001),
+            row(2, &peer, &listener, "01", 1001),
         ]
         .join("\n");
+        assert_eq!(owner(&disagree_then_agree, &peer, &listener), None);
+        let unreadable_row = row(0, &peer, &listener, "01", 1000).replace(" 1000 ", " x ");
+        let unreadable = [HEADER.to_string(), unreadable_row.clone()].join("\n");
         assert_eq!(owner(&unreadable, &peer, &listener), None);
+        // A matching row whose owner cannot be read is never skipped: a readable row
+        // before or after it does not decide the connection.
+        let readable = row(1, &peer, &listener, "01", 1000);
+        for rows in [
+            [unreadable_row.as_str(), readable.as_str()],
+            [readable.as_str(), unreadable_row.as_str()],
+        ] {
+            let text = [HEADER, rows[0], rows[1]].join("\n");
+            assert_eq!(owner(&text, &peer, &listener), None, "{text}");
+        }
+        // Nor is a matching row cut short before its owner column.
+        let cut_short = format!("   2: {peer} {listener} 01 00000000:00000000");
+        let text = [HEADER, cut_short.as_str(), readable.as_str()].join("\n");
+        assert_eq!(owner(&text, &peer, &listener), None);
     }
 
     #[test]
@@ -752,7 +809,8 @@ mod tests {
     const LISTENER: u16 = 5555;
 
     /// Table reads the test lets end one at a time. Read n lists the connection from each
-    /// port in 40000..40020 as owned by uid n, so an owner tells which read decided a lookup.
+    /// port in 40000..40020 as owned by `uid(n, port)`, so an owner tells which read decided
+    /// a lookup, and whether it was handed the row of its own connection.
     #[derive(Default)]
     struct Reads {
         begun: AtomicUsize,
@@ -771,7 +829,7 @@ mod tests {
             let mut rows = vec![HEADER.to_string()];
             for port in 40000..40020 {
                 let (peer, remote) = key(port);
-                rows.push(row(u32::from(port), &peer, &remote, "01", n as u32));
+                rows.push(row(u32::from(port), &peer, &remote, "01", uid(n, port)));
             }
             let read = OneRead {
                 reads: self.clone(),
@@ -801,6 +859,12 @@ mod tests {
                 std::thread::yield_now();
             }
         }
+    }
+
+    /// The owner read `n` of `Reads` lists for the connection from `port`: different for
+    /// every read and every connection.
+    fn uid(n: usize, port: u16) -> u32 {
+        n as u32 * 100_000 + u32::from(port)
     }
 
     /// One read under way; it ends when dropped.
@@ -880,21 +944,25 @@ mod tests {
         let w = ask(&shared, 40001);
         let x = ask(&shared, 40002);
         reads.allow(1);
-        assert_eq!(got(first), Some(1));
+        assert_eq!(got(first), Some(uid(1, 40000)));
         // X starts read 2, which looks for W's connection too. C asks while it runs.
         let x = answer(&shared, x);
         reads.until_begun(2);
         let c = ask(&shared, 40003);
         reads.allow(2);
-        assert_eq!(got(x), Some(2), "a read that began before X asked");
+        assert_eq!(
+            got(x),
+            Some(uid(2, 40002)),
+            "a read that began before X asked"
+        );
         // C, which arrived later, starts read 3. W was decided by read 2 and does not wait
         // for read 3, however long it runs.
         let c = answer(&shared, c);
         reads.until_begun(3);
-        assert_eq!(got(answer(&shared, w)), Some(2));
+        assert_eq!(got(answer(&shared, w)), Some(uid(2, 40001)));
         assert_eq!(reads.allowed.load(Ordering::SeqCst), 2, "read 3 had ended");
         reads.allow(3);
-        assert_eq!(got(c), Some(3));
+        assert_eq!(got(c), Some(uid(3, 40003)));
         assert_eq!(reads.most.load(Ordering::SeqCst), 1, "reads at once");
     }
 
@@ -906,24 +974,35 @@ mod tests {
         let first = answer(&shared, ask(&shared, 40000));
         reads.until_begun(1);
         // Fifteen more ask while read 1 is under way...
-        let asked: Vec<_> = (40001..40016).map(|port| ask(&shared, port)).collect();
+        let asked: Vec<_> = (40001..40016)
+            .map(|port| (port, ask(&shared, port)))
+            .collect();
         reads.allow(1);
-        assert_eq!(got(first), Some(1));
-        // ...and one read after it answers them all, whichever of them starts it.
-        let waiting: Vec<_> = asked.into_iter().map(|a| answer(&shared, a)).collect();
+        assert_eq!(got(first), Some(uid(1, 40000)));
+        // ...and one read after it answers them all, each with its own connection's owner,
+        // whichever of them starts it.
+        let waiting: Vec<_> = asked
+            .into_iter()
+            .map(|(port, a)| (port, answer(&shared, a)))
+            .collect();
         reads.until_begun(2);
         // Lookups that ask while read 2 runs are not looked up by it...
-        let late: Vec<_> = (40016..40019).map(|port| ask(&shared, port)).collect();
+        let late: Vec<_> = (40016..40019)
+            .map(|port| (port, ask(&shared, port)))
+            .collect();
         reads.allow(2);
-        for lookup in waiting {
-            assert_eq!(got(lookup), Some(2));
+        for (port, lookup) in waiting {
+            assert_eq!(got(lookup), Some(uid(2, port)), "port {port}");
         }
         // ...but by one more read, together.
-        let late: Vec<_> = late.into_iter().map(|a| answer(&shared, a)).collect();
+        let late: Vec<_> = late
+            .into_iter()
+            .map(|(port, a)| (port, answer(&shared, a)))
+            .collect();
         reads.until_begun(3);
         reads.allow(3);
-        for lookup in late {
-            assert_eq!(got(lookup), Some(3));
+        for (port, lookup) in late {
+            assert_eq!(got(lookup), Some(uid(3, port)), "port {port}");
         }
         assert_eq!(
             reads.begun.load(Ordering::SeqCst),
@@ -945,7 +1024,7 @@ mod tests {
         reads.until_begun(1);
         let (one, two) = (ask(&shared, 40001), ask(&shared, 40002));
         reads.allow(1);
-        assert_eq!(got(first), Some(1));
+        assert_eq!(got(first), Some(uid(1, 40000)));
         let (one, two) = (answer(&shared, one), answer(&shared, two));
         // Read 2 lists both connections and then fails: the lookup that ran it gets the
         // error, the other one the next read.
@@ -953,12 +1032,23 @@ mod tests {
         reads.allow(2);
         reads.until_begun(3);
         reads.allow(3);
-        let mut answers: Vec<Option<Option<u32>>> = [one, two]
+        let answers: Vec<(u16, Option<Option<u32>>)> = [(40001, one), (40002, two)]
             .into_iter()
-            .map(|rx| rx.recv_timeout(PATIENCE).expect("no answer").ok())
+            .map(|(port, rx)| (port, rx.recv_timeout(PATIENCE).expect("no answer").ok()))
             .collect();
-        answers.sort();
-        assert_eq!(answers, vec![None, Some(Some(3))]);
+        let failed = answers
+            .iter()
+            .filter(|(_, answer)| answer.is_none())
+            .count();
+        assert_eq!(
+            failed, 1,
+            "only the lookup that ran read 2 fails: {answers:?}"
+        );
+        for (port, answer) in answers {
+            if let Some(owner) = answer {
+                assert_eq!(owner, Some(uid(3, port)), "port {port}");
+            }
+        }
         assert_eq!(reads.begun.load(Ordering::SeqCst), 3);
     }
 
@@ -968,10 +1058,91 @@ mod tests {
         reads.allow(usize::MAX);
         let shared = gated(&reads);
         let (peer, remote) = key(40000);
-        assert_eq!(shared.owner(peer.clone(), remote.clone()).unwrap(), Some(1));
+        assert_eq!(
+            shared.owner(peer.clone(), remote.clone()).unwrap(),
+            Some(uid(1, 40000))
+        );
         // The same address pair again, as for a new connection from a reused port: only a
         // new read answers it.
-        assert_eq!(shared.owner(peer, remote).unwrap(), Some(2));
+        assert_eq!(shared.owner(peer, remote).unwrap(), Some(uid(2, 40000)));
+    }
+
+    #[test]
+    fn a_shared_read_gives_each_connection_its_own_owner() {
+        // The browser's connection (this account) and another account's connection are
+        // looked up by the same read: each gets the owner of its own row, in either order
+        // of asking, whichever of them runs the read.
+        const ME: u32 = 1000;
+        const OTHER: u32 = 1001;
+        let (browser, other) = (key(40000), key(40001));
+        let text = [
+            HEADER.to_string(),
+            row(0, &browser.0, &browser.1, "01", ME),
+            row(1, &other.0, &other.1, "01", OTHER),
+        ]
+        .join("\n");
+        let reads = AtomicUsize::new(0);
+        let shared = table::Shared::new(|| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(text.as_bytes())
+        });
+        // Both ask before either waits, so the first to wait reads for both.
+        let both = |first: &(String, String), second: &(String, String), first_reads: bool| {
+            let a = shared.ask(first.0.clone(), first.1.clone());
+            let b = shared.ask(second.0.clone(), second.1.clone());
+            let before = reads.load(Ordering::SeqCst);
+            let owners = if first_reads {
+                let a = shared.wait(a).unwrap();
+                (a, shared.wait(b).unwrap())
+            } else {
+                let b = shared.wait(b).unwrap();
+                (shared.wait(a).unwrap(), b)
+            };
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                before + 1,
+                "one read for both"
+            );
+            owners
+        };
+        for first_reads in [true, false] {
+            assert_eq!(both(&browser, &other, first_reads), (Some(ME), Some(OTHER)));
+            assert_eq!(both(&other, &browser, first_reads), (Some(OTHER), Some(ME)));
+        }
+    }
+
+    #[test]
+    fn a_read_that_panics_does_not_hold_up_the_lookups_it_was_reading_for() {
+        let (mine, theirs) = (key(40000), key(40001));
+        let text = [
+            HEADER.to_string(),
+            row(0, &mine.0, &mine.1, "01", 1000),
+            row(1, &theirs.0, &theirs.1, "01", 1001),
+        ]
+        .join("\n");
+        let panicked = AtomicBool::new(false);
+        let shared = Arc::new(table::Shared::new(move || {
+            if !panicked.swap(true, Ordering::SeqCst) {
+                panic!("the first table read panics");
+            }
+            Ok(std::io::Cursor::new(text.clone().into_bytes()))
+        }));
+        let a = shared.ask(mine.0.clone(), mine.1.clone());
+        let b = shared.ask(theirs.0.clone(), theirs.1.clone());
+        // A runs the read for both, and it panics.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.wait(a)));
+        assert!(ran.is_err());
+        // B is not left waiting for that read: it runs the next one. Waited for on a thread
+        // of its own, so a lookup left waiting fails the test instead of hanging it.
+        let (tx, rx) = mpsc::channel();
+        let waiting = shared.clone();
+        std::thread::spawn(move || tx.send(waiting.wait(b).ok()));
+        let answer = rx
+            .recv_timeout(PATIENCE)
+            .expect("left waiting after a panic");
+        assert_eq!(answer, Some(Some(1001)));
+        // And later lookups read as usual.
+        assert_eq!(shared.owner(mine.0, mine.1).unwrap(), Some(1000));
     }
 
     #[test]
