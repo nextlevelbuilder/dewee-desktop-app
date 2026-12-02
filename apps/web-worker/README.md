@@ -3,7 +3,8 @@
 One Cloudflare Worker per environment serves the Dewee Chat web/PWA build (`apps/web/dist`) and
 its server-side BFF under `/bff/*`. The BFF is the confidential first-party client
 `dewee-chat-web` of the Dewee first-party client contract (upstream nextlevelbuilder/dewee#3228,
-relay under `/api/client/v1`). The contract is proposed upstream and not enabled anywhere yet.
+relay under `/api/client/v1`). The contract is merged upstream; sign-in is switched on for staging
+only, where it works once the upstream serves it there.
 
 | Environment | Worker | Hostname | Deployed by |
 | --- | --- | --- | --- |
@@ -191,7 +192,7 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
 | Name | Kind | Value |
 | --- | --- | --- |
 | `APP_ORIGIN` | var (`wrangler.jsonc`) | This app's exact origin. The redirect URI is `APP_ORIGIN` + `/bff/auth/callback`. |
-| `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Exactly `1` offers sign-in. Ships `0` (dark) in every environment. |
+| `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Exactly `1` offers sign-in. `1` on staging; `0` (dark) in production and for local `wrangler dev`. |
 | `DEWEE_ISSUER` | secret | The Dewee issuer origin of the environment. Not committed. |
 | `DEWEE_CHAT_WEB_CLIENT_SECRET` | secret | The confidential client secret (`dcs_` + 43 characters), issued by the Dewee operator. |
 | `DEWEE_CHAT_APP_VIEW_ORIGIN` | var (`wrangler.jsonc`) | Optional. The exact origin (lowercase, no path) that serves the mini-app view proxy; see [Mini-app view sandbox origin](#mini-app-view-sandbox-origin). Unset in every environment. |
@@ -203,17 +204,23 @@ this repository. It is not confidential: `/bff/session` and the sign-in redirect
 every visitor, so nothing may rely on it being hidden. Otherwise `/bff/session` reports `unavailable`, the
 relay answers 503, and the app explains that sign-in is not available.
 
-### Turning sign-in on (staging first, after the upstream contract is enabled there)
+### Turning sign-in on
+
+Staging has it on; production stays off. For an environment, first put both secrets (the release
+workflow does not manage them; each is entered on standard input, never on the command line):
 
 ```sh
 cd apps/web-worker
-pnpm exec wrangler secret put DEWEE_ISSUER --env staging
-pnpm exec wrangler secret put DEWEE_CHAT_WEB_CLIENT_SECRET --env staging
+pnpm exec wrangler secret put DEWEE_ISSUER --env <env>
+pnpm exec wrangler secret put DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>
 ```
 
-Then set `DEWEE_CHAT_SIGN_IN_ENABLED` to `"1"` for `env.staging` in a reviewed pull request. The
-next beta release deploys it. The upstream registers the redirect
-`https://staging.chat.dewee.sh/bff/auth/callback` for this client.
+Then set `DEWEE_CHAT_SIGN_IN_ENABLED` to `"1"` for that environment in a reviewed pull request,
+which the next release of that environment deploys. The upstream registers the redirect
+`APP_ORIGIN` + `/bff/auth/callback` for this client per environment. `src/wrangler-config.test.ts`
+pins which environments offer sign-in, so turning another one on also changes that test.
+
+**Rollback.** Set the variable back to `"0"` in a reviewed pull request; the next release deploys it.
 
 **Kill switch.** `pnpm exec wrangler secret delete DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>` takes
 effect at once: no new sign-in, refresh or relay call. The upstream flags stay the authority.

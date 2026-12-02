@@ -45,8 +45,9 @@
         { "name": "AUTH_PENDING_LIMIT", "namespace_id": "3612", "simple": { "limit": 5, "period": 60 } },
         { "name": "SESSION_IP_LIMIT", "namespace_id": "3613", "simple": { "limit": 600, "period": 60 } }
       ],
-      // Sign-in ships dark: set "1" in a reviewed change once both secrets are in place.
-      "vars": { "APP_ORIGIN": "https://staging.chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" }
+      // Sign-in is offered on staging only, and only while both secrets are set (otherwise
+      // the app says sign-in is not available). Roll back by setting "0" here.
+      "vars": { "APP_ORIGIN": "https://staging.chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "1" }
     },
     "production": {
       "name": "dewee-chat-web",
