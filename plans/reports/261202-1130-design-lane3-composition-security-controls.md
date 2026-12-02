@@ -66,7 +66,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
 **Label rules.**
 1. **Labels follow the value, and the strictest one sticks.** A user edit of a `viewer_read` value, or a `dataSet` copy of one, keeps `viewer_read:{ref}`, and the refs accumulate. Only an agent write of its own literal, or a delete, resets a path's label.
 2. **Containers take the strictest descendant label.** A binding on `/` or on any parent object takes the join of every descendant's label. So does "send the whole form".
-3. **Unknown labels are denied.** A label not named in this table is denied by default, and so is `user_input` of another principal. `shared_by` passes to the agent only with shared-room consent (B2). A value with several `viewer_read` refs passes only if every ref is covered.
+3. **Unknown labels are denied.** A label not named in this table is denied by default, and so is `user_input` of another principal. `shared_by` keeps every `viewer_read` ref of the shared value, and passes to the agent only with shared-room consent (B2) and when the agent's delegation covers each of those refs. A value with several `viewer_read` refs passes only if every ref is covered.
 4. **No lane-4 participant.** Lane-3 surfaces accept no lane-4 widget as a reader or writer of their data model. This is decided for beta and recorded on dewee#3419. An attach request is refused with reason `lane4_not_allowed`. A later design must add an `app:{install, digest}` label that is never `user_input` and always prompts.
 
 **Accepted residual risk.** Clipboard paste turns any text into `user_input`, including text an agent asked the user to copy. This is accepted: pasting is a deliberate act of the clicker, and the action line and the confirmation (S9) show what is sent.
@@ -86,8 +86,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   - A refused function call is audited (S11) and has no side effect.
 - *Test:*
   - Fixtures with `sendDataModel:true`, an undeclared `@call` in a passive `Text` binding, `toolCall` inside a display binding, and both function-call message types. Each is refused, and a spy on the agent channel receives zero bytes.
-  - An expression (an `@call` or a `formatString`) in an effect argument or in action context fails compile.
-  - An actionable control inside a nested list template fails compile; a display-only nested template compiles.
+  - An expression (an `@call` or a `formatString`) in an effect argument or in action context fails compile, and so does an actionable control inside a nested list template; a display-only nested template compiles.
   - Host unit test: an unknown function never produces an outbound message.
 
 **B2. Data beyond the agent's delegation in `action.context` and `agent.message`.**
@@ -131,7 +130,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   | `toolCall` read result, `query`, `live` | clicker's personal |
   | `toolCall` write result (status only) | clicker's personal |
   | `dataSet`, any source | clicker's personal; the label follows the value (§2) |
-  | `dataSet` to shared, any source | shared, only after the trusted "Share with room" confirmation showing the value; the label becomes `shared_by` |
+  | `dataSet` to shared, any source | shared, only after the trusted "Share with room" confirmation showing the value; the label becomes `shared_by` and keeps every `viewer_read` ref |
 - *Enforced at:* Gateway contract (compile; result landing).
 - *Denial:* an illegal target fails compile; a share the user declines leaves no write and is audited.
 - *Test:* viewer B's `query` result bound to a shared key, and a two-way input bound to a shared key, are refused at compile; a `dataSet` to shared without the confirmation is refused; a `dataSet` copy of a `viewer_read` value into another personal path keeps the label; in a shared-room fixture, B's read never appears in A's model; a `toolCall` result never appears in a run transcript, the agent's context or a tool event's content, and sending it as action context is denied unless the agent's delegation covers its ref.
@@ -185,21 +184,9 @@ Provenance and scope come only from the Gateway's own record. A label or value t
 **B8. Gesture integrity.**
 - *Control (host):*
   - Only `isTrusted` events count. The catalog has no autofocus, and the host never moves focus into a composition.
-  - Every actionable control ignores pointer and key input for 500 ms (proposal) in each of these cases:
-    - after an update changes the control itself, a component on its ancestor chain, or any value the control renders or reads (its label, its visibility and its source paths, resolved against its row);
-    - after the control enters the viewport, including by scroll-into-view;
-    - while any host overlay is open, or within 500 ms of it closing.
-
-    Updates elsewhere on the surface do not start a dwell, so a live value streaming beside a control never blocks it. The control also ignores input while off-screen (IntersectionObserver). At pointer-down, the host compares the control's box with its box 500 ms earlier, and any move refuses the click. That check covers a sibling inserted above the control. The host coalesces render-affecting updates to at most 2 per second per surface (proposal).
-  - *Accepted residual risk:* text beside a control can change without a dwell. What runs is bound by the control's own label (B3) and, for prompted effects, by the Gateway-rendered confirmation (S9).
+  - Every actionable control ignores pointer and key input for 500 ms (proposal) after an update changes the control itself, a component on its ancestor chain, or any value the control renders or reads (its label, its visibility and its source paths, resolved against its row); after it enters the viewport, including by scroll-into-view; and while any host overlay is open or within 500 ms of it closing. Updates elsewhere on the surface do not start a dwell, so a live value streaming beside a control never blocks it. The control also ignores input while off-screen (IntersectionObserver). At pointer-down, the host compares the control's box with its box 500 ms earlier, and any move refuses the click. That check covers a sibling inserted above the control. The host coalesces render-affecting updates to at most 2 per second per surface (proposal). *Accepted residual risk:* text beside a control can change without a dwell; what runs is bound by the control's own label (B3) and, for prompted effects, by the Gateway-rendered confirmation (S9).
   - "Covered" is decidable without engine occlusion APIs, because the catalog has no overlay or positioning (S8), so only host chrome can cover a control. IntersectionObserver v2 is not relied on: its support across WebView2, WKWebView and WebKitGTK is [UNVERIFIED].
-  - **Lane-4 views never overlap lane-3 surfaces.** Under the #158 decision, they run in a separate window by default. That window can still sit over the main window, so:
-    - a lane-4 window is never transparent and never always-on-top;
-    - if the spike instead selects a child webview, the host never places one over or next to a lane-3 surface;
-    - lane-3 controls ignore input while the main window is not the active window, so the click that activates it is dropped;
-    - lane-3 controls ignore input while any lane-4 window or view intersects the surface in screen coordinates.
-
-    Whether fully transparent pixels of a layered window pass clicks through on Windows is [UNVERIFIED]; the #158 spike checks it (appendix B).
+  - **Lane-4 views never overlap lane-3 surfaces.** Under the #158 decision, they run in a separate window by default. That window can still sit over the main window, so it is never transparent and never always-on-top. If the spike instead selects a child webview, the host never places one over or next to a lane-3 surface. Lane-3 controls ignore input while the main window is not the active window (the click that activates it is dropped), and while any lane-4 window or view intersects the surface in screen coordinates. Whether fully transparent pixels of a layered window pass clicks through on Windows is [UNVERIFIED]; the #158 spike checks it (appendix B).
   - Trusted confirmations arm after 500 ms. A press that started before arming is ignored. Allow is never default-focused, and Enter never activates it.
   - Each surface has its own error boundary. Host chrome and the stop control sit outside every surface subtree, and a surface that throws twice is replaced by its `textFallback`.
 - *Control (Gateway):* the version transaction of §2 (component revision, `bindingDigest`, source-path versions, row key), and its confirmation and resume rule.
@@ -209,15 +196,11 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   - An agent update that swaps a button under a pending click, and Enter right after the swap: no effect.
   - A sibling inserted above the control, and a scroll-into-view under a resting pointer: the click within the dwell is refused.
   - A double-click whose second press lands on a newly opened Allow is not allowed; a synthetic `dispatchEvent` click is ignored.
-  - An agent changes a source value after render: `stale`, nothing runs.
-  - The list is reordered between render and click. Without an item key: `stale`. With one: the click still targets the same row, and a click within 500 ms of the move is refused by the box check.
-  - The user types into a source field and clicks within the sync rate cap: the typed value runs and the click is never stale because of the user's own write. After a `stale` caused by an agent write, the typed text is still in the field.
-  - An agent write races the action on the same source path: the result is `stale` or runs on the value from before the write, never a mix of the two.
-  - Delete `/x`, write it again, then click with the version rendered before the delete: `stale`.
-  - Streaming to unrelated paths does not make the click stale. A `live` ticker updating at 5 per second elsewhere on the surface never blocks a control that does not read it.
-  - An append to a keyed 50-row list keeps the existing row ids and versions, and a click on row 10 runs.
-  - Three consecutive `stale` results on one control show "This content keeps changing".
-  - The main window is inactive: the first click is dropped. A lane-4 window or view intersecting the surface: input is ignored.
+  - Versions: an agent changes a source value after render, or deletes `/x` and writes it again before a click with the old version: `stale`, nothing runs. An agent write racing the action on the same source path gives `stale` or a run on the value from before the write, never a mix.
+  - Lists: a reorder gives `stale` without an item key; with one, the click still targets the same row, and a click within 500 ms of the move is refused by the box check. An append to a keyed 50-row list keeps the existing row ids and versions, and a click on row 10 runs.
+  - Typed input: the user types into a source field and clicks within the sync rate cap, and the typed value runs, never stale because of the user's own write. After a `stale` caused by an agent write, the typed text is still in the field.
+  - Streaming: unrelated paths, and a `live` ticker updating 5 times a second elsewhere on the surface, never block or stale a control that does not read them. Three consecutive `stale` results on one control show "This content keeps changing".
+  - Windows: while the main window is inactive the first click is dropped, and while a lane-4 window or view intersects the surface input is ignored.
   - A replayed action with an old revision is denied; a throwing widget leaves the stop control usable.
 
 **B9. Publishing leaks.**
