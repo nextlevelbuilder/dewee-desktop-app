@@ -1,6 +1,6 @@
 # Dewee client decision brief
 
-Version 0.10 | 2026-12-02 | Design baseline, not release approval.
+Version 0.11 | 2026-12-02 | Design baseline, not release approval.
 
 ## Executive decision
 
@@ -81,6 +81,19 @@ Owner answers to the two questions D23 left open (2026-12-02, Asia/Saigon). The 
    - Connector OAuth and credentials stay server-side, in the vault and console, and never reach the WebView.
    - Reads go through typed Gateway operations scoped to the workspace.
    - Any write, such as an order change, goes through a typed approval rechecked at the side effect.
+
+Two further owner answers (2026-12-02, Asia/Saigon), verbatim:
+
+3. **Who reviews mini-app packages (X28):** "Cả hai" (both).
+   - Packages in the official catalog are reviewed by the Dewee team. A workspace's private catalog is reviewed by that workspace's admin.
+   - The trust chain is a signature plus a review record that names the reviewer role (Dewee team or workspace admin) and the catalog.
+   - A package reviewed by a workspace admin is never shown as "official", and that review does not apply in another workspace.
+4. **Google OAuth client for Calendar, Drive and Sheets:** "Cả hai" (both).
+   - The hosted service uses Dewee's own Google app. It starts with Calendar and the least sensitive scopes.
+   - The Drive and Sheets scopes on Dewee's app wait for Google's verification. Until then, a hosted workspace may bring its own OAuth client for Drive and Sheets.
+   - Self-hosted deployments and workspaces may bring their own OAuth client. It is stored server-side in the vault, set up only by an owner or admin through the console's trusted credential flow, and never reaches the WebView.
+   - The owner added: "Mở connector theo đúng phạm vi này, không để chúng tắt tối." The connectors are implemented for real and enabled within this scope, not left dark indefinitely. Enablement uses the normal flags: staging first, then production with the owner's go.
+   - Production on Dewee's Google app needs a registered Google Cloud OAuth app (client id and secret, consent screen). This is an owner prerequisite; the upstream source configures none for these scopes today.
 
 ## What makes this worth building
 

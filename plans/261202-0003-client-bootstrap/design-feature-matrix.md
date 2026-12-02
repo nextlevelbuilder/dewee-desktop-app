@@ -1049,7 +1049,7 @@ Decision (D23, 2026-12-02): all of these are kept. None is marked out of scope. 
 2. Which mini-app types (catalog widgets, isolated apps, MCP Apps) are in MVP scope, given §5.2? **Answered (D23):** all three are in scope. Isolated apps run under the invariant in §5.2.
 3. Is "Agent approvals" a workspace page, a room setting, or both (with ceiling inheritance)? **Answered (D23):** a workspace policy page with an admin ceiling; a room may only narrow it.
 4. Should Home ship in G4 with only server-backed cards, hiding DEMO metrics and calendar? **Answered (D23):** every card is kept. Each renders only from a real source and otherwise shows its unavailable state.
-5. Who owns search (R11) and knowledge (R18) gating before G7?
+5. Who owns search (R11) and knowledge (R18) gating before G7? **Answered (D23):** search is #138 (dewee#3411); knowledge is #128.
 6. Verify vi strings and dark rendering from the 96 variant boards before i18n catalog work.
 
 ### 5.6 Owners of kept features (D23)
@@ -1058,24 +1058,30 @@ Client issues are in this repository. Upstream owners are in nextlevelbuilder/de
 
 | Rows | Class | Client issue | Upstream owner |
 | --- | --- | --- | --- |
-| Capability ids for every kept feature | a | #111 | dewee#3366 |
-| A03 per-server certificate trust (A07 preferred) | a, d | #112 | none |
-| X28 isolated publisher apps | c, d | #113 | dewee#3390, dewee#3233, dewee#2615 |
+| Capability ids for every kept feature | a | #111 | none |
+| Capability map from the server's read | a | #135 | dewee#3366 |
+| A03 per-server certificate trust | a, c, d | #112 | dewee#3404 (capability and kill switch) |
+| A07 managed server preset | a, d | #139 | none |
+| X28 isolated publisher apps | c, d | #113 | dewee#3233 and dewee#2615 (review slice), then dewee#3390 |
 | X29 hot reload | a, d | #114 | none |
 | Mini-app panels on macOS / Linux | a, d | #115 / #116 | none (Windows is #85) |
-| X01–X04, A16, A24, X30 community catalog and publishing | c, d | #117 | dewee#2615 (under dewee#329) |
-| C25, A22, X10 official stock, orders and calendar apps (Google Sheets and Google Calendar) | c | #118 | dewee#3395 (connectors), dewee#3233, dewee#3374 |
-| X11 refund from a widget | b, c, d | #119 | dewee#3367 (decide; existing refund action kind), dewee#1440 (refund continuation adapter binding the side effect) |
+| X01–X04, A16, A24, X30 community catalog and publishing | c, d | #117 | dewee#2615 (under dewee#329), dewee#3233 |
+| C25, A22, X10 official stock, orders, calendar, notes and board apps | c | #118 | dewee#3395 (Google Calendar and Sheets), dewee#3233, dewee#3374, dewee#3387, dewee#3368 |
+| X11 refund from a widget | b, c, d | #119 | dewee#3367 (decide), dewee#3397 (refund continuation adapter) |
 | C07, C15, C16, C26, C35, X22, X23, X25 pins and widgets | c | #120 | dewee#3230 |
 | S10, C24, Z13, C44, X08, X27 dock, panel, room bindings, SDK | a, c | #121 | dewee#3233, dewee#3374 |
 | C38 agent commands, C22 extension commands | b, c | #122 | dewee#3371, dewee#3233 |
-| C45 channel bridge | c, d | #123 | dewee#2618, dewee#3230 |
-| Z09 undo send, W08 undo acceptance | c, d | #124 | dewee#3230, dewee#3231 |
-| C14 edit approval draft | c, d | #125 | dewee#1440 (relay after dewee#3367) |
-| W20 pause, Z08 templates | c | #126 | dewee#3328 (relay after dewee#3368) |
-| A21, W18, K06, M12, M13 metrics and spend; board 28 neutral headline | c, d | #127 | dewee#3231, dewee#3328, dewee#3369, dewee#2865, dewee#2757 |
-| K13 add document, K14 connect Drive | b, c | #128 | dewee#3387, dewee#3388 |
-| K03 new agent, K08 change permissions | b | #129 | dewee#3371 |
+| C45 channel bridge | c, d | #123 | dewee#3400 (dewee#2618 is closed) |
+| Z09 undo send | c, d | #124 | dewee#3230 |
+| W08 undo acceptance | c, d | #137 | dewee#3231 |
+| C14 edit approval draft | c, d | #125 | dewee#3398 |
+| W20 pause, Z08 templates | c | #126 | dewee#3401, dewee#3402 (relay after dewee#3368) |
+| A21, W18, K06, M12, M13 metrics and spend; board 28 neutral headline | c, d | #127 | dewee#3403 (server-computed), dewee#3231, dewee#3369, dewee#2865, dewee#2757 |
+| K13 add document, K14 connect Drive | b, c | #128 | dewee#3387 (text), dewee#3410 (upload), dewee#3388 (Drive) |
+| K03 new agent, K08 change permissions | b | #129 | dewee#3409 |
 | M09 audit export | c | #130 | dewee#3386 |
-| U20 agent approval policy | c, d | #131 | dewee#1440 (related dewee#2804) |
-| CLI/MCP parity for the relay domains | b | none | dewee#3389 |
+| U20 agent approval policy | c, d | #131 | dewee#3399 (related dewee#2804) |
+| C36, C37 search | c, d | #138 | dewee#3411 |
+| M18 density | a | #140 | none |
+| M23 crash reports | c, d | #141 | none until the owner picks the destination |
+| CLI/MCP parity for the relay domains | b | none | dewee#3405, dewee#3406, dewee#3407, dewee#3408 (tracker dewee#3389) |
