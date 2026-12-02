@@ -286,11 +286,15 @@ if launch nothing-unsent && open_chat "" && composer_empty; then
   shot nothing-unsent
   # The first Cmd+Q of a fresh process: later ones can be faster, so it must be this one.
   # Nothing answers for the user from here on, so a prompt would keep the app open. The
-  # process is watched alone first, so the time is not delayed by accessibility reads.
+  # process is watched alone first, so the time is not delayed by accessibility reads. The
+  # app is brought forward before the clock starts, so activation is not counted either.
+  front=$(ax front "$PID")
   t0=$(now)
-  r=$(ax keys "$PID" cmd-q)
+  r=$(ax keys-as-is "$PID" cmd-q)
   t_keys=$(since "$t0")
-  if wait_gone "$QUIT_LIMIT" "$t0"; then
+  if [ "$front" != true ]; then
+    record 4 FAIL "harness: the app could not be brought forward (front: $front)"
+  elif wait_gone "$QUIT_LIMIT" "$t0"; then
     left=$(leftovers)
     d="Cmd+Q ($r) returned at ${t_keys}s; the process ended at ${GONE_AFTER}s (limit ${QUIT_LIMIT}s) with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
     if num_is "$EXIT_STATUS" 0 && [ -z "$left" ]; then record 4 PASS "$d"; else record 4 FAIL "$d"; fi
