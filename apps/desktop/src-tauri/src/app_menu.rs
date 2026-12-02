@@ -49,7 +49,7 @@ pub(crate) fn with_quit_app_menu<R: tauri::Runtime>(
     // The app menu `Menu::default` builds, with this Quit and without the Services submenu.
     // With Services in this menu, AppKit took about 3 s to act on the first Cmd+Q of each
     // process on a macOS 15 runner, while a click on Quit acted at once; without it, the first
-    // Cmd+Q acts within 50 ms. The mechanism inside AppKit is not confirmed.
+    // Cmd+Q acted within 0.15 s in every sample. The mechanism inside AppKit is not confirmed.
     let app_menu = Submenu::with_items(
         app,
         pkg.name.clone(),
