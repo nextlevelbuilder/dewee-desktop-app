@@ -41,7 +41,7 @@ export interface UpstreamCall {
   headers: Headers;
   body: unknown;
   /** The caller's redirect mode, as it asked for it (`undefined` means fetch's default, `follow`). */
-  redirect: RequestRedirect | undefined;
+  redirect: RequestInit["redirect"];
 }
 
 type Route = (call: UpstreamCall) => Response | Promise<Response>;
