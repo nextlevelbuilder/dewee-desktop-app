@@ -6,8 +6,11 @@
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
+mod app_menu;
 mod auth;
 mod auth_commands;
+
+use app_menu::QUIT_MENU_ID;
 
 /// Only absolute http(s) URLs with a host may leave the app for the system browser.
 /// URLs with user info are rejected: `https://dewee.sh@evil.example` looks like a
@@ -31,8 +34,6 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Menu id of the app menu's Quit item (Cmd+Q) on macOS.
-const QUIT_MENU_ID: &str = "dewee-quit";
 /// Label of the main window (`tauri.conf.json`).
 const MAIN_WINDOW: &str = "main";
 
@@ -115,72 +116,6 @@ fn request_close(window: &impl QuitWindow) {
     }
 }
 
-/// The standard macOS menu, with the app menu's Quit (Cmd+Q) replaced. The predefined
-/// Quit sends `terminate:`, which ends the app without asking: tao implements no
-/// `applicationShouldTerminate:`, so the runtime reports only the final, non-preventable
-/// `RunEvent::Exit`. This Quit closes the main window instead (`on_menu_event`). The
-/// Dock's Quit and logging out still send `terminate:` directly and are not covered.
-///
-/// Only macOS installs it; it builds on every platform so the tests check it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn macos_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
-    with_quit_app_menu(app, tauri::menu::Menu::default(app)?)
-}
-
-/// `menu` with its app menu (the submenu named after the app) replaced by one whose Quit
-/// closes the main window. Split from `macos_menu` because only macOS's default menu has
-/// an app menu; tests pass one in to check the replacement on every platform.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn with_quit_app_menu<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    menu: tauri::menu::Menu<R>,
-) -> tauri::Result<tauri::menu::Menu<R>> {
-    use tauri::menu::{AboutMetadata, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
-
-    let pkg = app.package_info();
-    let config = app.config();
-    let about = AboutMetadata {
-        name: Some(pkg.name.clone()),
-        version: Some(pkg.version.to_string()),
-        copyright: config.bundle.copyright.clone(),
-        authors: config.bundle.publisher.clone().map(|p| vec![p]),
-        ..Default::default()
-    };
-    let quit = MenuItem::with_id(
-        app,
-        QUIT_MENU_ID,
-        format!("Quit {}", pkg.name),
-        true,
-        Some("CmdOrCtrl+Q"),
-    )?;
-    // The same app menu `Menu::default` builds, but with this Quit.
-    let app_menu = Submenu::with_items(
-        app,
-        pkg.name.clone(),
-        true,
-        &[
-            &PredefinedMenuItem::about(app, None, Some(about))?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::services(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ],
-    )?;
-    // Replace the default app menu, the submenu named after the app (macOS only).
-    let default_app_menu = menu.items()?.into_iter().position(|item| match item {
-        MenuItemKind::Submenu(submenu) => submenu.text().is_ok_and(|text| text == pkg.name),
-        _ => false,
-    });
-    if let Some(position) = default_app_menu {
-        menu.remove_at(position)?;
-    }
-    menu.prepend(&app_menu)?;
-    Ok(menu)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -217,7 +152,7 @@ pub fn run() {
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(macos_menu);
+    let builder = builder.menu(app_menu::macos_menu);
     builder
         .run(tauri::generate_context!())
         .expect("error while running Dewee Desktop");
@@ -226,101 +161,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        macos_menu, menu_action, on_menu_event, request_close, validate_external_url,
-        with_quit_app_menu, MenuAction, QuitWindow, MAIN_WINDOW, QUIT_MENU_ID,
+        menu_action, on_menu_event, request_close, validate_external_url, MenuAction, QuitWindow,
+        MAIN_WINDOW, QUIT_MENU_ID,
     };
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use tauri::menu::{Menu, MenuItemKind, PredefinedMenuItem, Submenu};
     use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-
-    fn submenu_texts<R: tauri::Runtime>(menu: &Menu<R>) -> Vec<String> {
-        menu.items()
-            .unwrap()
-            .iter()
-            .filter_map(|item| item.as_submenu().map(|s| s.text().unwrap()))
-            .collect()
-    }
-
-    fn ids<R: tauri::Runtime>(submenu: &Submenu<R>) -> Vec<String> {
-        submenu
-            .items()
-            .unwrap()
-            .iter()
-            .map(|item| item.id().as_ref().to_string())
-            .collect()
-    }
-
-    #[test]
-    fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
-        let app = tauri::test::mock_app();
-        let handle = app.handle();
-        let name = handle.package_info().name.clone();
-        let menu = macos_menu(handle).unwrap();
-        let standard = Menu::default(handle).unwrap();
-
-        // The app menu comes first, named after the app, and ends with this app's Quit.
-        let items = menu.items().unwrap();
-        let app_menu = items[0].as_submenu().expect("the app menu");
-        assert_eq!(app_menu.text().unwrap(), name);
-        let app_items = app_menu.items().unwrap();
-        let quit = app_items.last().unwrap();
-        assert_eq!(quit.id().as_ref(), QUIT_MENU_ID);
-        assert!(
-            matches!(quit, MenuItemKind::MenuItem(_)),
-            "a plain item, not the predefined terminate: Quit"
-        );
-        assert_eq!(
-            quit.as_menuitem().unwrap().text().unwrap(),
-            format!("Quit {name}")
-        );
-        // Exactly one app menu, so the predefined Quit is gone with the default one.
-        assert_eq!(
-            submenu_texts(&menu).iter().filter(|t| **t == name).count(),
-            1
-        );
-        assert_eq!(
-            ids(app_menu)
-                .iter()
-                .filter(|id| id.as_str() == QUIT_MENU_ID)
-                .count(),
-            1
-        );
-
-        // Every other standard menu (Edit, Window, ...) is kept, in order.
-        let others: Vec<String> = submenu_texts(&standard)
-            .into_iter()
-            .filter(|t| *t != name)
-            .collect();
-        assert_eq!(submenu_texts(&menu)[1..].to_vec(), others);
-        assert!(others.iter().any(|t| t == "Edit") && others.iter().any(|t| t == "Window"));
-    }
-
-    #[test]
-    fn the_default_app_menu_and_its_terminating_quit_are_replaced() {
-        // macOS's default menu starts with an app menu holding the predefined Quit, which
-        // sends terminate:. Other platforms have none, so build one to replace.
-        let app = tauri::test::mock_app();
-        let handle = app.handle();
-        let name = handle.package_info().name.clone();
-        let predefined_quit = PredefinedMenuItem::quit(handle, None).unwrap();
-        let default_app_menu =
-            Submenu::with_items(handle, &name, true, &[&predefined_quit]).unwrap();
-        let edit = Submenu::new(handle, "Edit", true).unwrap();
-        let base = Menu::with_items(handle, &[&default_app_menu, &edit]).unwrap();
-
-        let menu = with_quit_app_menu(handle, base).unwrap();
-
-        assert_eq!(submenu_texts(&menu), vec![name.clone(), "Edit".to_string()]);
-        let app_menu = menu.items().unwrap()[0].as_submenu().unwrap().clone();
-        let app_ids = ids(&app_menu);
-        assert!(app_ids.iter().any(|id| id == QUIT_MENU_ID));
-        assert!(
-            !app_ids.iter().any(|id| id == predefined_quit.id().as_ref()),
-            "the terminate: Quit is gone with the default app menu"
-        );
-    }
 
     #[test]
     fn quit_sends_a_close_request_the_prompt_can_refuse_instead_of_destroying_the_window() {
