@@ -287,13 +287,22 @@ if launch nothing-unsent && open_chat "" && composer_empty; then
   # The first Cmd+Q of a fresh process: later ones can be faster, so it must be this one.
   # Nothing answers for the user from here on, so a prompt would keep the app open. The
   # process is watched alone first, so the time is not delayed by accessibility reads. The
-  # app is brought forward before the clock starts, so activation is not counted either.
+  # app is brought forward first, and the clock starts inside the helper just before the
+  # keystroke, so neither activation nor osascript start-up is counted.
   front=$(ax front "$PID")
-  t0=$(now)
-  r=$(ax keys-as-is "$PID" cmd-q)
-  t_keys=$(since "$t0")
+  out=""
+  [ "$front" = true ] && out=$(ax keys-timed "$PID" cmd-q)
+  t0=${out%% *}
+  r=${out#* }
+  sent=no
+  if [[ "$t0" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    sent=yes
+    t_keys=$(since "$t0")
+  fi
   if [ "$front" != true ]; then
     record 4 FAIL "harness: the app could not be brought forward (front: $front)"
+  elif [ $sent = no ]; then
+    record 4 FAIL "harness: no keystroke was sent (${out:-no output})"
   elif wait_gone "$QUIT_LIMIT" "$t0"; then
     left=$(leftovers)
     d="Cmd+Q ($r) returned at ${t_keys}s; the process ended at ${GONE_AFTER}s (limit ${QUIT_LIMIT}s) with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
