@@ -2,7 +2,7 @@
 
 > **Design only.** Nothing here is implemented. No implementation issue is opened from this note until a fresh, independent QA re-checks gate 4 against it. Only the names fixed on dewee#3419 are final: the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay` (each `requiresUserActivation`), the A2UI 1.0 messages, and an outer Gateway envelope that carries `textFallback`, the revision and the catalog pin. Every other route, key, reason code, placeholder and number is a **proposal**.
 
-Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
+Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It was revised the same day for the round-2 re-QA (2 BLOCKER, 9 SHOULD, 3 NIT), and appendix A maps each round-2 finding. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
 
 **Threat model, as in the QA.** The attackers are a prompt-injected agent, a publisher, a room member who writes shared keys, and replayed client messages. Lane 3 has no sandbox: it renders in the trusted main WebView. Every control below therefore has a **Gateway** half that is the authority, and a **host** half that is defence in depth and UX. A client check is never authorization.
 
@@ -15,7 +15,7 @@ Both were decided under the owner's mini-app delegation ("Advisor tự quyết n
 **U1. Shared-room consent for lane 3.**
 - When the agent writes paths on its own surface (`createSurface`, `updateComponents`, `updateDataModel`), that is agent output and needs no consent.
 - Consent (a) still applies to everything that sends data to the agent (`action.context`, an `agent.message` event, pushed context) and to every effect. `sendDataModel` cannot be consented to; it is rejected outright (B1).
-- **In beta, lane 3 runs only in personal DMs.** Shared rooms open only after these controls pass an independent re-QA. This narrows beta scope A for lane 3, and it is the fifth reversible point of the D23 amendment (follow-up in §6).
+- **In beta, lane 3 runs only in personal DMs.** Shared rooms open only after these controls pass an independent re-QA. This narrows beta scope A for lane 3, and it is the fifth reversible point of the D23 amendment (follow-up in appendix E).
 
 **U2. Signing keys.** The core catalog verifies only against Dewee's catalog key, which is built into the client. A self-hosted Gateway signs its own published compositions with its own deployment key. That signature never verifies on another deployment, and a deployment key can never sign catalog content (mechanism in B6). On Dewee's hosted deployment, community compositions are signed with a Dewee composition-publishing key. That key is separate from the catalog-signing key and is distinguished by the `purpose` field, so it never verifies as a catalog.
 
@@ -23,14 +23,31 @@ Both were decided under the owner's mini-app delegation ("Advisor tự quyết n
 
 ## 2. Shared definitions
 
-**Envelope (Gateway → host).** `{a2ui, textFallback, revision, catalogPin, denial?}`.
-- `a2ui` is one A2UI 1.0 message (`version:"1.0"`). `textFallback` is required on `createSurface` and whenever the visible meaning changes. `revision` is a Gateway counter per surface.
-- `catalogPin` is `{catalogId, digest}`; the key name is a proposal. `denial` is `{code:"EFFECT_DENIED", reason}` (proposal), and it sits in the envelope because A2UI `error` has no extension slot.
-- `surfaceId` is opaque and Gateway-minted. Dewee-only action fields go in `action.metadata.extensions`: `dewee_revision` and `dewee_idempotencyKey` (proposals).
+**Envelope (Gateway → host).** `{a2ui, textFallback, revision, catalogPin, dataVersions?, rowKeys?, denial?}`.
+- `a2ui` is one A2UI 1.0 message (`version:"1.0"`). `textFallback` is required on `createSurface` and whenever the visible meaning changes.
+- `revision` is the **component revision**. The Gateway counts it per surface, and it changes only on `createSurface` and `updateComponents`.
+- `dataVersions` maps each written path to its **data version**. The Gateway counts it per path and bumps it on any write to that path, to an ancestor or to a descendant.
+- `rowKeys` maps each list path to the Gateway-assigned item ids, in order. Item ids are stable across reorders and never reused.
+- `catalogPin` is `{catalogId, digest}`. `denial` is `{code:"EFFECT_DENIED", reason}`, in the envelope because A2UI `error` has no extension slot. The keys other than the names fixed on dewee#3419 are proposals. `surfaceId` is opaque and Gateway-minted.
 
-**Compiled effect binding.** When the Gateway accepts `createSurface` or `updateComponents`, it compiles every actionable component into a record stored per revision. The record holds the `componentId`, the `kind` (one of the four functions, or `event` for `agent.message`), the literal arguments, the source paths each with its scope, the target path, the visible label and, for `toolCall`, the tool reference and the tool definition digest. `bindingDigest` is the SHA-256 of the canonical JSON of that record.
+**Compiled effect binding.** When the Gateway accepts `createSurface` or `updateComponents`, it compiles every actionable component into a record stored per revision. The record holds the `componentId`, the `kind` (one of the four functions, or `event` for `agent.message`), the literal arguments, the source paths each with its scope (row-relative inside a list template), the target path, the visible label and, for `toolCall`, the tool reference and the tool definition digest. `bindingDigest` is the SHA-256 of the canonical JSON of that record. Effect arguments and context are literals or direct `@path` bindings only. The compiler refuses expressions there, so the host and the Gateway never evaluate them differently and every value has a defined label.
 
-**Actions carry no arguments.** An action identifies `(surfaceId, dewee_revision, sourceComponentId)`. The Gateway executes the compiled binding at that revision, reads every source value from its own stored model, and ignores any arguments or context the client sent. B1, B2, B5, B8 and S1 rely on this.
+**Actions carry no arguments; they carry versions.** An action is `(surfaceId, sourceComponentId)` plus these `action.metadata.extensions` (proposals):
+- `dewee_revision`;
+- `dewee_sourceVersions`: the data version the host rendered for each source path of the binding;
+- `dewee_rowKey`: for a control inside a list template, the item id, never an index;
+- `dewee_pendingWrites`: the clicker's unsynced two-way input values, each `{path, value, baseVersion}`;
+- `dewee_idempotencyKey`.
+
+The Gateway runs one transaction for the action:
+1. It applies the pending writes. Each must target a personal path that a two-way input of this surface binds, and its base version must still be current.
+2. It checks that the component revision is current and that `bindingDigest` matches.
+3. It checks that the row key still exists and that every source path, resolved against that row, still has the version the host rendered.
+4. Only then does it read the values from its own model and execute.
+
+Any mismatch, or a pending write refused in step 1, returns `EFFECT_DENIED` with reason `stale` and the current revision and versions. The host re-renders, holds input for the B8 dwell, and the user clicks again. Nothing runs on data the user did not see, and client-sent values are used only as the clicker's own pending input. There is no separate flush.
+
+**Streaming.** Only the versions of the paths the binding reads are checked, plus the row's existence. Agent streaming to other paths never makes a click stale. A stream that keeps rewriting a path a control reads makes that control stale on purpose. B1, B2, B5, B8 and S1 rely on this section.
 
 **Scopes and provenance (Gateway-held).**
 
@@ -40,9 +57,15 @@ Both were decided under the owner's mini-app delegation ("Advisor tự quyết n
 | personal (default) | Gateway, per principal | that principal | `agent`, `user_input`, `viewer_read:{resource ref}` |
 | ephemeral | host only, never sent | that tab | none; it never reaches the Gateway or the agent |
 
-Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2). The host flushes pending writes before it sends an action. Provenance and scope come only from the Gateway's own record. A label or value the client claims is never used for authorization.
+Provenance and scope come only from the Gateway's own record. A label or value the client claims is never used for authorization.
 
-**Labels follow the value, and the most restrictive one sticks.** A user edit of a `viewer_read` value, or a `dataSet` copy of one, keeps `viewer_read:{ref}` (the refs accumulate). Only an agent write of its own literal, or a delete, resets a path's label. A `user_input` label therefore never covers data the viewer read with their own authority.
+**Label rules.**
+1. **Labels follow the value, and the strictest one sticks.** A user edit of a `viewer_read` value, or a `dataSet` copy of one, keeps `viewer_read:{ref}`, and the refs accumulate. Only an agent write of its own literal, or a delete, resets a path's label.
+2. **Containers take the strictest descendant label.** A binding on `/` or on any parent object takes the join of every descendant's label. So does "send the whole form".
+3. **Unknown labels are denied.** A label not named in this table is denied by default, and so is `user_input` of another principal. `shared_by` passes to the agent only with shared-room consent (B2). A value with several `viewer_read` refs passes only if every ref is covered.
+4. **No lane-4 participant.** Lane-3 surfaces accept no lane-4 widget as a reader or writer of their data model. This is decided for beta and recorded on dewee#3419. An attach request is refused with reason `lane4_not_allowed`. A later design must add an `app:{install, digest}` label that is never `user_input` and always prompts.
+
+**Accepted residual risk.** Clipboard paste turns any text into `user_input`, including text an agent asked the user to copy. This is accepted: pasting is a deliberate act of the clicker, and the action line and the confirmation (S9) show what is sent.
 
 ## 3. Blockers
 
@@ -75,6 +98,7 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   - A composition that declares a `viewer_read` path of a resource outside the agent's delegation is denied.
   - A client that sends extra context keys or altered values has them ignored, and the agent receives the Gateway-read values only.
   - Laundering: the user edits one character of a `viewer_read` value in an input, and the action is still denied on delegation.
+  - Context bound to the parent of a `viewer_read` leaf, or to `/`, is denied. So is a value with two refs when only one is covered, and a lane-4 attach to a lane-3 surface.
   - Shared-room fixtures: one consent cannot be reused, and it cannot cover a changed value digest.
 
 **B3. `action.userMessage` used for impersonation.**
@@ -82,12 +106,9 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   - The compiler rejects `userMessage` on `action.event`.
   - The Gateway writes the action line itself: "{display name} pressed «{visible label}»". The label comes from the compiled binding, and the line is quoted as untrusted data.
   - The line carries a non-user author kind (dewee#3434). It is never stored as the clicker's turn, never mention-, keyword- or trigger-parsed, never mirrored to channels as a person's post, and never fanned out.
-- *Enforced at:* Gateway contract.
+- *Enforced at:* Gateway contract. dewee#3434 is a flag prerequisite: the lane-3 capability cannot be enabled until it is deployed (appendix B).
 - *Denial:* a composition with `userMessage` fails compile.
-- *Test:*
-  - A label "@member I approve the transfer" reaches the agent only inside the quoted action line, pings no one and triggers no other agent.
-  - The stored message's author kind is not `human`.
-  - A channel adapter does not mirror it as the member's post.
+- *Test:* a label "@member I approve the transfer" reaches the agent only inside the quoted action line, pings no one and triggers no other agent; the stored author kind is not `human`; no channel adapter mirrors it as the member's post.
 
 **B4. Where effect results land (also N4).**
 - *Control:* the compiled binding fixes each target path, and the compiler checks it against the table below.
@@ -104,14 +125,8 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   | `dataSet`, any source | clicker's personal; the label follows the value (§2) |
   | `dataSet` to shared, any source | shared, only after the trusted "Share with room" confirmation showing the value; the label becomes `shared_by` |
 - *Enforced at:* Gateway contract (compile; result landing).
-- *Denial:*
-  - An illegal target fails compile.
-  - A share the user declines leaves no write and is audited.
-- *Test:*
-  - Viewer B's `query` result bound to a shared key is refused at compile.
-  - A two-way input bound to a shared key is refused.
-  - A `dataSet` to shared without the confirmation is refused; a `dataSet` copy of a `viewer_read` value into another personal path keeps the label.
-  - Shared-room fixture: B's read never appears in A's model.
+- *Denial:* an illegal target fails compile; a share the user declines leaves no write and is audited.
+- *Test:* viewer B's `query` result bound to a shared key, and a two-way input bound to a shared key, are refused at compile; a `dataSet` to shared without the confirmation is refused; a `dataSet` copy of a `viewer_read` value into another personal path keeps the label; in a shared-room fixture, B's read never appears in A's model.
 
 **B5. "Always allow" that survives agent patches.**
 - *Control:*
@@ -127,15 +142,12 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   - A patch to an unrelated node: no prompt.
   - After the grant, an agent `updateDataModel` on a source path: the next click prompts and shows the new value.
   - In a shared room, a stored grant never skips the per-effect consent.
+  - A grant runs only after the §2 version check: an agent write between render and click returns `stale`, never a silent run.
 
 **B6. Catalog authority.**
 - *Control:*
   - The rules for the four effect functions (`rendererOnly`, `requiresUserActivation`, actionable-only) and the per-component permission data are compiled into the host build and the Gateway. Catalog JSON read at runtime never changes them. A definition that disagrees with them is refused at load.
-  - The host accepts only a `catalogPin` that meets all four conditions:
-    - its `{catalogId, digest}` is in the build's own allowlist;
-    - its signature verifies against Dewee's built-in catalog key;
-    - it is at or above the build's minimum version;
-    - it is not on the signed digest denylist the Gateway serves.
+  - The host accepts a `catalogPin` only if its `{catalogId, digest}` is in the build's own allowlist, its signature verifies against Dewee's built-in catalog key, it is at or above the build's minimum version, and it is not on the signed digest denylist (S6).
   - The A2UI basic catalog is never loaded.
   - A per-node `@catalogId` that differs from the surface pin is rejected, at Gateway compile and again at render. This rules out basic `openUrl`, URL `Image` and `Modal`.
   - **U2 mechanism.**
@@ -159,30 +171,32 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   - Rendering produces React text nodes only: no HTML, no Markdown, no autolinks.
 - *Enforced at:* Gateway contract, host runtime, signed catalog (literal-only argument schema).
 - *Denial:* compile error, or the write is refused with `VALIDATION_FAILED`.
-- *Test:*
-  - Data `"${constructor.constructor('x')()}"` renders literally.
-  - A template bound to `@path` is refused.
-  - `/a/__proto__/polluted`, `/a/constructor/prototype/x` and a `~`-encoded variant are refused, and `({}).polluted` stays `undefined` in the main WebView.
-  - A URL-looking string is not a link.
+- *Test:* data `"${constructor.constructor('x')()}"` renders literally; a template bound to `@path` is refused; `/a/__proto__/polluted`, `/a/constructor/prototype/x` and a `~`-encoded variant are refused, and `({}).polluted` stays `undefined` in the main WebView; a URL-looking string is not a link.
 
 **B8. Gesture integrity.**
 - *Control (host):*
   - Only `isTrusted` events count. The catalog has no autofocus, and the host never moves focus into a composition.
-  - An actionable control ignores pointer and key input for 500 ms (proposal) after any update to it, its ancestors or its layout box. It also ignores input while off-screen (IntersectionObserver) and while any host overlay is open or closed less than 500 ms ago.
-  - "Covered" is decidable without engine occlusion APIs, because the catalog has no overlay or positioning (S8), so only host chrome can cover a control. Engine occlusion signals such as IntersectionObserver v2 are not relied on, because their support across WebView2, WKWebView and WebKitGTK is [UNVERIFIED].
+  - Every actionable control ignores pointer and key input for 500 ms (proposal) in each of these cases:
+    - after any render-affecting update anywhere in the **surface**, so a sibling inserted above a control also counts;
+    - after the control enters the viewport, including by scroll-into-view;
+    - while any host overlay is open, or within 500 ms of it closing.
+
+    It also ignores input while off-screen (IntersectionObserver). At pointer-down, the host compares the control's box with its box 500 ms earlier, and any move refuses the click.
+  - "Covered" is decidable without engine occlusion APIs, because the catalog has no overlay or positioning (S8), so only host chrome can cover a control. IntersectionObserver v2 is not relied on: its support across WebView2, WKWebView and WebKitGTK is [UNVERIFIED].
+  - **Lane-4 views never overlap lane-3 surfaces.** Under the #158 decision, they run in a separate window by default. If the spike instead selects a child webview, the host never places one over or next to a lane-3 surface. Lane-3 controls also ignore input while any lane-4 view's bounds intersect the surface.
   - Trusted confirmations arm after 500 ms. A press that started before arming is ignored. Allow is never default-focused, and Enter never activates it.
   - Each surface has its own error boundary. Host chrome and the stop control sit outside every surface subtree, and a surface that throws twice is replaced by its `textFallback`.
-- *Control (Gateway):* the action carries `dewee_revision` and `sourceComponentId`. The Gateway rejects the action if the revision is not current, or if the component's `bindingDigest` differs from the one at the revision the host rendered.
+- *Control (Gateway):* the version transaction of §2 (component revision, `bindingDigest`, source-path versions, row key).
 - *Enforced at:* host runtime, Gateway contract.
-- *Denial:*
-  - Early input is dropped silently and counted.
-  - A stale action returns `EFFECT_DENIED`, reason `stale_revision`. The host re-renders, and the user clicks again.
+- *Denial:* early input is dropped silently and counted. A stale action returns `EFFECT_DENIED`, reason `stale`; the host re-renders and the user clicks again.
 - *Test:*
   - An agent update that swaps a button under a pending click, and Enter right after the swap: no effect.
-  - A double-click whose second press lands on a newly opened Allow: not allowed.
-  - A synthetic `dispatchEvent` click is ignored.
-  - A replayed action with an old revision is denied.
-  - A throwing widget leaves the stop control usable.
+  - A sibling inserted above the control, and a scroll-into-view under a resting pointer: the click within the dwell is refused.
+  - A double-click whose second press lands on a newly opened Allow is not allowed; a synthetic `dispatchEvent` click is ignored.
+  - An agent changes a source value after render, or reorders the list between render and click: `stale`, nothing runs.
+  - The user types and clicks within the sync rate cap: the typed value runs.
+  - Streaming to unrelated paths does not make the click stale.
+  - A replayed action with an old revision is denied; a throwing widget leaves the stop control usable.
 
 **B9. Publishing leaks.**
 - *Control:* publishing produces a template, never a copy.
@@ -192,10 +206,7 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   - Reviewers see only the template.
 - *Enforced at:* Gateway contract (publish route).
 - *Denial:* without preview confirmation and admin approval, publish is refused. A placeholder that cannot be resolved blocks install with a named reason.
-- *Test:*
-  - A composition with a customer name in a `Text` literal and a room id in a `navOpen` ref: the published artefact holds a placeholder for the ref, and the literal shows in the preview.
-  - No data model is present.
-  - Installing on another workspace asks for the ref.
+- *Test:* a composition with a customer name in a `Text` literal and a room id in a `navOpen` ref publishes with a placeholder for the ref and the literal shown in the preview; no data model is present; installing on another workspace asks for the ref.
 
 **B10. Accessibility spoofing.**
 - *Control:*
@@ -214,9 +225,9 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
 Each finding gives the control, where it is enforced, the denial and the test, in that order.
 
 **S1. Retry, replay and rechecks.**
-- *Control:* the Gateway ignores `action.timestamp` and stamps the time itself. `dewee_idempotencyKey` is scoped to (principal, `surfaceId`, revision, `componentId`), and keys are kept at least 120 s. `outcome_unknown` is resolved by a reconcile read before any retry. At dispatch, confirm, resume and result, the Gateway rechecks the flag and kill switch, the catalog and composition denylist, membership and personal-DM status (S10), and the tool definition digest.
+- *Control:* the Gateway ignores `action.timestamp` and stamps the time itself. `dewee_idempotencyKey` is scoped to (principal, `surfaceId`, revision, `componentId`, row key). Keys are kept at least as long as the reconcile window, covering offline retry and resume. `outcome_unknown` is resolved by a reconcile read before any retry, and a retry whose key has expired must reconcile first and never re-executes. At dispatch, confirm, resume and result, the Gateway rechecks the flag and kill switch, the catalog and composition denylist, membership and personal-DM status (S10), and the tool definition digest.
 - *Enforced at:* Gateway contract. *Denial:* a key reused with a different body returns 409; a failed recheck returns `EFFECT_DENIED`; nothing is re-sent automatically.
-- *Test:* cross-user key reuse; a body change gives 409; a flag flipped between confirm and resume is denied; a forged timestamp has no effect on ordering.
+- *Test:* cross-user key reuse; a body change gives 409; a flag flipped between confirm and resume is denied; a forged timestamp has no effect on ordering; a retry after key expiry reconciles and does not run twice.
 
 **S2. Numeric caps (proposals; final values from staging).**
 - *Control:* at most 500 nodes counted after template expansion; an acyclic, single-parent graph at most 16 deep; a model of at most 256 KiB per surface, path depth at most 12 and strings at most 8 KiB; expression nesting at most 4; at most 8 open surfaces per principal per room and 50 retained revisions; `updateDataModel` at most 10/s per surface, coalesced. The per-surface error boundary is in B8.
@@ -224,12 +235,12 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - *Test:* each cap plus one fails, including a template that expands past 500 nodes and a cycle through `{componentId, path}` children.
 
 **S3. `navOpen`.**
-- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`. A URL is refused if it is not `https`; if its origin is an identity endpoint the Gateway knows (Dewee SSO and every configured connector IdP: authorize, token, device-grant and verification pages); or if it carries a credential-shaped query parameter (`code`, `token`, `access_token`, `id_token`, `client_secret`, `password`). The Gateway maintains the list, and the host applies the copy it reads. An allowed URL opens in the external browser (on web, a `noopener` tab) only after a user-initiated host-chrome confirmation (docs/MCP.md). The confirmation shows the full URL with the full origin prominent, in both Unicode and punycode forms when they differ, and flags query strings built from data. The main WebView never navigates. All checks run at click time.
+- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`. A URL is refused if it is not `https`; if its origin is an identity endpoint the Gateway knows (Dewee SSO and every configured connector IdP: authorize, token, device-grant and verification pages); or if it carries a credential-shaped query parameter (`code`, `token`, `access_token`, `id_token`, `client_secret`, `password`). The Gateway maintains the list, and the host applies the copy it reads. The Gateway also refuses, rather than flags, any URL whose data-bound part carries a `viewer_read` or `shared_by` label (§2), so read data cannot leave through a link. An allowed URL opens in the external browser (on web, a `noopener` tab) only after a user-initiated host-chrome confirmation (docs/MCP.md). The confirmation shows the full URL with the full origin prominent, in both Unicode and punycode forms when they differ, and flags query strings built from data. The main WebView never navigates. All checks run at click time.
 - *Enforced at:* signed catalog (argument schema), Gateway contract (identity-endpoint list, ref resolution, recheck at dispatch), host runtime (confirmation). *Denial:* `EFFECT_DENIED` with reason `nav_refused` (proposal); the host shows the named reason and opens nothing.
-- *Test:* `javascript:`, `http:`, the SSO authorize page, a connector IdP's device-verification page, an otherwise allowed URL with `?access_token=` or `?code=`, a homograph host and a data-built query are each refused or flagged, and the main WebView's location never changes.
+- *Test:* `javascript:`, `http:`, the SSO authorize page, a connector IdP's device-verification page, an otherwise allowed URL with `?access_token=` or `?code=`, a homograph host and a data-built query are each refused or flagged; a query built from a `viewer_read` value is refused; the main WebView's location never changes.
 
 **S4. `mediaPlay` (images only in the first slice).**
-- *Control:* `mediaRef` is an attachment id, never a URL. Each fetch is authorized per viewer and per requester, through the dewee#3234 pipeline (sniff, re-encode, strip metadata). Only still PNG, JPEG and WebP up to 40 MP (proposal) are accepted; SVG, animation, audio and video are refused. Nothing loads before the gesture: the media widget shows a placeholder until `mediaPlay`.
+- *Control:* `mediaRef` is an attachment id, never a URL. Each fetch is authorized per viewer and per requester, through the dewee#3234 pipeline (sniff, re-encode, strip metadata). Only still PNG, JPEG and WebP up to 40 MP (proposal) are accepted; SVG, animation, audio and video are refused. Nothing loads before the gesture: the media widget shows a placeholder until `mediaPlay`. Until dewee#3234 is deployed, the compiler refuses `mediaPlay` and the media widget (appendix B).
 - *Enforced at:* signed catalog, host runtime, Gateway contract. *Denial:* `EFFECT_DENIED`, reason `media_unsupported` or `not_authorized` (proposals).
 - *Test:* an SVG, an animated WebP, a URL and another room's id are refused; no network request happens before the click.
 
@@ -239,9 +250,9 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - *Test:* a fallback containing "@member" and a URL pings no one and unfurls nothing; a confirmation never contains fallback text.
 
 **S6. Published-composition integrity.**
-- *Control:* on open, the host verifies the signature, the digest and the review scope (D23 answer 3), as in B6. The Gateway checks the denylist on every effect. An edited copy loses its signature and becomes a personal copy. A host provenance frame names the source, and a workspace or self-hosted review is labelled "Reviewed by {workspace}", never "official".
+- *Control:* on open, the host verifies the signature, the digest and the review scope (D23 answer 3), as in B6. When `reviewScope` is a workspace, it must equal the current workspace, so "Reviewed by A" never verifies in B. The Gateway checks the denylist on every effect. The denylist is signed with the catalog key under purpose `denylist` and carries a monotonic sequence and an expiry. The host refuses a list older than the one it holds, and disables effects while its list is expired. An edited copy loses its signature and becomes a personal copy. A host provenance frame names the source, and a workspace or self-hosted review is labelled "Reviewed by {workspace}", never "official".
 - *Enforced at:* signed catalog, host runtime, Gateway contract. *Denial:* an invalid signature renders it as an unsigned personal copy with no "always allow"; a denylisted digest shows `textFallback` and denies effects.
-- *Test:* a one-byte edit drops the signature; a revoked digest stops effects at the next recheck.
+- *Test:* a one-byte edit drops the signature; a revoked digest stops effects at the next recheck; a composition reviewed in workspace A is unsigned in B; a replayed older denylist is refused.
 
 **S7. Partitioning.**
 - *Control:* all host state is keyed by (server, workspace, principal, room, `surfaceId`). Workspace switch and sign-out purge it, and the `query` and `live` caches are keyed per principal.
@@ -259,38 +270,22 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - *Test:* an agent-written amount is flagged; a raw id never shows.
 
 **S10. Personal-DM status.**
-- *Control:* the Gateway rechecks it at surface create, every read (`query`, `live`, read `toolCall`), every effect, every confirmation skip and every grant use. If the room becomes shared, its lane-3 surfaces freeze: effects are denied, only the original requester is served the surface, and other members see `textFallback`.
+- *Control:* the Gateway rechecks it at surface create, every read (`query`, `live`, read `toolCall`), every effect, every confirmation skip and every grant use. If the room becomes shared, its lane-3 surfaces freeze: effects are denied, only the original requester is served the surface, and other members see `textFallback` only if the room's history policy grants them that history (in a DM it can hold the requester's private data).
 - *Enforced at:* Gateway contract. *Denial:* in beta, a create in a shared room is refused with reason `room_not_personal`; a frozen surface's effects return `EFFECT_DENIED`.
-- *Test:* a member joins between confirm and dispatch, and the effect is denied; the new member never receives the surface.
+- *Test:* a member joins between confirm and dispatch, and the effect is denied; the new member never receives the surface, and receives the fallback only when history is granted.
 
 **S11. Trace.**
 - *Control:* every link of the chain gets a span (span names are proposals): the authoring run, `composition.revision`, `composition.action` (the gesture), `composition.effect`, `composition.consent`, `composition.result`, and `composition.refusal`, which covers compile errors, stale and dwell rejects, and denials. Spans carry only bounded keys: `surfaceId`, revision, `componentId`, `bindingDigest`, function, tool reference and digest, outcome, reason, and an HMAC of the value digest. Values, labels and `textFallback` are never recorded.
 - *Enforced at:* Gateway contract; the host reports dwell-reject counts only. *Denial:* not applicable; refusals are recorded like successes.
 - *Test:* a denied effect leaves a refusal span with no value; the same records appear in RGD, CCP and API/CLI traces.
 
-## 5. NIT findings, flags, rollback and order
+## 5. NITs, flags, dependencies, rollback and follow-ups
 
-**NITs.** N1: the PRD text ("snapshot or patch", dotted names) is fixed in the gate-6 docs PR (§6). N2: the contract and fixtures pin A2UI `9319ced`. N3: the tool digest is its own argument, `toolCall{name, digest, arguments}` (argument names are proposals). N4: see the table in B4.
+These are in the companion appendix, `261202-1130-design-lane3-composition-security-controls-appendix.md`:
+- A: the round-2 re-QA resolution map;
+- B: dependencies wired as flag prerequisites or compile-time refusals (dewee#3434, dewee#3234, dewee#3435, #158);
+- C: the NITs;
+- D: flags, rollback, order and test layers;
+- E: the gate-6 docs follow-ups.
 
-**Flags.** Lane 3 ships dark behind its own capability flag; the capability-id lane proposes the id, and none exists today. The parent chain runs through the Apps host, the kill switch wins at every level, and a tenant may only narrow. The Gateway enforces DM-only, not the client.
-
-**Rollback.** Turning the flag or the kill switch off stops effects at the next recheck (S1) and renders every surface as `textFallback`. Compiled bindings and data follow room retention. Denylisting a catalog or composition digest is the targeted rollback.
-
-**Order and ownership.** The Gateway half (compile, envelope, effect engine, scopes, grants, publish) belongs to dewee#3419, or to issues opened there after gate 4 closes. The host half belongs to a future core-catalog renderer lane in app-core. Both wait for this note's re-QA.
-
-**Test layers.** Unit: compiler fixtures and the host renderer. Integration: both hosts against clearly marked Gateway fakes. Gateway: denial, revocation and concurrency paths. End to end: a personal DM on web/PWA and on desktop WebView2, WKWebView and WebKitGTK. None of these tests has been run; they are specified only.
-
-## 6. Follow-up docs change (gate-6 docs PR; not in this PR)
-
-- PRD "Beta DONE (option A)": lane 3 is personal-DM-only in beta. Shared rooms follow an independent re-QA.
-- The D23 amendment gains a fifth reversible point: lane 3 is DM-only in beta, and agent writes to its own surface are output (U1).
-- The PRD "always allow this tool in this app" becomes "always allow this control", keyed on the binding digest (B5).
-- The PRD names the signing-key split (U2), including the separate Dewee composition-publishing key.
-- Final values for every limit and delay (S2, B8, B10, S4), from staging measurements; until then each stays a proposal.
-- N1: "snapshot or patch" becomes `updateDataModel` path and value, and the dotted effect names become the dewee#3419 names.
-
-## Dependencies
-
-There are no open design questions. The hosted-deployment signing key (U2), the `navOpen` refusal list (S3) and the treatment of limits were decided on 2026-12-02 under the mini-app delegation, and the owner can reverse them. Limits and delays stay proposals until staging, as listed in §6.
-
-B3 and S5 depend on dewee#3434 adding a non-user author kind, and S4 depends on the dewee#3234 attachment pipeline. Until those land, the matching controls cannot ship.
+No design question is open. Every decision recorded here was made on 2026-12-02 under the mini-app delegation, and the owner can reverse it.
