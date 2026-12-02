@@ -255,6 +255,17 @@ describe("mini-app view sandbox origin", () => {
     expect(await (await handle(req("/"), h.deps)).text()).toBe(INDEX_HTML);
   });
 
+  it("turns views off for a sandbox on another scheme than a local app", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // A local http app must not frame a deployed https sandbox: both stay on the developer's machine.
+    const app = "http://localhost:8787";
+    const h = createHarness({ ...VARS, APP_ORIGIN: app, DEWEE_CHAT_APP_VIEW_ORIGIN: SANDBOX });
+    const body = (await (await handle(new Request(`${app}/bff/session`), h.deps)).json()) as { appViewOrigin: string | null };
+    expect(body.appViewOrigin).toBeNull();
+    expect((await handle(new Request(`${app}/`), h.deps)).headers.get("content-security-policy")).toContain("frame-src 'none';");
+    vi.restoreAllMocks();
+  });
+
   it("turns views off for an app origin the proxy cannot name as its host", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const app = "https://my_app.example";
