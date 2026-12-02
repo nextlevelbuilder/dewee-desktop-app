@@ -70,20 +70,25 @@ fn check_capability(capability: &Value, main_label: &str) -> Result<(), String> 
 fn every_capability_applies_to_the_main_webview_only() {
     let main = main_label();
     let files = capability_files(&manifest_dir().join("capabilities"));
-    assert!(!files.is_empty(), "the app has capability files");
+    let mut checked = 0;
     for path in files {
         let name = path.display();
-        assert_eq!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("json"),
-            "{name}: capabilities are JSON so this test reads them"
-        );
+        // Tauri's build loads `.json`, `.json5` and `.toml` capabilities and skips other files.
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("json") => {}
+            Some("json5" | "toml") => {
+                panic!("{name}: capabilities are JSON so this test reads them")
+            }
+            _ => continue,
+        }
+        checked += 1;
         let capability: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         if let Err(reason) = check_capability(&capability, &main) {
             panic!("{name}: {reason}");
         }
     }
+    assert!(checked > 0, "the app has capability files");
 }
 
 #[test]
