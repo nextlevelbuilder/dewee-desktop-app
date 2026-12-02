@@ -96,9 +96,9 @@ calls the client API. The WebView sees display identity and server answers only.
      completing the sign-in. It cannot keep them from connecting: their connections wait in the
      same queue as the browser's, so another account can still slow a sign-in down. With the
      socket-table fallback, it can also make one of the browser's requests fail: a check can
-     take up to two table reads, so if another account fills the socket table until two reads
-     take more than 2 seconds, that request is closed unanswered, and reloading the page in the
-     browser tries again. How large a table that takes depends on the computer and its load;
+     take up to two reads of each table it reads (step 5), more after a failed read, so if
+     another account fills the socket table until those reads take more than 2 seconds, that
+     request is closed unanswered, and reloading the page in the browser tries again. How large a table that takes depends on the computer and its load;
      the runs below show how close the measured runner came. The exact lookup, the default, is
      not affected. The sign-in never
      accepts a request whose owner is unknown. Measured runs are listed below; they do not prove
