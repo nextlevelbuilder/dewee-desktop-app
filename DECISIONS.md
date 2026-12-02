@@ -1,6 +1,6 @@
 # Dewee client decision brief
 
-Version 0.9 | 2026-12-01 | Design baseline, not release approval.
+Version 0.10 | 2026-12-02 | Design baseline, not release approval.
 
 ## Executive decision
 
@@ -28,7 +28,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D10 | Baseline | Separate DevBox execution worker and session gateway before broad shared access | gVisor on supported Linux hosts; no raw Docker fallback or host shell; fence by generation and lease. |
 | D11 | Baseline / Spike | A collaborative background-first -> B delegated attended foreground -> C autonomous isolated desktop; macOS/Windows/Linux capability-based; adaptive concurrency and configurable governance via Rust Device Broker | Cua Driver preferred P0 candidate, native alternatives; no approved dependency. Browser/files first; exclusive global input, current Dewee + local authority, stop. No unattended personal desktop. See [ADR 0007](docs/adr/0007-device-broker.md). |
 | D12 | Spike | Cloudflare edge/Workers/R2 plus existing Dewee infrastructure, Linux K8s or Docker Compose | Confirm actual regions, cost, residency, HA and load; portable interfaces, no Cloudflare requirement for on-prem. |
-| D13 | Deferred | WebRTC/SFU calls, arbitrary sandboxed UI plugins, public marketplace, local external runtimes | Establish seams now, deliver only if real usage justifies; signed private catalog first. |
+| D13 | Deferred (superseded in part by D23) | WebRTC/SFU calls, arbitrary sandboxed UI plugins, public marketplace, local external runtimes | Establish seams now, deliver only if real usage justifies; signed private catalog first. D23 brings the designed community mini-app catalog and isolated publisher apps into scope; calls and local external runtimes stay deferred. |
 | D14 | Baseline | Secure authorization and trace parity across Gateway, desktop, CCP/RGD, CLI and appropriately scoped MCP | No new generic privileged proxy, no UI-only authorization. |
 | D15 | Owner | Product launch scope, staffing, pricing, supported OS versions, enterprise retention/data residency | Actual scope requires product owner and security review; use measured agent-slice throughput, not human labor estimates. |
 | D16 | Baseline | First-party Dewee SSO and conversational onboarding across web/PWA and desktop | Web BFF session cookie, native OIDC/PKCE and separate desktop credentials; canonical provisioning and Setup Concierge. See [onboarding](docs/ONBOARDING.md). |
@@ -38,6 +38,36 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D20 | Baseline | Agent Plugins 1.0.0 portable format and Claude/ChatGPT/Codex adapters; native UI SDK is host-specific overlay | No vendor credential import or blanket hook/runtime parity; standard Apps before OpenAI extensions. See [compatibility](docs/PLUGIN-COMPATIBILITY.md). |
 | D21 | Baseline | MVP-first vertical releases; G1 real existing Dewee chat before native room, G2 self-service onboarding, G3–G5 real collaboration/MCP; separately gated G6 DevBox | Retain target scope; [MVP roadmap](plans/MVP.md) governs first pilot sequencing; [gap audit](docs/MVP-GAP-AUDIT.md), [evidence ledger](plans/EVIDENCE.md). No mock counts as product readiness. |
 | D22 | Baseline | Simultaneous web/PWA and desktop delivery from G0, shared capability-based G1–G7 gates; no separate account, backend or repo for web/desktop | Compatible independent hotfixes/rollbacks; public launch coordinated. Native mobile is a separate public Apache-2.0 Swift/Kotlin repository, parallel delivery with independent release gates and progressive parity; shared versioned Gateway contracts, fixtures and design specs, not React UI. See [mobile decisions](https://github.com/nextlevelbuilder/dewee-mobile-app/blob/main/DECISIONS.md). |
+| D23 | Baseline | Keep every feature in the design canvas; drop or defer none (owner, 2026-12-02) | See [owner decision D23](#owner-decision-d23-keep-every-designed-feature) below. |
+
+### Owner decision D23: keep every designed feature
+
+Date: 2026-12-02 (Asia/Saigon). The product owner's words, verbatim: "Giữ đủ, làm hết" ("Keep it all, build it all").
+
+What it decides:
+
+- Every feature in the [design feature matrix](plans/261202-0003-client-bootstrap/design-feature-matrix.md) stays in scope. That includes each feature the upstream route-gap pass recommended dropping or deferring. Each one gets a tracking issue and a real implementation, not a placeholder.
+- Where a feature depends on Dewee, the Dewee part is delivered too, through pull requests into the Dewee `dev` branch and under that repository's rules.
+
+What it supersedes:
+
+- The "public marketplace" and "arbitrary sandboxed UI plugins" parts of D13.
+- The "arbitrary executable UI plugins later" clause of D04, for isolated publisher apps only.
+- The custom-UI part of PRD R32.
+- The PRD non-goals named in [PRD scope](docs/PRD.md#scope-and-non-goals): the marketplace backend, and business mini-app content.
+
+What it does not change:
+
+- The security, authority, workspace-isolation, ship-dark and owner-approval rules in [AGENTS.md](AGENTS.md) still apply. So do the evidence rules in D21. The owner kept the features; the boundaries stay as they are.
+- Every kept feature ships dark behind its own capability flag, and each issue states the invariant that keeps it safe. The highest-risk invariants:
+  - Per-server certificate trust is fingerprint-pinned, explicitly confirmed in trusted UI, revocable and never global. Trust provisioned by MDM or an admin is preferred.
+  - A refund from a widget is a typed approval bound to the action and rechecked at the side effect.
+  - Isolated publisher apps run only from signed, reviewed packages in an isolated origin, and hot reload is development-only behind a flag.
+  - Editing an approval draft creates a new action, with a new hash and a new approval.
+  - Undo uses a window the server owns.
+  - Metrics and spend come from a real upstream source and are never computed estimates.
+  - The community store is a signed, reviewed catalog that Dewee serves. This repository does not host a second marketplace.
+- "Keep" changes scope and ownership. It does not make a feature available. Availability still comes from server capability negotiation.
 
 ## What makes this worth building
 

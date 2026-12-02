@@ -1,6 +1,8 @@
 # Design feature matrix: Dewee client UI (screen → feature → state)
 
-Version 0.1 | 2026-12-02 (Asia/Saigon) | Proposed inventory for implementation and gap audit. Not an implementation claim.
+Version 0.2 | 2026-12-02 (Asia/Saigon) | Proposed inventory for implementation and gap audit. Not an implementation claim.
+
+**Owner decision [D23](../../DECISIONS.md#owner-decision-d23-keep-every-designed-feature) (2026-12-02): every row is kept.** No row is dropped or deferred, including the rows in §5.2 and §5.3. "Keep" changes scope and owner, never the Status column: a row becomes LIVE only after its server contract exists and the server advertises it. §5.6 maps each formerly dropped or unassigned row to its tracking issue.
 
 ## 0. Scope, sources and labels
 
@@ -991,18 +993,22 @@ Cross-cutting domains: `common` (buttons Cancel/Close/Back/Retry/Undo/Open), `sh
 9. Shortcuts drawn only with macOS glyphs (⌘K, ⌘↵, ⌘⇧., ⌃C).
 10. Navigation mismatches and placeholder links listed in §4.1.
 
-### 5.2 Conflicts with PRD / AGENTS.md (owner decision needed before build)
+### 5.2 Conflicts with PRD / AGENTS.md (decided by the owner, D23)
 
-| Design element | Conflict | Source | Options |
+The owner kept every element below on 2026-12-02. The last column states the decision and the invariant the implementation must hold. Where no form can hold the invariant, the row says so and waits for the owner.
+
+| Design element | Conflict | Source | Decision (D23) and invariant |
 | --- | --- | --- | --- |
-| Community mini-app store with install counts, "Submit to community", official review pipeline (16, 20) | PRD non-goal "Do not rebuild … marketplace backend"; R29 "no mandatory public marketplace"; integration doc "no second marketplace", registry maturity unverified | PRD scope, R29, DEWEE-INTEGRATION | (a) private signed catalog only; (b) consume upstream registry when verified; (c) remove community tab for MVP |
-| "Isolated app" renderer: publisher HTML/JS in a sandbox with a Dewee SDK (18, 20) | R32 "arbitrary custom UI outside MCP Apps" is Later; AGENTS.md "No unapproved arbitrary code" | PRD R32, AGENTS.md | (a) restrict to catalog widgets + MCP Apps; (b) separate ADR + security gate for isolated apps |
-| Official business mini-apps (stock, orders, calendar, notes, kanban) with refunds (04, 16, 17) | PRD non-goals (no CRM/Notion-like rebuild); refund approval is a money-moving action | PRD scope, AGENTS.md | treat as extension examples only; refund requires typed approval upstream |
-| Two-way external channel bridge for a room (07) | not in PRD/R-list | PRD | open scoped issue or drop |
-| "Trust this certificate for this server only" (01) | local TLS exception lowers a security boundary | AGENTS.md security | admin/MDM-provisioned trust only; threat model + security review |
-| "Pay for accepted work, not tokens" headline (28) | pricing claim not in PRD | PRD | replace with neutral copy unless owner approves |
-| Undo accept (2 min) and Undo send (5 s) (08, 30) | needs server-side reversible decision semantics; one logical decision rule | R07, R16 | server-owned undo window or remove |
-| Agent approval policy radios in a room panel, linked as workspace "Agent approvals" (24, 29 nav) | scope ambiguous (room vs workspace); admin ceiling must be server policy | R16, AGENTS.md authority | dedicated policy page; tenant may only narrow operator limits |
+| Community mini-app store with install counts, "Submit to community", official review pipeline (16, 20) | PRD non-goal "Do not rebuild … marketplace backend"; R29 "no mandatory public marketplace"; integration doc "no second marketplace", registry maturity unverified | PRD scope, R29, DEWEE-INTEGRATION | **Keep.** The catalog, counts, ratings and review pipeline are a signed, reviewed catalog served by Dewee; the client consumes it and hosts no second marketplace. |
+| "Isolated app" renderer: publisher HTML/JS in a sandbox with a Dewee SDK (18, 20) | R32 "arbitrary custom UI outside MCP Apps" is Later; AGENTS.md "No unapproved arbitrary code" | PRD R32, AGENTS.md | **Keep.** Only signed, reviewed packages, rendered in the isolated content origin of the MCP Apps host (no third isolation lane). Hot reload is development-only behind a flag. |
+| Official business mini-apps (stock, orders, calendar, notes, kanban) with refunds (04, 16, 17) | PRD non-goals (no CRM/Notion-like rebuild); refund approval is a money-moving action | PRD scope, AGENTS.md | **Keep** as official extension packages that read only connected, authorized sources. Refund is a typed Dewee approval bound to the action and rechecked at the side effect. |
+| Two-way external channel bridge for a room (07) | not in PRD/R-list | PRD | **Keep.** Linking a channel conversation to a room needs explicit authorization. External participants stay unverified data, never workspace members. |
+| "Trust this certificate for this server only" (01) | local TLS exception lowers a security boundary | AGENTS.md security | **Keep** on desktop. Trust is per server, fingerprint-pinned, explicitly confirmed in trusted UI, revocable and never global. MDM or admin-provisioned trust is preferred. On web the browser owns trust, so the UI explains that. |
+| "Pay for accepted work, not tokens" headline (28) | pricing claim not in PRD | PRD | **Kept, needs an owner answer.** The current published pricing does not support the claim. |
+| Undo accept (2 min) and Undo send (5 s) (08, 30) | needs server-side reversible decision semantics; one logical decision rule | R07, R16 | **Keep** with a server-owned window. Undo send is an authorized retract inside that window; the client never delays the send. |
+| Agent approval policy radios in a room panel, linked as workspace "Agent approvals" (24, 29 nav) | scope ambiguous (room vs workspace); admin ceiling must be server policy | R16, AGENTS.md authority | **Keep** as a workspace policy page with an admin ceiling; a room may only narrow it (assumption recorded on its issue). |
+| Approval "Edit draft" (04) | an approval is bound to its action hash | R16 | **Keep.** An edited action is a new action with a new hash, and it needs a new approval. The old case is superseded. |
+| Acceptance metrics, agent outcome stats, spend by DevBox and community mini-app (03, 09, 12, 28) | no upstream source today | PRD metrics | **Keep.** Each value comes from a real upstream source. Until that source exists the card shows as unavailable, never as an estimate. |
 | Fonts loaded from a CDN (all) | desktop requires signed local assets; PWA offline shell and privacy | R02, AGENTS.md | bundle/self-host fonts |
 | Update card "Signed by … · pilot channel" (29) | release/signing claim | AGENTS.md release rule | render from real update metadata only |
 | Audit note "same records in CLI and admin console" (27) | parity claim must be evidenced | AGENTS.md parity | show only after trace parity verified |
@@ -1019,7 +1025,7 @@ Cross-cutting domains: `common` (buttons Cancel/Close/Back/Retry/Undo/Open), `sh
 - Approval policy (U20): R16.
 - Calendar data on Home (A22), managed server preset (A07), density (M18), crash reports (M23), channel bridge (C45, not in PRD).
 
-Recommendation: either attach these to existing issues (#14 for registry/conformance, a new scoped issue for search/knowledge) or mark them out of MVP in the design so pilot users do not see unbacked features.
+Decision (D23, 2026-12-02): all of these are kept. None is marked out of scope. Each gets an owning issue, listed in §5.6. Until its contract exists, a feature renders its gated or dark state, so pilot users never see an unbacked feature as working.
 
 ### 5.4 Required states and screens not drawn
 
@@ -1040,8 +1046,8 @@ Recommendation: either attach these to existing issues (#14 for registry/conform
 ### 5.5 Open questions
 
 1. Is the light-set Workbench intentionally dark-only?
-2. Which mini-app types (catalog widgets, isolated apps, MCP Apps) are in MVP scope, given §5.2?
-3. Is "Agent approvals" a workspace page, a room setting, or both (with ceiling inheritance)?
-4. Should Home ship in G4 with only server-backed cards, hiding DEMO metrics and calendar?
+2. Which mini-app types (catalog widgets, isolated apps, MCP Apps) are in MVP scope, given §5.2? **Answered (D23):** all three are in scope. Isolated apps run under the invariant in §5.2.
+3. Is "Agent approvals" a workspace page, a room setting, or both (with ceiling inheritance)? **Answered (D23):** a workspace policy page with an admin ceiling; a room may only narrow it.
+4. Should Home ship in G4 with only server-backed cards, hiding DEMO metrics and calendar? **Answered (D23):** every card is kept. Each renders only from a real source and otherwise shows its unavailable state.
 5. Who owns search (R11) and knowledge (R18) gating before G7?
 6. Verify vi strings and dark rendering from the 96 variant boards before i18n catalog work.
