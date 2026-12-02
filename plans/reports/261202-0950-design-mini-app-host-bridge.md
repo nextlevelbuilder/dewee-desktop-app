@@ -198,3 +198,15 @@ All are default-off, and the kill switch wins. Each is checked at mount and at e
 4. Personal DM: may the user skip confirmation per panel session? Shared rooms always confirm.
 5. Ship draft app-registered tools (flow B) as experimental, or wait for the spec to stabilise? In shared rooms, is delivery to the asking member's panel acceptable?
 6. Approve `blob:` in the view's `img-src` and `media-src`? Final limits (sizes, rates, the 40 MP pixel cap) are set after measuring on staging.
+## 12. Coordinator decisions (2026-12-02)
+
+The coordinator answered the six open questions above on #151, under the owner's delegation:
+
+1. **App media** goes through the attachment contract of dewee#3234, which sniffs the bytes and strips metadata, not through the existing media route. Text, tool calls and `app_output` do not wait for it.
+2. **The host accepts only `ArrayBuffer`**, so it can size and check the bytes immediately. Apps convert a Blob before they send it.
+3. **An app post never starts an agent run on its own.** A run starts only when the person picks "Post and ask".
+4. **Personal DMs.** The person may skip the post confirmation for the current panel session only. The choice is reset when the panel closes and is never stored. Shared rooms always confirm.
+5. **App-registered tools** (draft in MCP Apps) ship behind their own default-off flag. In shared rooms they are delivered only to the panel of the member whose turn started the run, the same rule as other app tool calls.
+6. **`blob:` in the frame's image and media policy** is proposed, scoped to the view frame only. Security QA must approve it before it ships, together with the size, rate and image-dimension limits, whose final values come from staging measurements.
+
+Security QA of the protocol design runs before any bridge capability id leaves `dark`.
