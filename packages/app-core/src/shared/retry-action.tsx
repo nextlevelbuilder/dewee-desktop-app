@@ -1,5 +1,5 @@
 import { hashKey, type QueryKey } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../runtime";
 import { readMessages } from "./messages";
 import type { ReadFailure } from "./read-failure";
@@ -17,11 +17,41 @@ function readyAt(error: unknown, waitMs: number): number {
   return at;
 }
 
+/** What focus may move to once a Try again is answered: a heading, or a notice that says something. */
+const FOCUS_TARGETS = 'h1, h2, h3, [role="alert"], [role="status"]';
+
+/**
+ * Called when a focused Try again leaves the page because its read was answered (the data
+ * loaded, or a different notice replaced it). Without this, focus falls to the document
+ * body. Once the new content is committed, and only if nothing else took focus, it moves
+ * to the notice that encloses the nearest region still on the page, else to the first
+ * heading or notice with text in that region, else to the region itself.
+ */
+function keepFocusNear(button: HTMLElement) {
+  const ancestors: HTMLElement[] = [];
+  for (let el = button.parentElement; el && el !== document.body; el = el.parentElement) ancestors.push(el);
+  setTimeout(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const region = ancestors.find((el) => el.isConnected);
+    if (!region) return;
+    const says = (el: Element | null): el is HTMLElement => el instanceof HTMLElement && (el.textContent ?? "").trim() !== "";
+    // A new notice can take over the old one's elements, leaving the region inside it: then the notice is the target.
+    const enclosing = region.closest(FOCUS_TARGETS);
+    const target = (says(enclosing) ? enclosing : Array.from(region.querySelectorAll(FOCUS_TARGETS)).find(says)) ?? region;
+    // Headings, notices and regions are not focusable by default; -1 keeps them out of the tab order.
+    if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    target.focus();
+  }, 0);
+}
+
 /**
  * "Try again", honouring the server's `retryAfterMs`: until the wait is over the button
  * stays focusable but inert, with the remaining time as its reason. While `busy` (a
  * retry is in flight) it is inert in the same way, with "Trying again…" as its reason.
- * It is one button in one place for every state, so focus stays on it.
+ * It is one button in one place for every state, so focus stays on it. When its read is
+ * answered and the button leaves while focused, focus moves to the new content
+ * (`keepFocusNear`).
  */
 export function RetryAction({
   failure,
@@ -51,9 +81,18 @@ export function RetryAction({
   // Announced once, when a wait this control showed is over; never every second.
   const [waited, setWaited] = useState(waiting);
   if (waiting && !waited) setWaited(true);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // A layout cleanup runs before the button leaves the document, so it can still tell whether it had focus.
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    return () => {
+      if (button && document.activeElement === button) keepFocusNear(button);
+    };
+  }, []);
   return (
     <span className="col" style={{ gap: 4, alignItems: "flex-start" }}>
       <button
+        ref={buttonRef}
         type="button"
         className={className}
         aria-disabled={inert || undefined}

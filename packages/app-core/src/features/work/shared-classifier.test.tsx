@@ -91,12 +91,14 @@ function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
  */
 function failsThenHolds() {
   let n = 0;
-  const held: { fail?: () => void } = {};
+  const held: { fail?: () => void; answer?: (value: unknown) => void; refuse?: (error: unknown) => void } = {};
   const handler = vi.fn(() => {
     n += 1;
     if (n <= 2) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
-    return new Promise((_, reject) => {
+    return new Promise((resolve, reject) => {
       held.fail = () => reject(new RpcError({ code: "UNAVAILABLE", message: "busy" }));
+      held.answer = resolve;
+      held.refuse = reject;
     });
   });
   return { handler, held };
@@ -430,4 +432,66 @@ describe("work screens keep Try again in place while it runs", () => {
     renderTask({ "native_task.get": () => ({ ...TASK, run_id: "run-1" }), "run.timeline.get": handler });
     await expectRetryInPlace(held);
   }, 10_000);
+});
+
+describe("an answered Try again leaves focus on the new content, never on the page body", () => {
+  /** Focus Try again, start the held retry and wait until it is in flight. */
+  async function startRetry() {
+    const button = await screen.findByRole("button", { name: "Try again" }, AFTER_RETRY);
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    return button;
+  }
+
+  it("task detail: the task loads, and focus moves to its title", async () => {
+    const { handler, held } = failsThenHolds();
+    renderTask({ "native_task.get": handler });
+    const button = await startRetry();
+    await act(async () => held.answer?.(TASK));
+    const title = await screen.findByRole("heading", { name: "Restock report" });
+    expect(button.isConnected).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(title));
+  }, 10_000);
+
+  it.each([
+    ["NOT_FOUND", "Task not found"],
+    ["PERMISSION_DENIED", "You don't have access to this"],
+  ])(
+    "task detail: the read is answered with %s, and focus moves to the notice that explains it",
+    async (code, text) => {
+      const { handler, held } = failsThenHolds();
+      renderTask({ "native_task.get": handler });
+      await startRetry();
+      await act(async () => held.refuse?.(new RpcError({ code, message: code })));
+      const notice = (await screen.findByText(text)).closest('[role="status"], [role="alert"]');
+      await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      expect(document.activeElement).toBe(notice);
+    },
+    10_000,
+  );
+
+  it("inbox: the approvals list loads, and focus stays in the list rather than on the page body", async () => {
+    const { handler, held } = failsThenHolds();
+    renderInbox({ "exec.approval.list": handler });
+    await startRetry();
+    await act(async () => held.answer?.({ pending: [APPROVAL] }));
+    expect(await screen.findByRole("button", { name: "Review" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(screen.getByRole("tabpanel").contains(document.activeElement)).toBe(true);
+  }, 10_000);
+});
+
+describe("a sign-in remediation never turns an effect that may have run into 'not taken'", () => {
+  it("approve: an INTERNAL carrying a reauthenticate remediation stays an unknown outcome", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "INTERNAL", message: "x", details: { remediation: { action: "reauthenticate" } } });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    const dialog = await openApproval();
+    approveIn(dialog);
+    expect(await within(dialog).findByText(/Dewee didn't confirm the outcome\. We checked again:/)).toBeTruthy();
+    expect(within(dialog).queryByText(/session has expired/)).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
 });
