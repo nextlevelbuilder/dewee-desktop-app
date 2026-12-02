@@ -86,9 +86,10 @@ calls the client API. The WebView sees display identity and server answers only.
    - **Linux:** only the start address, which carries no secret, is on the command line. The
      account check keeps other accounts from getting the redirect, from taking a slot and from
      completing the sign-in. It cannot keep them from connecting: their connections wait in the
-     same queue as the browser's, so another account can still slow a sign-in down, more so
-     when the socket-table fallback is in use. The person's browser must run under the same
-     computer account as the app.
+     same queue as the browser's, so another account can still slow a sign-in down, by seconds
+     when the socket-table fallback is in use. Measured runs are listed below; they do not
+     prove that no load could ever stop a sign-in. The person's browser must run under the
+     same computer account as the app.
    - **macOS:** no helper process carries the address on its command line.
    - **Windows:** other standard accounts cannot read another account's process arguments, so
      nothing changes there.
@@ -100,6 +101,12 @@ calls the client API. The WebView sees display identity and server answers only.
      slow lookup under a connection flood from another account, for `/start` and the callback;
    - the kernel answer and table parsing against fixed messages and rows;
    - on Linux CI, both real lookups on a self-connection, over IPv4 and dual-stack;
+   - on a Linux runner (Ubuntu 22.04) with two accounts, the real lookup and a stand-in
+     browser: the other account got no byte back from `/start` or the callback, even with the
+     exact `state`, over IPv4 and dual-stack. While it also flooded the listener with
+     connections and held many sockets, the browser's first request to `/start` and to the
+     callback succeeded in every trial. With the socket-table fallback forced, the requests
+     also succeeded but some took a few seconds;
    - on macOS CI, the real `NSWorkspace` hand-off called off the main thread, with addresses
      that open nothing.
 
