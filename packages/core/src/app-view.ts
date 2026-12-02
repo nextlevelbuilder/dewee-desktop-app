@@ -46,6 +46,8 @@ export const APP_VIEW_CSP = [
 // scheme://host[:port], lowercase, with nothing after it.
 const ORIGIN = /^([a-z][a-z0-9+.-]*):\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::(\d{1,5}))?$/;
 const LOOPBACK = /^(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])$/;
+/** One DNS label: letters, digits and inner hyphens, never empty. */
+const LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 /** Schemes that name no server a frame could be served from, refused even as `scheme://localhost`. */
 const DENIED_SCHEMES = new Set(["javascript", "data", "vbscript", "blob", "file", "about"]);
 
@@ -56,12 +58,14 @@ const DENIED_SCHEMES = new Set(["javascript", "data", "vbscript", "blob", "file"
  * scheme only as `scheme://localhost`, as they are on macOS and Linux. Compared as exact
  * strings, so it must already be in the form a browser reports: no default port (443 for
  * `https`, 80 for `http`) and no leading zero, which a browser drops and the value would
- * then never match.
+ * then never match. A host name is dot-separated labels, none empty and none starting or
+ * ending with a hyphen, so no trailing dot either.
  */
 export function isAppViewOrigin(value: string): boolean {
   const m = ORIGIN.exec(value);
   if (!m) return false;
   const [, scheme, host, port] = m;
+  if (!(host as string).startsWith("[") && !(host as string).split(".").every((label) => LABEL.test(label))) return false;
   if (port !== undefined) {
     const n = Number(port);
     if (port.startsWith("0") || n < 1 || n > 65535) return false;
@@ -137,13 +141,18 @@ const REFUSED_HEADERS = {
  * method on `/` is 405 and every other path is 404, so the origin serves no app code, API
  * or asset. `pathname` is the request path without its query.
  */
+/** The sandbox origin's refusal: 404 with no body for HEAD, and none of the proxy's headers. */
+export function appViewRefusal(method: string): AppViewSandboxResponse {
+  return { status: 404, headers: { ...REFUSED_HEADERS }, body: method === "HEAD" ? null : "Not found" };
+}
+
 export function appViewSandboxResponse(
   method: string,
   pathname: string,
   proxyDocument: string,
   hostOrigin: string,
 ): AppViewSandboxResponse {
-  if (pathname !== "/") return { status: 404, headers: { ...REFUSED_HEADERS }, body: method === "HEAD" ? null : "Not found" };
+  if (pathname !== "/") return appViewRefusal(method);
   if (method !== "GET" && method !== "HEAD") {
     return { status: 405, headers: { ...REFUSED_HEADERS, allow: "GET, HEAD" }, body: "Method not allowed" };
   }

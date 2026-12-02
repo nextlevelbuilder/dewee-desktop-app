@@ -61,6 +61,38 @@
       "valid": false
     },
     {
+      "value": "https://.",
+      "valid": false
+    },
+    {
+      "value": "https://a..b",
+      "valid": false
+    },
+    {
+      "value": "https://.example",
+      "valid": false
+    },
+    {
+      "value": "https://-a.example",
+      "valid": false
+    },
+    {
+      "value": "https://a-.example",
+      "valid": false
+    },
+    {
+      "value": "https://apps.example.",
+      "valid": false
+    },
+    {
+      "value": "http://dewee-app.localhost.",
+      "valid": false
+    },
+    {
+      "value": "https://xn--bcher-kva.example",
+      "valid": true
+    },
+    {
       "value": "https://example.com/",
       "valid": false
     },

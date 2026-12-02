@@ -13,7 +13,7 @@ Every host serves the same bytes: the web dev server (`apps/web/dev/app-view-san
 
 ## Serving the proxy
 
-- **What to serve:** serve `proxy.html` as the only document of the sandbox origin, at `/`, for `GET` and `HEAD`. Answer any other method on `/` with 405 and every other path with 404, and set no cookies. `appViewSandboxResponse` in `packages/core` makes this decision for TypeScript hosts.
+- **What to serve:** serve `proxy.html` as the only document of the sandbox origin, at `/`, for `GET` and `HEAD`. Answer any other method on `/` with 405 and every other path with 404, and set no cookies. Answer the sandbox host name in any other form (another scheme or port, a trailing dot) with the same 404 for every path, never with the app. `appViewSandboxResponse` in `packages/core` makes this decision for TypeScript hosts.
 - **Placeholder:** replace `__DEWEE_APP_VIEW_HOST_ORIGIN__` with the host page's exact origin. It appears exactly once.
   - The proxy accepts messages only from that origin and posts only to it.
   - It never reads `document.referrer` or `location.ancestorOrigins`.
@@ -32,6 +32,7 @@ An origin is compared as an exact string, `scheme://host[:port]`, in lowercase w
 - `https` is allowed on any host.
 - Plain `http` is allowed only on a loopback host: `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. This covers local development and the desktop scheme on Windows (`http://dewee-app.localhost`).
 - A custom scheme is allowed only as `scheme://localhost`, as on macOS and Linux. The schemes `javascript`, `data`, `vbscript`, `blob`, `file` and `about` are never allowed, not even as `scheme://localhost`.
+- A host name is dot-separated labels of letters, digits and inner hyphens: no empty label, no label starting or ending with a hyphen, and no trailing dot. An internationalised name is written in its punycode form.
 - An origin carries no default port (443 for `https`, 80 for `http`) and no leading zero in its port, as a browser reports it.
 - The sandbox origin must differ from the app's own origin.
 
