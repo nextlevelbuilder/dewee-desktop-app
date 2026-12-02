@@ -4,19 +4,10 @@ import { nativeCard } from "../../features/work/board";
 import { type StopOutcome, useLastStop, useNativeTask, usePendingStops, useStopTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { NativeTask } from "../../features/work/parse";
-import { StatusChip } from "../../features/work/parts";
+import { SignInAgain, StatusChip } from "../../features/work/parts";
 import { Recheck } from "../../features/work/recheck";
 import { useT } from "../../runtime";
 import { mcpTaskMessages } from "./messages";
-
-/** Why Dewee refused a stop, by error code; unlisted codes get the generic reason. */
-const REFUSAL_REASON: Record<string, "refusedWhy.access" | "refusedWhy.policy" | "refusedWhy.invalid" | "refusedWhy.revoked"> = {
-  UNAUTHORIZED: "refusedWhy.access",
-  PERMISSION_DENIED: "refusedWhy.access",
-  POLICY_DENIED: "refusedWhy.policy",
-  INVALID_REQUEST: "refusedWhy.invalid",
-  TENANT_ACCESS_REVOKED: "refusedWhy.revoked",
-};
 
 /** Sent as the stop reason. Fixed, not localized, so audit records read the same in every UI language. */
 export const STOP_REASON = "Cancelled from the Dewee client task view";
@@ -145,7 +136,11 @@ function StopResult({
           </>
         ) : outcome.kind === "refused" ? (
           <>
-            <Chip tone="bad">{tw("status.blocked")}</Chip> {t("stop.refused")} {t(REFUSAL_REASON[outcome.code] ?? "refusedWhy.invalid")}
+            <Chip tone="bad">{tw("status.blocked")}</Chip> {t("stop.refused")} {t(`refusedWhy.${outcome.reason}`)}
+          </>
+        ) : outcome.kind === "signed-out" ? (
+          <>
+            <Chip tone="warn">{tw("status.signed-out")}</Chip> {t("stop.signed-out")}
           </>
         ) : outcome.kind === "paused" ? (
           <>
@@ -162,6 +157,7 @@ function StopResult({
       <div className="row">
         <Button onClick={onClose}>{t("close")}</Button>
         {canTryAgain && <Button onClick={onTryAgain}>{t("stopAgain")}</Button>}
+        {outcome.kind === "signed-out" && <SignInAgain />}
       </div>
     </div>
   );

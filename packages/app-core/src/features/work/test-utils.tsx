@@ -76,7 +76,7 @@ export function renderScreen(
     </RuntimeProvider>
   );
   const view = render(strict ? <StrictMode>{app}</StrictMode> : app);
-  return { ...view, router, request };
+  return { ...view, router, request, transport };
 }
 
 /**

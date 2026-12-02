@@ -24,5 +24,5 @@ export function useDevices() {
     enabled,
     ...useReadRetry(queryKey),
   });
-  return { ...query, enabled, allowed: shouldLoadDevices(availability, demo) };
+  return { ...query, queryKey, enabled, allowed: shouldLoadDevices(availability, demo) };
 }
