@@ -1001,10 +1001,10 @@ The owner kept every element below on 2026-12-02. The last column states the dec
 | --- | --- | --- | --- |
 | Community mini-app store with install counts, "Submit to community", official review pipeline (16, 20) | PRD non-goal "Do not rebuild … marketplace backend"; R29 "no mandatory public marketplace"; integration doc "no second marketplace", registry maturity unverified | PRD scope, R29, DEWEE-INTEGRATION | **Keep.** The catalog, counts, ratings and review pipeline are a signed, reviewed catalog served by Dewee; the client consumes it and hosts no second marketplace. |
 | "Isolated app" renderer: publisher HTML/JS in a sandbox with a Dewee SDK (18, 20) | R32 "arbitrary custom UI outside MCP Apps" is Later; AGENTS.md "No unapproved arbitrary code" | PRD R32, AGENTS.md | **Keep.** Only signed, reviewed packages, rendered in the isolated content origin of the MCP Apps host (no third isolation lane). Hot reload is development-only behind a flag. |
-| Official business mini-apps (stock, orders, calendar, notes, kanban) with refunds (04, 16, 17) | PRD non-goals (no CRM/Notion-like rebuild); refund approval is a money-moving action | PRD scope, AGENTS.md | **Keep** as official extension packages that read only connected, authorized sources. Refund is a typed Dewee approval bound to the action and rechecked at the side effect. |
+| Official business mini-apps (stock, orders, calendar, notes, kanban) with refunds (04, 16, 17) | PRD non-goals (no CRM/Notion-like rebuild); refund approval is a money-moving action | PRD scope, AGENTS.md | **Keep** as official extension packages that read only connected, authorized sources: Google Calendar for the calendar app, and Google Sheets for stock and orders (owner, 2026-12-02: "Google Calendar + Sheets"). Writes go through a typed approval. Refund is a typed Dewee approval bound to the action and rechecked at the side effect. |
 | Two-way external channel bridge for a room (07) | not in PRD/R-list | PRD | **Keep.** Linking a channel conversation to a room needs explicit authorization. External participants stay unverified data, never workspace members. |
 | "Trust this certificate for this server only" (01) | local TLS exception lowers a security boundary | AGENTS.md security | **Keep** on desktop. Trust is per server, fingerprint-pinned, explicitly confirmed in trusted UI, revocable and never global. MDM or admin-provisioned trust is preferred. On web the browser owns trust, so the UI explains that. |
-| "Pay for accepted work, not tokens" headline (28) | pricing claim not in PRD | PRD | **Kept, needs an owner answer.** The current published pricing does not support the claim. |
+| "Pay for accepted work, not tokens" headline (28) | pricing claim not in PRD | PRD | **Keep the page, neutral headline** (owner, 2026-12-02: "Dùng câu trung tính (Recommended)"). The line matches current pricing: one license per workspace, with model costs paid through the customer's own provider. It changes when the pricing changes. |
 | Undo accept (2 min) and Undo send (5 s) (08, 30) | needs server-side reversible decision semantics; one logical decision rule | R07, R16 | **Keep** with a server-owned window. Undo send is an authorized retract inside that window; the client never delays the send. |
 | Agent approval policy radios in a room panel, linked as workspace "Agent approvals" (24, 29 nav) | scope ambiguous (room vs workspace); admin ceiling must be server policy | R16, AGENTS.md authority | **Keep** as a workspace policy page with an admin ceiling; a room may only narrow it (assumption recorded on its issue). |
 | Approval "Edit draft" (04) | an approval is bound to its action hash | R16 | **Keep.** An edited action is a new action with a new hash, and it needs a new approval. The old case is superseded. |
@@ -1064,7 +1064,7 @@ Client issues are in this repository. Upstream owners are in nextlevelbuilder/de
 | X29 hot reload | a, d | #114 | none |
 | Mini-app panels on macOS / Linux | a, d | #115 / #116 | none (Windows is #85) |
 | X01–X04, A16, A24, X30 community catalog and publishing | c, d | #117 | dewee#2615 (under dewee#329) |
-| C25, A22, X10 official stock, orders and calendar apps | c | #118 | dewee#3233, dewee#3232, dewee#3374 |
+| C25, A22, X10 official stock, orders and calendar apps (Google Sheets and Google Calendar) | c | #118 | dewee#3395 (connectors), dewee#3233, dewee#3374 |
 | X11 refund from a widget | b, c, d | #119 | dewee#3367 (decide; existing refund action kind), dewee#1440 (refund continuation adapter binding the side effect) |
 | C07, C15, C16, C26, C35, X22, X23, X25 pins and widgets | c | #120 | dewee#3230 |
 | S10, C24, Z13, C44, X08, X27 dock, panel, room bindings, SDK | a, c | #121 | dewee#3233, dewee#3374 |
@@ -1073,7 +1073,7 @@ Client issues are in this repository. Upstream owners are in nextlevelbuilder/de
 | Z09 undo send, W08 undo acceptance | c, d | #124 | dewee#3230, dewee#3231 |
 | C14 edit approval draft | c, d | #125 | dewee#1440 (relay after dewee#3367) |
 | W20 pause, Z08 templates | c | #126 | dewee#3328 (relay after dewee#3368) |
-| A21, W18, K06, M12, M13 metrics and spend; board 28 headline | c, d | #127 | dewee#3231, dewee#3328, dewee#3369, dewee#2865, dewee#2757 |
+| A21, W18, K06, M12, M13 metrics and spend; board 28 neutral headline | c, d | #127 | dewee#3231, dewee#3328, dewee#3369, dewee#2865, dewee#2757 |
 | K13 add document, K14 connect Drive | b, c | #128 | dewee#3387, dewee#3388 |
 | K03 new agent, K08 change permissions | b | #129 | dewee#3371 |
 | M09 audit export | c | #130 | dewee#3386 |

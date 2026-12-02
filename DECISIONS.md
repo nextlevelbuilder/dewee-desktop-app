@@ -69,6 +69,19 @@ What it does not change:
   - The community store is a signed, reviewed catalog that Dewee serves. This repository does not host a second marketplace.
 - "Keep" changes scope and ownership. It does not make a feature available. Availability still comes from server capability negotiation.
 
+Owner answers to the two questions D23 left open (2026-12-02, Asia/Saigon). The owner's chosen options, verbatim:
+
+1. **Usage page headline (board 28):** "Dùng câu trung tính (Recommended)".
+   - The page uses a neutral line that matches current pricing: one license per workspace, with AI model costs paid through the customer's own provider.
+   - English: "One license per workspace. AI model costs go through your own provider."
+   - Vietnamese: "Một giấy phép cho mỗi workspace. Chi phí mô hình AI trả qua nhà cung cấp của bạn."
+   - The client does not hardcode prices. The line changes when the pricing changes. "Pay for accepted work, not tokens" is not used.
+2. **Data sources for the official business mini-apps:** "Google Calendar + Sheets".
+   - The calendar app and the Home "Today" card use Google Calendar. The stock and orders apps use Google Sheets. Other sources come later.
+   - Connector OAuth and credentials stay server-side, in the vault and console, and never reach the WebView.
+   - Reads go through typed Gateway operations scoped to the workspace.
+   - Any write, such as an order change, goes through a typed approval rechecked at the side effect.
+
 ## What makes this worth building
 
 Dewee's durable value is agent coordination, governance and organizational knowledge. Dewee client makes that accessible in everyday work. A Slack clone alone is not a defensible product. A new terminal alone is also not a defensible product. The combination of human/agent collaboration, shared work context, safe execution and visible evidence is the hypothesis.

@@ -81,7 +81,7 @@ The gates are explicit. A wave starts only when its listed blockers are merged i
 | U-B | dewee | #3371 (with the K03, K08 and C38 relay), #3372, #3375, #3381, #3382, #3387, #3389 | #3389: per domain, after that domain's U-A route merges. #3387: after #3370 and #3234 |
 | C-1 | client | #112 (after #107); #113 and #114 (after #85 and #93); #115 and #116 (after #85 on Windows) | In-flight client PRs; for #113, also the U-C entry route |
 | External | dewee | dewee#3232 (MCP conformance and Apps bridge, G5a #7) and dewee#3234 (attachments, G7 #10): owned by their own epics, not scheduled here | Their epics |
-| U-C | dewee | dewee#3233 → #3390 → #2615; #3230 (pins, retract window, widget parts, room links); #3231 (acceptance and revert window); #1440 (amendment, cadence policy); #3328 (pause, templates, metrics); #2618 link; #2865 and #2757 spend dimensions; #3386 (after #3373); #3388 | Owner issues, each under its own claim; no claim taken here |
+| U-C | dewee | dewee#3233 → #3390 → #2615; #3230 (pins, retract window, widget parts, room links); #3231 (acceptance and revert window); #1440 (amendment, cadence policy); #3328 (pause, templates, metrics); #2618 link; #2865 and #2757 spend dimensions; #3386 (after #3373); #3388 and #3395 (Google Calendar and Sheets connectors; they share the Google OAuth handoff with #3388) | Owner issues, each under its own claim; no claim taken here |
 | C-2 | client | #119, #125, #126, #129 (after #102); #117, #118, #121 (after #93 and dewee#3233); #120, #122, #123, #124 (after dewee#3230 and #3231); #127, #128, #130, #131 | The U-B or U-C route each issue names |
 
 Within C-2, each issue may land its UI first against the proposed contract, behind its dark flag and with fixtures marked `DEMO DATA`. It is wired to the relay when the route merges. Only the wired slice counts toward done.
@@ -153,10 +153,12 @@ Every slice ships dark. To roll back, turn off the client capability id or the s
 | Integration | Each feature with the flag off, denied, pending, revoked, unknown outcome and reconnect, on both hosts' adapters |
 | End to end | One journey per issue on web/PWA and desktop against a test workspace; escape probes for #113–#116 on real WebViews; #112 against a private-CA server |
 
-## Needs owner decision
+## Owner decisions (2026-12-02)
 
-1. **Board 28 headline (#127).** "Pay for accepted work, not tokens" does not match the current published pricing. Show it only after pricing changes, or keep the page with neutral copy?
-2. **Official business apps (#118).** Which commerce and calendar systems back the official stock, orders and calendar apps first?
+Both open questions are answered and recorded under D23 in DECISIONS.md.
+
+1. **Board 28 headline (#127):** "Dùng câu trung tính (Recommended)". The headline is a neutral line that matches current pricing: one license per workspace, with model costs paid through the customer's own provider. It changes when the pricing changes.
+2. **Official business apps (#118):** "Google Calendar + Sheets". The calendar uses Google Calendar; stock and orders use Google Sheets. The upstream connectors and typed operations are dewee#3395, filed because none existed. #118 waits for #3395 in U-C. Other sources come later.
 
 ## Assumptions
 
