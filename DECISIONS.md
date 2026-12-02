@@ -104,16 +104,26 @@ Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 
 ### Amendment to D23 (2026-12-02): mini-app direction
 
-Date: 2026-12-02 (Asia/Saigon). Decided by the advisor under the owner's authorization, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). The original D23 text above is unchanged. The direction is recorded in [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui).
+Date: 2026-12-02 (Asia/Saigon). Decided under the owner's mini-app delegation, by the advisor unless a point names another decider. The delegation, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). The original D23 text above is unchanged. The direction is recorded in [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui).
 
-These four points change earlier owner decisions. The owner can reverse each of them:
+These seven points change or narrow earlier decisions, by the owner or under the owner's authorization. The owner can reverse each of them:
 
 1. **D23 applies to packages, not to third-party MCP `ui://` apps.** The signed, reviewed-package rule covers packages. Third-party `ui://` apps from MCP servers follow PRD R44 instead: lane 4 only, off by default and enabled per MCP server by a workspace admin, labelled "Unverified", limited to that server's own tools through the Gateway, and reviewed as a package before they can be pinned or published.
 2. **Shared-room consent is wider than the owner's choice (a).** Choice (a), made by the owner on 2026-12-02 and recorded on [#151](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/151#issuecomment-7333805580): in a shared room, the requester consents before each agent read of app data, and the consent is server-checked, single-use and bound to the requester, app, tool and argument digest. The requester now also consents when an app pushes context to the agent and when the agent writes to an app (host bridge, #151). These consents keep the same server-checked, single-use binding.
 3. **No review SLA for community packages in beta.** The reviewer roles in answer 3 are unchanged.
 4. **PRD R32 is widened.** The original D23 text above keeps "Other custom UI outside MCP Apps stays under R32 (Later)". This amendment brings generative-UI lanes 2 (core catalog) and 3 (declarative composition) into scope for beta, with option A as beta DONE; see the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui). The advisor decided it under the owner's authorization, and the coordinator instructed this change to record it.
+5. **Lane 3 runs only in personal DMs in beta** (U1, recorded on [dewee#3419](https://github.com/nextlevelbuilder/dewee/issues/3419), 2026-12-02, with its later `sendDataModel` correction there). This narrows point 4 and PRD R32.
+   - **Personal DM** has the meaning in the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui): a room whose only human member is the requester, with the agent as the other party, where the agent, the room and the app all belong to the same workspace. The Gateway decides this, never the client. A cross-workspace DM is never personal.
+   - **Shared rooms.** They open for lane 3 only after its security controls (#165) pass an independent re-QA.
+   - **Agent output.** When the agent writes paths on its own surface, that is agent output and needs no consent.
+   - **Consent in shared rooms**, after that re-QA: consent (a) applies to every effect, and to `action.context`, `agent.message` events and pushed context.
+   - **`sendDataModel`** is not consentable: the Gateway rejects it when it compiles a composition.
+6. **Bridge data is desktop-only in beta** (host bridge design §1.1, #169; recorded on #158 and dewee#3419). This narrows D23's shared web/PWA and desktop scope for lane 4.
+   - Bridge data reaches lane-4 views only on desktop engines where #158 has closed the egress channels, WebView2 first.
+   - On web/PWA, a reviewed package gets only the #133 baseline and no app data, or does not render at all, and untrusted lane-4 views stay off.
+7. **G5a's official MCP App is evidenced on desktop only in beta.** Decided by the coordinator on 2026-12-02 under the owner's mini-app delegation; reversible by the owner. This narrows the PRD rule that G0–G5b and G7 need shared web/PWA and desktop evidence. Web/PWA evidence for that sample is N/A, because third-party `ui://` views, including official MCP App samples, stay off there until #158 closes the egress channels. The rest of G5a keeps its web/PWA evidence.
 
-Published compositions are a package type in the same signed, reviewed catalog that D23 describes, reviewed under the reviewer roles in answer 3. Compositions used only inside a room or workspace, and never published, need no review.
+Published compositions are a package type listed in the same reviewed catalog that D23 describes, reviewed under the reviewer roles in answer 3. Each is signed with a composition-purpose key, never the catalog key (PRD mini-app direction, signing keys). Compositions used only inside a room or workspace, and never published, need no review.
 
 ## What makes this worth building
 
