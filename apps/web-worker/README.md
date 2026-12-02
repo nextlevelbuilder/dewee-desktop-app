@@ -161,12 +161,11 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
     or message; a code outside the known contract codes and `http_<status>` is logged as
     `other`), so a new
     upstream code shows up in the logs instead of passing as an outage.
-  - A lost refresh answer ends the sign-in (upstream nextlevelbuilder/dewee#3377). If the
+  - A lost refresh answer ends the sign-in (tracked upstream). If the
     upstream rotated the pair but the answer never arrived (network loss, the 15 s refresh
     timeout, the Durable Object restarting during a deploy), the next refresh sends the old token,
     the upstream treats it as a replay and revokes the sign-in. The app asks to sign in again and
-    restores the page. A fix needs the upstream grace window or idempotent refresh that #3377
-    proposes.
+    restores the page. A fix needs the grace window or idempotent refresh proposed upstream.
   Upstream error envelopes, including `membership_suspended` and `client_unavailable`, pass
   through unchanged. A plain upstream 404 (client API switched off) becomes
   `client_api_unavailable`.
@@ -341,8 +340,8 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 
 - Several things wait on upstream follow-ups:
   - starting a brand-new conversation: the relay has no route to create an empty conversation
-    (nextlevelbuilder/dewee#3376). The web app shows it as not available yet;
-  - a lost refresh answer ends the sign-in (nextlevelbuilder/dewee#3377 proposes a grace window or
+    (tracked upstream). The web app shows it as not available yet;
+  - a lost refresh answer ends the sign-in (tracked upstream, with a proposed grace window or
     idempotent refresh);
   - run status;
   - setup-card actions (`ui_action` frames are not shown).

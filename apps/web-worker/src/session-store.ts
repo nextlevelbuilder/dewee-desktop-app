@@ -215,7 +215,7 @@ export class SessionStore implements SessionApi {
     // Read again inside the flight, so the newest refresh token is the one spent.
     const s = await this.load();
     if (!s) return { ok: false, reason: "ended" };
-    // Known limit, tracked upstream in nextlevelbuilder/dewee#3377: when the upstream rotated
+    // Known limit, tracked upstream: when the upstream rotated
     // the pair but its answer never arrived (network loss, the refresh timeout, this object
     // restarting during a deploy), the next refresh sends the old token, the upstream treats it
     // as a replay (`token_revoked`) and the sign-in ends. The app then asks to sign in again and
