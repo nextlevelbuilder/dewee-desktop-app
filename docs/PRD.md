@@ -167,12 +167,12 @@ Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox c
 
 **Pre-build gates.** No implementation issue is opened for this direction, and no build lane is assigned, until all of these close. That covers lanes 2 and 3, the lane-4 data-model wiring and the host bridge (#151). Third-party `ui://` apps follow the narrower rule after the list.
 1. The A2UI 1.0 and latest ext-apps specifications are read, and field names are fixed from them.
-2. Whether WebView2 can disable WebRTC for the mini-app origin is established, and WebRTC and preconnect egress from mini-app views is closed (#158).
+2. #158 is resolved: whether WebView2 can disable WebRTC for the mini-app origin is established, and WebRTC and preconnect egress from mini-app views is either closed, or accepted by an explicit owner decision under the bounded policy that #158 describes.
 3. The two upstream facts on dewee#3419 are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
 4. Independent security QA of lane 3.
 5. An independent QA re-read of the host bridge design at `fdb3bc6` (branch `docs/mini-app-host-bridge`, on hold). The bridge stays on hold until this closes.
 
-Third-party `ui://` apps, including official MCP App samples, wait only on the gates that apply to them: gate 1 (the ext-apps specification read), gate 2 (#158, WebRTC and preconnect egress) and gate 5 (the bridge re-read). They do not wait on the lane-3 security QA or the other gates. R44's official sample and the MVP alpha MCP gate (G5a in the [MVP roadmap](../plans/MVP.md)) therefore wait on those three gates, because `apps-isolated` and `apps-community` stay dark until #158 is fixed.
+Third-party `ui://` apps, including official MCP App samples, wait only on the gates that apply to them: the ext-apps part of gate 1 (the ext-apps specification read), gate 2 (#158, WebRTC and preconnect egress) and gate 5 (the bridge re-read). They do not wait on the lane-3 security QA or the other gates. R44's official sample and the MVP alpha MCP gate (G5a in the [MVP roadmap](../plans/MVP.md)) therefore wait on those three gates, because #158 allows no third-party or untrusted view to render until it is resolved.
 
 ## Proposed acceptance targets
 
