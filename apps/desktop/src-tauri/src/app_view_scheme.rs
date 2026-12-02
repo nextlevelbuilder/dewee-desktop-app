@@ -100,6 +100,7 @@ pub fn app_view_origin() -> Option<&'static str> {
 /// after it; `https` on any host, plain `http` on a loopback host only, and a custom
 /// scheme only as `scheme://localhost`, never one that names no server (`javascript`,
 /// `data`, ...). The port, if any, is as a browser reports it: no default, no leading zero.
+/// A host name is dot-separated DNS labels (`is_dns_label`), so no trailing dot either.
 pub fn is_app_view_origin(value: &str) -> bool {
     let Some((scheme, rest)) = value.split_once("://") else {
         return false;
@@ -137,11 +138,7 @@ pub fn is_app_view_origin(value: &str) -> bool {
                 Some((host, port)) => (host, Some(port)),
                 None => (rest, None),
             };
-            let host_ok = !host.is_empty()
-                && host.chars().all(|c| {
-                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-')
-                });
-            if !host_ok {
+            if !host.split('.').all(is_dns_label) {
                 return false;
             }
             (host, port)
@@ -170,6 +167,17 @@ pub fn is_app_view_origin(value: &str) -> bool {
 
 /// Schemes that never name a document origin, refused even as `scheme://localhost`.
 const NOT_ORIGIN_SCHEMES: [&str; 6] = ["javascript", "data", "vbscript", "blob", "file", "about"];
+
+/// One DNS label: lowercase letters, digits and inner hyphens, never empty. So a host has
+/// no empty label (`a..b`, `.example`) and no trailing dot; punycode (`xn--...`) passes.
+fn is_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
 
 fn is_loopback(host: &str) -> bool {
     let subdomain = |label: &str| {
@@ -783,6 +791,29 @@ mod tests {
         }
         assert!(is_app_view_origin("dewee-app://localhost"));
         assert!(is_app_view_origin("tauri://localhost"));
+    }
+
+    #[test]
+    fn host_names_are_whole_dns_labels() {
+        for value in [
+            "https://.",
+            "https://a..b",
+            "https://.example",
+            "https://-a.example",
+            "https://a-.example",
+            "https://apps.example.",
+            "http://dewee-app.localhost.",
+            "http://-x.localhost",
+        ] {
+            assert!(!is_app_view_origin(value), "{value}");
+        }
+        for value in [
+            "https://xn--bcher-kva.example",
+            "https://a-b.example",
+            "http://dewee-app.localhost",
+        ] {
+            assert!(is_app_view_origin(value), "{value}");
+        }
     }
 
     #[test]
