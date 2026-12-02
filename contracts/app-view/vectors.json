@@ -113,6 +113,30 @@
       "valid": false
     },
     {
+      "value": "javascript://localhost",
+      "valid": false
+    },
+    {
+      "value": "data://localhost",
+      "valid": false
+    },
+    {
+      "value": "vbscript://localhost",
+      "valid": false
+    },
+    {
+      "value": "blob://localhost",
+      "valid": false
+    },
+    {
+      "value": "file://localhost",
+      "valid": false
+    },
+    {
+      "value": "about://localhost",
+      "valid": false
+    },
+    {
       "value": "null",
       "valid": false
     },

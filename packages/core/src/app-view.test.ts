@@ -38,6 +38,19 @@ describe("MCP Apps view proxy contract", () => {
     for (const { value, valid } of vectors.origins) expect([value, isAppViewOrigin(value)]).toEqual([value, valid]);
   });
 
+  it("refuses the schemes that name no server, even on localhost, and keeps the desktop schemes", () => {
+    const denied = ["javascript", "data", "vbscript", "blob", "file", "about"];
+    for (const scheme of denied) {
+      const value = `${scheme}://localhost`;
+      expect([value, isAppViewOrigin(value)]).toEqual([value, false]);
+      // The shared vectors carry each one, so the desktop twin is held to the same rule.
+      expect(vectors.origins).toContainEqual({ value, valid: false });
+    }
+    expect(isAppViewOrigin("tauri://localhost")).toBe(true);
+    expect(isAppViewOrigin("dewee-app://localhost")).toBe(true);
+    expect(appViewOrigin("javascript://localhost", "https://chat.dewee.sh")).toBeNull();
+  });
+
   it("turns views off without an origin, with an invalid one, or with the app's own", () => {
     expect(appViewOrigin(undefined, "https://chat.dewee.sh")).toBeNull();
     expect(appViewOrigin("", "https://chat.dewee.sh")).toBeNull();

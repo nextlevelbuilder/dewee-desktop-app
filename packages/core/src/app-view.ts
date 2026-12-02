@@ -3,9 +3,10 @@
  * shared by every host. The proxy document itself is `contracts/app-view/proxy.html`; a
  * host serves it, with its placeholder filled by `fillAppViewProxy`, as the only document
  * of a separate origin, with `appViewProxyHeaders` as its response headers. Every host
- * serves the same bytes: the web Worker (on `DEWEE_CHAT_APP_VIEW_ORIGIN`, once an
- * environment sets it) and the web dev server do; the desktop app is pending, and
- * supplies no sandbox origin until it does. See `contracts/app-view/README.md` for
+ * serves the same bytes: the web dev server (`apps/web/dev/app-view-sandbox.ts`), the
+ * chat web Worker (on `DEWEE_CHAT_APP_VIEW_ORIGIN`, when an environment sets it) and, on
+ * Windows, the desktop app (`apps/desktop/src-tauri/src/app_view_scheme.rs`, landing with
+ * #134). A host that does not serve it supplies no sandbox origin and its views stay off. See `contracts/app-view/README.md` for
  * the wire protocol between the host page and the proxy.
  */
 
@@ -19,7 +20,8 @@ export const APP_VIEW_HOST_PLACEHOLDER = "__DEWEE_APP_VIEW_HOST_ORIGIN__";
 
 /**
  * The view's content policy, without `frame-ancestors`. Inline script and style, and
- * `data:` images, media and fonts only: no network, no frames and no navigation of
+ * `data:` images, media and fonts only: no fetch, subresource or navigation requests
+ * (WebRTC and preconnect are outside CSP; see #158), no frames and no navigation of
  * frames (so a view cannot navigate itself to carry data out), no workers, plugins, base
  * URL or form targets. `'self'` appears nowhere, so the view cannot load from the proxy's
  * origin either. A view's own policy can only narrow this.
@@ -44,6 +46,8 @@ export const APP_VIEW_CSP = [
 // scheme://host[:port], lowercase, with nothing after it.
 const ORIGIN = /^([a-z][a-z0-9+.-]*):\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::(\d{1,5}))?$/;
 const LOOPBACK = /^(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])$/;
+/** Schemes that name no server a frame could be served from, refused even as `scheme://localhost`. */
+const DENIED_SCHEMES = new Set(["javascript", "data", "vbscript", "blob", "file", "about"]);
 
 /**
  * Whether `value` is an exact origin a view proxy may be served from or framed by:
@@ -65,6 +69,7 @@ export function isAppViewOrigin(value: string): boolean {
   }
   if (scheme === "https") return true;
   if (scheme === "http") return LOOPBACK.test(host as string);
+  if (DENIED_SCHEMES.has(scheme as string)) return false;
   return host === "localhost" && port === undefined;
 }
 
