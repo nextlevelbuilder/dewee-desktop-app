@@ -1,5 +1,5 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopSession, type HostBridge, SESSION_EVENT } from "./desktop-session";
 
@@ -76,7 +76,9 @@ describe("desktop session", () => {
 
     host.emit(signedOut(2));
     expect(seen).toEqual(["transport:signed-out", "listener:signed-out:signed-out"]);
-    await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+    const refused = await transport.request("agents.list").catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "UNAUTHENTICATED" });
+    expect(clientReasonOf(refused)).toBe("sign-in");
   });
 
   it("ignores a notification older than what it already knows", async () => {
@@ -329,6 +331,8 @@ describe("desktop session", () => {
     const { transport, capabilities } = await createDesktopSession(host.bridge);
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
+    // Written by this app, not the server: screens explain it in the person's language.
+    expect(clientReasonOf(error)).toBe("not-in-app");
     expect(capabilities.get("chat")).toBe("gated");
     for (const id of KEPT_FEATURE_IDS) expect(capabilities.get(id), id).toBe("gated");
   });

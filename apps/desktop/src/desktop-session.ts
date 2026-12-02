@@ -11,6 +11,7 @@ import {
 } from "@dewee/app-core";
 import {
   type Capabilities,
+  ClientError,
   type ConnectionState,
   createCapabilities,
   defineMessages,
@@ -278,9 +279,10 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const transport: Transport = {
     kind: "desktop",
     async request<T>(method: string): Promise<T> {
-      if (current.session.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: `Sign in to use ${method}` });
+      if (current.session.status !== "signed-in")
+        throw new ClientError("sign-in", { code: "UNAUTHENTICATED", message: `Sign in to use ${method}` });
       // The desktop app reaches the server through the typed client relay, not Gateway RPC.
-      throw new RpcError({ code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });
+      throw new ClientError("not-in-app", { code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });
     },
     subscribe: () => () => {},
     onState: (listener) => states.on(listener),

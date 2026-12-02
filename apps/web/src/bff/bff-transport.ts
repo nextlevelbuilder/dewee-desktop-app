@@ -5,7 +5,7 @@
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read.
  */
-import { type ClientMethod, type ConnectionState, Emitter, type RequestOptions, RpcError, type Transport } from "@dewee/core";
+import { ClientError, type ClientMethod, type ConnectionState, Emitter, type RequestOptions, RpcError, type Transport } from "@dewee/core";
 import type { BffClient } from "./bff-client";
 
 const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -27,14 +27,14 @@ const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const list = (v: unknown, key: string): unknown[] => (isRec(v) && Array.isArray(v[key]) ? (v[key] as unknown[]) : []);
 
-const invalid = (message: string) => new RpcError({ code: "INVALID_REQUEST", message });
+const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
 
 /**
  * The client relay cannot start an empty conversation yet (nextlevelbuilder/dewee#3376):
  * a send needs an existing conversation of this member.
  */
 const newConversationUnavailable = () =>
-  new RpcError({
+  new ClientError("new-conversation-unavailable", {
     code: "METHOD_NOT_FOUND",
     message: "Starting a new conversation isn't available in Dewee Chat on the web yet.",
     details: { relayCode: "new_conversation_unavailable" },
@@ -198,12 +198,17 @@ export class BffTransport implements Transport {
    * and has its own deadline, so a caller's signal never cancels it.
    */
   private async workspacePath(fresh = false): Promise<string> {
-    if (this.current !== "connected") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
+    if (this.current !== "connected") throw new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue." });
     const ws = this.source.workspaceId() ?? (await this.source.ensureWorkspace?.(fresh)) ?? null;
     // Retryable: a workspace can open for this member at any time (one still being set up),
     // and a Retry press reads the list again past the BFF's short "none open" cache.
     if (!ws)
-      throw new RpcError({ code: "NOT_FOUND", message: "No workspace is open.", retryable: true, details: { relayCode: "no_workspace" } });
+      throw new ClientError("no-workspace", {
+        code: "NOT_FOUND",
+        message: "No workspace is open.",
+        retryable: true,
+        details: { relayCode: "no_workspace" },
+      });
     return `/bff/api/workspaces/${encodeURIComponent(ws)}`;
   }
 
@@ -230,7 +235,7 @@ export class BffTransport implements Transport {
         return (await this.client.json("POST", `${await this.workspacePath()}/chat/abort`, body)) as T;
       }
       default:
-        throw new RpcError({ code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
+        throw new ClientError("not-on-web", { code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
     }
   }
 
@@ -271,7 +276,7 @@ export class BffTransport implements Transport {
     }
     if (!res.body) {
       this.streams.delete(controller);
-      throw new RpcError({ code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
     }
     const frames = readFrames(res.body);
     const ctx: { agentId: string; sessionKey: string; runId?: string } = { agentId: p.agentId, sessionKey: p.sessionKey };
@@ -302,11 +307,11 @@ export class BffTransport implements Transport {
       first = await frames.next();
     } catch {
       this.streams.delete(controller);
-      throw new RpcError({ code: "UNAVAILABLE", message: "The answer could not be read." });
+      throw new ClientError("unreadable-answer", { code: "UNAVAILABLE", message: "The answer could not be read." });
     }
     if (first.done) {
       this.streams.delete(controller);
-      throw new RpcError({ code: "UNAVAILABLE", message: "The server closed the answer early." });
+      throw new ClientError("closed-early", { code: "UNAVAILABLE", message: "The server closed the answer early." });
     }
     if (first.value.event === "chat.error") {
       this.streams.delete(controller);

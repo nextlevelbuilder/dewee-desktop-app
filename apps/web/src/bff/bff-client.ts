@@ -11,7 +11,7 @@
  * (a refusal, an answer for another account, or a session read), it sends nothing more,
  * never adopts the other account's CSRF token, and discards answers for that account.
  */
-import { isAbortError, NoAnswerError, RpcError } from "@dewee/core";
+import { ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
 export interface BffUser {
@@ -57,7 +57,7 @@ export const ACCOUNT_CHANGED = "ACCOUNT_CHANGED";
 
 /** The refusal raised in this page once it knows the account changed: nothing was sent. */
 export const accountChangedError = () =>
-  new RpcError({
+  new ClientError("account-changed", {
     code: ACCOUNT_CHANGED,
     message: "This page is signed in as another account. Reload the page.",
     retryable: false,
@@ -327,7 +327,7 @@ export class BffClient {
     try {
       return (await res.json()) as T;
     } catch {
-      throw new RpcError({ code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
     }
   }
 }

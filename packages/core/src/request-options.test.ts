@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { classifyError } from "./classify-error";
 import { createFixtureTransport } from "./fixture-transport";
-import { isAbortError, isNoAnswer, NoAnswerError, RpcError } from "./transport";
+import { ClientError, clientReasonOf, isAbortError, isNoAnswer, NoAnswerError, RpcError } from "./transport";
 
 describe("no-answer marker", () => {
   it("marks a transport's no-answer error, and keeps its code and classification", () => {
@@ -31,6 +31,24 @@ describe("no-answer marker", () => {
     expect(isNoAnswer(abort)).toBe(false);
     // A deadline is not the caller's cancellation.
     expect(isAbortError(new DOMException("late", "TimeoutError"))).toBe(false);
+  });
+});
+
+describe("client-written failure marker", () => {
+  it("names a failure this client wrote, keeps its code for the classifier, and survives a copy", () => {
+    const err = new ClientError("no-workspace", { code: "NOT_FOUND", message: "No workspace is open.", retryable: true });
+    expect(err).toBeInstanceOf(RpcError);
+    expect(clientReasonOf(err)).toBe("no-workspace");
+    expect(clientReasonOf({ ...err })).toBe("no-workspace");
+    expect(classifyError(err)).toMatchObject({ kind: "not-found", retryable: true });
+    expect(isNoAnswer(err)).toBe(false);
+  });
+
+  it("is absent from a server's error and from anything that only looks like one", () => {
+    expect(clientReasonOf(new RpcError({ code: "NOT_FOUND", message: "gone" }))).toBeUndefined();
+    expect(clientReasonOf({ clientReason: "made-up" })).toBeUndefined();
+    expect(clientReasonOf(null)).toBeUndefined();
+    expect(clientReasonOf("no-workspace")).toBeUndefined();
   });
 });
 

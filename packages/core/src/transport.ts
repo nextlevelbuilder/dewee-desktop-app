@@ -67,6 +67,45 @@ export class NoAnswerError extends RpcError {
   }
 }
 
+/** Why this client failed a request itself, named so each screen explains it in the person's language. */
+export const CLIENT_REASONS = [
+  "sign-in",
+  "no-workspace",
+  "account-changed",
+  "unexpected-answer",
+  "unreadable-answer",
+  "closed-early",
+  "incomplete-request",
+  "new-conversation-unavailable",
+  "not-on-web",
+  "not-in-app",
+] as const;
+export type ClientReason = (typeof CLIENT_REASONS)[number];
+const clientReasons: ReadonlySet<string> = new Set(CLIENT_REASONS);
+
+/**
+ * A failure this client wrote itself, not a server's words. Its `message` is English, for
+ * logs only; a screen shows its own localized copy for `clientReason` (`clientReasonOf`).
+ * It keeps the code it is given, so `classifyError` reads it like any other `RpcError`.
+ */
+export class ClientError extends RpcError {
+  readonly clientReason: ClientReason;
+  constructor(clientReason: ClientReason, err: ErrorShape) {
+    super(err);
+    this.name = "ClientError";
+    this.clientReason = clientReason;
+  }
+}
+
+/**
+ * The reason of a failure this client wrote (`ClientError`), or undefined for any other
+ * error. A copy made by spreading still counts: the reason is an own field.
+ */
+export function clientReasonOf(err: unknown): ClientReason | undefined {
+  const reason = typeof err === "object" && err !== null ? (err as { clientReason?: unknown }).clientReason : undefined;
+  return typeof reason === "string" && clientReasons.has(reason) ? (reason as ClientReason) : undefined;
+}
+
 /** True when `err` is a caller's cancellation (an `AbortError`), not a failure of the request. */
 export function isAbortError(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError";

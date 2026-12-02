@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -303,6 +303,7 @@ describe("a page whose account another tab replaced", () => {
       (error: unknown) => ({ error }),
     );
     expect(result).toEqual({ error: expect.objectContaining({ code: "ACCOUNT_CHANGED" }) });
+    expect(clientReasonOf((result as { error?: unknown }).error)).toBe("account-changed");
     expect(JSON.stringify(result)).not.toContain("secret-agent-of-b");
     await vi.waitFor(() => expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
     const before = bff.calls.length;
@@ -781,6 +782,8 @@ describe("no open workspace", () => {
     const err = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
     expect((err as RpcError).details).toEqual({ relayCode: "no_workspace" });
     expect(classifyError(err)).toMatchObject({ kind: "not-found", retryable: true });
+    // This client wrote it, so screens explain it in the person's language, not in its English.
+    expect(clientReasonOf(err)).toBe("no-workspace");
   });
 
   it("reads from the BFF cache on automatic retries, and past it when the request is fresh", async () => {
@@ -831,8 +834,22 @@ describe("new conversations", () => {
     const err = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi" }).catch((e: unknown) => e);
     expect(classifyError(err).kind).toBe("unsupported");
     expect((err as RpcError).details).toEqual({ relayCode: "new_conversation_unavailable" });
+    expect(clientReasonOf(err)).toBe("new-conversation-unavailable");
     expect(bff.calls.length).toBe(before);
     expect(parts.parts.capabilities.get("rooms")).toBe("gated");
+  });
+});
+
+describe("failures this client writes", () => {
+  it("names each by its reason, so screens never show the client's English", async () => {
+    const { parts } = await boot({ "GET /bff/api/workspaces/ws_1/agents": () => new Response("<html>", { status: 200 }) });
+    const unreadable = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
+    expect(unreadable).toMatchObject({ code: "UNAVAILABLE" });
+    expect(clientReasonOf(unreadable)).toBe("unexpected-answer");
+    const unknownMethod = await parts.parts.transport.request("usage.summary").catch((e: unknown) => e);
+    expect(clientReasonOf(unknownMethod)).toBe("not-on-web");
+    const incomplete = await parts.parts.transport.request("chat.history", {}).catch((e: unknown) => e);
+    expect(clientReasonOf(incomplete)).toBe("incomplete-request");
   });
 });
 
