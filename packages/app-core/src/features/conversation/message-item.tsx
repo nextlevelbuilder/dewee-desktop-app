@@ -4,7 +4,7 @@ import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
-import { convMessages } from "./messages";
+import { clientReasonMessages, convMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { splitMentions } from "./ui-helpers";
 import { WidgetView } from "./widgets/widget-view";
@@ -48,10 +48,14 @@ export function MessageText({ text, names, small }: { text: string; names: strin
 function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }) {
   const t = useT(convMessages);
   const tr = useT(readMessages);
+  const tc = useT(clientReasonMessages);
   const waitId = useId();
-  // A rate limit's wait: Retry stays focusable but inert, with the time left as its reason.
-  const waitS = useSecondsLeft(m.delivery === "failed" ? (m.failure?.retryAt ?? null) : null) ?? 0;
+  // A rate limit's wait, whether it refused the message or left its outcome unknown: Retry
+  // and "Check and retry" stay focusable but inert, with the time left as their reason.
+  const settledBadly = m.delivery === "failed" || m.delivery === "unknown";
+  const waitS = useSecondsLeft(settledBadly ? (m.failure?.retryAt ?? null) : null) ?? 0;
   const waiting = waitS > 0;
+  const reason = m.failure?.clientReason ? tc(m.failure.clientReason) : m.failure?.reason;
   switch (m.delivery) {
     case "sending":
       return <div className="small muted">{t("sending")}</div>;
@@ -67,7 +71,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
             {m.delivery === "failed" ? t("failed") : m.unconfirmed ? t("unconfirmed") : t("unknown")}
           </Chip>
           {m.delivery === "unknown" && m.unconfirmed && <span className="sub">{t("unconfirmedNote")}</span>}
-          {m.failure?.reason && <span className="sub">{t("refusedReason", { reason: m.failure.reason })}</span>}
+          {reason && <span className="sub">{t("refusedReason", { reason })}</span>}
           {m.checkFailed && <span className="sub">{t("checkFailed")}</span>}
           {handlers.onRetry && canRetry && (
             <button

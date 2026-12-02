@@ -18,9 +18,9 @@ const runtime = {
   openExternal: () => {},
 };
 
-function list(messages: ChatMessage[], handlers: MessageHandlers = {}): ReactNode {
+function list(messages: ChatMessage[], handlers: MessageHandlers = {}, locale: "en" | "vi" = "en"): ReactNode {
   return (
-    <RuntimeProvider runtime={runtime}>
+    <RuntimeProvider runtime={locale === "en" ? runtime : { ...runtime, preferences: createPreferences(memoryStorage(), locale) }}>
       <MessageList
         messages={messages}
         run={null}
@@ -96,5 +96,41 @@ describe("delivery states", () => {
     rerender(list([failed(Date.now() - 1)], { onRetry: (id) => retried.push(id) }));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retried).toEqual(["x"]);
+  });
+
+  it("keeps Check and retry inert, with the time left, while a rate limit left the outcome unknown", () => {
+    const checked: string[] = [];
+    const unknown = (retryAt: number): ChatMessage => ({
+      id: "x",
+      author: { kind: "me", name: "Duy" },
+      text: "báo giá",
+      delivery: "unknown",
+      failure: { retryable: true, retryAt },
+    });
+    const { rerender } = render(list([unknown(Date.now() + 30_000)], { onRetry: (id) => checked.push(id) }));
+    const check = screen.getByRole("button", { name: "Check and retry" });
+    expect(check.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(check.getAttribute("aria-describedby") ?? "")?.textContent).toBe("You can try again in 30 s.");
+    expect(screen.getByRole("alert").textContent).toContain("Not confirmed yet");
+    fireEvent.click(check);
+    expect(checked).toEqual([]);
+    rerender(list([unknown(Date.now() - 1)], { onRetry: (id) => checked.push(id) }));
+    expect(screen.getByRole("button", { name: "Check and retry" }).getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check and retry" }));
+    expect(checked).toEqual(["x"]);
+  });
+
+  it("explains a refusal this client wrote in the person's language", () => {
+    const refused: ChatMessage = {
+      id: "x",
+      author: { kind: "me", name: "Duy" },
+      text: "báo giá",
+      delivery: "failed",
+      failure: { retryable: false, clientReason: "new-conversation-unavailable" },
+    };
+    render(list([refused], {}, "vi"));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Không được chấp nhận: Dewee Chat trên web chưa hỗ trợ bắt đầu cuộc trò chuyện mới.");
+    expect(alert.textContent).not.toMatch(/Starting a new conversation/);
   });
 });

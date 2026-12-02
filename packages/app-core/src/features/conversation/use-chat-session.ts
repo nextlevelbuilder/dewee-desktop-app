@@ -9,7 +9,7 @@ import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
 import { sendFailure } from "./errors";
 import { parseAgentEvent, parseHistory } from "./parse";
-import { useConversationScope } from "./scope";
+import { scopeOf, useConversationScope } from "./scope";
 import type { ChatMessage } from "./types";
 import {
   checksInFlight,
@@ -239,10 +239,17 @@ export function useChatSession(target: ChatTarget | null) {
         settleSend(from, id, { delivery: "sent" });
       } catch (err) {
         const f = sendFailure(err, transport.state());
-        const failure: ChatMessage["failure"] = { retryable: f.retryable, reason: f.reason };
-        // A rate limit's wait, bounded as for every other request (`clampRetryAfter`).
-        if (f.retryAfterMs !== undefined && failure) failure.retryAt = Date.now() + clampRetryAfter(f.retryAfterMs);
-        settleSend(from, id, { delivery: f.delivery, failure: f.delivery === "failed" ? failure : undefined });
+        // A rate limit's wait, bounded as for every other request (`clampRetryAfter`). It holds
+        // whether the message was refused or its outcome is unknown: neither Retry nor
+        // "Check and retry" sends it again before then.
+        const wait = f.retryAfterMs === undefined ? {} : { retryAt: Date.now() + clampRetryAfter(f.retryAfterMs) };
+        const failure: ChatMessage["failure"] =
+          f.delivery === "failed"
+            ? { retryable: f.retryable, reason: f.reason, clientReason: f.clientReason, ...wait }
+            : "retryAt" in wait
+              ? { retryable: true, ...wait }
+              : undefined;
+        settleSend(from, id, { delivery: f.delivery, failure });
       } finally {
         sendsInFlight.delete(id);
       }
@@ -296,10 +303,11 @@ export function useChatSession(target: ChatTarget | null) {
       const kept = !!stateRef.current.keep;
       const m = stateRef.current.local.find((x) => x.id === id);
       if (!m || !from || !agentId || !sessionKey) return;
+      // Not before the wait a rate limit asked for, whether the message was refused or its
+      // outcome is unknown. Checked before anything settles, which would clear the wait.
+      if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
       if (m.delivery === "failed") {
         if (m.failure?.retryable === false) return;
-        // Not before the wait a rate limit asked for.
-        if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
         return dispatchSend(from, id, m.text, m.toAgentId);
       }
       if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
@@ -312,9 +320,13 @@ export function useChatSession(target: ChatTarget | null) {
       try {
         // The check's own read, with no signal: bound to this outcome, not to the screen, so
         // it finishes even after the person switches away (and never joins a screen fetch
-        // that leaving would cancel). Its answer also refreshes the screen's history.
-        fresh = await readHistory(transport, conversation);
-        queryClient.setQueryData(historyQuery(transport, conversation).queryKey, fresh);
+        // that leaving would cancel). A person pressed it, so it asks for a fresh answer.
+        fresh = await readHistory(transport, conversation, { fresh: true });
+        // Its answer also refreshes the screen's history, but only under the account and
+        // workspace it was read for: a sign-out meanwhile cleared that cache for good.
+        if (scopeOf(useSession.getState()) === conversation.scope) {
+          queryClient.setQueryData(historyQuery(transport, conversation).queryKey, fresh);
+        }
       } catch {
         fresh = null;
       } finally {

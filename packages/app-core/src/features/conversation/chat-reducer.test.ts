@@ -1,4 +1,4 @@
-import { type AgentEvent, NoAnswerError, RpcError } from "@dewee/core";
+import { type AgentEvent, ClientError, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import {
   type ChatAction,
@@ -266,6 +266,12 @@ describe("failureReason", () => {
     expect(failureReason(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee didn't answer in time." }))).toBeUndefined();
     expect(failureReason(new Error("socket closed"))).toBeUndefined();
   });
+
+  it("never quotes a reason this client wrote itself, even from a copy of the error", () => {
+    const noWorkspace = new ClientError("no-workspace", { code: "NOT_FOUND", message: "No workspace is open.", retryable: true });
+    expect(failureReason(noWorkspace)).toBeUndefined();
+    expect(failureReason({ ...noWorkspace })).toBeUndefined();
+  });
 });
 
 describe("sendFailure", () => {
@@ -310,6 +316,12 @@ describe("sendFailure", () => {
     // The wait a flagged rate limit asked for travels with it, so Retry can honour it.
     const slow = Object.assign(rpc("RATE_LIMITED", { retryable: true }), { retryAfterMs: 9_000 });
     expect(sendFailure(slow, "connected")).toMatchObject({ delivery: "failed", retryable: true, retryAfterMs: 9_000 });
+    // So does the wait of an unflagged rate limit (all the web relay sends), or one flagged
+    // not retryable: the outcome stays unknown, and neither a check nor a resend comes first.
+    for (const retryable of [undefined, false]) {
+      const waited = Object.assign(rpc("RATE_LIMITED", { retryable }), { retryAfterMs: 9_000 });
+      expect(sendFailure(waited, "connected"), String(retryable)).toEqual({ delivery: "unknown", retryable: true, retryAfterMs: 9_000 });
+    }
     // A code that cannot say the message was not taken stays unknown, whatever its kind or flag.
     for (const code of ["IDEMPOTENCY_KEY_REUSED", "AGENT_TIMEOUT", "TENANT_NOT_FOUND"]) {
       expect(sendFailure(rpc(code, { retryable: false }), "connected"), code).toEqual({ delivery: "unknown", retryable: true });
@@ -321,6 +333,14 @@ describe("sendFailure", () => {
     expect(
       sendFailure(rpc("INTERNAL", { details: { remediation: { action: "reauthenticate", audience: "end_user" } } }), "connected").delivery,
     ).toBe("unknown");
+  });
+
+  it("names a refusal this client wrote by its reason, never by its English words", () => {
+    const fresh = new ClientError("new-conversation-unavailable", {
+      code: "METHOD_NOT_FOUND",
+      message: "Starting a new conversation isn't available.",
+    });
+    expect(sendFailure(fresh, "connected")).toEqual({ delivery: "failed", retryable: false, clientReason: "new-conversation-unavailable" });
   });
 
   it("is failed, not unknown, when the web BFF refused a page older than itself, with its reason", () => {

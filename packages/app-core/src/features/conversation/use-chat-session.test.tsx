@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  ClientError,
   type ConnectionState,
   createCapabilities,
   createFixtureTransport,
@@ -7,15 +8,18 @@ import {
   Emitter,
   type FixtureHandler,
   memoryStorage,
+  type RequestOptions,
   RpcError,
   type Transport,
 } from "@dewee/core";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { readFailure } from "../../shared/read-failure";
 import { useSession } from "../../shell/session";
+import { resetAccountState } from "../start/session-observer";
 import { discardUnsettled } from "./unsettled";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
 
@@ -27,6 +31,12 @@ afterEach(() => {
 
 const target = { agentId: "a1", sessionKey: "s1", agentName: "Agent" };
 
+/** Hands the test the query client its hook runs under. */
+function GrabClient({ onClient }: { onClient(client: QueryClient): void }) {
+  onClient(useQueryClient());
+  return null;
+}
+
 function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionState = "connected", chatTarget: ChatTarget = target) {
   const base = createFixtureTransport(handlers);
   const states = new Emitter<ConnectionState>();
@@ -37,6 +47,7 @@ function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionSt
     states.emit(s);
   };
   useSession.getState().setSession({ id: "me", name: "Duy" }, null);
+  let queryClient: QueryClient | undefined;
   const wrapper = ({ children }: { children: ReactNode }) => (
     <RuntimeProvider
       runtime={{
@@ -48,10 +59,20 @@ function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionSt
         openExternal: () => {},
       }}
     >
+      <GrabClient
+        onClient={(c) => {
+          queryClient = c;
+        }}
+      />
       {children}
     </RuntimeProvider>
   );
-  return { setState, ...renderHook(() => useChatSession(chatTarget), { wrapper }) };
+  const rendered = renderHook(() => useChatSession(chatTarget), { wrapper });
+  const client = () => {
+    if (!queryClient) throw new Error("no query client");
+    return queryClient;
+  };
+  return { setState, client, ...rendered };
 }
 
 describe("useChatSession outbox", () => {
@@ -183,6 +204,19 @@ describe("useChatSession outbox", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a refusal this client wrote by its reason, so it is shown in the person's language", async () => {
+    const send = vi.fn(() => {
+      throw new ClientError("new-conversation-unavailable", {
+        code: "METHOD_NOT_FOUND",
+        message: "Starting a new conversation isn't available.",
+      });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, clientReason: "new-conversation-unavailable" });
+  });
   it("cancels a history read that is still waiting when the conversation closes", async () => {
     let signal: AbortSignal | undefined;
     const { unmount } = harness({
@@ -220,6 +254,88 @@ describe("useChatSession outbox", () => {
     }
   });
 
+  it("waits as long as an unflagged rate limit asked before checking and sending again, with the outcome still unknown", async () => {
+    // What the web relay produces: RATE_LIMITED with a wait and no retryable flag.
+    const send = vi.fn(() => {
+      if (send.mock.calls.length === 1) throw new RpcError({ code: "RATE_LIMITED", message: "slow down", retryAfterMs: 5_000 });
+      return { runId: "r2" };
+    });
+    const history = vi.fn(() => ({ messages: [] }));
+    const { result } = harness({ "chat.history": history, "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    const m = result.current.messages.at(-1)!;
+    // Unknown, not refused: the history check still comes first, after the wait.
+    expect(m.failure?.retryAt).toBeGreaterThan(Date.now() + 4_000);
+    const reads = history.mock.calls.length;
+    await act(() => result.current.retry(m.id));
+    expect(history).toHaveBeenCalledTimes(reads);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages.at(-1)).toMatchObject({ id: m.id, delivery: "unknown", failure: { retryAt: m.failure?.retryAt } });
+    const later = Date.now() + 6_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      await act(() => result.current.retry(m.id));
+      expect(history).toHaveBeenCalledTimes(reads + 1);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("asks for a fresh history when a person checks an unknown message", async () => {
+    const send = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    const history = vi.fn((_params: unknown, _emit: unknown, _options?: RequestOptions) => ({ messages: [] }));
+    const { result } = harness({ "chat.history": history, "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    const reads = history.mock.calls.length;
+    await act(() => result.current.retry(result.current.messages.at(-1)!.id));
+    expect(history).toHaveBeenCalledTimes(reads + 1);
+    expect(history.mock.calls[reads]?.[2]).toMatchObject({ fresh: true });
+    // The screen's own load is not a person's press.
+    expect(history.mock.calls[0]?.[2]?.fresh).toBeUndefined();
+  });
+
+  it("does not write a check's answer back into the cache once its account signed out", async () => {
+    let held: ((v: unknown) => void) | null = null;
+    const send = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    const history = vi.fn(() => {
+      if (!holdNext) return { messages: [] };
+      holdNext = false;
+      return new Promise((resolve) => {
+        held = resolve;
+      });
+    });
+    let holdNext = false;
+    const { result, client } = harness({ "chat.history": history, "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("báo giá"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    const key = ["conversation", "-:me", "chat.history", "a1", "s1"];
+    expect(client().getQueryData(key)).toBeDefined();
+    holdNext = true;
+    let checked: Promise<void> | undefined;
+    act(() => {
+      checked = result.current.retry(result.current.messages.at(-1)!.id);
+    });
+    await waitFor(() => expect(held).not.toBeNull());
+    // Sign-out is confirmed while the check's read is in flight.
+    act(() => resetAccountState(client(), null));
+    expect(client().getQueryData(key)).toBeUndefined();
+    await act(async () => {
+      held?.({ messages: [{ role: "user", content: "riêng tư", author: { id: "me", name: "Duy" } }] });
+      await checked;
+    });
+    expect(client().getQueryData(key)).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("reports denied history without retrying it", async () => {
     const history = vi.fn(() => {
       throw new RpcError({ code: "PERMISSION_DENIED", message: "no access" });
