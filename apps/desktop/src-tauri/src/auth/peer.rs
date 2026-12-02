@@ -175,13 +175,15 @@ mod diag {
 /// The kernel's TCP socket tables (`/proc/net/tcp` and `tcp6`), as text.
 #[cfg(any(target_os = "linux", test))]
 mod table {
-    use std::io;
+    use std::collections::HashMap;
+    use std::io::{self, BufRead, BufReader, Read};
     use std::net::SocketAddrV4;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
     /// The state column of an established connection.
-    const ESTABLISHED: &str = "01";
+    const ESTABLISHED: &[u8] = b"01";
+    /// Bytes read from a table file at a time.
+    const CHUNK: usize = 64 * 1024;
 
     /// `peer` and `local` as an IPv4 table writes them: each 32-bit word in the host's
     /// byte order as hex, then the port as hex.
@@ -201,101 +203,221 @@ mod table {
         format!("{words}:{:04X}", addr.port())
     }
 
-    /// The uid that owns the established socket at `peer` connected to `remote`. Each
-    /// loopback connection has two rows, one per end; this is the row of the connecting
-    /// end, so the listener's own end never answers for it. Rows in any other state are
-    /// not the live connection. `None` when no row matches, or when matching rows
-    /// disagree or cannot be read: nothing is trusted then.
-    pub fn owner(table: &str, peer: &str, remote: &str) -> Option<u32> {
-        let mut owner = None;
-        for row in table.lines().skip(1) {
-            let fields: Vec<&str> = row.split_whitespace().collect();
-            let (Some(local), Some(rem), Some(state), Some(uid)) =
-                (fields.get(1), fields.get(2), fields.get(3), fields.get(7))
+    /// What the rows for one connection have said so far.
+    #[derive(Clone, Copy)]
+    enum Rows {
+        None,
+        Owner(u32),
+        Untrusted,
+    }
+
+    /// For each `(peer, remote)` in `wanted`, the uid that owns the established socket at
+    /// `peer` connected to `remote`, from one pass over `table`. Each loopback connection
+    /// has two rows, one per end; this is the row of the connecting end, so the listener's
+    /// own end never answers for it. Rows in any other state are not the live connection.
+    /// `None` when no row matches, or when matching rows disagree or cannot be read:
+    /// nothing is trusted then. The rows are read one at a time into one buffer, so a large
+    /// table is never held whole.
+    pub fn owners(
+        mut table: impl BufRead,
+        wanted: &[(&str, &str)],
+    ) -> io::Result<Vec<Option<u32>>> {
+        let mut rows = vec![Rows::None; wanted.len()];
+        let mut row = Vec::with_capacity(256);
+        // The first line is the header.
+        let mut header = true;
+        loop {
+            row.clear();
+            if table.read_until(b'\n', &mut row)? == 0 {
+                break;
+            }
+            if std::mem::take(&mut header) {
+                continue;
+            }
+            let mut fields = row
+                .split(|b| b.is_ascii_whitespace())
+                .filter(|field| !field.is_empty());
+            // Columns: sl, local, remote, state, queues, timer, retransmits, uid.
+            let (Some(local), Some(rem), Some(state)) =
+                (fields.nth(1), fields.next(), fields.next())
             else {
                 continue;
             };
-            if !(local.eq_ignore_ascii_case(peer)
-                && rem.eq_ignore_ascii_case(remote)
-                && *state == ESTABLISHED)
-            {
+            // Most rows of a large table are listening sockets.
+            if state != ESTABLISHED {
                 continue;
             }
-            let uid: u32 = uid.parse().ok()?;
-            if owner.is_some_and(|seen| seen != uid) {
-                return None;
-            }
-            owner = Some(uid);
-        }
-        owner
-    }
-
-    /// One table file, read by one lookup at a time, each read shared by every lookup that
-    /// asked before it started. Generating the text costs the kernel time in proportion to
-    /// the sockets on the computer; when every check read it on its own, a crowd of checks
-    /// running at once slowed one another down past the check's time limit. Here a lookup
-    /// waits for the read under way and the one after it, not for one read per check.
-    pub struct Shared<R> {
-        read: R,
-        /// Reads started so far; the number of a read is this count once it has started.
-        started: AtomicU64,
-        /// The latest read that succeeded, and its number. Kept until a newer read
-        /// replaces it or the sign-in ends.
-        latest: Mutex<Option<(u64, Arc<str>)>>,
-    }
-
-    impl<R: Fn() -> io::Result<String>> Shared<R> {
-        pub fn new(read: R) -> Self {
-            Self {
-                read,
-                started: AtomicU64::new(0),
-                latest: Mutex::new(None),
-            }
-        }
-
-        /// The table as written by a read that started after this call did, so it lists
-        /// every connection already accepted when the call was made. Reads only start while
-        /// the lock is held, so a read numbered above the count seen on entry began after
-        /// the entry.
-        pub fn fresh(&self) -> io::Result<Arc<str>> {
-            let asked = self.started.load(Ordering::SeqCst);
-            let mut latest = self
-                .latest
-                .lock()
-                .map_err(|_| io::Error::other("socket table lock poisoned"))?;
-            if let Some((number, text)) = latest.as_ref() {
-                if *number > asked {
-                    return Ok(text.clone());
+            let uid = fields
+                .nth(3)
+                .and_then(|uid| std::str::from_utf8(uid).ok()?.parse::<u32>().ok());
+            for (seen, (peer, remote)) in rows.iter_mut().zip(wanted) {
+                if !(local.eq_ignore_ascii_case(peer.as_bytes())
+                    && rem.eq_ignore_ascii_case(remote.as_bytes()))
+                {
+                    continue;
                 }
+                *seen = match (*seen, uid) {
+                    (Rows::None, Some(uid)) => Rows::Owner(uid),
+                    (Rows::Owner(owner), Some(uid)) if owner == uid => Rows::Owner(uid),
+                    _ => Rows::Untrusted,
+                };
             }
-            let number = self.started.fetch_add(1, Ordering::SeqCst) + 1;
-            let text: Arc<str> = (self.read)()?.into();
-            *latest = Some((number, text.clone()));
-            Ok(text)
+        }
+        Ok(rows
+            .into_iter()
+            .map(|seen| match seen {
+                Rows::Owner(uid) => Some(uid),
+                Rows::None | Rows::Untrusted => None,
+            })
+            .collect())
+    }
+
+    /// One table file, read by one lookup at a time. Generating the text costs the kernel
+    /// time in proportion to the sockets on the computer, so lookups do not each read it:
+    ///
+    /// - A lookup asks before it waits, once its connection has been accepted.
+    /// - Only one read runs at a time. A read looks for the connection of every lookup that
+    ///   asked before the read started, and of no other, so the rows that decide a lookup
+    ///   were written after its connection was accepted.
+    /// - When the read ends, all of those lookups are decided at once. A lookup that asked
+    ///   while it ran is looked up by the next read, together with every other lookup that
+    ///   asked by then, whichever of them starts it.
+    /// - A failed read decides nothing. Its error goes to the lookup that ran it; the others
+    ///   wait for the next read.
+    ///
+    /// So, while reads succeed, a lookup waits for at most the read under way when it asked
+    /// and one more read, however many lookups arrive.
+    pub struct Shared<O> {
+        open: O,
+        turns: Mutex<Turns>,
+        /// Signalled whenever a read ends.
+        ended: Condvar,
+    }
+
+    #[derive(Default)]
+    struct Turns {
+        /// The number of the next lookup to ask.
+        next: u64,
+        /// Whether a read is under way.
+        reading: bool,
+        /// Lookups that asked and are in no read yet: the number, and the connecting end and
+        /// the end it is connected to, as the table writes them.
+        waiting: Vec<(u64, String, String)>,
+        /// Owners found by reads that ended, by lookup, until the lookup takes its own.
+        decided: HashMap<u64, Option<u32>>,
+    }
+
+    /// A lookup that has asked and not yet had its answer.
+    pub struct Asked(u64);
+
+    impl<O, T> Shared<O>
+    where
+        O: Fn() -> io::Result<T>,
+        T: Read,
+    {
+        pub fn new(open: O) -> Self {
+            Self {
+                open,
+                turns: Mutex::new(Turns::default()),
+                ended: Condvar::new(),
+            }
+        }
+
+        fn turns(&self) -> MutexGuard<'_, Turns> {
+            // Nothing that can panic runs while the lock is held, so the state is whole even
+            // if the lock was poisoned.
+            self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// The uid that owns the established socket at `peer` connected to `remote`, from
+        /// a read that started after this call.
+        pub fn owner(&self, peer: String, remote: String) -> io::Result<Option<u32>> {
+            self.wait(self.ask(peer, remote))
+        }
+
+        /// Ask for the owner of the socket at `peer` connected to `remote`. Only reads that
+        /// start after this returns look for it.
+        pub fn ask(&self, peer: String, remote: String) -> Asked {
+            let mut turns = self.turns();
+            let number = turns.next;
+            turns.next += 1;
+            turns.waiting.push((number, peer, remote));
+            Asked(number)
+        }
+
+        /// The answer to `asked`, reading the table when no read is under way.
+        pub fn wait(&self, Asked(number): Asked) -> io::Result<Option<u32>> {
+            let mut turns = self.turns();
+            // A decided lookup returns even while a later read runs.
+            while !turns.decided.contains_key(&number) && turns.reading {
+                turns = self
+                    .ended
+                    .wait(turns)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            if let Some(owner) = turns.decided.remove(&number) {
+                return Ok(owner);
+            }
+            // No read is under way, and this lookup is still waiting: read for every lookup
+            // that is.
+            let batch = std::mem::take(&mut turns.waiting);
+            turns.reading = true;
+            drop(turns);
+            let wanted: Vec<(&str, &str)> = batch
+                .iter()
+                .map(|(_, peer, remote)| (peer.as_str(), remote.as_str()))
+                .collect();
+            let read = (self.open)()
+                .and_then(|table| owners(BufReader::with_capacity(CHUNK, table), &wanted));
+            let mut turns = self.turns();
+            turns.reading = false;
+            let mine = match read {
+                Ok(found) => {
+                    let mut mine = None;
+                    for ((asked, _, _), owner) in batch.into_iter().zip(found) {
+                        if asked == number {
+                            mine = owner;
+                        } else {
+                            turns.decided.insert(asked, owner);
+                        }
+                    }
+                    Ok(mine)
+                }
+                Err(error) => {
+                    turns
+                        .waiting
+                        .extend(batch.into_iter().filter(|(asked, _, _)| *asked != number));
+                    Err(error)
+                }
+            };
+            drop(turns);
+            self.ended.notify_all();
+            mine
         }
     }
 
     /// The uid that owns the established socket at `peer` connected to `local`, from
     /// `tcp`, or from `tcp6` for a dual-stack socket. `None` when neither lists it.
-    pub fn owner_in<T, U>(
+    pub fn owner_in<T, U, A, B>(
         tcp: &Shared<T>,
         tcp6: &Shared<U>,
         peer: SocketAddrV4,
         local: SocketAddrV4,
     ) -> io::Result<Option<u32>>
     where
-        T: Fn() -> io::Result<String>,
-        U: Fn() -> io::Result<String>,
+        T: Fn() -> io::Result<A>,
+        U: Fn() -> io::Result<B>,
+        A: Read,
+        B: Read,
     {
-        if let Some(owner) = owner(&tcp.fresh()?, &v4(peer), &v4(local)) {
+        if let Some(owner) = tcp.owner(v4(peer), v4(local))? {
             return Ok(Some(owner));
         }
         // A dual-stack socket is listed with the IPv6 sockets. Only a kernel without IPv6
         // has no such table, and then no such socket either.
-        match tcp6.fresh() {
-            Ok(text) => Ok(owner(&text, &v4_mapped(peer), &v4_mapped(local))),
+        match tcp6.owner(v4_mapped(peer), v4_mapped(local)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+            answer => answer,
         }
     }
 }
@@ -476,8 +598,8 @@ mod linux {
     /// costs more the more sockets the computer has, so checks running at once share
     /// reads (see `table::Shared`).
     pub fn proc_table() -> Result<SameUser, Unchecked> {
-        let tcp = table::Shared::new(|| std::fs::read_to_string("/proc/net/tcp"));
-        let tcp6 = table::Shared::new(|| std::fs::read_to_string("/proc/net/tcp6"));
+        let tcp = table::Shared::new(|| std::fs::File::open("/proc/net/tcp"));
+        let tcp6 = table::Shared::new(|| std::fs::File::open("/proc/net/tcp6"));
         Ok(Arc::new(move |peer, local| {
             let Some((peer, local)) = v4(peer, local) else {
                 return Ok(false);
@@ -496,8 +618,8 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddrV4};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Mutex;
-    use std::time::Duration;
+    use std::sync::{mpsc, Mutex};
+    use std::time::{Duration, Instant};
 
     const HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
 
@@ -507,6 +629,11 @@ mod tests {
 
     fn row(sl: u32, local: &str, rem: &str, state: &str, uid: u32) -> String {
         format!("{sl:4}: {local} {rem} {state} 00000000:00000000 00:00000000 00000000 {uid:5}        0 1234 1 0000000000000000 20 4 30 10 -1")
+    }
+
+    /// The owner of the socket at `peer` connected to `remote`, from `text` alone.
+    fn owner(text: &str, peer: &str, remote: &str) -> Option<u32> {
+        table::owners(text.as_bytes(), &[(peer, remote)]).unwrap()[0]
     }
 
     #[test]
@@ -535,12 +662,12 @@ mod tests {
             row(2, &peer, &listener, "01", 1001),
         ]
         .join("\n");
-        assert_eq!(table::owner(&text, &peer, &listener), Some(1001));
+        assert_eq!(owner(&text, &peer, &listener), Some(1001));
         // Gone, or never there: no owner.
         let other = table::v4(addr(40001));
-        assert_eq!(table::owner(&text, &other, &listener), None);
+        assert_eq!(owner(&text, &other, &listener), None);
         // The header is never a row.
-        assert_eq!(table::owner(HEADER, "local_address", "rem_address"), None);
+        assert_eq!(owner(HEADER, "local_address", "rem_address"), None);
     }
 
     #[test]
@@ -554,10 +681,10 @@ mod tests {
             row(1, &peer, &listener, "01", 1000),
         ]
         .join("\n");
-        assert_eq!(table::owner(&text, &peer, &listener), Some(1000));
+        assert_eq!(owner(&text, &peer, &listener), Some(1000));
         // Only a leftover row: nobody owns a live connection.
         let leftover = [HEADER.to_string(), row(0, &peer, &listener, "08", 1000)].join("\n");
-        assert_eq!(table::owner(&leftover, &peer, &listener), None);
+        assert_eq!(owner(&leftover, &peer, &listener), None);
     }
 
     #[test]
@@ -569,106 +696,298 @@ mod tests {
             row(1, &peer, &listener, "01", 1001),
         ]
         .join("\n");
-        assert_eq!(table::owner(&disagree, &peer, &listener), None);
+        assert_eq!(owner(&disagree, &peer, &listener), None);
         let unreadable = [
             HEADER.to_string(),
             row(0, &peer, &listener, "01", 1000).replace(" 1000 ", " x "),
         ]
         .join("\n");
-        assert_eq!(table::owner(&unreadable, &peer, &listener), None);
+        assert_eq!(owner(&unreadable, &peer, &listener), None);
     }
 
     #[test]
     fn reads_a_dual_stack_row() {
         let (peer, listener) = (table::v4_mapped(addr(40000)), table::v4_mapped(addr(5555)));
         let text = [HEADER.to_string(), row(0, &peer, &listener, "01", 1001)].join("\n");
-        assert_eq!(table::owner(&text, &peer, &listener), Some(1001));
+        assert_eq!(owner(&text, &peer, &listener), Some(1001));
     }
 
-    /// A table read that answers `read <n>` for its n-th read, and blocks while `held`.
-    fn counted_read(
-        held: &Arc<AtomicBool>,
-    ) -> (
-        Arc<AtomicUsize>,
-        impl Fn() -> std::io::Result<String> + Send + Sync + 'static,
-    ) {
-        let reads = Arc::new(AtomicUsize::new(0));
-        let (count, hold) = (reads.clone(), held.clone());
-        let read = move || {
-            let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-            while hold.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
+    /// A table that hands its text over a few bytes at a time.
+    struct Trickle<'a>(&'a [u8]);
+
+    impl std::io::Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.0.len()).min(7);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn one_pass_answers_every_connection_asked_for() {
+        let listener = table::v4(addr(5555));
+        let any = table::v4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
+        let peers: Vec<String> = (40000..40020).map(|port| table::v4(addr(port))).collect();
+        let mut rows = vec![HEADER.to_string(), row(0, &listener, &any, "0A", 1000)];
+        // Every other connection is listed, each with its own owner.
+        for (i, peer) in peers.iter().enumerate().step_by(2) {
+            rows.push(row(i as u32 + 1, peer, &listener, "01", 1000 + i as u32));
+        }
+        let text = rows.join("\n");
+        let wanted: Vec<(&str, &str)> = peers
+            .iter()
+            .map(|peer| (peer.as_str(), listener.as_str()))
+            .collect();
+        // Rows split across reads and across a small buffer.
+        let table = std::io::BufReader::with_capacity(5, Trickle(text.as_bytes()));
+        let found = table::owners(table, &wanted).unwrap();
+        let expected: Vec<Option<u32>> =
+            (0..20).map(|i| (i % 2 == 0).then_some(1000 + i)).collect();
+        assert_eq!(found, expected);
+    }
+
+    /// How long a test waits for something that must happen.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    const LISTENER: u16 = 5555;
+
+    /// Table reads the test lets end one at a time. Read n lists the connection from each
+    /// port in 40000..40020 as owned by uid n, so an owner tells which read decided a lookup.
+    #[derive(Default)]
+    struct Reads {
+        begun: AtomicUsize,
+        allowed: AtomicUsize,
+        running: AtomicUsize,
+        most: AtomicUsize,
+        /// A read that lists every row and then fails.
+        failing: usize,
+    }
+
+    impl Reads {
+        fn open(self: &Arc<Self>) -> std::io::Result<OneRead> {
+            let n = self.begun.fetch_add(1, Ordering::SeqCst) + 1;
+            let at_once = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(at_once, Ordering::SeqCst);
+            let mut rows = vec![HEADER.to_string()];
+            for port in 40000..40020 {
+                let (peer, remote) = key(port);
+                rows.push(row(u32::from(port), &peer, &remote, "01", n as u32));
             }
-            Ok(format!("read {n}"))
-        };
-        (reads, read)
+            let read = OneRead {
+                reads: self.clone(),
+                text: std::io::Cursor::new(rows.join("\n").into_bytes()),
+                fails: n == self.failing,
+            };
+            // A read the test never lets through fails, so a wrong implementation fails
+            // the test instead of hanging it.
+            let started = Instant::now();
+            while self.allowed.load(Ordering::SeqCst) < n {
+                if started.elapsed() > PATIENCE {
+                    return Err(std::io::Error::other("read never let through"));
+                }
+                std::thread::yield_now();
+            }
+            Ok(read)
+        }
+
+        fn allow(&self, n: usize) {
+            self.allowed.store(n, Ordering::SeqCst);
+        }
+
+        fn until_begun(&self, n: usize) {
+            let started = Instant::now();
+            while self.begun.load(Ordering::SeqCst) < n {
+                assert!(started.elapsed() < PATIENCE, "read {n} never began");
+                std::thread::yield_now();
+            }
+        }
     }
 
-    /// Opens `held` when dropped, so no blocked read outlives a failed assertion.
-    struct Release(Arc<AtomicBool>);
+    /// One read under way; it ends when dropped.
+    struct OneRead {
+        reads: Arc<Reads>,
+        text: std::io::Cursor<Vec<u8>>,
+        fails: bool,
+    }
+
+    impl std::io::Read for OneRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match std::io::Read::read(&mut self.text, buf)? {
+                0 if self.fails => Err(std::io::Error::other("read failed")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    impl Drop for OneRead {
+        fn drop(&mut self) {
+            self.reads.running.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Lets every read through when dropped, so no held read outlives a failed assertion.
+    struct Release(Arc<Reads>);
 
     impl Drop for Release {
         fn drop(&mut self) {
-            self.0.store(false, Ordering::SeqCst);
+            self.0.allow(usize::MAX);
         }
     }
 
+    type Gated = table::Shared<Box<dyn Fn() -> std::io::Result<OneRead> + Send + Sync>>;
+
+    fn gated(reads: &Arc<Reads>) -> Arc<Gated> {
+        let reads = reads.clone();
+        Arc::new(table::Shared::new(Box::new(move || reads.open())))
+    }
+
+    /// The connection from `port` to the listener, as the IPv4 table writes it.
+    fn key(port: u16) -> (String, String) {
+        (table::v4(addr(port)), table::v4(addr(LISTENER)))
+    }
+
+    fn ask(shared: &Gated, port: u16) -> table::Asked {
+        let (peer, remote) = key(port);
+        shared.ask(peer, remote)
+    }
+
+    /// Wait for the answer to `asked` on a thread of its own.
+    fn answer(
+        shared: &Arc<Gated>,
+        asked: table::Asked,
+    ) -> mpsc::Receiver<std::io::Result<Option<u32>>> {
+        let (tx, rx) = mpsc::channel();
+        let shared = shared.clone();
+        std::thread::spawn(move || tx.send(shared.wait(asked)));
+        rx
+    }
+
+    fn got(answer: mpsc::Receiver<std::io::Result<Option<u32>>>) -> Option<u32> {
+        answer
+            .recv_timeout(PATIENCE)
+            .expect("no answer while it was due")
+            .expect("table read")
+    }
+
     #[test]
-    fn checks_at_once_share_table_reads_that_started_after_they_asked() {
-        let held = Arc::new(AtomicBool::new(true));
-        let _release = Release(held.clone());
-        let (reads, read) = counted_read(&held);
-        let shared = Arc::new(table::Shared::new(read));
-        // One check's read is under way...
-        let first = {
-            let shared = shared.clone();
-            std::thread::spawn(move || shared.fresh().unwrap())
-        };
-        while reads.load(Ordering::SeqCst) == 0 {
-            std::thread::yield_now();
+    fn a_lookup_is_answered_by_the_read_after_it_asked_even_while_a_later_read_runs() {
+        let reads = Arc::new(Reads::default());
+        let _release = Release(reads.clone());
+        let shared = gated(&reads);
+        // Read 1 is under way when W and X ask.
+        let first = answer(&shared, ask(&shared, 40000));
+        reads.until_begun(1);
+        let w = ask(&shared, 40001);
+        let x = ask(&shared, 40002);
+        reads.allow(1);
+        assert_eq!(got(first), Some(1));
+        // X starts read 2, which looks for W's connection too. C asks while it runs.
+        let x = answer(&shared, x);
+        reads.until_begun(2);
+        let c = ask(&shared, 40003);
+        reads.allow(2);
+        assert_eq!(got(x), Some(2), "a read that began before X asked");
+        // C, which arrived later, starts read 3. W was decided by read 2 and does not wait
+        // for read 3, however long it runs.
+        let c = answer(&shared, c);
+        reads.until_begun(3);
+        assert_eq!(got(answer(&shared, w)), Some(2));
+        assert_eq!(reads.allowed.load(Ordering::SeqCst), 2, "read 3 had ended");
+        reads.allow(3);
+        assert_eq!(got(c), Some(3));
+        assert_eq!(reads.most.load(Ordering::SeqCst), 1, "reads at once");
+    }
+
+    #[test]
+    fn lookups_that_ask_during_a_read_all_share_the_next_one() {
+        let reads = Arc::new(Reads::default());
+        let _release = Release(reads.clone());
+        let shared = gated(&reads);
+        let first = answer(&shared, ask(&shared, 40000));
+        reads.until_begun(1);
+        // Fifteen more ask while read 1 is under way...
+        let asked: Vec<_> = (40001..40016).map(|port| ask(&shared, port)).collect();
+        reads.allow(1);
+        assert_eq!(got(first), Some(1));
+        // ...and one read after it answers them all, whichever of them starts it.
+        let waiting: Vec<_> = asked.into_iter().map(|a| answer(&shared, a)).collect();
+        reads.until_begun(2);
+        // Lookups that ask while read 2 runs are not looked up by it...
+        let late: Vec<_> = (40016..40019).map(|port| ask(&shared, port)).collect();
+        reads.allow(2);
+        for lookup in waiting {
+            assert_eq!(got(lookup), Some(2));
         }
-        // ...when fifteen more ask.
-        let later: Vec<_> = (0..15)
-            .map(|_| {
-                let shared = shared.clone();
-                std::thread::spawn(move || shared.fresh().unwrap())
-            })
+        // ...but by one more read, together.
+        let late: Vec<_> = late.into_iter().map(|a| answer(&shared, a)).collect();
+        reads.until_begun(3);
+        reads.allow(3);
+        for lookup in late {
+            assert_eq!(got(lookup), Some(3));
+        }
+        assert_eq!(
+            reads.begun.load(Ordering::SeqCst),
+            3,
+            "reads for 19 lookups"
+        );
+        assert_eq!(reads.most.load(Ordering::SeqCst), 1, "reads at once");
+    }
+
+    #[test]
+    fn a_failed_read_decides_nothing_and_its_lookups_wait_for_the_next() {
+        let reads = Arc::new(Reads {
+            failing: 2,
+            ..Reads::default()
+        });
+        let _release = Release(reads.clone());
+        let shared = gated(&reads);
+        let first = answer(&shared, ask(&shared, 40000));
+        reads.until_begun(1);
+        let (one, two) = (ask(&shared, 40001), ask(&shared, 40002));
+        reads.allow(1);
+        assert_eq!(got(first), Some(1));
+        let (one, two) = (answer(&shared, one), answer(&shared, two));
+        // Read 2 lists both connections and then fails: the lookup that ran it gets the
+        // error, the other one the next read.
+        reads.until_begun(2);
+        reads.allow(2);
+        reads.until_begun(3);
+        reads.allow(3);
+        let mut answers: Vec<Option<Option<u32>>> = [one, two]
+            .into_iter()
+            .map(|rx| rx.recv_timeout(PATIENCE).expect("no answer").ok())
             .collect();
-        std::thread::sleep(Duration::from_millis(200));
-        held.store(false, Ordering::SeqCst);
-        assert_eq!(&*first.join().unwrap(), "read 1");
-        for check in later {
-            // The read under way began before they asked, so none of them uses it.
-            assert_ne!(&*check.join().unwrap(), "read 1");
-        }
-        // One read after it serves them all, not one read each.
-        let total = reads.load(Ordering::SeqCst);
-        assert!(total <= 3, "{total} reads for 16 checks");
+        answers.sort();
+        assert_eq!(answers, vec![None, Some(Some(3))]);
+        assert_eq!(reads.begun.load(Ordering::SeqCst), 3);
     }
 
     #[test]
-    fn a_later_check_never_uses_an_earlier_read() {
-        let held = Arc::new(AtomicBool::new(false));
-        let (reads, read) = counted_read(&held);
-        let shared = table::Shared::new(read);
-        assert_eq!(&*shared.fresh().unwrap(), "read 1");
-        // A connection accepted since then is only in a new read.
-        assert_eq!(&*shared.fresh().unwrap(), "read 2");
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    fn a_later_lookup_never_uses_an_earlier_read() {
+        let reads = Arc::new(Reads::default());
+        reads.allow(usize::MAX);
+        let shared = gated(&reads);
+        let (peer, remote) = key(40000);
+        assert_eq!(shared.owner(peer.clone(), remote.clone()).unwrap(), Some(1));
+        // The same address pair again, as for a new connection from a reused port: only a
+        // new read answers it.
+        assert_eq!(shared.owner(peer, remote).unwrap(), Some(2));
     }
 
     #[test]
     fn a_failed_table_read_is_not_kept() {
+        let (peer, remote) = key(40000);
+        let text = [HEADER.to_string(), row(0, &peer, &remote, "01", 1000)].join("\n");
         let failed = AtomicBool::new(false);
         let shared = table::Shared::new(|| {
             if failed.swap(true, Ordering::SeqCst) {
-                Ok("read".to_string())
+                Ok(text.as_bytes())
             } else {
                 Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
             }
         });
-        assert!(shared.fresh().is_err());
-        assert_eq!(&*shared.fresh().unwrap(), "read");
+        assert!(shared.owner(peer.clone(), remote.clone()).is_err());
+        assert_eq!(shared.owner(peer, remote).unwrap(), Some(1000));
     }
 
     #[test]
@@ -691,10 +1010,10 @@ mod tests {
         ]
         .join("\n");
         let tcp6_reads = AtomicUsize::new(0);
-        let tcp = table::Shared::new(|| Ok(tcp_text.clone()));
+        let tcp = table::Shared::new(|| Ok(tcp_text.as_bytes()));
         let tcp6 = table::Shared::new(|| {
             tcp6_reads.fetch_add(1, Ordering::SeqCst);
-            Ok(tcp6_text.clone())
+            Ok(tcp6_text.as_bytes())
         });
         assert_eq!(
             table::owner_in(&tcp, &tcp6, peer, listener).unwrap(),
@@ -713,13 +1032,14 @@ mod tests {
 
     #[test]
     fn a_missing_ipv6_table_means_no_such_socket_but_other_failures_do_not() {
-        let tcp = table::Shared::new(|| Ok(HEADER.to_string()));
-        let missing = table::Shared::new(|| Err(std::io::ErrorKind::NotFound.into()));
+        let tcp = table::Shared::new(|| Ok(HEADER.as_bytes()));
+        let missing = table::Shared::new(|| Err::<&[u8], _>(std::io::ErrorKind::NotFound.into()));
         assert_eq!(
             table::owner_in(&tcp, &missing, addr(40000), addr(5555)).unwrap(),
             None
         );
-        let denied = table::Shared::new(|| Err(std::io::ErrorKind::PermissionDenied.into()));
+        let denied =
+            table::Shared::new(|| Err::<&[u8], _>(std::io::ErrorKind::PermissionDenied.into()));
         assert!(table::owner_in(&tcp, &denied, addr(40000), addr(5555)).is_err());
     }
 
