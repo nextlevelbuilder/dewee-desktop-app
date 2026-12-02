@@ -1,7 +1,7 @@
 import { SignInFailure } from "@dewee/app-core";
 import { classifyError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
-import { createDesktopSession, type HostBridge, SESSION_EVENT } from "./desktop-session";
+import { createDesktopSession, type HostBridge, loadAppViewOrigin, SESSION_EVENT } from "./desktop-session";
 
 const LAN = {
   id: "dewee.acme.example|user_lan",
@@ -324,5 +324,41 @@ describe("desktop session", () => {
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
     expect(capabilities.get("chat")).toBe("gated");
+  });
+});
+
+describe("app view origin", () => {
+  it("takes the origin the host serves views from", async () => {
+    const host = fakeHost({ app_view_origin: () => "http://dewee-app.localhost" });
+    await expect(loadAppViewOrigin(host.bridge)).resolves.toBe("http://dewee-app.localhost");
+    expect(host.calls).toEqual([{ command: "app_view_origin", args: undefined }]);
+  });
+
+  it("keeps panels off when the host serves no views", async () => {
+    const host = fakeHost({ app_view_origin: () => null });
+    await expect(loadAppViewOrigin(host.bridge)).resolves.toBeNull();
+  });
+
+  it("keeps panels off when the host cannot answer", async () => {
+    const host = fakeHost({ app_view_origin: reject(new Error("command app_view_origin not allowed")) });
+    await expect(loadAppViewOrigin(host.bridge)).resolves.toBeNull();
+  });
+
+  it("accepts nothing but an exact http(s) origin", async () => {
+    for (const value of [
+      "http://dewee-app.localhost/",
+      "http://dewee-app.localhost/view",
+      "http://dewee-app.localhost?x=1",
+      "http://user@dewee-app.localhost",
+      "dewee-app://localhost",
+      "javascript:alert(1)",
+      "null",
+      "",
+      42,
+      { origin: "http://dewee-app.localhost" },
+    ]) {
+      const host = fakeHost({ app_view_origin: () => value });
+      await expect(loadAppViewOrigin(host.bridge), String(value)).resolves.toBeNull();
+    }
   });
 });

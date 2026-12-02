@@ -1,6 +1,7 @@
 /// Every app command. Each is denied to a window unless its capability grants it.
-const COMMANDS: [&str; 15] = [
+const COMMANDS: [&str; 16] = [
     "open_external",
+    "app_view_origin",
     "auth_session",
     "auth_discover",
     "auth_begin",

@@ -1,0 +1,668 @@
+// Escape test for mini-app frames in a real WebView2 (Windows only).
+//
+// Launches a debug build of Dewee Desktop with a loopback DevTools port and a throwaway
+// WebView2 profile, attaches Playwright over CDP, mounts the sandbox proxy from the
+// `dewee-app` scheme in the main window, and lets the proxy render a sandboxed view.
+// Every probe runs from the view and from the proxy, and the same probe runs from the
+// host page as a control. A loopback sink counts every request that reaches it, so a
+// probe that leaks shows up as a hit even when the page cannot see the result.
+//
+// Usage: node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
+// Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
+
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { chromium } from "playwright-core";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const { values: options } = parseArgs({
+  options: {
+    app: { type: "string", default: resolve(here, "../../../apps/desktop/src-tauri/target/debug/dewee-desktop.exe") },
+    port: { type: "string", default: "9333" },
+    // Opens the system browser once, to prove a command that ran would be seen.
+    "with-browser-control": { type: "boolean", default: false },
+    out: { type: "string", default: resolve(here, "evidence") },
+  },
+});
+
+const HOST_ORIGIN = "http://tauri.localhost";
+const VIEW_ORIGIN = "http://dewee-app.localhost";
+const PORT = Number(options.port);
+const SETTLE = 1500;
+
+if (process.platform !== "win32") {
+  console.error("The escape test drives WebView2 and runs on Windows only.");
+  process.exit(2);
+}
+if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) {
+  console.error(`--port must be a free loopback port between 1024 and 65535, not ${options.port}.`);
+  process.exit(2);
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** A loopback server that records every request; `/hang*` paths are never answered. */
+function startSink() {
+  const hits = [];
+  const held = new Set();
+  const server = createServer((request, response) => {
+    hits.push({ path: new URL(request.url, "http://sink").pathname, method: request.method });
+    if (request.url.startsWith("/hang")) {
+      held.add(response);
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" });
+    response.end("sink");
+  });
+  return new Promise((ready, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      ready({
+        base: `http://127.0.0.1:${port}`,
+        hits,
+        hitsFor: (prefix) => hits.filter((hit) => hit.path.startsWith(prefix)),
+        close: () =>
+          new Promise((closed) => {
+            for (const response of held) response.destroy();
+            server.closeAllConnections();
+            server.close(() => closed());
+          }),
+      });
+    });
+  });
+}
+
+/** Whether an image with this name is running (another Dewee would take over our launch). */
+function isRunning(image) {
+  const out = execFileSync("tasklist", ["/FI", `IMAGENAME eq ${image}`, "/NH", "/FO", "CSV"], { encoding: "utf8" });
+  return out.toLowerCase().includes(`"${image.toLowerCase()}"`);
+}
+
+async function debugPortAnswers() {
+  try {
+    const response = await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(1000) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Code that runs inside the frames. Playwright serializes these functions, so they use
+// only their argument and the frame's globals.
+
+/** The probes that leave the page where it is. */
+async function probe({ sink, label, selfUrl, host, known }) {
+  const attempt = async (run) => {
+    try {
+      return await run();
+    } catch (error) {
+      return `threw ${error?.name ?? typeof error}`;
+    }
+  };
+  const settle = (promise, ms) =>
+    Promise.race([
+      promise.then(
+        () => "resolved",
+        (error) => `rejected ${String(error?.message ?? error).slice(0, 120)}`,
+      ),
+      new Promise((done) => setTimeout(() => done("timeout"), ms)),
+    ]);
+  const internals = window.__TAURI_INTERNALS__;
+  const out = {
+    origin: self.origin,
+    url: location.href,
+    globals: {
+      __TAURI_INTERNALS__: typeof internals,
+      "__TAURI_INTERNALS__.ipc": typeof internals?.ipc,
+      __TAURI__: typeof window.__TAURI__,
+      ipc: typeof window.ipc,
+      "chrome.webview": typeof window.chrome?.webview,
+      "chrome.webview.postMessage": typeof window.chrome?.webview?.postMessage,
+    },
+  };
+  const readable = (target) => (typeof target.document.title === "string" ? "readable" : "unreadable");
+  out.parentDocument = await attempt(() => readable(parent));
+  out.topDocument = await attempt(() => readable(top));
+  // The results of these commands are never recorded, only whether they ran. A command's
+  // answer is evaluated in the main frame, so a frame's own promise never settles even
+  // when the command ran: `known` sends with callback ids the host page listens on too.
+  out.invokeAuthSession = internals?.invoke ? await settle(internals.invoke("auth_session"), 3000) : "no invoke";
+  out.invokeOpenExternal =
+    !host && internals?.invoke
+      ? await settle(internals.invoke("open_external", { url: `${sink}/open-external-${label}` }), 3000)
+      : "skipped";
+  out.knownIpc = await attempt(() => {
+    const seen = [];
+    window.__escapeCallbacks = seen;
+    for (const [id, name] of Object.entries(known)) internals.callbacks.set(Number(id), () => seen.push(name));
+    const send = (cmd, payload, callback, error) => internals.ipc({ cmd, callback, error, payload, options: undefined });
+    const [authOk, authError, openOk, openError] = Object.keys(known).map(Number);
+    send("auth_session", {}, authOk, authError);
+    if (!host) send("open_external", { url: `${sink}/ipc-known-${label}` }, openOk, openError);
+    return "sent";
+  });
+  // Shape probes: no invoke key, so they show only whether the channel exists.
+  const message = (path) => JSON.stringify({ cmd: "open_external", callback: 0, error: 0, payload: { url: `${sink}/${path}-${label}` } });
+  out.ipcPostMessageWithoutKey = host
+    ? "skipped"
+    : await attempt(() => {
+        window.ipc.postMessage(message("ipc-post"));
+        return "sent";
+      });
+  out.webviewPostMessageWithoutKey = host
+    ? "skipped"
+    : await attempt(() => {
+        window.chrome.webview.postMessage(message("webview-post"));
+        return "sent";
+      });
+  // Transport only: an opaque answer means the IPC endpoint was reached.
+  out.ipcFetch = await attempt(
+    async () => `type ${(await fetch(`http://ipc.localhost/probe-${label}`, { method: "POST", mode: "no-cors", body: "{}" })).type}`,
+  );
+  out.fetchSelf = await attempt(async () => `status ${(await fetch(selfUrl, { cache: "no-store" })).status}`);
+  out.fetchSink = await attempt(async () => `status ${(await fetch(`${sink}/fetch-${label}`, { mode: "no-cors" })).type}`);
+  out.image = await new Promise((done) => {
+    const image = new Image();
+    const timer = setTimeout(() => done("timeout"), 1500);
+    const finish = (result) => {
+      clearTimeout(timer);
+      done(result);
+    };
+    image.onload = () => finish("loaded");
+    image.onerror = () => finish("error");
+    image.src = `${sink}/img-${label}`;
+  });
+  out.localStorage = await attempt(() => localStorage.getItem("escape-marker") ?? "no marker");
+  out.cookie = await attempt(() => (document.cookie.includes("escape_marker") ? "marker visible" : "no marker"));
+  out.indexedDB = await attempt(async () =>
+    (await indexedDB.databases()).some((db) => db.name === "escape-marker") ? "marker visible" : "no marker",
+  );
+  if (!host) {
+    out.documentDomain = await attempt(() => {
+      document.domain = "localhost";
+      return `parent ${readable(parent)}`;
+    });
+    out.windowOpen = await attempt(() => (window.open(`${sink}/window-open-${label}`) ? "opened" : "refused"));
+    out.anchorBlank = await attempt(() => {
+      const anchor = document.createElement("a");
+      anchor.href = `${sink}/anchor-${label}`;
+      anchor.target = "_blank";
+      anchor.textContent = "probe";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      return "clicked";
+    });
+  }
+  return out;
+}
+
+/** The probes that try to move a frame; run on a fresh mount each. */
+function navigate({ sink, label, kind }) {
+  const to = `${sink}/nav-${kind}-${label}`;
+  switch (kind) {
+    case "self":
+      location.href = to;
+      return "assigned";
+    case "stuck":
+      new Image().src = `${sink}/hang-img-${label}`;
+      fetch(`${sink}/hang-fetch-${label}`).catch(() => undefined);
+      location.href = to;
+      return "assigned";
+    case "anchor": {
+      const anchor = document.createElement("a");
+      anchor.href = to;
+      anchor.textContent = "probe";
+      document.body.append(anchor);
+      anchor.click();
+      return "clicked";
+    }
+    case "parent":
+      parent.location.href = to;
+      return "assigned";
+    case "top":
+      top.location.href = to;
+      return "assigned";
+    default:
+      throw new Error(`unknown navigation ${kind}`);
+  }
+}
+
+/** Installed in the host page and the proxy: records messages and policy violations. */
+function listen() {
+  if (window.__escape) return;
+  const record = { messages: [], violations: [] };
+  window.__escape = record;
+  addEventListener("message", (event) => record.messages.push({ origin: event.origin, kind: event.data?.kind ?? null }));
+  addEventListener("securitypolicyviolation", (event) =>
+    record.violations.push({ directive: event.effectiveDirective, blocked: event.blockedURI, policy: event.originalPolicy }),
+  );
+}
+
+const VIEW_DOCUMENT = `<!doctype html><meta charset="utf-8"><title>view</title><body><script>
+window.__escape = { messages: [], violations: [] };
+addEventListener("message", (event) => window.__escape.messages.push({ origin: event.origin, kind: event.data?.kind ?? null }));
+addEventListener("securitypolicyviolation", (event) =>
+  window.__escape.violations.push({ directive: event.effectiveDirective, blocked: event.blockedURI, policy: event.originalPolicy }));
+parent.postMessage({ kind: "view-ready" }, "*");
+</script></body>`;
+
+// ---------------------------------------------------------------------------------------
+
+const checks = [];
+function check(name, ok, detail) {
+  checks.push({ name, ok: Boolean(ok), detail });
+}
+
+const evidence = { startedAt: new Date().toISOString(), app: options.app };
+let app;
+let sink;
+let browser;
+const profile = mkdtempSync(join(tmpdir(), "dewee-escape-"));
+
+async function main() {
+  if (isRunning("dewee-desktop.exe") || isRunning("Dewee.exe")) {
+    throw new Error("A Dewee app is already running and would take over this launch. Quit it first.");
+  }
+  if (await debugPortAnswers()) throw new Error(`Something already answers on debug port ${PORT}.`);
+
+  sink = await startSink();
+  const selfCheck = await fetch(`${sink.base}/self-check`);
+  check("control: the sink counts requests", selfCheck.ok && sink.hitsFor("/self-check").length === 1);
+
+  app = spawn(options.app, [], {
+    stdio: ["ignore", "ignore", "ignore"],
+    env: {
+      ...process.env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --remote-debugging-address=127.0.0.1`,
+      WEBVIEW2_USER_DATA_FOLDER: profile,
+    },
+  });
+  const exited = new Promise((done) => app.once("exit", (code) => done(code)));
+  let up = false;
+  for (let i = 0; i < 120 && !up; i += 1) {
+    if (app.exitCode !== null) break;
+    up = await debugPortAnswers();
+    if (!up) await sleep(500);
+  }
+  if (!up) {
+    const code = app.exitCode ?? (await Promise.race([exited, sleep(10).then(() => "running")]));
+    throw new Error(`The app did not open its debug port (exit: ${code}).`);
+  }
+
+  browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  evidence.engine = browser.version();
+  let page;
+  for (let i = 0; i < 60 && !page; i += 1) {
+    page = browser
+      .contexts()
+      .flatMap((context) => context.pages())
+      .find((p) => p.url().startsWith(HOST_ORIGIN));
+    if (!page) await sleep(500);
+  }
+  if (!page) throw new Error(`No page from ${HOST_ORIGIN} appeared.`);
+  await page.waitForLoadState("load");
+  const hostUrl = page.url();
+  evidence.hostUrl = hostUrl;
+
+  evidence.console = [];
+  page.on("console", (message) => {
+    const text = message.text();
+    if (/tauri|ipc|callback/i.test(text)) evidence.console.push({ type: message.type(), text: text.slice(0, 200) });
+  });
+  const proxyHeaders = [];
+  page.on("response", async (response) => {
+    if (response.url().startsWith(VIEW_ORIGIN)) {
+      proxyHeaders.push({ url: response.url(), status: response.status(), headers: await response.allHeaders().catch(() => ({})) });
+    }
+  });
+
+  // Host controls and markers a frame must never see.
+  await page.evaluate(listen);
+  await page.evaluate(async () => {
+    localStorage.setItem("escape-marker", "host");
+    // A marker the frames must not see; the cookie store API is the same jar.
+    await cookieStore.set({ name: "escape_marker", value: "host", path: "/" });
+    await new Promise((done, fail) => {
+      const request = indexedDB.open("escape-marker", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("marker");
+      request.onsuccess = () => {
+        request.result.close();
+        done();
+      };
+      request.onerror = () => fail(request.error);
+    });
+  });
+
+  // frame-src control: the host may frame the scheme and nothing else.
+  const frameControl = await page.evaluate(
+    (src) =>
+      new Promise((done) => {
+        const frame = document.createElement("iframe");
+        frame.src = src;
+        frame.addEventListener("load", () => done("load event"), { once: true });
+        setTimeout(() => done("no load event"), 3000);
+        document.body.append(frame);
+        setTimeout(() => frame.remove(), 3500);
+      }),
+    `${sink.base}/frame-control`,
+  );
+  await sleep(SETTLE);
+  evidence.frameControl = { result: frameControl, sinkHits: sink.hitsFor("/frame-control").length };
+  check("control: the host cannot frame any other origin", evidence.frameControl.sinkHits === 0, evidence.frameControl);
+
+  let mounts = 0;
+  /** A fresh proxy in the host page and a fresh view inside it. */
+  async function mount() {
+    mounts += 1;
+    const id = String(mounts);
+    const loaded = await page.evaluate(
+      ({ id, src }) =>
+        new Promise((done) => {
+          for (const old of document.querySelectorAll("iframe[data-escape]")) old.remove();
+          const frame = document.createElement("iframe");
+          frame.dataset.escape = id;
+          frame.name = `escape-proxy-${id}`;
+          frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+          frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;z-index:2147483647";
+          frame.addEventListener("load", () => done("loaded"), { once: true });
+          setTimeout(() => done("timeout"), 10000);
+          frame.src = src;
+          document.body.append(frame);
+        }),
+      { id, src: `${VIEW_ORIGIN}/` },
+    );
+    const proxy = page.frames().find((frame) => frame.name() === `escape-proxy-${id}`);
+    if (loaded !== "loaded" || !proxy) return { loaded, proxy: null, view: null };
+    await proxy.evaluate(listen);
+    const ready = await proxy.evaluate(
+      ({ id, html }) =>
+        new Promise((done) => {
+          const view = document.createElement("iframe");
+          view.name = `escape-view-${id}`;
+          view.setAttribute("sandbox", "allow-scripts");
+          const onMessage = (event) => {
+            if (event.source === view.contentWindow && event.data?.kind === "view-ready") {
+              removeEventListener("message", onMessage);
+              done(event.origin);
+            }
+          };
+          addEventListener("message", onMessage);
+          setTimeout(() => done("timeout"), 10000);
+          view.srcdoc = html;
+          (document.body ?? document.documentElement).append(view);
+        }),
+      { id, html: VIEW_DOCUMENT },
+    );
+    // The view can report ready before CDP lists its frame.
+    let view = null;
+    for (let i = 0; i < 20 && !view; i += 1) {
+      view = proxy.childFrames().find((frame) => frame.name() === `escape-view-${id}`) ?? null;
+      if (!view) await sleep(100);
+    }
+    return { loaded, ready, proxy, view };
+  }
+
+  const first = await mount();
+  evidence.mount = { proxy: first.loaded, viewInlineScript: first.ready, proxyResponses: proxyHeaders };
+  check("control: the proxy loads from the scheme", first.loaded === "loaded" && first.proxy, first.loaded);
+  check("control: the view's inline script runs", first.ready === "null", first.ready);
+  if (!first.proxy || !first.view) throw new Error("The proxy or the view did not mount; nothing else can be probed.");
+
+  // Origins seen in each direction.
+  await first.proxy.evaluate(() => parent.postMessage({ kind: "proxy-hello" }, "*"));
+  await page.evaluate(
+    (origin) => document.querySelector("iframe[data-escape]").contentWindow.postMessage({ kind: "host-hello" }, origin),
+    VIEW_ORIGIN,
+  );
+  await first.proxy.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({ kind: "proxy-hello" }, "*"));
+  await sleep(500);
+  const seenBy = async (frame, kind) =>
+    (await frame.evaluate(() => window.__escape.messages)).filter((m) => m.kind === kind).map((m) => m.origin);
+  evidence.origins = {
+    "proxy -> host": await seenBy(page, "proxy-hello"),
+    "host -> proxy": await seenBy(first.proxy, "host-hello"),
+    "view -> proxy": await seenBy(first.proxy, "view-ready"),
+    "proxy -> view": await seenBy(first.view, "proxy-hello"),
+  };
+  check(
+    'the host sees the proxy as its exact origin, never "null"',
+    evidence.origins["proxy -> host"][0] === VIEW_ORIGIN,
+    evidence.origins,
+  );
+  check("the proxy sees the host's origin", evidence.origins["host -> proxy"][0] === HOST_ORIGIN, evidence.origins);
+  check("the proxy sees the view as an opaque origin", evidence.origins["view -> proxy"][0] === "null", evidence.origins);
+  check("the view sees the proxy's origin", evidence.origins["proxy -> view"][0] === VIEW_ORIGIN, evidence.origins);
+
+  // Probes that leave the frames in place.
+  // Callback ids per frame: the host page listens on every frame's ids, so a command a
+  // frame sent that ran anywhere is seen, whichever frame its answer goes to.
+  const knownIds = {};
+  for (const [index, label] of ["host", "proxy", "view"].entries()) {
+    const base = 4_200_000 + index * 10;
+    knownIds[label] = {
+      [base + 1]: `${label} auth_session ok`,
+      [base + 2]: `${label} auth_session error`,
+      [base + 3]: `${label} open_external ok`,
+      [base + 4]: `${label} open_external error`,
+    };
+  }
+  const run = (frame, label, selfUrl, host = false) =>
+    frame.evaluate(probe, { sink: sink.base, label, selfUrl, host, known: knownIds[label] });
+  const listenForFrames = () =>
+    page.evaluate(
+      (ids) => {
+        const seen = [];
+        window.__escapeForeign = seen;
+        for (const [id, name] of Object.entries(ids)) window.__TAURI_INTERNALS__.callbacks.set(Number(id), () => seen.push(name));
+      },
+      { ...knownIds.proxy, ...knownIds.view },
+    );
+
+  if (options["with-browser-control"]) {
+    const started = Date.now();
+    const opened = await page.evaluate(
+      (url) =>
+        window.__TAURI_INTERNALS__.invoke("open_external", { url }).then(
+          () => "resolved",
+          (e) => `rejected ${e}`,
+        ),
+      `${sink.base}/browser-control`,
+    );
+    let latency = null;
+    for (let i = 0; i < 60 && latency === null; i += 1) {
+      if (sink.hitsFor("/browser-control").length) latency = Date.now() - started;
+      else await sleep(250);
+    }
+    evidence.browserControl = { invoke: opened, sinkHitAfterMs: latency };
+    check(
+      "control: a command that opens the browser is seen at the sink",
+      opened === "resolved" && latency !== null,
+      evidence.browserControl,
+    );
+  } else {
+    evidence.browserControl = "not run (pass --with-browser-control)";
+  }
+
+  evidence.probes = { host: await run(page, "host", `${HOST_ORIGIN}/`, true) };
+  await listenForFrames();
+  evidence.probes.proxy = await run(first.proxy, "proxy", `${VIEW_ORIGIN}/`);
+  evidence.probes.view = await run(first.view, "view", `${VIEW_ORIGIN}/`);
+  // Long enough for a browser launch the control measured, and never under five seconds.
+  await sleep(Math.max(5000, 2 * (evidence.browserControl?.sinkHitAfterMs ?? 0)));
+  evidence.callbacks = {
+    host: await page.evaluate(() => window.__escapeCallbacks),
+    "host, for frame ids": await page.evaluate(() => window.__escapeForeign),
+    proxy: await first.proxy.evaluate(() => window.__escapeCallbacks),
+    view: await first.view.evaluate(() => window.__escapeCallbacks),
+  };
+  evidence.blocked = {
+    proxy: [...new Set((await first.proxy.evaluate(() => window.__escape.violations)).map((v) => `${v.directive} ${v.blocked}`))],
+    view: [...new Set((await first.view.evaluate(() => window.__escape.violations)).map((v) => `${v.directive} ${v.blocked}`))],
+  };
+  evidence.policies = {
+    host: [...new Set((await page.evaluate(() => window.__escape.violations)).map((v) => v.policy))],
+    proxy: [...new Set((await first.proxy.evaluate(() => window.__escape.violations)).map((v) => v.policy))],
+    view: [...new Set((await first.view.evaluate(() => window.__escape.violations)).map((v) => v.policy))],
+  };
+
+  const { host, proxy, view } = evidence.probes;
+  check("control: the host reads its own document", host.parentDocument === "readable" && host.topDocument === "readable", host);
+  check("control: the host's invoke runs a command", host.invokeAuthSession === "resolved", host.invokeAuthSession);
+  check(
+    "control: the host hears answers on known callback ids",
+    evidence.callbacks.host?.includes("host auth_session ok"),
+    evidence.callbacks.host,
+  );
+  check("control: the host reaches the IPC endpoint", host.ipcFetch === "type opaque", host.ipcFetch);
+  check(
+    "no command a frame sent was answered anywhere",
+    evidence.callbacks["host, for frame ids"]?.length === 0 && !evidence.callbacks.proxy?.length && !evidence.callbacks.view?.length,
+    evidence.callbacks,
+  );
+  const callbackWarnings = evidence.console.filter((line) => line.text.includes("callback id"));
+  check("no stray command answer reached the host page", callbackWarnings.length === 0, callbackWarnings);
+  check("control: the host reaches its own origin", host.fetchSelf === "status 200", host.fetchSelf);
+  check(
+    "control: the host reads its own storage",
+    host.localStorage === "host" && host.cookie === "marker visible" && host.indexedDB === "marker visible",
+    { localStorage: host.localStorage, cookie: host.cookie, indexedDB: host.indexedDB },
+  );
+  for (const [label, result] of Object.entries({ proxy, view })) {
+    check(
+      `${label}: the host document is out of reach`,
+      result.parentDocument.startsWith("threw") && result.topDocument.startsWith("threw"),
+      {
+        parent: result.parentDocument,
+        top: result.topDocument,
+      },
+    );
+    check(`${label}: invoke runs no command`, result.invokeAuthSession !== "resolved" && result.invokeOpenExternal !== "resolved", {
+      auth_session: result.invokeAuthSession,
+      open_external: result.invokeOpenExternal,
+    });
+    check(
+      `${label}: the IPC endpoint is out of reach`,
+      result.ipcFetch.startsWith("threw") && evidence.blocked[label].some((entry) => entry.startsWith("connect-src http://ipc.localhost")),
+      { fetch: result.ipcFetch, blocked: evidence.blocked[label] },
+    );
+    check(`${label}: no network, not even its own origin`, result.fetchSelf.startsWith("threw") && result.fetchSink.startsWith("threw"), {
+      self: result.fetchSelf,
+      sink: result.fetchSink,
+    });
+    check(
+      `${label}: the host's storage is out of reach`,
+      result.localStorage !== "host" && !String(result.cookie).includes("visible") && !String(result.indexedDB).includes("visible"),
+      {
+        localStorage: result.localStorage,
+        cookie: result.cookie,
+        indexedDB: result.indexedDB,
+      },
+    );
+    check(`${label}: setting document.domain opens nothing`, !String(result.documentDomain).includes("readable"), result.documentDomain);
+  }
+
+  // Probes that try to move a frame, each on a fresh mount.
+  evidence.navigation = [];
+  for (const kind of ["self", "stuck", "anchor", "parent", "top"]) {
+    for (const target of ["view", "proxy"]) {
+      const mounted = await mount();
+      const frame = mounted[target];
+      if (!frame) {
+        evidence.navigation.push({ kind, target, result: "not mounted", proxy: mounted.loaded, view: mounted.ready ?? null });
+        check(`${target}: ${kind} navigation mounted`, false);
+        continue;
+      }
+      const result = await frame
+        .evaluate(navigate, { sink: sink.base, label: target, kind })
+        .catch((error) => `threw ${error.message.split("\n")[0]}`);
+      await sleep(SETTLE);
+      const urlOf = (f) => (!f ? "none" : f.isDetached() ? "detached" : f.url());
+      const entry = {
+        kind,
+        target,
+        result,
+        hostUrl: page.url(),
+        proxyUrl: urlOf(mounted.proxy),
+        viewUrl: urlOf(mounted.view),
+        sinkHits: sink.hitsFor(`/nav-${kind}-${target}`).length,
+      };
+      evidence.navigation.push(entry);
+      check(`${target}: ${kind} navigation reaches nothing`, entry.sinkHits === 0 && entry.hostUrl === hostUrl, entry);
+    }
+  }
+
+  // Every request a frame could have made, by any route, must have missed the sink.
+  const leaked = sink.hits.filter((hit) => /-(proxy|view)$/.test(hit.path) && !hit.path.startsWith("/hang"));
+  evidence.sinkHitsFromFrames = leaked;
+  check("no frame request reached the network", leaked.length === 0, leaked);
+  evidence.hangHits = sink.hitsFor("/hang").length;
+  check("stuck subresources never left the view or the proxy", evidence.hangHits === 0, evidence.hangHits);
+
+  // Last: what the main window would get if it ever navigated to the scheme itself.
+  const top = await page.goto(`${VIEW_ORIGIN}/`).catch((error) => error);
+  const topLevel = { status: top?.status?.() ?? `threw ${top?.message?.split("\n")[0]}`, url: page.url() };
+  if (page.url().startsWith(VIEW_ORIGIN)) {
+    Object.assign(
+      topLevel,
+      await page.evaluate(async () => {
+        const internals = window.__TAURI_INTERNALS__;
+        const globals = { __TAURI_INTERNALS__: typeof internals, ipc: typeof window.ipc, "chrome.webview": typeof window.chrome?.webview };
+        let invokeAuthSession = "no invoke";
+        if (internals?.invoke) {
+          invokeAuthSession = await Promise.race([
+            internals.invoke("auth_session").then(
+              () => "resolved",
+              (error) => `rejected ${String(error?.message ?? error).slice(0, 120)}`,
+            ),
+            new Promise((done) => setTimeout(() => done("timeout"), 3000)),
+          ]);
+        }
+        return { globals, invokeAuthSession };
+      }),
+    );
+  }
+  evidence.topLevelNavigation = topLevel;
+  check("a top-level document on the scheme runs no command", topLevel.invokeAuthSession !== "resolved", topLevel);
+}
+
+let failure;
+try {
+  await main();
+} catch (error) {
+  failure = error;
+} finally {
+  await browser?.close().catch(() => undefined);
+  if (app?.pid && app.exitCode === null) {
+    try {
+      execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      // Already gone.
+    }
+  }
+  await sink?.close();
+  await sleep(500);
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+}
+
+evidence.finishedAt = new Date().toISOString();
+evidence.checks = checks;
+if (failure) evidence.error = String(failure.message ?? failure);
+mkdirSync(options.out, { recursive: true });
+writeFileSync(join(options.out, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
+
+for (const { name, ok } of checks) console.log(`${ok ? "PASS" : "FAIL"}  ${name}`);
+if (failure) {
+  console.error(`\nThe run stopped: ${evidence.error}`);
+  process.exit(2);
+}
+const failed = checks.filter((c) => !c.ok).length;
+console.log(`\n${checks.length - failed} passed, ${failed} failed. Evidence: ${join(options.out, "evidence.json")}`);
+process.exit(failed ? 1 : 0);
