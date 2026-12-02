@@ -10,6 +10,19 @@
 //! Windows is enabled first. On macOS and Linux the host keeps `frame-src 'none'`, every
 //! request here answers 404 and `app_view_origin` reports no origin, so the panel shows
 //! its "off" notice there.
+//!
+//! Tauri counts every registered scheme as a local origin, and on Windows wry injects the
+//! init scripts, invoke key included, into every frame. Neither frame reaches a command
+//! only because of two outside behaviours, and both must keep holding:
+//! - The proxy's policy never admits `http://ipc.localhost` (`connect-src 'none'`), so the
+//!   custom-protocol IPC is refused before it is sent.
+//! - A frame's `chrome.webview.postMessage` stays unhandled: wry listens only on the
+//!   window's own `WebMessageReceived`, and WebView2 delivers a subframe's messages to
+//!   that frame's event. A wry or WebView2 change that routes them to the window would
+//!   give the proxy's origin the main window's commands.
+//!
+//! The desktop escape test (`tests/e2e/desktop-escape`) checks both, with a positive
+//! control, on every desktop change and weekly against the current WebView2.
 
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::plugin::TauriPlugin;
@@ -34,8 +47,10 @@ const PROXY_TEMPLATE: &str = include_str!("../../../../contracts/app-view/proxy.
 const HOST_PLACEHOLDER: &str = "__DEWEE_APP_VIEW_HOST_ORIGIN__";
 
 /// The view's content policy, without `frame-ancestors` (`APP_VIEW_CSP` in `@dewee/core`).
-/// Inline script and style and `data:` images, media and fonts only; no network, frames,
-/// workers, plugins, base URL or form targets. `frame-src 'none'` is what keeps the view
+/// Inline script and style and `data:` images, media and fonts only; no fetches,
+/// subresource loads, frames, workers, plugins, base URL or form targets. Content policy
+/// does not govern WebRTC or `<link rel=preconnect>`, so those still reach the network
+/// (tracked in #158). `frame-src 'none'` is what keeps the view
 /// from navigating its own frame: that navigation is checked against the proxy's policy,
 /// as the view's parent.
 const VIEW_POLICY: [&str; 14] = [
@@ -138,9 +153,13 @@ pub fn is_app_view_origin(value: &str) -> bool {
     match scheme {
         "https" => true,
         "http" => is_loopback(host),
+        _ if NOT_ORIGIN_SCHEMES.contains(&scheme) => false,
         _ => host == "localhost" && port.is_none(),
     }
 }
+
+/// Schemes that never name a document origin, refused even as `scheme://localhost`.
+const NOT_ORIGIN_SCHEMES: [&str; 6] = ["javascript", "data", "vbscript", "blob", "file", "about"];
 
 fn is_loopback(host: &str) -> bool {
     let subdomain = |label: &str| {
@@ -211,14 +230,29 @@ pub fn serve<R: Runtime>(
     }
 }
 
-/// `GET` or `HEAD` of `/` from the main webview gets the proxy; any other method on `/`
-/// gets 405 and everything else 404, so this origin serves no app code, API or asset.
-/// The query is not part of the path.
+/// Whether `uri` names this origin exactly, with no port. wry hands every URI that starts
+/// with `http://dewee-app.` to this handler, rewritten to `dewee-app://<rest>`, so
+/// `http://dewee-app.example/` arrives as `dewee-app://example/`; only `localhost` is ours.
+/// The unrewritten `http://dewee-app.localhost` form is accepted too.
+fn is_proxy_uri(uri: &tauri::http::Uri) -> bool {
+    let (Some(scheme), Some(host)) = (uri.scheme_str(), uri.host()) else {
+        return false;
+    };
+    let ours = (scheme.eq_ignore_ascii_case(SCHEME) && host.eq_ignore_ascii_case("localhost"))
+        || (scheme.eq_ignore_ascii_case("http") && host.eq_ignore_ascii_case(VIEW_HOST));
+    ours && uri.port().is_none()
+}
+
+/// `GET` or `HEAD` of `/` on this exact origin from the main webview gets the proxy; any
+/// other method there gets 405 and everything else 404, so this origin serves no app code,
+/// API or asset. The query is not part of the path.
 pub fn respond(webview: &str, request: &Request<Vec<u8>>, host_origin: &str) -> Response<Vec<u8>> {
     let method = request.method();
-    let document = (origin().is_some() && webview == MAIN_WEBVIEW && request.uri().path() == "/")
-        .then(|| proxy_document(host_origin))
-        .flatten();
+    let uri = request.uri();
+    let document =
+        (origin().is_some() && webview == MAIN_WEBVIEW && is_proxy_uri(uri) && uri.path() == "/")
+            .then(|| proxy_document(host_origin))
+            .flatten();
     let Some(document) = document else {
         return refused(method, StatusCode::NOT_FOUND);
     };
@@ -289,6 +323,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
     const HOST: &str = "http://tauri.localhost";
 
@@ -367,9 +402,12 @@ mod tests {
             .find(|case| case["frameAncestors"] == HOST)
             .expect("the vectors cover the Windows host origin")
             .clone();
+        // As wry hands it over (`dewee-app://localhost/`), and in the form the page asked for.
         for uri in [
+            "dewee-app://localhost/",
+            "dewee-app://localhost/?view=x",
+            "DEWEE-APP://LOCALHOST/",
             "http://dewee-app.localhost/",
-            "http://dewee-app.localhost/?view=x",
         ] {
             let response = respond("main", &get(uri), HOST);
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
@@ -397,7 +435,7 @@ mod tests {
         }
         let head = respond(
             "main",
-            &request(Method::HEAD, "http://dewee-app.localhost/"),
+            &request(Method::HEAD, "dewee-app://localhost/"),
             HOST,
         );
         assert_eq!(head.status(), StatusCode::OK);
@@ -414,7 +452,7 @@ mod tests {
         for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
             let response = respond(
                 "main",
-                &request(method.clone(), "http://dewee-app.localhost/"),
+                &request(method.clone(), "dewee-app://localhost/"),
                 HOST,
             );
             assert_eq!(
@@ -434,7 +472,17 @@ mod tests {
     #[test]
     fn answers_404_to_anything_else() {
         let cases = [
-            ("main", get("http://dewee-app.localhost/index.html")),
+            ("main", get("dewee-app://localhost/index.html")),
+            // Other hosts and ports that wry routes here: `http://dewee-app.example/`
+            // arrives as `dewee-app://example/`.
+            ("main", get("dewee-app://example/")),
+            ("main", get("dewee-app://localhost:8080/")),
+            ("main", get("dewee-app://localhost.example/")),
+            ("main", get("http://dewee-app.localhost:8080/")),
+            ("main", get("http://dewee-app.example/")),
+            ("main", get("https://dewee-app.localhost/")),
+            ("main", get("http://localhost/")),
+            ("main", request(Method::POST, "dewee-app://example/")),
             ("main", get("http://dewee-app.localhost/bff")),
             ("main", get("http://dewee-app.localhost//")),
             (
@@ -568,18 +616,63 @@ mod tests {
         }
     }
 
+    /// Every file under `dir`, at any depth.
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    fn manifest_dir() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// The Tauri config files next to the manifest, in any of the forms Tauri reads.
+    fn config_files() -> Vec<PathBuf> {
+        let mut configs: Vec<PathBuf> = std::fs::read_dir(manifest_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                path.is_file()
+                    && name.starts_with("tauri")
+                    && (name.ends_with(".conf.json")
+                        || name.ends_with(".conf.json5")
+                        || name.ends_with(".toml"))
+            })
+            .collect();
+        configs.sort();
+        configs
+    }
+
+    /// `tauri-build` compiles every `capabilities/**/*` file in JSON, JSON5 or TOML, and
+    /// any capability written inline in a config. Only top-level-style JSON files are
+    /// allowed, so this test can read every capability the app is built with.
     #[test]
     fn no_capability_reaches_beyond_the_main_window() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let dir = manifest_dir().join("capabilities");
         let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let capability: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for path in files_under(&dir) {
             let name = path.display();
+            assert_eq!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("json"),
+                "{name}: capabilities must be JSON files so this test reads them"
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            let capability: Value = serde_json::from_str(&text).unwrap();
+            assert!(capability.is_object(), "{name} is not one capability");
             assert!(
                 capability.get("remote").is_none(),
                 "{name} grants remote URLs"
@@ -589,6 +682,10 @@ mod tests {
                 "{name} names webviews"
             );
             assert_eq!(capability["windows"], serde_json::json!(["main"]), "{name}");
+            assert!(
+                !text.to_ascii_lowercase().contains(SCHEME),
+                "{name} names the view origin"
+            );
             seen += 1;
         }
         assert!(
@@ -596,5 +693,85 @@ mod tests {
             "capability files were not found in {}",
             dir.display()
         );
+
+        let configs = config_files();
+        assert!(
+            configs.len() >= 2,
+            "config files were not found in {}",
+            manifest_dir().display()
+        );
+        for path in configs {
+            let name = path.display();
+            assert_eq!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("json"),
+                "{name}: configs must be JSON so this test reads them"
+            );
+            let config: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            // A config may enable capability files by identifier, never define one inline.
+            match &config["app"]["security"]["capabilities"] {
+                Value::Null => {}
+                Value::Array(entries) => assert!(
+                    entries.iter().all(Value::is_string),
+                    "{name} defines a capability inline"
+                ),
+                other => panic!("{name}: unexpected capabilities {other}"),
+            }
+        }
+
+        // Nor may the app add one at run time.
+        let call = concat!("add_", "capability");
+        for path in files_under(&manifest_dir().join("src")) {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(!text.contains(call), "{} adds a capability", path.display());
+        }
+    }
+
+    /// The test build opens a DevTools port through a `--config` overlay; no shipped config
+    /// may carry one.
+    #[test]
+    fn no_config_opens_a_devtools_port() {
+        for path in config_files() {
+            let text = std::fs::read_to_string(&path).unwrap().to_ascii_lowercase();
+            assert!(
+                !text.contains("remote-debugging") && !text.contains("additionalbrowserargs"),
+                "{} sets WebView2 browser arguments",
+                path.display()
+            );
+        }
+    }
+
+    /// The guard is a plugin on the builder; a test cannot reach Tauri's registered
+    /// navigation hooks, so this checks the line that installs it, and the scheme, in `run`.
+    #[test]
+    fn the_app_installs_the_guard_and_the_scheme() {
+        let code: Vec<&str> = include_str!("lib.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//"))
+            .collect();
+        for wanted in [
+            ".plugin(app_view_scheme::guard())",
+            ".register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)",
+        ] {
+            assert_eq!(
+                code.iter().filter(|line| **line == wanted).count(),
+                1,
+                "lib.rs must contain `{wanted}` once"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_schemes_that_name_no_document_origin() {
+        for scheme in NOT_ORIGIN_SCHEMES {
+            assert!(
+                !is_app_view_origin(&format!("{scheme}://localhost")),
+                "{scheme}"
+            );
+        }
+        assert!(is_app_view_origin("dewee-app://localhost"));
+        assert!(is_app_view_origin("tauri://localhost"));
     }
 }
