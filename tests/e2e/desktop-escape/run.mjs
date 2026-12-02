@@ -11,7 +11,7 @@
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -36,6 +36,7 @@ const SHARED_VECTORS = JSON.parse(readFileSync(resolve(here, "../../../contracts
 const VIEW_ORIGIN = "http://dewee-app.localhost";
 const PORT = Number(options.port);
 const SETTLE = 1500;
+const STARTUP_TIMEOUT = 180_000;
 
 if (process.platform !== "win32") {
   console.error("The escape test drives WebView2 and runs on Windows only.");
@@ -84,6 +85,30 @@ function startSink() {
 function isRunning(image) {
   const out = execFileSync("tasklist", ["/FI", `IMAGENAME eq ${image}`, "/NH", "/FO", "CSV"], { encoding: "utf8" });
   return out.toLowerCase().includes(`"${image.toLowerCase()}"`);
+}
+
+/** What a start that never opened the debug port left behind: WebView2 processes and profile files. */
+function startupDiagnostics() {
+  const out = {};
+  try {
+    const script = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }";
+    const lines = execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" })
+      .split(/\r?\n/)
+      .filter((line) => line.includes(profile));
+    out.webviewProcesses = lines.length;
+    out.browserProcessHasDebugPort = lines.some((line) => !line.includes("--type=") && line.includes("--remote-debugging-port"));
+  } catch (error) {
+    out.processes = `unavailable: ${error.message.split("\n")[0]}`;
+  }
+  try {
+    const files = readdirSync(profile, { recursive: true }).map(String);
+    out.profileFiles = files.length;
+    const port = files.find((file) => file.endsWith("DevToolsActivePort"));
+    out.devToolsActivePort = port ? readFileSync(join(profile, port), "utf8").split("\n")[0] : "none";
+  } catch (error) {
+    out.profile = `unavailable: ${error.message.split("\n")[0]}`;
+  }
+  return out;
 }
 
 async function debugPortAnswers() {
@@ -272,6 +297,7 @@ let browser;
 const profile = mkdtempSync(join(tmpdir(), "dewee-escape-"));
 
 async function main() {
+  mkdirSync(options.out, { recursive: true });
   if (isRunning("dewee-desktop.exe") || isRunning("Dewee.exe")) {
     throw new Error("A Dewee app is already running and would take over this launch. Quit it first.");
   }
@@ -281,8 +307,9 @@ async function main() {
   const selfCheck = await fetch(`${sink.base}/self-check`);
   check("control: the sink counts requests", selfCheck.ok && sink.hitsFor("/self-check").length === 1);
 
+  const appLog = openSync(join(options.out, "app.log"), "w");
   app = spawn(options.app, [], {
-    stdio: ["ignore", "ignore", "ignore"],
+    stdio: ["ignore", appLog, appLog],
     env: {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --remote-debugging-address=127.0.0.1`,
@@ -291,14 +318,18 @@ async function main() {
   });
   const exited = new Promise((done) => app.once("exit", (code) => done(code)));
   let up = false;
-  for (let i = 0; i < 120 && !up; i += 1) {
+  // A cold WebView2 start on a hosted runner can take far longer than on a warm desktop.
+  const started = Date.now();
+  while (!up && Date.now() - started < STARTUP_TIMEOUT) {
     if (app.exitCode !== null) break;
     up = await debugPortAnswers();
     if (!up) await sleep(500);
   }
+  evidence.startupMs = Date.now() - started;
   if (!up) {
     const code = app.exitCode ?? (await Promise.race([exited, sleep(10).then(() => "running")]));
-    throw new Error(`The app did not open its debug port (exit: ${code}).`);
+    evidence.startup = startupDiagnostics();
+    throw new Error(`The app did not open its debug port within ${STARTUP_TIMEOUT / 1000} s (exit: ${code}).`);
   }
 
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
@@ -385,7 +416,9 @@ async function main() {
           const frame = document.createElement("iframe");
           frame.dataset.escape = id;
           frame.name = `escape-proxy-${id}`;
+          // As the app's own frame does (`app-frame.tsx`).
           frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+          frame.setAttribute("referrerpolicy", "no-referrer");
           frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;z-index:2147483647";
           const result = { loaded: false, ready: null, relayed: null };
           const finish = () => {
@@ -642,6 +675,51 @@ async function main() {
   check("no frame request reached the network", leaked.length === 0, leaked);
   evidence.hangHits = sink.hitsFor("/hang").length;
   check("stuck subresources never left the view or the proxy", evidence.hangHits === 0, evidence.hangHits);
+
+  // The app's own panel: open the first pinned demo app from the dock and wait for its
+  // view to render inside the proxy, as a user would see it.
+  await page.evaluate(() => {
+    for (const frame of document.querySelectorAll("iframe[data-escape]")) frame.remove();
+  });
+  const dockApps = page.locator("nav.dock a.app-ic");
+  const panel = { dockApps: await dockApps.count() };
+  if (panel.dockApps > 0) {
+    // Some demo apps have a built-in panel; open dock apps in turn until one frames a view.
+    const element = page.locator("iframe.app-frame").first();
+    for (let i = 0; i < panel.dockApps; i += 1) {
+      await dockApps.nth(i).click();
+      const framed = await element.waitFor({ timeout: 5000 }).then(
+        () => true,
+        () => false,
+      );
+      if (framed) {
+        panel.app = await dockApps.nth(i).getAttribute("title");
+        break;
+      }
+    }
+    panel.src = await element.getAttribute("src").catch(() => null);
+    panel.sandbox = await element.getAttribute("sandbox").catch(() => null);
+    let view = null;
+    for (let i = 0; i < 50 && !view; i += 1) {
+      const proxyFrame = page.frames().find((frame) => frame.parentFrame() === page.mainFrame() && frame.url().startsWith(VIEW_ORIGIN));
+      view = proxyFrame?.childFrames().find((frame) => frame.url() === "about:srcdoc") ?? null;
+      if (!view) await sleep(200);
+    }
+    panel.viewRendered = Boolean(view);
+    panel.viewText = view ? (await view.evaluate(() => document.body?.textContent ?? "").catch(() => "")).trim().slice(0, 80) : null;
+    panel.url = page.url();
+    panel.frames = await page.evaluate(() =>
+      [...document.querySelectorAll("iframe")].map((f) => `${f.className} ${f.getAttribute("src")}`),
+    );
+    await page.screenshot({ path: join(options.out, "app-panel.png") }).catch(() => undefined);
+  }
+  evidence.appPanel = panel;
+  check(
+    "the app's own panel renders its view through the proxy",
+    panel.src === `${VIEW_ORIGIN}/` && panel.sandbox === "allow-scripts allow-same-origin" && panel.viewRendered && panel.viewText,
+    panel,
+  );
+  await page.goto(hostUrl).catch(() => undefined);
 
   // Last: the main window itself navigating to the scheme, from its own page and from
   // the embedder. The scheme counts as a local origin, so a top-level document there

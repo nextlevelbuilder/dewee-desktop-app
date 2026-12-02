@@ -190,8 +190,10 @@ fn is_view_url(url: &Url) -> bool {
 
 /// Refuses every top-level navigation to this scheme, in every window. Tauri counts a
 /// registered scheme as a local origin, so a top-level document served here would hold
-/// the window's commands; the scheme is only ever meant to be framed. Navigation hooks
-/// see top-level navigations only, so frame loads are untouched.
+/// the window's commands; the scheme is only ever meant to be framed. On Windows the hook
+/// sees top-level navigations only (WebView2 `NavigationStarting`), so frame loads are
+/// untouched. On macOS and Linux, where views are off, wry's hook may also see frame
+/// navigations; enabling views there needs a frame-aware guard and its own evidence.
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("app-view-guard")
         .on_navigation(|_, url| !is_view_url(url))

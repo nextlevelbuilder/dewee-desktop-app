@@ -61,6 +61,11 @@ jobs:
       - name: Install the escape test
         working-directory: tests/e2e/desktop-escape
         run: pnpm install --frozen-lockfile --ignore-workspace
+      - name: WebView2 runtime on this runner
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          if (Test-Path $key) { "WebView2 Runtime $((Get-ItemProperty $key).pv)" } else { 'No machine-wide WebView2 Runtime registration' }
       - name: Run the escape test
         working-directory: tests/e2e/desktop-escape
         run: node run.mjs --out "$RUNNER_TEMP/desktop-escape"
