@@ -2,8 +2,9 @@
  * The sandbox proxy that MCP Apps views (io.modelcontextprotocol/ui) render through,
  * shared by every host. The proxy document itself is `contracts/app-view/proxy.html`; a
  * host serves it, with its placeholder filled by `fillAppViewProxy`, as the only document
- * of a separate origin, with `appViewProxyHeaders` as its response headers. The web
- * Worker and the desktop app serve the same bytes. See `contracts/app-view/README.md` for
+ * of a separate origin, with `appViewProxyHeaders` as its response headers. Every host
+ * serves the same bytes: today only the web dev server does; the web Worker and the
+ * desktop app are pending, and supply no sandbox origin until they do. See `contracts/app-view/README.md` for
  * the wire protocol between the host page and the proxy.
  */
 
