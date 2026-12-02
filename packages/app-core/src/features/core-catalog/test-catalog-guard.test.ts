@@ -125,9 +125,13 @@ describe("test catalog reachability", () => {
     expect(paths).toContain("../../../../core/src/index.ts");
     expect(paths.some((path) => path.startsWith("../../../../../apps/web/src/"))).toBe(true);
     expect(paths.some((path) => path.startsWith("../../../../../apps/desktop/src/"))).toBe(true);
-    const importers = Object.entries(sources)
-      .filter(([, text]) => /core-catalog-test(-fixture)?["']/.test(text))
-      .map(([path]) => path);
-    expect(importers).toEqual(["./test-catalog-loader.ts"]);
+    const importers = (pattern: RegExp) =>
+      Object.entries(sources)
+        .filter(([, text]) => pattern.test(text))
+        .map(([path]) => path);
+    // The fixture module, through its package subpath or its file.
+    expect(importers(/core-catalog-test(-fixture)?["']/)).toEqual(["./test-catalog-loader.ts"]);
+    // The signed fixture itself, read directly.
+    expect(importers(/test-catalog\.signed\.json["']/)).toEqual(["../../../../core/src/core-catalog-test-fixture.ts"]);
   });
 });

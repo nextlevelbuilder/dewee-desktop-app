@@ -620,7 +620,11 @@ class CompositionCompiler {
 
   private valueMap(raw: unknown, path: string): void {
     const map = isRecord(raw) ? raw : refuse("malformed", path);
-    for (const [key, item] of Object.entries(map)) this.value(item, `${path}/${token(key)}`);
+    for (const [key, item] of Object.entries(map)) {
+      // A map written as `{"@call": …}` or `{"@path": …}` is an expression or a whole-object binding, never a literal map.
+      if (key.startsWith("@")) refuse("expression_in_effect_argument", `${path}/${token(key)}`);
+      this.value(item, `${path}/${token(key)}`);
+    }
   }
 
   private call(raw: unknown, path: string, site: CallSite, depth: number): void {

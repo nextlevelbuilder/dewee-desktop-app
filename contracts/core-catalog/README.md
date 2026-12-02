@@ -30,7 +30,7 @@ A manifest names its format (`manifestVersion: 1`), a `catalogId`, an integer co
   - `action`: an A2UI action. Only an actionable component may declare one.
 - **Functions** declare `kind` (`effect` or `pure`), A2UI's `returnType`, `allowedCallers` and `requiresUserActivation`, and their arguments. Argument types are `literalString`, `dynamicString`, `value` (a literal or a direct binding, never an expression) and `valueMap` (an object of `value`s).
 
-A2UI 1.0 names the caller rule `allowedCallers`, with the values `rendererOnly`, `agentOnly` and `rendererOrAgent` (`specification/v1_0/json/catalog_definition.json` at `9319ced`). The design's `rendererOnly` is that value. Agent and renderer function calls are off in both directions in v1, so every function is `rendererOnly`.
+The caller rule is the design's `rendererOnly` (note B6). Carrying it in a manifest field named `allowedCallers` is a **proposal** (the coordinator's term on #176). It matches the A2UI 1.0 function definition, which has an `allowedCallers` field with the values `rendererOnly`, `agentOnly` and `rendererOrAgent` (`specification/v1_0/json/catalog_definition.json` at `9319ced`). Agent and renderer function calls are off in both directions in v1, so every function is `rendererOnly`.
 
 ## Compiled rules
 
@@ -57,7 +57,7 @@ These are compiled into each host build and the Gateway. Catalog JSON read at ru
 | `effect_outside_action` | an effect function anywhere except `action.functionCall` |
 | `options_not_literal` | a binding or call in an option list |
 | `literal_required` | a binding or call where a literal is required (a `formatString` template, a `regex` pattern) |
-| `expression_in_effect_argument` | a call, or a nested binding, in an effect argument or action context |
+| `expression_in_effect_argument` | a call, a nested binding or a whole-object binding in an effect argument or action context |
 | `user_message` | `userMessage` on `action.event` |
 | `catalog_mismatch` | a surface, node or call `catalogId` other than the pin |
 | `unknown_property`, `missing_property`, `malformed`, `limit_exceeded` | structural errors; expression nesting is capped at 4 (proposal) |

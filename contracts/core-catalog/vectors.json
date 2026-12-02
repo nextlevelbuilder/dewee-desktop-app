@@ -400,6 +400,40 @@
       }
     },
     {
+      "name": "tool arguments written as a call",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            {
+              "id": "b",
+              "component": "Button",
+              "label": "Run",
+              "action": {
+                "functionCall": { "@call": "toolCall", "args": { "name": "x", "digest": "sha256:00", "arguments": { "@call": "formatString", "args": { "value": "y" } } } }
+              }
+            }
+          ]
+        }
+      },
+      "result": {
+        "ok": false,
+        "error": { "code": "VALIDATION_FAILED", "reason": "expression_in_effect_argument", "path": "/updateComponents/components/0/action/functionCall/args/arguments/@call" }
+      }
+    },
+    {
+      "name": "action context bound as a whole object",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "b", "component": "Button", "label": "Ask", "action": { "event": { "name": "ask", "context": { "@path": "/" } } } }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "expression_in_effect_argument", "path": "/updateComponents/components/0/action/event/context/@path" } }
+    },
+    {
       "name": "an expression in action context",
       "message": {
         "version": "1.0",
