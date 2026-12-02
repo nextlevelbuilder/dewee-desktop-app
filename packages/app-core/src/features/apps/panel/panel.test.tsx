@@ -1,70 +1,17 @@
 // @vitest-environment jsdom
-import {
-  APP_VIEW_CSP,
-  createCapabilities,
-  createFixtureTransport,
-  createPreferences,
-  DEMO_CAPABILITIES,
-  memoryStorage,
-  SANDBOX_PROXY_READY,
-  SANDBOX_RESOURCE_READY,
-} from "@dewee/core";
+import { APP_VIEW_CSP, SANDBOX_PROXY_READY, SANDBOX_RESOURCE_READY } from "@dewee/core";
 import { Dialog } from "@dewee/ui";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Platform, type Runtime, RuntimeProvider } from "../../../runtime";
+import { RuntimeProvider } from "../../../runtime";
 import { type DockApp, useDock } from "../../../shell/mini-app-dock";
 import { MiniAppPanel } from "../../conversation/mini-app-panel";
 import { PROXY_FRAME_SANDBOX, withHostPolicy } from "./app-frame";
+import { LICH, runtimeFor, showPanel as show, VIEW_ORIGIN } from "./panel-test-harness";
 
-/** Where the host serves the view proxy in these tests. */
-const VIEW_ORIGIN = "http://127.0.0.1:5174";
-
-const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
 const WIKI: DockApp = { id: "agentwiki", name: "AgentWiki", mono: "AW", trust: "community", href: "/apps/agentwiki/install" };
-
-/** `appViewOrigin` null leaves it unset, as a host that serves no view proxy does. */
-function runtimeFor(demo: boolean, platform: Platform = "web", appViewOrigin: string | null = VIEW_ORIGIN) {
-  const transport = createFixtureTransport({});
-  const runtime: Runtime = {
-    platform,
-    demo,
-    appViewOrigin: appViewOrigin ?? undefined,
-    transport,
-    capabilities: createCapabilities(demo ? DEMO_CAPABILITIES : {}),
-    preferences: createPreferences(memoryStorage(), "en"),
-    openExternal: vi.fn(),
-  };
-  return { runtime, request: vi.spyOn(transport, "request") };
-}
-
-function show({
-  demo = true,
-  platform = "web",
-  app = LICH,
-  variant = "panel",
-  appViewOrigin = VIEW_ORIGIN,
-}: {
-  demo?: boolean;
-  platform?: Platform;
-  app?: DockApp;
-  variant?: "panel" | "sheet";
-  appViewOrigin?: string | null;
-} = {}) {
-  useDock.getState().setApps([app]);
-  const { runtime, request } = runtimeFor(demo, platform, appViewOrigin);
-  const onClose = vi.fn();
-  const view = render(
-    <RuntimeProvider runtime={runtime}>
-      <MemoryRouter>
-        <MiniAppPanel appId={app.id} onClose={onClose} variant={variant} />
-      </MemoryRouter>
-    </RuntimeProvider>,
-  );
-  return { ...view, runtime, request, onClose };
-}
 
 async function frame() {
   return (await screen.findByTitle("Lịch mini-app")) as HTMLIFrameElement;

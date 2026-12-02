@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
-import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage } from "@dewee/core";
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import type { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Platform, type Runtime, RuntimeProvider } from "../../../runtime";
-import { type DockApp, useDock } from "../../../shell/mini-app-dock";
-import { MiniAppPanel } from "../../conversation/mini-app-panel";
+import { useDock } from "../../../shell/mini-app-dock";
 import { AppFrame } from "./app-frame";
 import { loadDemoView } from "./demo-view-loader";
+import { showPanel, VIEW_ORIGIN } from "./panel-test-harness";
 
 // Pass-through spies: each does what the real one does, and records whether it was reached.
 vi.mock("./demo-view-loader", async () => {
@@ -19,32 +17,16 @@ vi.mock("./app-frame", async () => {
   return { ...real, AppFrame: vi.fn(real.AppFrame) };
 });
 
-const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
-
-/** `appViewOrigin` undefined leaves it unset, as a host that serves no view proxy does. */
-function show(platform: Platform, appViewOrigin: string | undefined) {
-  useDock.getState().setApps([LICH]);
-  const transport = createFixtureTransport({});
-  const runtime: Runtime = {
-    platform,
-    demo: true,
-    appViewOrigin,
-    transport,
-    capabilities: createCapabilities(DEMO_CAPABILITIES),
-    preferences: createPreferences(memoryStorage(), "en"),
-    openExternal: vi.fn(),
-  };
-  render(
-    <RuntimeProvider runtime={runtime}>
-      <MemoryRouter>
-        <MiniAppPanel appId={LICH.id} onClose={vi.fn()} variant="panel" />
-      </MemoryRouter>
-    </RuntimeProvider>,
-  );
+/**
+ * Waits until nothing more can reach a frame: every read the panel started has finished,
+ * and the sample view module (the only content a frame here could show) has loaded, so
+ * anything waiting on it has run. Then React applies what those left behind.
+ */
+async function settled(client: QueryClient) {
+  await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+  await import("./demo-view");
+  await act(async () => {});
 }
-
-/** Lets any read the panel started run, so a load it should never start would have begun. */
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
 
 beforeEach(() => {
   vi.mocked(loadDemoView).mockClear();
@@ -57,23 +39,29 @@ afterEach(() => {
 });
 
 describe("mini-app panel without a sandbox origin", () => {
+  // Nothing on this path reads `runtime.platform`: whether views open is the host's data
+  // (`appViewOrigin`), so the desktop rows pin that the platform makes no difference. How
+  // each host supplies the origin is tested where it does: the web app reads it from
+  // `/bff/session` (apps/web/src/bff/bff-web.test.ts, apps/web-worker/src/handler.test.ts);
+  // the desktop app supplies none yet.
   it.each([
-    ["web", "web", undefined],
-    ["desktop", "desktop", undefined],
+    ["web", "web", null],
+    ["desktop", "desktop", null],
     ["web, the app's own origin as the sandbox", "web", window.location.origin],
     ["desktop, the app's own origin as the sandbox", "desktop", window.location.origin],
   ] as const)("never loads the view or reaches its frame (%s)", async (_, platform, appViewOrigin) => {
-    show(platform, appViewOrigin);
+    const { client } = showPanel({ platform, appViewOrigin });
     expect(await screen.findByText("Mini-app panels are off here")).toBeTruthy();
-    await settle();
+    await settled(client());
     expect(loadDemoView).not.toHaveBeenCalled();
     expect(AppFrame).not.toHaveBeenCalled();
     expect(document.querySelector("iframe")).toBeNull();
+    expect(screen.getByText("Mini-app panels are off here")).toBeTruthy();
   });
 
   it.each(["web", "desktop"] as const)("loads the view and reaches its frame once a sandbox origin is set (%s)", async (platform) => {
     // The control for the test above: the same spies do see a load and a frame.
-    show(platform, "http://127.0.0.1:5174");
+    showPanel({ platform, appViewOrigin: VIEW_ORIGIN });
     expect(await screen.findByTitle("Lịch mini-app")).toBeTruthy();
     expect(loadDemoView).toHaveBeenCalled();
     expect(AppFrame).toHaveBeenCalled();
