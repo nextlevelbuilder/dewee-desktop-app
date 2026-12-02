@@ -1,4 +1,4 @@
-import type { Transport } from "@dewee/core";
+import type { RequestOptions, Transport } from "@dewee/core";
 import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
@@ -22,32 +22,24 @@ import {
 } from "./unsettled";
 import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
+type HistoryTarget = { scope: string; agentId?: string; sessionKey?: string; meId?: string; ownSession: boolean };
+
+/** One read of a conversation's history, cancelled only through `options.signal`. */
+async function readHistory(transport: Transport, c: HistoryTarget, options?: RequestOptions): Promise<ChatMessage[]> {
+  const raw = await transport.request("chat.history", { agentId: c.agentId, sessionKey: c.sessionKey }, options);
+  return parseHistory(raw, { meId: c.meId, ownSession: c.ownSession });
+}
+
 /**
- * One conversation's history query, the same for the screen's observer and for a "Check
- * and retry". The screen's read hands over its signal (`readRequest`), so leaving the
- * conversation cancels it. A check passes `cancellable: false`: it must finish even when
- * the person switches away, and TanStack Query cancels a fetch that read its signal once
- * the last screen following it leaves.
+ * One conversation's history query for the screen. Its read hands over the query's signal
+ * (`readRequest`), so leaving the conversation cancels it. A "Check and retry" never goes
+ * through it: TanStack Query would join a screen fetch already in flight, and cancel it
+ * with the screen.
  */
-function historyQuery(
-  transport: Transport,
-  c: { scope: string; agentId?: string; sessionKey?: string; meId?: string; ownSession: boolean },
-  { cancellable = true }: { cancellable?: boolean } = {},
-) {
+function historyQuery(transport: Transport, c: HistoryTarget) {
   return {
     queryKey: ["conversation", c.scope, "chat.history", c.agentId, c.sessionKey],
-    queryFn: async (ctx: QueryFunctionContext) =>
-      parseHistory(
-        await transport.request(
-          "chat.history",
-          { agentId: c.agentId, sessionKey: c.sessionKey },
-          cancellable ? readRequest(ctx) : undefined,
-        ),
-        {
-          meId: c.meId,
-          ownSession: c.ownSession,
-        },
-      ),
+    queryFn: async (ctx: QueryFunctionContext) => readHistory(transport, c, readRequest(ctx)),
   };
 }
 
@@ -310,12 +302,16 @@ export function useChatSession(target: ChatTarget | null) {
       if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
       if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
-      const conversation = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession }, { cancellable: false });
+      const conversation: HistoryTarget = { scope, agentId, sessionKey, meId: me?.id, ownSession };
       checksInFlight.add(id);
       settleSend(from, id, { delivery: "sending" });
       let fresh: ChatMessage[] | null = null;
       try {
-        fresh = await queryClient.fetchQuery({ ...conversation, staleTime: 0, retry: false, networkMode: "always" });
+        // The check's own read, with no signal: bound to this outcome, not to the screen, so
+        // it finishes even after the person switches away (and never joins a screen fetch
+        // that leaving would cancel). Its answer also refreshes the screen's history.
+        fresh = await readHistory(transport, conversation);
+        queryClient.setQueryData(historyQuery(transport, conversation).queryKey, fresh);
       } catch {
         fresh = null;
       } finally {
