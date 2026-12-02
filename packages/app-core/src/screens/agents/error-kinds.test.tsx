@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { RpcError } from "@dewee/core";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
+import { useSession } from "../../shell/session";
 import AgentsScreen from ".";
+
+const ROSTER = { agents: [{ id: "a1", displayName: "Alpha", status: "idle" }] };
 
 afterEach(() => {
   cleanup();
@@ -19,6 +22,15 @@ function LoginProbe() {
 }
 function AgentsOrLogin() {
   return useLocation().pathname === "/login" ? <LoginProbe /> : <AgentsScreen />;
+}
+/** The shell's content area, which remounts the screen when the active workspace changes. */
+function ShellMain() {
+  const workspace = useSession((s) => s.workspace?.id ?? "none");
+  return (
+    <div className="shell-main" data-testid="shell-main">
+      <AgentsScreen key={workspace} />
+    </div>
+  );
 }
 const show = (handlers: Handlers, path = "/agents?view=list#top") => renderScreen(<AgentsOrLogin />, { handlers, path, route: "*" });
 
@@ -232,6 +244,107 @@ describe("the agents screen explains every kind of failed read", () => {
     await act(async () => fail?.());
     await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
     expect(document.activeElement).toBe(button);
+  }, 10_000);
+
+  /**
+   * The roster fails twice; a person focuses Try again and its retry is answered with the
+   * roster. The first profile opens, and its identity read waits for `identity()`. Resolves
+   * once focus waits on the loading screen's `main`.
+   */
+  async function answerRosterWhileProfileLoads() {
+    let calls = 0;
+    let answer: (() => void) | undefined;
+    let identity: (() => void) | undefined;
+    show({
+      "agents.list": () => {
+        calls += 1;
+        if (calls <= 2) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
+        return new Promise((resolve) => {
+          answer = () => resolve(ROSTER);
+        });
+      },
+      "agent.identity.get": () =>
+        new Promise((resolve) => {
+          identity = () => resolve({ id: "a1", name: "Alpha" });
+        }),
+      "skills.list": () => [],
+    });
+    const button = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    await act(async () => answer?.());
+    // The profile opens with nothing to name it yet: focus waits in the screen, never on the page body.
+    await waitFor(() => expect(identity).toBeDefined());
+    const page = screen.getByRole("main");
+    await waitFor(() => expect(document.activeElement).toBe(page));
+    return { page, identity: () => act(async () => identity?.()) };
+  }
+
+  it("an answered roster retry keeps focus in the screen while the profile loads, then moves it to the agent's name", async () => {
+    const { page, identity } = await answerRosterWhileProfileLoads();
+    await identity();
+    const name = await screen.findByRole("heading", { name: "Alpha" });
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    // The tabindex that let the screen hold focus goes when focus moves on.
+    expect(page.hasAttribute("tabindex")).toBe(false);
+    // The window losing focus blurs the heading but leaves it focused: it stays focusable for the person's return.
+    fireEvent.blur(name);
+    expect(document.activeElement).toBe(name);
+    expect(name.getAttribute("tabindex")).toBe("-1");
+  }, 10_000);
+
+  it("focus the person moves off the loading screen stays where they left it when the profile's name arrives", async () => {
+    const { page, identity } = await answerRosterWhileProfileLoads();
+    const elsewhere = within(screen.getByRole("complementary")).getByRole("link", { name: /Alpha/ });
+    act(() => elsewhere.focus());
+    expect(document.activeElement).toBe(elsewhere);
+    await identity();
+    await screen.findByRole("heading", { name: "Alpha" });
+    // Give a focus move every chance to run before checking it did not happen.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(document.activeElement).toBe(elsewhere);
+    expect(page.hasAttribute("tabindex")).toBe(false);
+  }, 10_000);
+
+  it("a workspace change during a focused retry moves focus to the new screen's content, not the shell around it", async () => {
+    const user = { id: "u1", name: "Uyen" };
+    useSession.getState().setSession(user, { id: "w1", name: "One" });
+    let calls = 0;
+    let answer: (() => void) | undefined;
+    try {
+      renderScreen(<ShellMain />, {
+        path: "/agents",
+        handlers: {
+          "agents.list": () => {
+            calls += 1;
+            if (calls <= 2) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
+            // The first workspace's retry never answers; the second workspace's roster answers when the test says.
+            if (calls === 3) return new Promise(() => {});
+            return new Promise((resolve) => {
+              answer = () => resolve(ROSTER);
+            });
+          },
+          "agent.identity.get": () => ({ id: "a1", name: "Alpha" }),
+          "skills.list": () => [],
+        },
+      });
+      const button = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+      act(() => useSession.getState().setSession(user, { id: "w2", name: "Two" }));
+      // The new screen is loading: focus waits in its content, not on the shell around it or the page body.
+      await waitFor(() => expect(button.isConnected).toBe(false));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("main")));
+      await act(async () => answer?.());
+      const name = await screen.findByRole("heading", { name: "Alpha" });
+      await waitFor(() => expect(document.activeElement).toBe(name));
+      expect(screen.getByTestId("shell-main").hasAttribute("tabindex")).toBe(false);
+      expect(screen.getByRole("main").hasAttribute("tabindex")).toBe(false);
+    } finally {
+      act(() => useSession.getState().setSession(null, null));
+    }
   }, 10_000);
 
   it("unknown: a read that got no server answer can be tried again", async () => {

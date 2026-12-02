@@ -20,28 +20,92 @@ function readyAt(error: unknown, waitMs: number): number {
 /** What focus may move to once a Try again is answered: a heading, or a notice that says something. */
 const FOCUS_TARGETS = 'h1, h2, h3, [role="alert"], [role="status"]';
 
+/** How long a region with nothing to focus yet is watched for its heading or notice. */
+const FOCUS_WAIT_MS = 10_000;
+
+const says = (el: Element | null | undefined): el is HTMLElement => el instanceof HTMLElement && (el.textContent ?? "").trim() !== "";
+
+/** True when no control has focus: the body has it, or the focused element has left the page. */
+function focusIsFree(): boolean {
+  const active = document.activeElement;
+  return !active || active === document.body || !active.isConnected;
+}
+
+/**
+ * Focus `el`. Headings, notices and regions are not focusable by default: a `tabindex="-1"`
+ * added for this keeps them out of the tab order and is removed again when they lose focus.
+ * A blur that leaves `el` focused (the window lost focus) keeps it, so focus is still there
+ * when the person comes back.
+ */
+function focusInPlace(el: HTMLElement) {
+  if (el.tabIndex < 0 && !el.hasAttribute("tabindex")) {
+    el.setAttribute("tabindex", "-1");
+    const release = () => {
+      if (document.activeElement === el) return;
+      el.removeAttribute("tabindex");
+      el.removeEventListener("blur", release);
+    };
+    el.addEventListener("blur", release);
+  }
+  el.focus();
+}
+
+/**
+ * What names the content of `region`: the notice it sits in, when a new notice took over the
+ * old one's elements, else its first heading or notice with text. Never outside its screen.
+ */
+function targetIn(region: HTMLElement): HTMLElement | undefined {
+  const screenRoot = region.closest("main");
+  const enclosing = region.closest(FOCUS_TARGETS);
+  if (says(enclosing) && (!screenRoot || screenRoot.contains(enclosing))) return enclosing;
+  return Array.from(region.querySelectorAll(FOCUS_TARGETS)).find(says);
+}
+
 /**
  * Called when a focused Try again leaves the page because its read was answered (the data
  * loaded, or a different notice replaced it). Without this, focus falls to the document
- * body. Once the new content is committed, and only if nothing else took focus, it moves
- * to the notice that encloses the nearest region still on the page, else to the first
- * heading or notice with text in that region, else to the region itself.
+ * body. Once the new content is committed, and only if nothing else took focus meanwhile:
+ * - the region is the nearest ancestor still on the page, within the screen's own `main`.
+ *   When the whole screen was replaced (a workspace change remounts it), it is the new
+ *   screen's `main` in the same place; with none, focus is left alone;
+ * - focus moves to what names the region's content (`targetIn`);
+ * - while the content is still loading and nothing names it yet, focus waits on the region
+ *   itself and moves to its heading or notice when that arrives, if focus is still there.
  */
 function keepFocusNear(button: HTMLElement) {
-  const ancestors: HTMLElement[] = [];
-  for (let el = button.parentElement; el && el !== document.body; el = el.parentElement) ancestors.push(el);
+  // The ancestors inside the screen, up to and including its `main`, then the shell's above it.
+  const inScreen: HTMLElement[] = [];
+  const above: HTMLElement[] = [];
+  let pastMain = false;
+  for (let el = button.parentElement; el && el !== document.body; el = el.parentElement) {
+    (pastMain ? above : inScreen).push(el);
+    if (el.tagName === "MAIN") pastMain = true;
+  }
   setTimeout(() => {
-    const active = document.activeElement;
-    if (active && active !== document.body && active.isConnected) return;
-    const region = ancestors.find((el) => el.isConnected);
+    if (!focusIsFree()) return;
+    const region =
+      inScreen.find((el) => el.isConnected) ?? above.find((el) => el.isConnected)?.querySelector<HTMLElement>("main") ?? undefined;
     if (!region) return;
-    const says = (el: Element | null): el is HTMLElement => el instanceof HTMLElement && (el.textContent ?? "").trim() !== "";
-    // A new notice can take over the old one's elements, leaving the region inside it: then the notice is the target.
-    const enclosing = region.closest(FOCUS_TARGETS);
-    const target = (says(enclosing) ? enclosing : Array.from(region.querySelectorAll(FOCUS_TARGETS)).find(says)) ?? region;
-    // Headings, notices and regions are not focusable by default; -1 keeps them out of the tab order.
-    if (target.tabIndex < 0 && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
-    target.focus();
+    const target = targetIn(region);
+    if (target) {
+      focusInPlace(target);
+      return;
+    }
+    focusInPlace(region);
+    const observer = new MutationObserver(() => {
+      if (document.activeElement !== region) return stop();
+      const next = targetIn(region);
+      if (next) {
+        stop();
+        focusInPlace(next);
+      }
+    });
+    const timer = setTimeout(() => stop(), FOCUS_WAIT_MS);
+    function stop() {
+      observer.disconnect();
+      clearTimeout(timer);
+    }
+    observer.observe(region, { childList: true, subtree: true, characterData: true });
   }, 0);
 }
 
