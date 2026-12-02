@@ -564,6 +564,39 @@ describe("opening a review from the Inbox", () => {
     }
   });
 
+  it("keeps the timed-out notice and its focused Try again in place when the new read fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const hung = deferred<unknown>();
+      let calls = 0;
+      const list = vi.fn(() => {
+        calls += 1;
+        if (calls === 1) return hung.promise;
+        if (calls <= 3) throw new Error("socket closed");
+        return { pending: [APPROVAL] };
+      });
+      renderInbox({ "exec.approval.list": list }, "/inbox?review=apv-1");
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      const button = screen.getByRole("button", { name: "Try again" });
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+      // The new read fails, and so does the read rule's one more try: the same notice says so.
+      await act(async () => vi.advanceTimersByTime(1_000));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      expect(screen.getByRole("button", { name: "Try again" })).toBe(button);
+      expect(document.activeElement).toBe(button);
+      expect(screen.getAllByText("Couldn't load this")).toHaveLength(1);
+      fireEvent.click(button);
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+      expect(list).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows one notice when a read that ran out of time then fails, and its Try again opens the review", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

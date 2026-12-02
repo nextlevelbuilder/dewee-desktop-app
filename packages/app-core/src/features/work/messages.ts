@@ -182,7 +182,7 @@ export const workMessages = defineMessages({
     "outcome.refused": "Dewee từ chối quyết định này.",
     "refusedWhy.access": "Lý do: có thể bạn không phải người được quyết định, hoặc chính sách của không gian làm việc không cho phép.",
     "refusedWhy.membership": "Lý do: quyền truy cập của bạn vào không gian làm việc này đã bị thu hồi.",
-    "refusedWhy.invalid": "Lý do: Dewee không nhận được quyết định như đã gửi. Có thể yêu cầu đã thay đổi.",
+    "refusedWhy.invalid": "Lý do: Dewee không thể nhận quyết định này như đã gửi. Có thể yêu cầu đã thay đổi.",
     "refusedWhy.unsupported": "Lý do: máy chủ Dewee này chưa hỗ trợ quyết định yêu cầu từ ứng dụng này.",
     "outcome.prior-unknown": "Dewee báo rằng một lần thử trước của yêu cầu này có thể chưa hoàn tất. Hãy kiểm tra trước khi duyệt lại.",
     "outcome.unknown": "Dewee chưa xác nhận kết quả. Chúng tôi đã kiểm tra lại:",
