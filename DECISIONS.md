@@ -102,6 +102,16 @@ Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 7. **Google OAuth app (dewee#3395).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup. Its secret lives only in the server-side secret store.
 8. **Google connection confirm step (dewee#3395).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded. The client renders the pending state and the same-user confirm (#118, #128).
 
+### Amendment to D23 (2026-12-02): mini-app direction
+
+Date: 2026-12-02 (Asia/Saigon). Decided by the advisor under the owner's authorization, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). The original D23 text above is unchanged. The direction is recorded in [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui).
+
+These three points change earlier owner decisions. The owner can reverse each of them:
+
+1. **D23 applies to packages, not to third-party MCP `ui://` apps.** The signed, reviewed-package rule covers packages. Third-party `ui://` apps from MCP servers follow PRD R44 instead: lane 4 only, off by default and enabled per MCP server by a workspace admin, labelled "Unverified", limited to that server's own tools through the Gateway, and reviewed as a package before they can be pinned or published.
+2. **Shared-room consent is wider than the owner's choice (a).** Besides each agent read of app data, the requester also consents when an app pushes context to the agent and when the agent writes to an app (host bridge, #151).
+3. **No review SLA for community packages in beta.** The reviewer roles in answer 3 are unchanged.
+
 ## What makes this worth building
 
 Dewee's durable value is agent coordination, governance and organizational knowledge. Dewee client makes that accessible in everyday work. A Slack clone alone is not a defensible product. A new terminal alone is also not a defensible product. The combination of human/agent collaboration, shared work context, safe execution and visible evidence is the hypothesis.

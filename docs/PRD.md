@@ -57,7 +57,7 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 | R29 | P4 | Plugin distribution | Signed allowlisted registry and private catalog, version pin, review on scope widening, revoke/disable, no mandatory public marketplace. A signed, reviewed community catalog served by Dewee is in scope (D23, owner, 2026-12-02); using it stays optional per workspace. |
 | R30 | P4 | Accessibility and i18n | English/Vietnamese, keyboard-only flows, screen reader labels, reduced motion, light/dark/system, zoom and responsive layout. |
 | R31 | P4 | Operability | Contract, load, fault, security and real OS tests with evidence, trace parity, supportable error codes and diagnostics. |
-| R32 | Later | External runtimes, voice/video, arbitrary custom UI outside MCP Apps | Only ship after explicit demand, interoperability/security tests; no parity claim for unsupported capability. Exception (D23, owner, 2026-12-02): isolated publisher apps from signed, reviewed packages, with development-only hot reload behind a flag, are in scope. |
+| R32 | Later, except the mini-app lanes | External runtimes, voice/video, arbitrary custom UI outside MCP Apps | Only ship after explicit demand, interoperability/security tests; no parity claim for unsupported capability. Exception (D23, owner, 2026-12-02): isolated publisher apps from signed, reviewed packages, with development-only hot reload behind a flag, are in scope. Exception (advisor under the owner's authorization, 2026-12-02): the generative-UI mini-app lanes are in scope. Lane 2 is a core catalog of Dewee-owned widgets, lane 3 is declarative composition JSON that uses only lane-2 widgets and no code, and lane 4 is the sandboxed code widgets; beta DONE is option A. See [mini-app direction](#mini-app-direction-generative-ui). |
 | R33 | P1 | First-time shared onboarding | First-party Dewee SSO returns to initiating web/PWA or desktop client; distinct web and desktop session credentials, same authoritative account and setup plan, no dashboard detour, duplicate accounts or generic SSO bearer. |
 | R34 | P1 | Workspace create/join | Explicit entitlement/region/confirmation, verified invite, idempotent provisioning, resume and switch; no redundant workspace. |
 | R35 | P1 | Guided Dewee setup in Dewee client | Reuse server-owned Concierge/structured cards, provider verification, Super Agent handoff; owner/member/managed role split; secret-free recovery. |
@@ -69,7 +69,7 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 | R41 | Later | Cross-cell / independent deployment collaboration | Authenticated relay, authoritative commit ACK, dedup/recovery/partition fail-closed, key rotation, independent security tests. |
 | R42 | P1 | Native MCP core | Modern stateless discovery and invocation, tools/resources/prompts, schema validation, auth and legacy negotiation; supported peers tested, no silent fallback or unsupported advertised capability. |
 | R43 | P1 | Native MCP forms/MRTR | Schema-driven form, accept/decline/cancel, secure URL handoff, durable resume and requester privacy; no forged consent. |
-| R44 | P1 | Native MCP Apps | Standard sandboxed bridge, scoped UI resource, inline and panel, permitted actions, text fallback, revocation and teardown; real official sample and IPC escape tests. |
+| R44 | P1 | Native MCP Apps | Standard sandboxed bridge, scoped UI resource, inline and panel, permitted actions, text fallback, revocation and teardown; real official sample and IPC escape tests. Third-party MCP `ui://` apps (advisor under the owner's authorization, 2026-12-02): they run only in lane 4; they are off by default, and a workspace admin enables them per MCP server; they carry an "Unverified" label; they can call only that server's own tools, through the Gateway; pinning or publishing one needs package review. |
 | R45 | P2 | Native MCP Tasks | Durable external handle linked to Dewee tasks, poll/update/cancel per spec, pending inputs, resume after disconnect and verified result; no duplicate effect or false cancel. |
 | R46 | P1 | Portable plugin import/export | Agent Plugins 1.0.0 and Claude/ChatGPT/Codex adapters, provenance, component-level compatibility and scope report, fresh auth, no automatic hooks or proprietary credentials. |
 | R47 | P2 | OpenAI extension compatibility | Sidebar/panel/settings/onboarding, composer mentions, display/deep links, file and form extensions, message/context bridge with safe draft and permission semantics; unsupported features explicit. |
@@ -93,6 +93,60 @@ Alpha: first-time native Dewee SSO/signup, create/join/setup, rooms/DMs, threads
 - **"No marketplace backend".** This non-goal is removed. The designed community mini-app catalog is in scope: tabs, install counts, ratings, featured apps, suggestions, "Submit to community" and the official review pipeline. The catalog and its review pipeline are a signed, reviewed Dewee service that the client consumes. This repository does not host a second marketplace.
 - **"Do not rebuild … Notion docs, CRM", for official business mini-apps only.** The official stock, orders, calendar, notes and kanban board mini-apps, the Home calendar card and refund from a widget are in scope. They are extension packages. Stock and orders read Google Sheets and the calendar reads Google Calendar, from sources the workspace has connected and authorized. Notes are backed by Dewee knowledge documents and the board by workspace tasks. Each shows an empty or connect state when no source exists. A refund is a typed Dewee approval bound to that action and rechecked when it executes. These apps do not rebuild Notion docs or a CRM; the rest of that non-goal stands.
 - **Isolated publisher apps (R32, in part).** Publisher HTML/JS apps and the SDK's local hot reload are in scope. They run only from signed, reviewed packages in an isolated content origin. Hot reload is for development only and sits behind a flag. Other custom UI outside MCP Apps stays under R32 (Later).
+- **Generative-UI mini-apps (R32, in part, 2026-12-02).** The core catalog (lane 2) and declarative compositions (lane 3) are in scope alongside the code widgets (lane 4). See [mini-app direction](#mini-app-direction-generative-ui).
+
+## Mini-app direction: generative UI
+
+Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorization, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). Three points change earlier owner decisions, and the owner can reverse them; they are listed in the [D23 amendment](../DECISIONS.md#amendment-to-d23-2026-12-02-mini-app-direction). Nothing here is implemented. Every message, field, effect and route name below is a **proposal**.
+
+**Direction.** By default a mini-app is declarative UI that an agent generates: a composition, in JSON, of trusted catalog widgets, with no code. Sandboxed HTML/JS widgets (#133, #134) stay as the escape hatch for UI the catalog cannot express. Both use one host-held model.
+
+**Lanes.**
+
+| Lane | What it is | Who owns the code |
+| --- | --- | --- |
+| 1. Host-owned | Approvals, credentials and trust indicators. No widget can imitate them | Dewee client core |
+| 2. Core catalog | Dewee-owned React widgets, versioned and validated against a catalog schema | Dewee |
+| 3. Composition | Declarative JSON that places lane-2 widgets only (a flat list of ids with a root). No code | Data, generated by an agent or saved by a person |
+| 4. Code widget | Sandboxed HTML/JS in an isolated origin, through the MCP Apps bridge (#133, #134) | The package publisher, after package review |
+
+**One instance, state and action model, held by the host.**
+- Each open mini-app is one host-held instance with one data model (JSON addressed by JSON Pointer, updated by snapshot or patch).
+- Widgets communicate only through that data model: one widget writes a path and another reads it. There is no direct channel between widgets and no free-form event bus.
+- Lane-4 widgets join the same model through the bridge and may read or write only the data paths their manifest declares. The bridge is the transport for this model, not a second protocol.
+- The agent edits a composition by patching nodes by id rather than regenerating it. The host validates each patch and returns structured errors so the agent can correct it. Each edit is a revision that can be undone.
+- A saved mini-app is its composition, the schema of its data model and its catalog pins. A template is the same with empty data. Either can be pinned to the Dock.
+
+**A closed set of effect kinds (proposal):** `tool.call`, `data.set`, `agent.message`, `nav.open`, `media.play`.
+- An effect runs only on a user gesture; the agent cannot fire one by itself.
+- Bindings are compiled and checked on the server, and every action runs with the acting user's own permissions.
+- Writes are confirmed by the user in trusted UI. Reads do not prompt; writes prompt per tool for each mini-app, with an optional "always allow this tool in this app"; destructive or external actions prompt every time.
+
+**The contract is owned by the Gateway**, not by the client UI package, because agents run on the Gateway and Dewee has several clients and chat channels.
+- The Gateway owns the catalog and composition schemas, with versioned catalog ids that a composition pins.
+- Each client reports what it can render. A client or channel that cannot render a composition receives its `textFallback`, which every composition must carry, plus a link to open it in Dewee. Unknown widget versions also show the text.
+- The message shape follows A2UI for lane 3 and MCP Apps for lane 4. Field names are **not fixed** until the A2UI 1.0 and latest ext-apps specifications are read (gate 1 below).
+
+**Lane-3 trust rules.** Lane 3 has no sandbox, so:
+- strings from an agent or a tool are data: no HTML is rendered, and no remote media or link loads by itself;
+- the catalog has no widget that can imitate approval or credential UI;
+- compositions have size and node-count limits.
+
+**Review.** A composition an agent creates in a room needs no review: it has no code, every effect passes policy and the user's own permissions, and it stays in the workspace. A composition published to the community catalog or a private catalog is reviewed under the existing reviewer roles (D23 answer 3), focused on effects, tool permissions, declared egress and data paths. The community gallery uses compositions. There is no review SLA in beta.
+
+**Beta DONE (option A):**
+- lane 3 with a minimal core catalog: text, table, chart, form, list, media and button;
+- lane 4, the sandboxed code widgets of #133 and #134;
+- a community gallery of compositions.
+
+Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox cards and the setup Concierge's structured cards, which become the first core-catalog widgets.
+
+**Pre-build gates.** No implementation issue is opened and no build lane is assigned for lanes 2 and 3, the lane-4 data-model wiring or the host bridge (#151) until all of these close:
+1. The A2UI 1.0 and latest ext-apps specifications are read, and field names are fixed from them.
+2. Whether WebView2 can disable WebRTC for the mini-app origin is established (#158).
+3. The two upstream facts on dewee#3419 are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
+4. Independent security QA of lane 3.
+5. An independent QA re-read of the host bridge design at `fdb3bc6` (branch `docs/mini-app-host-bridge`, on hold). The bridge stays on hold until this closes.
 
 ## Proposed acceptance targets
 
