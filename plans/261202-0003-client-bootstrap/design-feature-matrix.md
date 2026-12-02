@@ -1051,3 +1051,31 @@ Decision (D23, 2026-12-02): all of these are kept. None is marked out of scope. 
 4. Should Home ship in G4 with only server-backed cards, hiding DEMO metrics and calendar? **Answered (D23):** every card is kept. Each renders only from a real source and otherwise shows its unavailable state.
 5. Who owns search (R11) and knowledge (R18) gating before G7?
 6. Verify vi strings and dark rendering from the 96 variant boards before i18n catalog work.
+
+### 5.6 Owners of kept features (D23)
+
+Client issues are in this repository. Upstream owners are in nextlevelbuilder/dewee (`dewee#`). Class: (a) client-only; (b) the upstream operation exists and needs only relay exposure; (c) new upstream semantics; (d) the feature touches an AGENTS.md invariant, which its issue states.
+
+| Rows | Class | Client issue | Upstream owner |
+| --- | --- | --- | --- |
+| Capability ids for every kept feature | a | #111 | dewee#3366 |
+| A03 per-server certificate trust (A07 preferred) | a, d | #112 | none |
+| X28 isolated publisher apps | c, d | #113 | dewee#3390, dewee#3233, dewee#2615 |
+| X29 hot reload | a, d | #114 | none |
+| Mini-app panels on macOS / Linux | a, d | #115 / #116 | none (Windows is #85) |
+| X01–X04, A16, A24, X30 community catalog and publishing | c, d | #117 | dewee#2615 (under dewee#329) |
+| C25, A22, X10 official stock, orders and calendar apps | c | #118 | dewee#3233, dewee#3232, dewee#3374 |
+| X11 refund from a widget | b, d | #119 | dewee#3367 (existing refund action kind) |
+| C07, C15, C16, C26, C35, X22, X23, X25 pins and widgets | c | #120 | dewee#3230 |
+| S10, C24, Z13, C44, X08, X27 dock, panel, room bindings, SDK | a, c | #121 | dewee#3233, dewee#3374 |
+| C38 agent commands, C22 extension commands | b, c | #122 | dewee#3371, dewee#3233 |
+| C45 channel bridge | c, d | #123 | dewee#2618, dewee#3230 |
+| Z09 undo send, W08 undo acceptance | c, d | #124 | dewee#3230, dewee#3231 |
+| C14 edit approval draft | c, d | #125 | dewee#1440 (relay after dewee#3367) |
+| W20 pause, Z08 templates | c | #126 | dewee#3328 (relay after dewee#3368) |
+| A21, W18, K06, M12, M13 metrics and spend; board 28 headline | c, d | #127 | dewee#3231, dewee#3328, dewee#3369, dewee#2865, dewee#2757 |
+| K13 add document, K14 connect Drive | b, c | #128 | dewee#3387, dewee#3388 |
+| K03 new agent, K08 change permissions | b | #129 | dewee#3371 |
+| M09 audit export | c | #130 | dewee#3386 |
+| U20 agent approval policy | c, d | #131 | dewee#1440 (related dewee#2804) |
+| CLI/MCP parity for the relay domains | b | none | dewee#3389 |
