@@ -199,7 +199,7 @@ Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox c
    - DNS lookups for hostname targets.
 3. The two upstream facts on dewee#3419 are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
 4. Independent security QA of lane 3. **Status:** round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only. Shared rooms need a separate independent re-QA.
-5. An independent QA re-read of the host bridge design (branch `docs/mini-app-host-bridge`). **Closed on 2026-12-02**: revision `b71cd7c` was approved with no blockers, and the note and its follow-ups are in draft PR #169. The bridge stays on hold until the other gates close.
+5. An independent QA re-read of the host bridge design (`plans/reports/261202-0950-design-mini-app-host-bridge.md`). **Closed on 2026-12-02**: revision `b71cd7c` was approved with no blockers, and the note with its follow-ups is merged into dev as `29dd3d9` (#169). The bridge stays on hold until the other gates close.
 
 Third-party `ui://` apps, including official MCP App samples, wait only on the gates that apply to them: the ext-apps part of gate 1 (the ext-apps specification read), gate 2 (#158, every egress channel listed in gate 2) and gate 5 (the bridge re-read). They do not wait on the lane-3 security QA or the other gates. R44's official sample and the MVP alpha MCP gate (G5a in the [MVP roadmap](../plans/MVP.md)) therefore wait on those three gates, because #158 allows no third-party or untrusted view to render until it is resolved.
 
