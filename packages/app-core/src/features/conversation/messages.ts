@@ -276,7 +276,9 @@ export const roomMessages = defineMessages({
 
 /**
  * A failure this client wrote itself (`ClientError`), in the person's language. The
- * English matches what the transport wrote, so English screens read as before.
+ * English matches what the transport wrote, so English screens read as before, except
+ * `incomplete-request`: one line for the transport's two messages about a request that
+ * lacks its conversation, or its message and agent.
  */
 export const clientReasonMessages = defineMessages({
   en: {
