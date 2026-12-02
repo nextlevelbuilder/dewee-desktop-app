@@ -6,7 +6,7 @@ import LoginScreen from "../../screens/login";
 import { loginMessages } from "../../screens/login/messages";
 import { useSession } from "../../shell/session";
 import type { SignInAdapter } from "./sign-in-adapter";
-import { SignInFailure } from "./sign-in-flow";
+import { SignInFailure, type SignInHint } from "./sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT, testServer } from "./test-runtime.test-utils";
 
 beforeAll(stubMatchMedia);
@@ -53,6 +53,38 @@ describe("sign-in adapter seam", () => {
     expect(screen.getByText("The sign-in link expired. Nothing was saved.")).toBeTruthy();
     expect(signals.at(-1)?.aborted).toBe(true);
     expect(useSession.getState().user).toBeNull();
+  });
+
+  it("explains while waiting that the browser may run under another account, until that no longer applies", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let hint: ((value: SignInHint | null) => void) | undefined;
+    const { adapter } = createFakeAdapter({
+      begin: (_server, { signal, onWaiting, onHint }) => {
+        onWaiting(Date.now() + 60_000);
+        hint = onHint;
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      },
+    });
+    renderWithAdapter(adapter);
+    fireEvent.click(screen.getByText("Continue with Dewee"));
+    await settle();
+    const text = /hasn't heard from a browser under your computer account yet/;
+    expect(screen.queryByText(text)).toBeNull();
+    act(() => hint?.("other-account"));
+    expect(screen.getByText(text)).toBeTruthy();
+    // The person can still cancel; nothing else changes.
+    expect(screen.getByText("Cancel")).toBeTruthy();
+    act(() => hint?.(null));
+    expect(screen.queryByText(text)).toBeNull();
+    act(() => hint?.("other-account"));
+    fireEvent.click(screen.getByText("Cancel"));
+    await settle();
+    expect(screen.queryByText(text)).toBeNull();
+    // A hint that arrives after the attempt ended is ignored.
+    act(() => hint?.("other-account"));
+    expect(screen.queryByText(text)).toBeNull();
   });
 
   it("lands on Home once the adapter reports the completed session", async () => {
@@ -200,7 +232,7 @@ describe("sign-in adapter seam", () => {
     ],
     [
       new SignInFailure("local-check"),
-      "This computer blocks a check Dewee needs to sign you in safely, so the browser wasn't opened. Sign in on another device, or ask whoever manages this computer for help. Nothing was saved.",
+      "This computer blocks a check Dewee needs to sign you in safely, so Dewee stopped signing in. Sign in on another device, or ask whoever manages this computer for help. Nothing was saved.",
     ],
     [new Error("socket closed"), "Sign-in didn't finish. Nothing was saved."],
   ])("explains a failed browser step (%s) and offers to start again", async (failure, message) => {

@@ -42,6 +42,8 @@ export const loginMessages = defineMessages({
     openAgainUnavailable: "Reopening the browser isn't available on this device. Cancel and start again instead.",
     cancel: "Cancel",
     expiresIn: "Link expires in {time}. Nothing is saved until you finish.",
+    hintOtherAccount:
+      "Dewee hasn't heard from a browser under your computer account yet. If your browser runs under a different account on this computer, use a browser under your own account, or cancel and sign in on another device.",
     starting: "Preparing sign-in…",
     cancelled: "Sign-in cancelled. Nothing was saved.",
     signedIn: "Signed in. Opening Dewee…",
@@ -56,7 +58,7 @@ export const loginMessages = defineMessages({
       "Dewee can't use {store}, so it can't keep you signed in. Make sure {store} is unlocked and running, then try again. Nothing was saved.",
     errAccountLimit: "This computer already keeps as many Dewee accounts as it can. Sign out of one you no longer use, then try again.",
     errLocalCheck:
-      "This computer blocks a check Dewee needs to sign you in safely, so the browser wasn't opened. Sign in on another device, or ask whoever manages this computer for help. Nothing was saved.",
+      "This computer blocks a check Dewee needs to sign you in safely, so Dewee stopped signing in. Sign in on another device, or ask whoever manages this computer for help. Nothing was saved.",
     storeKeychain: "your Keychain",
     storeCredentialManager: "Windows Credential Manager",
     storeSecretService: "your keyring (Secret Service)",
@@ -128,6 +130,8 @@ export const loginMessages = defineMessages({
     openAgainUnavailable: "Thiết bị này không mở lại trình duyệt được. Hãy hủy rồi bắt đầu lại.",
     cancel: "Hủy",
     expiresIn: "Liên kết hết hạn sau {time}. Chưa có gì được lưu cho đến khi bạn hoàn tất.",
+    hintOtherAccount:
+      "Dewee chưa nhận được phản hồi từ trình duyệt chạy dưới tài khoản máy tính của bạn. Nếu trình duyệt đang chạy dưới một tài khoản khác trên máy này, hãy dùng trình duyệt dưới chính tài khoản của bạn, hoặc hủy rồi đăng nhập trên thiết bị khác.",
     starting: "Đang chuẩn bị đăng nhập…",
     cancelled: "Đã hủy đăng nhập. Không có gì được lưu.",
     signedIn: "Đã đăng nhập. Đang mở Dewee…",
@@ -142,7 +146,7 @@ export const loginMessages = defineMessages({
       "Dewee không dùng được {store} nên không thể giữ đăng nhập. Hãy kiểm tra {store} đã mở khóa và đang chạy, rồi thử lại. Không có gì được lưu.",
     errAccountLimit: "Máy tính này đã lưu số tài khoản Dewee tối đa. Hãy đăng xuất một tài khoản không còn dùng rồi thử lại.",
     errLocalCheck:
-      "Máy tính này chặn một bước kiểm tra Dewee cần để đăng nhập an toàn, nên trình duyệt chưa được mở. Hãy đăng nhập trên thiết bị khác, hoặc nhờ người quản lý máy tính này hỗ trợ. Không có gì được lưu.",
+      "Máy tính này chặn một bước kiểm tra Dewee cần để đăng nhập an toàn, nên Dewee đã dừng đăng nhập. Hãy đăng nhập trên thiết bị khác, hoặc nhờ người quản lý máy tính này hỗ trợ. Không có gì được lưu.",
     storeKeychain: "Keychain",
     storeCredentialManager: "Windows Credential Manager",
     storeSecretService: "kho khóa (Secret Service)",

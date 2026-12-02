@@ -93,6 +93,13 @@ export class SignInFailure extends Error {
   }
 }
 
+/**
+ * Something the person should know while the browser step is pending. `other-account`:
+ * for a while only another computer account has reached the app on this device, so the
+ * browser may run under another account, whose return the app turns away.
+ */
+export type SignInHint = "other-account";
+
 export type SignInStatus = "unavailable" | "idle" | "checking" | "ready" | "starting" | "waiting-browser" | "error" | "done";
 
 export interface SignInState {
@@ -101,6 +108,8 @@ export interface SignInState {
   /** Epoch ms when the browser handoff link expires (waiting-browser only). */
   expiresAt: number | null;
   error: SignInError | null;
+  /** What the person should know while waiting for the browser (waiting-browser only). */
+  hint: SignInHint | null;
   /** The last attempt was cancelled by the user; nothing was saved. */
   cancelled: boolean;
   account: SignedInAccount | null;
@@ -111,6 +120,7 @@ export type SignInEvent =
   | { type: "found"; server: ServerInfo }
   | { type: "start" }
   | { type: "waiting"; expiresAt: number }
+  | { type: "hint"; hint: SignInHint | null }
   | { type: "done"; account: SignedInAccount }
   | { type: "fail"; error: SignInError }
   | { type: "cancel" }
@@ -118,7 +128,15 @@ export type SignInEvent =
   | { type: "reset" };
 
 export function initialSignInState(available: boolean): SignInState {
-  return { status: available ? "idle" : "unavailable", server: null, expiresAt: null, error: null, cancelled: false, account: null };
+  return {
+    status: available ? "idle" : "unavailable",
+    server: null,
+    expiresAt: null,
+    error: null,
+    hint: null,
+    cancelled: false,
+    account: null,
+  };
 }
 
 export function signInReducer(state: SignInState, event: SignInEvent): SignInState {
@@ -134,19 +152,21 @@ export function signInReducer(state: SignInState, event: SignInEvent): SignInSta
         error: event.server.compatible ? null : "unsupported-version",
       };
     case "start":
-      return { ...state, status: "starting", error: null, cancelled: false, expiresAt: null };
+      return { ...state, status: "starting", error: null, cancelled: false, expiresAt: null, hint: null };
     case "waiting":
       return state.status === "starting" ? { ...state, status: "waiting-browser", expiresAt: event.expiresAt } : state;
+    case "hint":
+      return state.status === "waiting-browser" ? { ...state, hint: event.hint } : state;
     case "done":
-      return { ...state, status: "done", expiresAt: null, account: event.account };
+      return { ...state, status: "done", expiresAt: null, hint: null, account: event.account };
     case "fail":
-      return { ...state, status: "error", error: event.error, expiresAt: null };
+      return { ...state, status: "error", error: event.error, expiresAt: null, hint: null };
     case "cancel":
       return state.status === "starting" || state.status === "waiting-browser" || state.status === "checking"
-        ? { ...state, status: state.server?.compatible ? "ready" : "idle", expiresAt: null, cancelled: true }
+        ? { ...state, status: state.server?.compatible ? "ready" : "idle", expiresAt: null, hint: null, cancelled: true }
         : state;
     case "expire":
-      return state.status === "waiting-browser" ? { ...state, status: "error", error: "expired", expiresAt: null } : state;
+      return state.status === "waiting-browser" ? { ...state, status: "error", error: "expired", expiresAt: null, hint: null } : state;
     case "reset":
       return initialSignInState(true);
   }
