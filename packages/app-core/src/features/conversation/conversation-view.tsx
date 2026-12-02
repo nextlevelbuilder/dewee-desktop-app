@@ -72,6 +72,7 @@ export function useLocalConversation(seed: ChatMessage[]): ConversationModel {
  */
 function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): void; busy: boolean }) {
   const t = useT(convMessages);
+  const tr = useT(roomMessages);
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
   switch (failure.kind) {
@@ -80,7 +81,18 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
     case "denied":
       return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
     case "not-member":
-      return <StateNotice tone="bad" title={tl("notMemberTitle")} body={tl("notMemberBody")} />;
+      return (
+        <StateNotice
+          tone="bad"
+          title={tl("notMemberTitle")}
+          body={tl("notMemberBody")}
+          action={
+            <Link className="btn-p btn-sm" to="/">
+              {tl("backHome")}
+            </Link>
+          }
+        />
+      );
     case "unreadable":
       return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
   }
@@ -89,6 +101,7 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
     <StateNotice
       tone="bad"
       title={t("historyError")}
+      body={failure.noAnswer ? tr("noAnswer") : undefined}
       action={<RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} />}
     />
   );

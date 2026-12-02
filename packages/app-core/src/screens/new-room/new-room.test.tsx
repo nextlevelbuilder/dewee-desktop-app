@@ -58,18 +58,18 @@ describe("new room agents", () => {
       });
     });
     await flush(3_000);
-    expect(await screen.findByText("Couldn't load agents.")).toBeTruthy();
+    expect(await screen.findByText("Couldn't load agents. Dewee didn't answer. Check your connection, then try again.")).toBeTruthy();
     hang = true;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await flush(50);
     expect(answer).not.toBeNull();
-    expect(screen.getByText("Couldn't load agents.")).toBeTruthy();
+    expect(screen.getByText("Couldn't load agents. Dewee didn't answer. Check your connection, then try again.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" }).getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByText("Loading agents…")).toBeNull();
     await act(async () => answer?.({ agents: [{ id: "quote", displayName: "Quote Agent" }] }));
     await flush(50);
     expect(await screen.findByText("Quote Agent")).toBeTruthy();
-    expect(screen.queryByText("Couldn't load agents.")).toBeNull();
+    expect(screen.queryByText(/^Couldn't load agents\./)).toBeNull();
   });
 
   it("offers no Try again when the server cannot list agents", async () => {

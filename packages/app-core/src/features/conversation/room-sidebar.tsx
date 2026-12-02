@@ -51,12 +51,16 @@ export function ListFailure({ error, generic, onRetry, busy }: { error: unknown;
           ? tl("notMemberBody")
           : failure.kind === "unreadable"
             ? t("listUnreadable")
-            : [generic, failureReason(error)].filter(Boolean).join(" ");
+            : [generic, failure.noAnswer ? t("noAnswer") : failureReason(error)].filter(Boolean).join(" ");
   return (
     <div className="small row wrap" role="alert" style={{ padding: "0 10px", gap: 8 }}>
       <span className="grow">{text}</span>
       {failure.kind === "signed-out" ? (
         <SignInLink />
+      ) : failure.kind === "not-member" ? (
+        <Link className="btn btn-sm" to="/">
+          {tl("backHome")}
+        </Link>
       ) : (
         failure.retryable && <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} className="btn btn-sm" />
       )}

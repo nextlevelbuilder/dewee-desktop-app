@@ -1,4 +1,4 @@
-import { type AgentEvent, RpcError } from "@dewee/core";
+import { type AgentEvent, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import {
   type ChatAction,
@@ -10,7 +10,7 @@ import {
   ownCount,
   visibleMessages,
 } from "./chat-reducer";
-import { sendFailure } from "./errors";
+import { failureReason, sendFailure } from "./errors";
 import type { ChatMessage } from "./types";
 
 const KEY = "room:a";
@@ -257,6 +257,14 @@ describe("reconciling without clocks", () => {
     expect(hasLanded([{ id: "p", author: { kind: "person", name: "Mai" }, text: "ok" }], m)).toBe(false);
     expect(hasLanded([{ id: "p", author: { kind: "person", name: "" }, text: "ok" }], m)).toBe(true);
     expect(ownCount([mine("ok"), mine("other")], "ok")).toBe(1);
+  });
+});
+
+describe("failureReason", () => {
+  it("quotes a server's reason but never a message this client wrote for a missing answer", () => {
+    expect(failureReason(new RpcError({ code: "PERMISSION_DENIED", message: "Not allowed here" }))).toBe("Not allowed here");
+    expect(failureReason(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee didn't answer in time." }))).toBeUndefined();
+    expect(failureReason(new Error("socket closed"))).toBeUndefined();
   });
 });
 

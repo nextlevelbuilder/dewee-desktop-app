@@ -6,6 +6,7 @@ import {
   DEMO_CAPABILITIES,
   type FixtureHandler,
   memoryStorage,
+  NoAnswerError,
   RpcError,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -158,7 +159,7 @@ describe("demo room", () => {
       },
     });
     await flush(3_000);
-    expect(await screen.findByText("Agents didn't load.")).toBeTruthy();
+    expect(await screen.findByText("Agents didn't load. Dewee didn't answer. Check your connection, then try again.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
@@ -180,13 +181,13 @@ describe("demo room", () => {
   });
 });
 
-function setupLive(path: string, handlers: Record<string, FixtureHandler>) {
+function setupLive(path: string, handlers: Record<string, FixtureHandler>, locale: "en" | "vi" = "en") {
   const runtime: Runtime = {
     platform: "web",
     demo: false,
     transport: createFixtureTransport(handlers),
     capabilities: createCapabilities({ chat: "live" }),
-    preferences: createPreferences(memoryStorage(), "en"),
+    preferences: createPreferences(memoryStorage(), locale),
     openExternal: () => {},
   };
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
@@ -227,7 +228,9 @@ describe("live conversations", () => {
       "agents.list": agentsList,
     });
     await flush(3_000);
-    expect(await screen.findByText("Couldn't load conversations.")).toBeTruthy();
+    expect(
+      await screen.findByText("Couldn't load conversations. Dewee didn't answer. Check your connection, then try again."),
+    ).toBeTruthy();
     const retry = screen.getByRole("button", { name: "Try again" });
     const before = calls;
     fireEvent.click(retry);
@@ -279,6 +282,49 @@ describe("live conversations", () => {
     await flush(50);
     expect(await screen.findByText("You're not a member of this workspace")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    // The notice says "go back Home", so it offers that.
+    expect(screen.getByRole("link", { name: "Back to Home" }).getAttribute("href")).toBe("/");
+  });
+
+  it("offers Home when the conversation list is out of reach for someone removed from the workspace", async () => {
+    setupLive("/chat", {
+      "sessions.list": () => {
+        throw new RpcError({ code: "TENANT_ACCESS_REVOKED", message: "removed" });
+      },
+      "agents.list": agentsList,
+    });
+    await flush(50);
+    expect(await screen.findByText(/^Your access to this workspace was removed\./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Back to Home" }).getAttribute("href")).toBe("/");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("says in the person's language that no answer came, never the client's English text", async () => {
+    // The error the read deadline throws (`withAppStatus`).
+    const noAnswer = () => {
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee didn't answer in time." });
+    };
+    setupLive("/chat/s-1", { "sessions.list": noAnswer, "agents.list": noAnswer, "chat.history": noAnswer }, "vi");
+    await flush(3_000);
+    expect(
+      await screen.findByText("Chưa tải được danh sách trò chuyện. Dewee chưa phản hồi. Hãy kiểm tra kết nối rồi thử lại."),
+    ).toBeTruthy();
+    expect(screen.getByText("Chưa tải được danh sách agent. Dewee chưa phản hồi. Hãy kiểm tra kết nối rồi thử lại.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("didn't answer in time");
+  });
+
+  it("says no answer came under a history that did not load", async () => {
+    setupLive("/chat/s-1", {
+      "sessions.list": liveSessions,
+      "agents.list": agentsList,
+      "chat.history": () => {
+        throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee didn't answer in time." });
+      },
+    });
+    await flush(3_000);
+    expect(await screen.findByText("Couldn't load messages. Your draft is kept.")).toBeTruthy();
+    expect(screen.getByText("Dewee didn't answer. Check your connection, then try again.")).toBeTruthy();
+    expect(screen.queryByText(/didn't answer in time/)).toBeNull();
   });
 
   it("keeps the history notice and its Try again in place, busy, until the retry answers", async () => {
@@ -322,17 +368,19 @@ describe("live conversations", () => {
       "agents.list": agentsList,
     });
     await flush(3_000);
-    expect(await screen.findByText("Couldn't load conversations.")).toBeTruthy();
+    expect(
+      await screen.findByText("Couldn't load conversations. Dewee didn't answer. Check your connection, then try again."),
+    ).toBeTruthy();
     hang = true;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await flush(50);
     expect(answer).not.toBeNull();
-    expect(screen.getByText("Couldn't load conversations.")).toBeTruthy();
+    expect(screen.getByText("Couldn't load conversations. Dewee didn't answer. Check your connection, then try again.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" }).getAttribute("aria-disabled")).toBe("true");
     await act(async () => answer?.({ sessions: [{ key: "s-1", agentId: "quote", label: "Supplier quotes" }] }));
     await flush(50);
     expect((await screen.findAllByText("Supplier quotes")).length).toBeGreaterThan(0);
-    expect(screen.queryByText("Couldn't load conversations.")).toBeNull();
+    expect(screen.queryByText(/^Couldn't load conversations\./)).toBeNull();
   });
 
   it("asks a signed-out person to sign in again when the conversation list is refused, without a Try again", async () => {

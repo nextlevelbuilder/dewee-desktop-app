@@ -1,4 +1,4 @@
-import { type ConnectionState, type ErrorKind, RpcError } from "@dewee/core";
+import { type ConnectionState, type ErrorKind, isNoAnswer, RpcError } from "@dewee/core";
 import { classifyEffect } from "../../shared/effect-failure";
 import { UnreadableReplyError } from "../../shared/read-failure";
 
@@ -13,8 +13,13 @@ export class WireShapeError extends UnreadableReplyError {
   }
 }
 
-/** Server-provided reason for a refusal, shown as plain text; undefined for transport failures. */
+/**
+ * Server-provided reason for a refusal, shown as plain text. Undefined for a failure with
+ * no server answer (`isNoAnswer`): its message was written by this client, in English, so
+ * the screen says "no answer came" in the person's language instead.
+ */
 export function failureReason(error: unknown): string | undefined {
+  if (isNoAnswer(error)) return undefined;
   return error instanceof RpcError && error.message ? error.message : undefined;
 }
 
