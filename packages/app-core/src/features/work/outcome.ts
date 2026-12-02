@@ -1,4 +1,4 @@
-import { type ConnectionState, classifyError } from "@dewee/core";
+import { type ConnectionState, classifyError, type ErrorKind } from "@dewee/core";
 import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
 
 /** Why the server refused a side effect, as the shared classifier explains it. */
@@ -56,6 +56,19 @@ export type SideEffectOutcome =
 const UNKNOWN_ON_EFFECT = new Set(["IDEMPOTENCY_KEY_REUSED", "AGENT_TIMEOUT", "TENANT_NOT_FOUND"]);
 
 /**
+ * The kinds a "sign in again" remediation may turn into an expired session: identity
+ * refusals, where nothing was taken either way. Any other code keeps its own meaning, so
+ * an INTERNAL, a conflict or an account switch is never reported as "Dewee didn't take this".
+ */
+const IDENTITY_REFUSALS: ReadonlySet<ErrorKind> = new Set<ErrorKind>(["signed-out", "denied", "not-member"]);
+
+/** The error without its details, so the classifier reads only its code, flag and connection. */
+function withoutDetails(err: unknown): unknown {
+  if (err === null || typeof err !== "object") return err;
+  return Object.fromEntries(Object.entries(err).filter(([key]) => key !== "details"));
+}
+
+/**
  * Explains a failed side effect with the shared classifier (`operation: "effect"`), so an
  * INTERNAL is never treated as retryable and its outcome is reconciled instead. `connection`
  * is the transport's state when the failure is handled: an ambiguous refusal on a
@@ -63,7 +76,11 @@ const UNKNOWN_ON_EFFECT = new Set(["IDEMPOTENCY_KEY_REUSED", "AGENT_TIMEOUT", "T
  * "confirmed", "refused" or "stale".
  */
 export function sideEffectOutcome(err: unknown, connection: ConnectionState): SideEffectOutcome {
-  const c = classifyError(err, { connection, operation: "effect" });
+  const context = { connection, operation: "effect" } as const;
+  const classified = classifyError(err, context);
+  // A reauthenticate remediation counts only on an identity refusal; see `IDENTITY_REFUSALS`.
+  const own = classified.kind === "signed-out" ? classifyError(withoutDetails(err), context) : classified;
+  const c = IDENTITY_REFUSALS.has(own.kind) ? classified : own;
   // Raised by this client before anything is sent; see `WORKSPACE_UNCONFIRMED`.
   if (c.code === WORKSPACE_UNCONFIRMED) return { kind: "paused" };
   // Checked before the kind, so no flag or remediation turns one of these into a final answer.

@@ -235,6 +235,36 @@ describe("side-effect outcomes", () => {
     expect(outcome(rpc("IDEMPOTENCY_KEY_INVALID"))).toEqual({ kind: "refused", reason: "invalid" });
   });
 
+  it("lets a reauthenticate remediation mean an expired session only on an identity refusal", () => {
+    const reauth = (code: string, retryable?: boolean) =>
+      new RpcError({ code, message: code, retryable, details: { remediation: { action: "reauthenticate" } } });
+    // Identity refusals: nothing was taken either way, and the next action is signing in.
+    expect(outcome(reauth("UNAUTHORIZED"))).toEqual({ kind: "signed-out" });
+    expect(outcome(reauth("PERMISSION_DENIED"))).toEqual({ kind: "signed-out" });
+    expect(outcome(reauth("TENANT_ACCESS_REVOKED"))).toEqual({ kind: "signed-out" });
+    expect(outcome(reauth("IDENTITY_REQUIRED"))).toEqual({ kind: "signed-out" });
+    // Every other code keeps the outcome it has without the remediation, never "not taken".
+    for (const [code, retryable] of [
+      ["INTERNAL", undefined],
+      ["INTERNAL", true],
+      ["FAILED_PRECONDITION", undefined],
+      ["IDEMPOTENCY_IN_PROGRESS", true],
+      ["ACCOUNT_CHANGED", false],
+      ["UNAVAILABLE", true],
+      ["REQUEST_TOO_LARGE", undefined],
+      ["NOT_FOUND", undefined],
+    ] as const) {
+      expect(outcome(reauth(code, retryable)), code).toEqual(outcome(rpc(code, retryable)));
+      expect(outcome(reauth(code, retryable)).kind, code).not.toBe("signed-out");
+    }
+    expect(outcome(reauth("INTERNAL"))).toEqual({ kind: "unknown" });
+    expect(outcome(reauth("FAILED_PRECONDITION"))).toEqual({ kind: "prior-unknown" });
+    expect(outcome(reauth("IDEMPOTENCY_IN_PROGRESS", true))).toEqual({ kind: "unknown" });
+    expect(outcome(reauth("ACCOUNT_CHANGED"))).toEqual({ kind: "unknown" });
+    // A plain object with the same shape reads the same way.
+    expect(outcome({ code: "INTERNAL", details: { remediation: { action: "reauthenticate" } } })).toEqual({ kind: "unknown" });
+  });
+
   it("explains every shared error kind, and nothing unlisted as refused or stale", () => {
     const byKind: Record<ErrorKind, string> = {
       "signed-out": "UNAUTHENTICATED",
