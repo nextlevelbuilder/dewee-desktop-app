@@ -23,6 +23,8 @@ export interface Navigator {
   assign(url: string): void;
   /** The in-app path sign-in should return to. */
   returnPath(): string;
+  /** Loads the current page again. */
+  reload(): void;
 }
 
 /** Where the chosen workspace is remembered between visits; failures only lose the preference. */
@@ -60,16 +62,15 @@ const sameList = (a: readonly SessionWorkspace[], b: readonly SessionWorkspace[]
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
 
 /**
- * This page's account was signed out in another tab of the browser and another account
- * signed in there. The page keeps showing `from`, with its unsent work still keyed to it,
- * and sends nothing more; the one way on is to continue as the account now signed in.
+ * Why this page can no longer go on as it is:
+ * - `account-changed`: another tab of the browser signed `from` out and another account in.
+ *   This is the end of `from`'s session on this device: the page sends nothing more, shows
+ *   nothing of `from`, and its unsent work is discarded. The one way on is to continue as the
+ *   account now signed in (`to`, its name, or null when it could not be read).
+ * - `client-outdated`: the BFF was updated past this page; the one way on is to reload.
+ * An account change replaces an outdated page, never the other way round.
  */
-export interface AccountChange {
-  /** The account this page still acts for. */
-  from: SignedInAccount;
-  /** The name of the account now signed in in this browser, or null when it could not be read. */
-  to: string | null;
-}
+export type PageStop = { reason: "account-changed"; from: SignedInAccount; to: string | null } | { reason: "client-outdated" };
 
 /** Every workspace this member can open now (active or ready), in the BFF's order. */
 export function openWorkspaces(raw: unknown): SessionWorkspace[] {
@@ -94,10 +95,10 @@ export class BffSignInAdapter implements SignInAdapter {
   private loadingWorkspace: { fresh: boolean; done: Promise<string | null> } | null = null;
   /** Bumped by every switch and confirmation: only the latest may change the workspace. */
   private switchSeq = 0;
-  private change: AccountChange | null = null;
+  private stop: PageStop | null = null;
   /** The other account's name once the client reported a change (kept if start-up had not finished). */
   private changedTo: string | null | undefined = undefined;
-  private readonly changeListeners = new Set<() => void>();
+  private readonly stopListeners = new Set<() => void>();
 
   constructor(
     private readonly client: BffClient,
@@ -115,33 +116,46 @@ export class BffSignInAdapter implements SignInAdapter {
       this.changedTo = to ? to.displayName || to.email || null : null;
       this.raiseChange();
     };
+    client.onClientOutdated = () => {
+      if (this.stop) return;
+      this.setStop({ reason: "client-outdated" });
+    };
   }
 
   /**
-   * The session stays this page's account: switching it to the other one would move this
-   * account's unsent work into it, and signing out would drop it.
+   * The session is never switched to the other account, which would carry this page's
+   * account and its work into it. The host ends this account on the device instead.
    */
   private raiseChange(): void {
-    if (this.change || this.changedTo === undefined || this.session.status !== "signed-in") return;
-    this.change = { from: this.session.account, to: this.changedTo };
-    for (const listener of this.changeListeners) listener();
+    if (this.stop?.reason === "account-changed" || this.changedTo === undefined || this.session.status !== "signed-in") return;
+    this.setStop({ reason: "account-changed", from: this.session.account, to: this.changedTo });
   }
 
-  /** Set once another account signed in in this browser while this page showed its own. */
-  readonly accountChange = (): AccountChange | null => this.change;
+  private setStop(stop: PageStop): void {
+    this.stop = stop;
+    for (const listener of this.stopListeners) listener();
+  }
 
-  /** Called when `accountChange` is set. */
-  readonly onAccountChange = (listener: () => void): (() => void) => {
-    this.changeListeners.add(listener);
-    return () => this.changeListeners.delete(listener);
+  /** Why this page can no longer go on as it is, or null while it can. */
+  readonly stopped = (): PageStop | null => this.stop;
+
+  /** Called when `stopped` changes. */
+  readonly onStopped = (listener: () => void): (() => void) => {
+    this.stopListeners.add(listener);
+    return () => this.stopListeners.delete(listener);
   };
 
   /**
    * Continues as the account now signed in: the app starts again from its home page, so
-   * nothing of this page's account (route, conversation, unsent work) is carried into it.
+   * nothing of this page's account (route, conversation) is carried into it.
    */
   continueAsSignedInAccount(): void {
     this.nav.assign("/");
+  }
+
+  /** Loads the page again, with the app the BFF serves now. */
+  reloadPage(): void {
+    this.nav.reload();
   }
 
   /** Restores the session the BFF reports on start-up, with the workspace to open. */

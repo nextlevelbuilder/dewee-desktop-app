@@ -517,20 +517,70 @@ describe("the account a state-changing request acts for", () => {
     expect(session.session?.user.id).toBe(B);
   });
 
+  it.each(ROUTES)("refuses %s that names the right account only after decoding, and sends nothing upstream", async (_op, path, body) => {
+    const { h, b, before } = await switchToB();
+    const res = await handle(postJson(path, body, b, { [ACCOUNT_HEADER]: "u_%32" }), h.deps);
+    expect(res.status).toBe(409);
+    expect(await code(res)).toBe("account_changed");
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
   it.each(ROUTES)(
-    "refuses %s that names no account, or the right one only after decoding, and sends nothing upstream",
+    "tells a page that names no account for %s that it is out of date, and sends nothing upstream",
     async (_op, path, body) => {
       const { h, b, before } = await switchToB();
-      for (const named of ["", "u_%32"]) {
-        const r = postJson(path, body, b, { [ACCOUNT_HEADER]: named });
-        if (!named) r.headers.delete(ACCOUNT_HEADER);
+      for (const named of [null, ""]) {
+        const r = postJson(path, body, b, { [ACCOUNT_HEADER]: named ?? "" });
+        if (named === null) r.headers.delete(ACCOUNT_HEADER);
         const res = await handle(r, h.deps);
         expect(res.status).toBe(409);
-        expect(await code(res)).toBe("account_changed");
+        expect(await res.json()).toEqual({ error: { code: "client_outdated", message: "Dewee Chat was updated. Reload to continue." } });
       }
       expect(h.upstream.calls.length).toBe(before);
     },
   );
+
+  const READS = [
+    "/bff/api/me",
+    "/bff/api/workspaces",
+    "/bff/api/workspaces?fresh=1",
+    "/bff/api/workspaces/ws_1/agents",
+    "/bff/api/workspaces/ws_1/sessions",
+  ];
+  const read = (path: string, session: string, named?: string) =>
+    req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
+
+  it.each(READS)("refuses the read %s for another account before any refresh or upstream call", async (path) => {
+    const { h, b, before } = await switchToB();
+    const res = await handle(read(path, b.session, ACCOUNT), h.deps);
+    expect(res.status).toBe(409);
+    expect(await code(res)).toBe("account_changed");
+    expect(res.headers.get(ACCOUNT_HEADER)).toBeNull();
+    expect(h.upstream.calls.length).toBe(before);
+    expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(0);
+  });
+
+  it.each(READS)("answers the read %s for the session's own account, and for a page that names none", async (path) => {
+    const { h, b } = await switchToB();
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () => Response.json({ sessions: [] }));
+    for (const named of [B, undefined]) {
+      const res = await handle(read(path, b.session, named), h.deps);
+      expect(res.status).toBe(200);
+      expect(res.headers.get(ACCOUNT_HEADER)).toBe(B);
+    }
+  });
+
+  it("tells a page acting for another account who is signed in, without refreshing that account's token", async () => {
+    const { h, b, before } = await switchToB();
+    const stale = await handle(read("/bff/session", b.session, ACCOUNT), h.deps);
+    const body = (await stale.json()) as { session: { user: { id: string; displayName: string } } | null };
+    expect(body.session?.user).toMatchObject({ id: B, displayName: "Bình" });
+    expect(h.upstream.calls.length).toBe(before);
+    // The page acting for B itself, or one naming no account, reads it as before: due tokens refresh.
+    await handle(read("/bff/session", b.session, B), h.deps);
+    expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+  });
 
   it.each(ROUTES)("accepts %s for the session's own account", async (_op, path, body) => {
     const { h, b, before } = await switchToB();
@@ -580,8 +630,14 @@ describe("the account a state-changing request acts for", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await handle(postJson(ROUTES[2]![1], ROUTES[2]![2], b), h.deps);
+      const outdated = postJson(ROUTES[2]![1], ROUTES[2]![2], b);
+      outdated.headers.delete(ACCOUNT_HEADER);
+      await handle(outdated, h.deps);
+      await handle(read("/bff/api/me", b.session, ACCOUNT), h.deps);
       const lines = warn.mock.calls.map((args) => String(args[0]));
       expect(lines).toContain(JSON.stringify({ event: "bff.account_changed", op: "chat.abort" }));
+      expect(lines).toContain(JSON.stringify({ event: "bff.client_outdated", op: "chat.abort" }));
+      expect(lines).toContain(JSON.stringify({ event: "bff.account_changed", op: "me" }));
       for (const line of lines) {
         expect(line).not.toContain(ACCOUNT);
         expect(line).not.toContain(B);
@@ -590,6 +646,7 @@ describe("the account a state-changing request acts for", () => {
       warn.mockRestore();
     }
     expect(loggableCode("account_changed")).toBe("account_changed");
+    expect(loggableCode("client_outdated")).toBe("client_outdated");
   });
 });
 

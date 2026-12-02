@@ -12,7 +12,7 @@
  * never adopts the other account's CSRF token, and discards answers for that account.
  */
 import { RpcError } from "@dewee/core";
-import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue } from "@dewee/web-worker/account-header";
+import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
 export interface BffUser {
   id: string;
@@ -64,6 +64,9 @@ export const accountChangedError = () =>
     details: { relayCode: ACCOUNT_CHANGED_CODE },
   });
 
+/** The client's error code when the BFF refused a request because this page is older than it. */
+export const CLIENT_OUTDATED = "CLIENT_OUTDATED";
+
 /** Relay and BFF error codes, mapped to the client's RPC error codes. */
 const CODE_MAP: Record<string, string> = {
   unauthenticated: "UNAUTHENTICATED",
@@ -87,10 +90,11 @@ const CODE_MAP: Record<string, string> = {
   run_in_progress: "SESSION_CONFLICT",
   // The desktop host's code for the same outcome: the request was not made for this account.
   [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
+  [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
 };
 
-/** Feature switched off for this server or workspace: retrying will not help until an admin turns it on. */
-const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable"]);
+/** Retrying will not help: a feature switched off until an admin turns it on, or a page that must reload. */
+const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable", CLIENT_OUTDATED_CODE]);
 
 /** Bounds for a server-requested wait, so a bad value never leaves Retry idle for long. */
 export const MIN_RETRY_AFTER_MS = 1_000;
@@ -143,6 +147,8 @@ export interface BffClientOptions {
    * read). From then on the client sends nothing until `forget`.
    */
   onAccountChanged?: (to: BffUser | null) => void;
+  /** Called when the BFF refused a request because this page is older than it (`client_outdated`). */
+  onClientOutdated?: () => void;
 }
 
 export class BffClient {
@@ -154,15 +160,23 @@ export class BffClient {
   private changed = false;
   onSessionEnded: () => void;
   onAccountChanged: (to: BffUser | null) => void;
+  onClientOutdated: () => void;
 
   constructor(opts: BffClientOptions = {}) {
     this.fetchFn = opts.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.onSessionEnded = opts.onSessionEnded ?? (() => {});
     this.onAccountChanged = opts.onAccountChanged ?? (() => {});
+    this.onClientOutdated = opts.onClientOutdated ?? (() => {});
   }
 
+  /**
+   * Names the bound account, so a session read for another account is answered from what the
+   * BFF has stored and never makes that account's token refresh.
+   */
   private async readSession(signal?: AbortSignal): Promise<BffSessionInfo> {
-    const res = await this.fetchFn("/bff/session", { credentials: "same-origin", cache: "no-store", signal });
+    const headers: Record<string, string> = {};
+    if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
+    const res = await this.fetchFn("/bff/session", { headers, credentials: "same-origin", cache: "no-store", signal });
     if (!res.ok) throw toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
     return parseSessionInfo(await res.json().catch(() => null));
   }
@@ -256,17 +270,22 @@ export class BffClient {
       void res.body?.cancel().catch(() => undefined);
       throw accountChangedError();
     }
-    if (res.ok) {
-      const owner = res.headers.get(ACCOUNT_HEADER);
-      if (owner === null || this.account === null || owner === accountHeaderValue(this.account)) return res;
-      // An answer for another account is discarded unread.
+    // An answer for another account, whatever its status (an error says something about that
+    // account too), is discarded unread.
+    const owner = res.headers.get(ACCOUNT_HEADER);
+    if (owner !== null && this.account !== null && owner !== accountHeaderValue(this.account)) {
       void res.body?.cancel().catch(() => undefined);
       this.accountMismatch();
       throw accountChangedError();
     }
+    if (res.ok) return res;
     const err = toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
     if (err.code === ACCOUNT_CHANGED) {
       this.accountMismatch();
+      throw err;
+    }
+    if (err.code === CLIENT_OUTDATED) {
+      this.onClientOutdated();
       throw err;
     }
     if (res.status === 401) {

@@ -60,17 +60,28 @@ browser's `Origin`, cookies or headers.
   Worker sends no CORS headers.
 - **Account.** Every tab of a browser shares the one session cookie, so another tab can sign the
   account out and another one in while a page still shows the first.
-  - Every state-changing request (the `POST` relay routes and `POST /bff/auth/logout`) names the
-    account it acts for in `x-dewee-account`: the `session.user.id` from `/bff/session`,
-    percent-encoded (`src/account-header.ts`, shared with the web app).
-  - A missing or different account is refused with `409 account_changed`. The check runs after the
-    origin check and before the CSRF token compare, so a stale page is told the account changed
-    rather than that its token is stale. It also runs before any token is loaded or refreshed, so
-    nothing reaches the upstream and the session is left as it is.
-  - The refusal is logged as `bff.account_changed` with the operation name only, never an account
-    id.
-  - Every relay answer carries the session's account in the same `x-dewee-account` header, so a
-    page acting for another account can discard it unread.
+  - A page names the account it acts for in `x-dewee-account` on every relay request and on
+    `/bff/session`: the `session.user.id` from `/bff/session`, percent-encoded
+    (`src/account-header.ts`, shared with the web app).
+  - **State-changing requests** (the `POST` relay routes and `POST /bff/auth/logout`) must name
+    the session's account:
+    - a different account is refused with `409 account_changed`;
+    - no account at all means a page built before this header existed, refused with
+      `409 client_outdated` ("Dewee Chat was updated. Reload to continue.").
+
+    The check runs after the origin check and before the CSRF token compare, so a stale page is
+    told the account changed rather than that its token is stale.
+  - **Relay reads** (`GET`) naming a different account are refused with `409 account_changed`. A read
+    naming no account is still answered, so an older page keeps reading until it reloads.
+  - Both refusals happen before any token is loaded or refreshed. The session is read as stored
+    (`identity()`, which never refreshes), so nothing reaches the upstream, no token of the other
+    account is refreshed for the stale page, and the session is left as it is.
+  - `/bff/session` read by a page naming another account answers from the stored session without a
+    refresh. Every other session read works as before.
+  - Refusals are logged as `bff.account_changed` or `bff.client_outdated` with the operation name
+    only, never an account id. Both codes are in the log allowlist.
+  - Every relay answer, errors included, carries the session's account in the same `x-dewee-account`
+    header, so a page acting for another account can discard it unread.
   - Sign-in itself (`/bff/auth/login`, `/bff/auth/callback`) is a top-level navigation and is not
     part of this check.
 - **Session lifecycle.**
@@ -227,17 +238,24 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   in again and returns to the same page afterwards.
 - **Account changed in another tab.** A page is bound to the account of the first session it read
   and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
-  for another account. Once it learns the account changed (a session read for another account, a
-  `409 account_changed`, or a relay answer naming another account), it:
-  - sends nothing more and discards answers for the other account (the error is `ACCOUNT_CHANGED`,
-    the desktop host's code for the same outcome);
-  - keeps acting for its own account, so its unsent work stays keyed to that account and is never
-    moved into the other one;
-  - shows "You're now signed in as <name> in another tab" in English or Vietnamese, with one
-    action: continue as that account, which starts the app again from its home page.
+  for another account. It learns the account changed from any of these:
+  - a session read for another account;
+  - a `409 account_changed`;
+  - a relay answer of any status (success or error) naming another account.
 
-  Unsent drafts live only in the page's memory, so continuing drops them; the notice asks the
-  person to copy anything they still need first.
+  That is the end of the previous account's session on this device. The page:
+  - sends nothing more and discards answers for the other account unread. The error is
+    `ACCOUNT_CHANGED`, the desktop host's code for the same outcome;
+  - never switches to the other account, so nothing of the previous one is carried into it;
+  - takes the app down and shows one full screen, with nothing of the previous account behind or
+    under it: "You're now signed in as <name> in another tab" in English or Vietnamese, the line
+    "Unsent messages from the previous account were not kept.", and one action, continue as that
+    account, which starts the app again from its home page;
+  - ends the previous account in the shell, as a sign-out does. Device control is stopped, the
+    shown identity, workspace data and dock are cleared, and the account's unsent drafts are
+    discarded, so whoever uses the device next sees none of it.
+- **Page out of date.** A `409 client_outdated` shows "Dewee Chat was updated" / "Reload to
+  continue." in English or Vietnamese over the app, with one action: Reload.
 - **Workspaces.** The shell's workspace menu lists every workspace the member can open and switches
   through the adapter, which reads membership again first (`?fresh=1`). A refusal keeps the current
   workspace; any other failure keeps the shell's hold on side effects until the adapter has read the

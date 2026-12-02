@@ -40,13 +40,9 @@ interface StoredSession {
   createdAt: number;
 }
 
-/** Whose session this is and its CSRF token, as stored: reading it never calls the upstream. */
-export interface SessionIdentity {
+export interface SessionView {
   user: UserIdentity;
   csrf: string;
-}
-
-export interface SessionView extends SessionIdentity {
   /** Epoch ms when the session ends without a refresh (the refresh token's expiry). */
   expiresAt: number;
 }
@@ -77,11 +73,11 @@ export interface SessionApi {
   create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
   view(): Promise<SessionView | null>;
   /**
-   * The stored account and CSRF token, or null when there is no session or its refresh
-   * lifetime is over. Unlike `view`, it never refreshes, so a request can be refused on
-   * them before anything reaches the upstream.
+   * The session as stored (account, CSRF token, end of its refresh lifetime), or null when
+   * there is none or its refresh lifetime is over. Unlike `view`, it never refreshes, so a
+   * request can be refused on it before anything reaches the upstream.
    */
-  identity(): Promise<SessionIdentity | null>;
+  identity(): Promise<SessionView | null>;
   accessToken(): Promise<AccessResult>;
   /** Called after the upstream refused `rejected`: refresh unless another request already did. */
   refreshAfterReject(rejected: string): Promise<AccessResult>;
@@ -182,13 +178,12 @@ export class SessionStore implements SessionApi {
   async view(): Promise<SessionView | null> {
     const access = await this.accessToken();
     if (!access.ok && access.reason === "ended") return null;
-    const s = await this.load();
-    return s ? { user: s.user, csrf: s.csrf, expiresAt: s.tokens.refreshExpiresAt } : null;
+    return this.identity();
   }
 
-  async identity(): Promise<SessionIdentity | null> {
+  async identity(): Promise<SessionView | null> {
     const s = await this.load();
-    return s ? { user: s.user, csrf: s.csrf } : null;
+    return s ? { user: s.user, csrf: s.csrf, expiresAt: s.tokens.refreshExpiresAt } : null;
   }
 
   async accessToken(): Promise<AccessResult> {

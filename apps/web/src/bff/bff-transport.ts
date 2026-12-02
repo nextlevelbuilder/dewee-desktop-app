@@ -160,10 +160,15 @@ export class BffTransport implements Transport {
     this.current = source.getSession().status === "signed-in" ? "connected" : "signed-out";
   }
 
-  /** Follows the session: called by the adapter before it notifies the app. */
-  sessionChanged(signedIn: boolean): void {
+  /** Stops reading every answer still streaming. */
+  abortStreams(): void {
     for (const c of this.streams) c.abort();
     this.streams.clear();
+  }
+
+  /** Follows the session: called by the adapter before it notifies the app. */
+  sessionChanged(signedIn: boolean): void {
+    this.abortStreams();
     const next: ConnectionState = signedIn ? "connected" : "signed-out";
     if (next === this.current) return;
     this.current = next;

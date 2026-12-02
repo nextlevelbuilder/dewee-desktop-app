@@ -1,4 +1,5 @@
 export { App, createRouter } from "./app";
+export { endAccountOnDevice } from "./features/start/end-account-on-device";
 export {
   type SecureStoreKind,
   type SignedOutNotice,

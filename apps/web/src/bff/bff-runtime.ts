@@ -60,6 +60,10 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
   const adapter = new BffSignInAdapter(client, info.issuer, opts.nav, opts);
   const transport = new BffTransport(client, adapter);
   adapter.onChange((session) => transport.sessionChanged(session.status === "signed-in"));
+  // The page's account ended on this device: nothing more of it is read either.
+  adapter.onStopped(() => {
+    if (adapter.stopped()?.reason === "account-changed") transport.abortStreams();
+  });
   await adapter.restore(info, AbortSignal.timeout(WORKSPACE_READ_MS)).catch(() => undefined);
   return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES } } };
 }
@@ -68,6 +72,7 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
 export function browserNavigator(): Navigator {
   return {
     assign: (url) => window.location.assign(url),
+    reload: () => window.location.reload(),
     returnPath() {
       const from = (window.history.state as { usr?: { from?: unknown } } | null)?.usr?.from;
       // The Worker checks `return_to` again; this keeps an unsafe path from being sent at all.

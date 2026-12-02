@@ -77,6 +77,7 @@ const KNOWN_CODES = new Set([
   "upstream_invalid",
   "not_configured",
   "account_changed",
+  "client_outdated",
 ]);
 
 /**

@@ -7,7 +7,7 @@
  * and its Durable Objects, and no log line ever contains one.
  */
 
-import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue } from "./account-header";
+import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
 import { type BffConfig, resolveConfig, type WorkerVars } from "./config";
 import {
@@ -31,7 +31,7 @@ import {
 import { authorizeUrl, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
 import { type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
-import type { SessionApi, SessionIdentity } from "./session-store";
+import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
 
 /** The Workers rate limiting binding's shape (`RateLimit`): one call counts one request against `key`. */
@@ -84,13 +84,35 @@ function csrfTokenValid(request: Request, sessionCsrf: string): boolean {
   return header.length > 0 && safeEqual(header, cookie) && safeEqual(header, sessionCsrf);
 }
 
-/** True when the request names the session's own account; a missing header never does. */
-function actsFor(request: Request, accountId: string): boolean {
-  const named = request.headers.get(ACCOUNT_HEADER) ?? "";
-  return named.length > 0 && safeEqual(named, accountHeaderValue(accountId));
+/** The account the request names, or null when it names none (a page built before pages named it). */
+function namedAccount(request: Request): string | null {
+  const named = request.headers.get(ACCOUNT_HEADER);
+  return named ? named : null;
+}
+
+/** True when the request names an account other than `accountId`. */
+function namesAnotherAccount(request: Request, accountId: string): boolean {
+  const named = namedAccount(request);
+  return named !== null && !safeEqual(named, accountHeaderValue(accountId));
 }
 
 const csrfFailed = () => errorResponse(403, "csrf_failed", "This request was refused. Reload the page.");
+
+/**
+ * Refuses a request the session's account may not answer: one naming another account
+ * (`account_changed`) or, when `required`, one naming none (`client_outdated`). Neither
+ * account id is logged.
+ */
+function refuseForAccount(request: Request, accountId: string, op: string, required: boolean): Response | null {
+  if (namedAccount(request) === null) {
+    if (!required) return null;
+    console.warn(JSON.stringify({ event: "bff.client_outdated", op }));
+    return errorResponse(409, CLIENT_OUTDATED_CODE, "Dewee Chat was updated. Reload to continue.");
+  }
+  if (!namesAnotherAccount(request, accountId)) return null;
+  console.warn(JSON.stringify({ event: "bff.account_changed", op }));
+  return errorResponse(409, ACCOUNT_CHANGED_CODE, "This page is signed in as another account. Reload the page.");
+}
 
 /**
  * The checks every state-changing request passes before anything else happens: same origin,
@@ -98,14 +120,11 @@ const csrfFailed = () => errorResponse(403, "csrf_failed", "This request was ref
  * token, so a tab still showing an earlier account (which also holds that account's token) is
  * told the account changed rather than that its token is stale. `who` comes from
  * `SessionApi.identity`, which never refreshes, so a refused request reaches no upstream at all.
- * Neither account id is logged.
  */
-function refuseStateChange(request: Request, config: BffConfig, who: SessionIdentity, op: string): Response | null {
+function refuseStateChange(request: Request, config: BffConfig, who: SessionView, op: string): Response | null {
   if (!fromThisApp(request, config)) return csrfFailed();
-  if (!actsFor(request, who.user.id)) {
-    console.warn(JSON.stringify({ event: "bff.account_changed", op }));
-    return errorResponse(409, ACCOUNT_CHANGED_CODE, "This page is signed in as another account. Reload the page.");
-  }
+  const refused = refuseForAccount(request, who.user.id, op, true);
+  if (refused) return refused;
   if (!csrfTokenValid(request, who.csrf)) return csrfFailed();
   return null;
 }
@@ -230,7 +249,11 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
   const id = sessionId(request);
   if (!id || !signIn.available) return jsonResponse(body);
   if (!(await sessionReadAllowed(request, deps))) return sessionLimited();
-  const view = await deps.session(id).view();
+  const session = deps.session(id);
+  // A page acting for another account (it names that account) learns who is signed in now
+  // from the stored session, so it never makes this account's token refresh.
+  const stored = namedAccount(request) === null ? null : await session.identity();
+  const view = stored && namesAnotherAccount(request, stored.user.id) ? stored : await session.view();
   if (!view) return withCookies(jsonResponse(body), clearSessionCookies());
   body.session = { user: view.user, expiresAt: new Date(view.expiresAt).toISOString() };
   body.csrfToken = view.csrf;
@@ -431,11 +454,10 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   const who = await session.identity();
   if (!who) return sessionEnded();
   const account = who.user.id;
-  if (unsafe) {
-    // Refused before a token is loaded or refreshed: nothing reaches the upstream.
-    const refused = refuseStateChange(request, config, who, op.name);
-    if (refused) return refused;
-  }
+  // Refused before a token is loaded or refreshed: nothing reaches the upstream. A read naming
+  // another account is refused too; a read naming none (a page built before pages named it) is not.
+  const refused = unsafe ? refuseStateChange(request, config, who, op.name) : refuseForAccount(request, account, op.name, false);
+  if (refused) return refused;
 
   let access = await session.accessToken();
   if (!access.ok)
