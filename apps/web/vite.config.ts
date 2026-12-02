@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
@@ -39,4 +40,7 @@ export default defineConfig({
     }),
   ],
   server: { port: 5173, strictPort: true },
+  // Tests read the web app's own stylesheets with `?raw`; Vitest otherwise replaces CSS with an
+  // empty module. The shared stylesheets stay out of the test DOM.
+  test: { css: { include: [/\/apps\/web\/src\/.+\.css/] } },
 });

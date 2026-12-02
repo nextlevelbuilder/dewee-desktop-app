@@ -1,0 +1,9 @@
+/*
+ * The stop screen moves focus to its heading, without a visible focus indication
+ * (`focus({ focusVisible: false })`), so a screen reader says what happened. That focus comes
+ * from the page, not from the person, so it draws no box; focus the browser shows as keyboard
+ * focus keeps the shared `:focus-visible` outline (`--accent`).
+ */
+.page-stop-heading:focus:not(:focus-visible) {
+  outline: none;
+}
