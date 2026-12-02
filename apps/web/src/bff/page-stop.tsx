@@ -80,8 +80,9 @@ function EndAccount({ account, end }: { account: SignedInAccount; end: (account:
 function AccountEnded({ copy, onContinue }: { copy: PageStopCopy; onContinue: () => void }) {
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
-  // The page changed under whoever was using it; the element they were in is gone.
-  useEffect(() => heading.current?.focus(), []);
+  // The page changed under whoever was using it; the element they were in is gone. The page
+  // moved focus, not the person, so the browser is asked not to show it as keyboard focus.
+  useEffect(() => heading.current?.focus({ focusVisible: false }), []);
   return (
     <div className="shell">
       <div className="body">
