@@ -1,0 +1,18 @@
+//! Native sign-in to a Dewee server and the client relay that uses it.
+//!
+//! Nothing in this module depends on Tauri: the host passes in a browser opener, a
+//! session-change notifier and the secure store, so the whole flow runs in tests
+//! against a local fake server. `auth_commands` adapts it to typed Tauri commands.
+
+pub mod api;
+pub mod issuer;
+pub mod loopback;
+pub mod secret;
+pub mod session;
+pub mod store;
+pub mod tombstones;
+
+#[cfg(test)]
+mod fake_server;
+#[cfg(test)]
+mod session_tests;

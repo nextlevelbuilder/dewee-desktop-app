@@ -1,0 +1,318 @@
+/**
+ * The web transport over the BFF relay. Only the client methods the first-party client
+ * contract serves are mapped (agents, own sessions, history, send with streaming, stop);
+ * every other method is refused here as unsupported, and the matching features are
+ * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
+ * shapes the shared screens read.
+ */
+import { type ClientMethod, type ConnectionState, Emitter, RpcError, type Transport } from "@dewee/core";
+import type { BffClient } from "./bff-client";
+
+const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** History is a follow log; the client reads only the newest page. */
+const HISTORY_PAGE = 200;
+const PAST_END = "999999999";
+
+export interface WorkspaceSource {
+  workspaceId(): string | null;
+  getSession(): { status: "signed-in" | "signed-out" };
+  /**
+   * Reads the workspace again when start-up could not; resolves null when none is open and
+   * rejects when the list could not be read.
+   */
+  ensureWorkspace?(): Promise<string | null>;
+}
+
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const list = (v: unknown, key: string): unknown[] => (isRec(v) && Array.isArray(v[key]) ? (v[key] as unknown[]) : []);
+
+const invalid = (message: string) => new RpcError({ code: "INVALID_REQUEST", message });
+
+/**
+ * The client relay cannot start an empty conversation yet (nextlevelbuilder/dewee#3376):
+ * a send needs an existing conversation of this member.
+ */
+const newConversationUnavailable = () =>
+  new RpcError({
+    code: "METHOD_NOT_FOUND",
+    message: "Starting a new conversation isn't available in Dewee Chat on the web yet.",
+    details: { relayCode: "new_conversation_unavailable" },
+  });
+
+function params(v: unknown): { agentId?: string; sessionKey?: string; message?: string } {
+  if (!isRec(v)) return {};
+  return { agentId: str(v.agentId), sessionKey: str(v.sessionKey), message: str(v.message) };
+}
+
+export function mapAgents(raw: unknown): { agents: Record<string, unknown>[] } {
+  return {
+    agents: list(raw, "agents").flatMap((a) =>
+      isRec(a) && str(a.key) ? [{ id: a.key, key: a.key, name: str(a.name), status: str(a.status), isSuper: a.is_super === true }] : [],
+    ),
+  };
+}
+
+export function mapSessions(raw: unknown): { sessions: Record<string, unknown>[] } {
+  return {
+    sessions: list(raw, "sessions").flatMap((s) =>
+      isRec(s) && str(s.key)
+        ? [{ key: s.key, agentId: str(s.agent_key), title: str(s.title), updatedAt: str(s.updated_at), messageCount: s.message_count }]
+        : [],
+    ),
+  };
+}
+
+/** Server-written turns (`injected`) are never shown as something a person or agent said. */
+export function mapHistory(raw: unknown): { messages: Record<string, unknown>[] } {
+  return {
+    messages: list(raw, "messages").flatMap((m) =>
+      isRec(m) && m.injected !== true && (m.role === "user" || m.role === "assistant")
+        ? [{ id: str(m.id), role: m.role, content: str(m.content) ?? "", createdAt: str(m.created_at) }]
+        : [],
+    ),
+  };
+}
+
+interface Frame {
+  event: string;
+  data: Record<string, unknown>;
+}
+
+/** Splits a server-sent event stream into frames with JSON data; malformed frames are skipped. */
+export async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<Frame> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        let event = "message";
+        const data: string[] = [];
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event:")) event = line.slice(6).trim();
+          else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+        }
+        if (!data.length) continue;
+        try {
+          const parsed: unknown = JSON.parse(data.join("\n"));
+          if (isRec(parsed)) yield { event, data: parsed };
+        } catch {
+          // Not JSON: not a frame this client understands.
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/** Translates one relay stream frame to the `agent` event the conversation screens follow. */
+export function toAgentEvent(frame: Frame, ctx: { agentId: string; sessionKey: string; runId?: string }): Record<string, unknown> | null {
+  const base = { runId: ctx.runId, agentId: ctx.agentId, sessionKey: ctx.sessionKey };
+  const d = frame.data;
+  const tool = isRec(d.tool_call) ? d.tool_call : {};
+  switch (frame.event) {
+    case "chat.started":
+      return { ...base, type: "run.started", runId: str(d.run_id) ?? ctx.runId };
+    case "message.delta":
+      return { ...base, type: "chunk", payload: { content: str(d.delta) ?? "" } };
+    case "thinking.delta":
+      return { ...base, type: "thinking" };
+    case "reasoning.activity":
+      return { ...base, type: "activity" };
+    case "tool.call.started":
+      return { ...base, type: "tool.call", payload: { id: str(tool.id), name: str(tool.name) } };
+    case "tool.call.completed":
+    case "tool.call.error":
+      return { ...base, type: "tool.result", payload: { id: str(tool.id), name: str(tool.name) } };
+    case "message.completed": {
+      const message = isRec(d.message) ? d.message : {};
+      return { ...base, type: "run.completed", payload: { content: str(message.content) ?? "" } };
+    }
+    case "chat.error":
+      return { ...base, type: "run.failed", payload: { message: str(d.message) ?? "", code: str(d.code) } };
+    case "chat.stopped":
+      return { ...base, type: "run.cancelled" };
+    default:
+      return null;
+  }
+}
+
+const TERMINAL = new Set(["message.completed", "chat.error", "chat.stopped"]);
+
+export class BffTransport implements Transport {
+  readonly kind = "web" as const;
+  private readonly states = new Emitter<ConnectionState>();
+  private readonly agentEvents = new Emitter<unknown>();
+  private readonly streams = new Set<AbortController>();
+  private current: ConnectionState;
+
+  constructor(
+    private readonly client: BffClient,
+    private readonly source: WorkspaceSource,
+  ) {
+    this.current = source.getSession().status === "signed-in" ? "connected" : "signed-out";
+  }
+
+  /** Follows the session: called by the adapter before it notifies the app. */
+  sessionChanged(signedIn: boolean): void {
+    for (const c of this.streams) c.abort();
+    this.streams.clear();
+    const next: ConnectionState = signedIn ? "connected" : "signed-out";
+    if (next === this.current) return;
+    this.current = next;
+    this.states.emit(next);
+  }
+
+  state(): ConnectionState {
+    return this.current;
+  }
+
+  onState(listener: (state: ConnectionState) => void): () => void {
+    return this.states.on(listener);
+  }
+
+  subscribe(event: string, listener: (payload: unknown) => void): () => void {
+    return event === "agent" ? this.agentEvents.on(listener) : () => {};
+  }
+
+  dispose(): void {
+    this.sessionChanged(false);
+    this.states.clear();
+    this.agentEvents.clear();
+  }
+
+  private async workspacePath(): Promise<string> {
+    if (this.current !== "connected") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
+    const ws = this.source.workspaceId() ?? (await this.source.ensureWorkspace?.()) ?? null;
+    // Retryable: a workspace can open for this member at any time (one still being set up),
+    // and a Retry press reads the list again past the BFF's short "none open" cache.
+    if (!ws)
+      throw new RpcError({ code: "NOT_FOUND", message: "No workspace is open.", retryable: true, details: { relayCode: "no_workspace" } });
+    return `/bff/api/workspaces/${encodeURIComponent(ws)}`;
+  }
+
+  async request<T = unknown>(method: ClientMethod, raw?: unknown): Promise<T> {
+    const p = params(raw);
+    switch (method) {
+      case "agents.list":
+        return mapAgents(await this.client.json("GET", `${await this.workspacePath()}/agents`)) as T;
+      case "sessions.list":
+        return mapSessions(await this.client.json("GET", `${await this.workspacePath()}/sessions?limit=50`)) as T;
+      case "chat.history":
+        return (await this.history(p.sessionKey)) as T;
+      case "chat.send":
+        return (await this.send(p)) as T;
+      case "chat.abort": {
+        if (!p.sessionKey) throw invalid("A conversation is required.");
+        const body: Record<string, string> = { session_key: p.sessionKey };
+        if (p.agentId && AGENT_KEY.test(p.agentId)) body.agent_key = p.agentId;
+        return (await this.client.json("POST", `${await this.workspacePath()}/chat/abort`, body)) as T;
+      }
+      default:
+        throw new RpcError({ code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
+    }
+  }
+
+  private async history(sessionKey: string | undefined): Promise<{ messages: Record<string, unknown>[] }> {
+    if (!sessionKey) throw invalid("A conversation is required.");
+    const path = `${await this.workspacePath()}/chat/history`;
+    // Ask past the end to learn the log length, then read the newest page.
+    const probe = await this.client.json("POST", path, { session_key: sessionKey, cursor: PAST_END, limit: 1 });
+    const length = isRec(probe) ? Number(probe.next_cursor) : Number.NaN;
+    const cursor = Number.isInteger(length) && length > HISTORY_PAGE ? String(length - HISTORY_PAGE) : "0";
+    return mapHistory(await this.client.json("POST", path, { session_key: sessionKey, cursor, limit: HISTORY_PAGE }));
+  }
+
+  /**
+   * Sends a message and streams the answer on the `agent` channel. Resolves once the run
+   * started (the message was accepted); fails when the server refused it before that.
+   */
+  private async send(p: ReturnType<typeof params>): Promise<{ runId?: string }> {
+    if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+    if (!p.sessionKey) throw newConversationUnavailable();
+    const path = `${await this.workspacePath()}/chat/stream`;
+    const controller = new AbortController();
+    this.streams.add(controller);
+    let res: Response;
+    try {
+      res = await this.client.call(
+        "POST",
+        path,
+        { agent_key: p.agentId, session_key: p.sessionKey, message: p.message },
+        controller.signal,
+      );
+    } catch (error) {
+      this.streams.delete(controller);
+      throw error;
+    }
+    if (!res.body) {
+      this.streams.delete(controller);
+      throw new RpcError({ code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+    }
+    const frames = readFrames(res.body);
+    const ctx: { agentId: string; sessionKey: string; runId?: string } = { agentId: p.agentId, sessionKey: p.sessionKey };
+    const pump = async (first?: Frame) => {
+      let ended = false;
+      try {
+        if (first) ended = this.emit(first, ctx);
+        while (!ended) {
+          const next = await frames.next();
+          if (next.done) break;
+          ended = this.emit(next.value, ctx);
+        }
+      } catch {
+        // The connection dropped; reported below as an interrupted answer unless it was stopped here.
+      } finally {
+        this.streams.delete(controller);
+        if (!ended && !controller.signal.aborted) {
+          this.agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
+        }
+      }
+    };
+
+    // Wait for the run to start: an error before it means the message was not accepted.
+    let first: IteratorResult<Frame>;
+    try {
+      first = await frames.next();
+    } catch {
+      this.streams.delete(controller);
+      throw new RpcError({ code: "UNAVAILABLE", message: "The answer could not be read." });
+    }
+    if (first.done) {
+      this.streams.delete(controller);
+      throw new RpcError({ code: "UNAVAILABLE", message: "The server closed the answer early." });
+    }
+    if (first.value.event === "chat.error") {
+      this.streams.delete(controller);
+      const d = first.value.data;
+      const retryAfter = typeof d.retry_after_seconds === "number" ? d.retry_after_seconds : undefined;
+      throw new RpcError({
+        code: str(d.code) === "rate_limited" ? "RATE_LIMITED" : "UNAVAILABLE",
+        message: str(d.message) ?? "",
+        details: { relayCode: str(d.code) ?? "", recoveryAction: str(d.recovery_action) ?? "" },
+        retryAfterMs: retryAfter !== undefined ? retryAfter * 1000 : undefined,
+      });
+    }
+    void pump(first.value);
+    return { runId: ctx.runId };
+  }
+
+  /** Emits one frame; true when it ended the run. */
+  private emit(frame: Frame, ctx: { agentId: string; sessionKey: string; runId?: string }): boolean {
+    if (frame.event === "chat.started") {
+      ctx.runId = str(frame.data.run_id) ?? ctx.runId;
+      const key = str(frame.data.session_key);
+      if (key) ctx.sessionKey = key;
+    }
+    const event = toAgentEvent(frame, ctx);
+    if (event) this.agentEvents.emit(event);
+    return TERMINAL.has(frame.event);
+  }
+}

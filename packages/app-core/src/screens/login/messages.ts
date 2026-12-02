@@ -18,6 +18,7 @@ export const loginMessages = defineMessages({
     checking: "Checking…",
     found: "found",
     foundBody: "Dewee {version} · compatible with this app",
+    foundSupported: "Dewee · offers sign-in for this app",
     foundIncompatible: "Dewee {version} · this app needs Dewee {required} or newer",
     signInChip: "sign-in",
     certificate: "certificate",
@@ -47,9 +48,28 @@ export const loginMessages = defineMessages({
     errInvalid: "Enter a server address like dewee.your-company.com.",
     errNotHttps: "Use an https:// address. Dewee only connects over HTTPS.",
     errUnreachable: "Couldn't reach {host}. Check VPN or office network, then try again.",
+    errNotOffered: "{host} doesn't offer sign-in for this app yet. Ask your admin, or try again later.",
     errVersion: "This server runs Dewee {version}. This app needs Dewee {required} or newer.",
     errExpired: "The sign-in link expired. Nothing was saved.",
     errDenied: "Sign-in was declined in the browser. Nothing was saved.",
+    errSecureStore:
+      "Dewee can't use {store}, so it can't keep you signed in. Make sure {store} is unlocked and running, then try again. Nothing was saved.",
+    errAccountLimit: "This computer already keeps as many Dewee accounts as it can. Sign out of one you no longer use, then try again.",
+    storeKeychain: "your Keychain",
+    storeCredentialManager: "Windows Credential Manager",
+    storeSecretService: "your keyring (Secret Service)",
+    storeGeneric: "this device's secure storage",
+    noticeTitle: "Signed out",
+    noticeLocalCopyPending:
+      "You're signed out. Dewee couldn't delete the saved sign-in from {store} yet. It won't sign this account back in, and deletes the copy the next time it can use {store}.",
+    noticeLocalCopyKept:
+      "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from {store} or record that it should. If Dewee opens signed in to this account later, sign out again once {store} is unlocked. You can also delete the entries named sh.dewee.desktop in {store}.",
+    noticeRecordUnreadable:
+      "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe. Sign in again to continue.",
+    noticeRecordUnavailable:
+      "Dewee couldn't open its record of signed-out accounts just now, so it didn't sign you back in. Nothing was signed out. Sign in to continue, or restart Dewee later.",
+    noticeEndedForSafety:
+      "Dewee signed you out to keep your account safe: the connection dropped while your sign-in was being renewed. Sign in again to continue.",
     errFailed: "Sign-in didn't finish. Nothing was saved.",
     errTitle: "Not signed in",
     startAgain: "Start again",
@@ -82,6 +102,7 @@ export const loginMessages = defineMessages({
     checking: "Đang kiểm tra…",
     found: "đã tìm thấy",
     foundBody: "Dewee {version} · tương thích với ứng dụng này",
+    foundSupported: "Dewee · cho phép đăng nhập từ ứng dụng này",
     foundIncompatible: "Dewee {version} · ứng dụng cần Dewee {required} trở lên",
     signInChip: "đăng nhập",
     certificate: "chứng chỉ",
@@ -111,9 +132,28 @@ export const loginMessages = defineMessages({
     errInvalid: "Nhập địa chỉ máy chủ, ví dụ dewee.congty-cua-ban.vn.",
     errNotHttps: "Hãy dùng địa chỉ https://. Dewee chỉ kết nối qua HTTPS.",
     errUnreachable: "Không kết nối được {host}. Kiểm tra VPN hoặc mạng văn phòng rồi thử lại.",
+    errNotOffered: "{host} chưa cho phép đăng nhập từ ứng dụng này. Hãy hỏi quản trị viên, hoặc thử lại sau.",
     errVersion: "Máy chủ này chạy Dewee {version}. Ứng dụng cần Dewee {required} trở lên.",
     errExpired: "Liên kết đăng nhập đã hết hạn. Không có gì được lưu.",
     errDenied: "Đăng nhập bị từ chối trong trình duyệt. Không có gì được lưu.",
+    errSecureStore:
+      "Dewee không dùng được {store} nên không thể giữ đăng nhập. Hãy kiểm tra {store} đã mở khóa và đang chạy, rồi thử lại. Không có gì được lưu.",
+    errAccountLimit: "Máy tính này đã lưu số tài khoản Dewee tối đa. Hãy đăng xuất một tài khoản không còn dùng rồi thử lại.",
+    storeKeychain: "Keychain",
+    storeCredentialManager: "Windows Credential Manager",
+    storeSecretService: "kho khóa (Secret Service)",
+    storeGeneric: "kho bảo mật của thiết bị",
+    noticeTitle: "Đã đăng xuất",
+    noticeLocalCopyPending:
+      "Bạn đã đăng xuất. Dewee chưa xóa được thông tin đăng nhập đã lưu trong {store}. Dewee sẽ không đăng nhập lại tài khoản này và sẽ xóa bản lưu vào lần tới dùng được {store}.",
+    noticeLocalCopyKept:
+      "Bạn đã đăng xuất ở đây, nhưng thiết bị này có thể vẫn còn giữ thông tin đăng nhập: Dewee không xóa được khỏi {store} và cũng không ghi nhận được việc cần xóa. Nếu sau này Dewee mở ra vẫn đăng nhập tài khoản này, hãy đăng xuất lại khi {store} đã mở khóa. Bạn cũng có thể xóa các mục tên sh.dewee.desktop trong {store}.",
+    noticeRecordUnreadable:
+      "Dewee không đọc được danh sách các tài khoản đã đăng xuất, nên đã đăng xuất các tài khoản trên máy tính này để đảm bảo an toàn. Hãy đăng nhập lại để tiếp tục.",
+    noticeRecordUnavailable:
+      "Dewee tạm thời không mở được danh sách các tài khoản đã đăng xuất, nên chưa đăng nhập lại cho bạn. Không tài khoản nào bị đăng xuất. Hãy đăng nhập để tiếp tục, hoặc khởi động lại Dewee sau.",
+    noticeEndedForSafety:
+      "Dewee đã đăng xuất bạn để bảo vệ tài khoản: kết nối bị ngắt trong lúc gia hạn đăng nhập. Hãy đăng nhập lại để tiếp tục.",
     errFailed: "Đăng nhập chưa hoàn tất. Không có gì được lưu.",
     errTitle: "Chưa đăng nhập",
     startAgain: "Bắt đầu lại",

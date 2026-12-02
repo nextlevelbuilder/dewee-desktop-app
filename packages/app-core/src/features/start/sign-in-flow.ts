@@ -62,7 +62,23 @@ export interface SignedInAccount {
   where: string;
 }
 
-export type SignInError = "invalid-address" | "not-https" | "unreachable" | "unsupported-version" | "expired" | "denied" | "failed";
+/**
+ * Why sign-in stopped. `not-offered`: the server answers but does not offer sign-in for
+ * this app (switched off, or a server without it). `secure-store`: the device cannot keep
+ * a session safely, so the app refuses to start one rather than store it in plain text.
+ * `account-limit`: the device already keeps the most accounts it can.
+ */
+export type SignInError =
+  | "invalid-address"
+  | "not-https"
+  | "unreachable"
+  | "not-offered"
+  | "unsupported-version"
+  | "expired"
+  | "denied"
+  | "secure-store"
+  | "account-limit"
+  | "failed";
 
 /** Typed failure an adapter throws so the UI can explain it and offer the right next step. */
 export class SignInFailure extends Error {

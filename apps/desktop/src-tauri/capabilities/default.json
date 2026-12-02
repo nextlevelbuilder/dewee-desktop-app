@@ -1,7 +1,24 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: bundled app only. No shell, filesystem or arbitrary opener access from the WebView; links leave through the validated open_external command.",
+  "description": "Main window: bundled app only. No shell, filesystem or arbitrary opener access from the WebView; links leave through the validated open_external command. Sign-in and the client relay run in the native host through typed commands that never return a token.",
   "windows": ["main"],
-  "permissions": ["core:default", "allow-open-external"]
+  "permissions": [
+    "core:default",
+    "allow-open-external",
+    "allow-auth-session",
+    "allow-auth-discover",
+    "allow-auth-begin",
+    "allow-auth-cancel",
+    "allow-auth-reopen",
+    "allow-auth-accounts",
+    "allow-auth-switch",
+    "allow-auth-sign-out",
+    "allow-client-workspaces",
+    "allow-client-agents",
+    "allow-client-sessions",
+    "allow-client-history",
+    "allow-client-abort",
+    "allow-client-stream"
+  ]
 }
