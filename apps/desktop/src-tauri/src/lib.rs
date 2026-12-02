@@ -151,8 +151,7 @@ pub fn run() {
             auth_commands::client_stream,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
-    #[cfg(target_os = "macos")]
-    let builder = builder.menu(app_menu::macos_menu);
+    // Negative control: the default macOS menu, whose Quit sends terminate: directly.
     builder
         .run(tauri::generate_context!())
         .expect("error while running Dewee Desktop");
