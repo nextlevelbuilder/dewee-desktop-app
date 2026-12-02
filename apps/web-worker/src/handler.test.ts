@@ -625,6 +625,28 @@ describe("the account a state-changing request acts for", () => {
     expect(stream.headers.get(ACCOUNT_HEADER)).toBe(B);
   });
 
+  it("names the session's account on relayed error answers too, so a page can tell whose error it is", async () => {
+    const { h, b } = await switchToB();
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () =>
+      Response.json({ error: { code: "membership_suspended", message: "Suspended" } }, { status: 403 }),
+    );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () =>
+      Response.json({ error: { code: "internal", message: "Broken" } }, { status: 500 }),
+    );
+    const get = (p: string) => handle(req(p, { cookies: { [SESSION_COOKIE]: b.session } }), h.deps);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const forbidden = await get("/bff/api/workspaces/ws_1/agents");
+      expect(forbidden.status).toBe(403);
+      expect(forbidden.headers.get(ACCOUNT_HEADER)).toBe(B);
+      const broken = await get("/bff/api/workspaces/ws_1/sessions");
+      expect(broken.status).toBe(500);
+      expect(broken.headers.get(ACCOUNT_HEADER)).toBe(B);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("logs the refusal by event and operation only, never an account id", async () => {
     const { h, b } = await switchToB();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

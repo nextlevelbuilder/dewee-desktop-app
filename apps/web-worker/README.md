@@ -80,8 +80,11 @@ browser's `Origin`, cookies or headers.
     refresh. Every other session read works as before.
   - Refusals are logged as `bff.account_changed` or `bff.client_outdated` with the operation name
     only, never an account id. Both codes are in the log allowlist.
-  - Every relay answer, errors included, carries the session's account in the same `x-dewee-account`
-    header, so a page acting for another account can discard it unread.
+  - Every relay answer with account data carries the session's account in the same
+    `x-dewee-account` header, so a page acting for another account can discard it unread. That is
+    every answer relayed from the upstream, errors included, and the cached workspace list. The
+    Worker's own answers carry no account data and no header: the refusals above, a session that
+    ended (`401`) and an unreachable upstream (`503`).
   - Sign-in itself (`/bff/auth/login`, `/bff/auth/callback`) is a top-level navigation and is not
     part of this check.
 - **Session lifecycle.**
