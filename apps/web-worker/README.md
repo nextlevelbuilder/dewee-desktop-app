@@ -218,12 +218,23 @@ pnpm exec wrangler secret put DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>
 Then set `DEWEE_CHAT_SIGN_IN_ENABLED` to `"1"` for that environment in a reviewed pull request,
 which the next release of that environment deploys. The upstream registers the redirect
 `APP_ORIGIN` + `/bff/auth/callback` for this client per environment. `src/wrangler-config.test.ts`
-pins which environments offer sign-in, so turning another one on also changes that test.
+pins production and local development at `"0"` and accepts `"0"` or `"1"` on staging, so turning
+on another environment also changes that test.
 
-**Rollback.** Set the variable back to `"0"` in a reviewed pull request; the next release deploys it.
+**Rollback.** Set the staging variable back to `"0"` in a reviewed pull request; the next release
+deploys it. The test accepts either staging value, so this one-line change passes CI without a
+test change.
 
 **Kill switch.** `pnpm exec wrangler secret delete DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>` takes
 effect at once: no new sign-in, refresh or relay call. The upstream flags stay the authority.
+
+**What neither ends.** With the variable at `"0"` or the client secret removed, the Worker can no
+longer reach the upstream for a session: sign-out still deletes the session here but answers
+`revoked: false`, and the upstream sign-in is not revoked. Sessions nobody signed out of stay
+stored, and valid upstream, until their refresh lifetime ends, and they come back if sign-in is
+turned on again before then. To end sign-ins at once, use the upstream kill switch or revocation,
+which stays the authority. After the kill switch, turning sign-in on again needs the operator to
+release the client secret and put it again; the variable alone is not enough.
 
 ## Deploying
 

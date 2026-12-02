@@ -46,7 +46,9 @@
         { "name": "SESSION_IP_LIMIT", "namespace_id": "3613", "simple": { "limit": 600, "period": 60 } }
       ],
       // Sign-in is offered on staging only, and only while both secrets are set (otherwise
-      // the app says sign-in is not available). Roll back by setting "0" here.
+      // the app says sign-in is not available). Roll back by setting "0" here; the config test
+      // accepts "0" or "1" for staging, so this one-line change passes CI on its own. It does
+      // not revoke existing sign-ins: see "Rollback" in README.md.
       "vars": { "APP_ORIGIN": "https://staging.chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "1" }
     },
     "production": {
