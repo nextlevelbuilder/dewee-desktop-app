@@ -36,11 +36,13 @@ Both were decided under the owner's mini-app delegation ("Advisor tự quyết n
 
 | Scope | Held by | Visible to | Provenance labels the Gateway records per path |
 | --- | --- | --- | --- |
-| shared | Gateway, ordered by revision | room members (in beta: the requester and the agent) | `agent`, `user_input:{principal}`, `shared_by:{principal, resource ref}` (B4) |
+| shared | Gateway, ordered by revision | room members (in beta, the requester only); the agent never reads the model and receives data only as compiled action context (B2) | `agent`, `user_input:{principal}`, `shared_by:{principal, resource ref}` (B4) |
 | personal (default) | Gateway, per principal | that principal | `agent`, `user_input`, `viewer_read:{resource ref}` |
 | ephemeral | host only, never sent | that tab | none; it never reaches the Gateway or the agent |
 
 Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2). The host flushes pending writes before it sends an action. Provenance and scope come only from the Gateway's own record. A label or value the client claims is never used for authorization.
+
+**Labels follow the value, and the most restrictive one sticks.** A user edit of a `viewer_read` value, or a `dataSet` copy of one, keeps `viewer_read:{ref}` (the refs accumulate). Only an agent write of its own literal, or a delete, resets a path's label. A `user_input` label therefore never covers data the viewer read with their own authority.
 
 ## 3. Blockers
 
@@ -62,7 +64,7 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
 **B2. Data beyond the agent's delegation in `action.context` and `agent.message`.**
 - *Control:*
   - The Gateway builds the context only from the paths the compiled binding declares, reading the values from its own model (§2). Ephemeral values never qualify.
-  - Values with provenance `agent` and `user_input` (the clicker's own input) pass.
+  - Values with provenance `agent` pass. Values labelled `user_input` of the clicker pass without a delegation check, because they are text the clicker typed into this surface and chose to send by pressing the control. Under the sticky-label rule (§2), such a value can never carry data read with the viewer's authority.
   - A `viewer_read:{ref}` value passes only when the agent's delegation covers `ref` and the resource ACL allows it, both checked at action time.
   - **Shared rooms (not in beta; open after re-QA):** every action that sends data to the agent also needs consent (a). The consent is single-use and Gateway-minted. It is bound to `(clicker, surfaceId, revision, componentId, SHA-256 of the canonical context)` and shown only to the clicker as trusted host chrome.
 - *Enforced at:* Gateway contract (effect engine).
@@ -72,6 +74,7 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
 - *Test:*
   - A composition that declares a `viewer_read` path of a resource outside the agent's delegation is denied.
   - A client that sends extra context keys or altered values has them ignored, and the agent receives the Gateway-read values only.
+  - Laundering: the user edits one character of a `viewer_read` value in an input, and the action is still denied on delegation.
   - Shared-room fixtures: one consent cannot be reused, and it cannot cover a changed value digest.
 
 **B3. `action.userMessage` used for impersonation.**
@@ -98,8 +101,8 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
   | two-way input | personal, ephemeral |
   | `toolCall` read result, `query`, `live` | clicker's personal |
   | `toolCall` write result (status only) | clicker's personal |
-  | `dataSet` from agent or `user_input` source | personal, shared |
-  | `dataSet` from a `viewer_read` source to shared | shared, only after the "Share with room" confirmation |
+  | `dataSet`, any source | clicker's personal; the label follows the value (§2) |
+  | `dataSet` to shared, any source | shared, only after the trusted "Share with room" confirmation showing the value; the label becomes `shared_by` |
 - *Enforced at:* Gateway contract (compile; result landing).
 - *Denial:*
   - An illegal target fails compile.
@@ -107,20 +110,23 @@ Two-way inputs sync their personal-scope value to the Gateway (rate-capped, S2).
 - *Test:*
   - Viewer B's `query` result bound to a shared key is refused at compile.
   - A two-way input bound to a shared key is refused.
+  - A `dataSet` to shared without the confirmation is refused; a `dataSet` copy of a `viewer_read` value into another personal path keeps the label.
   - Shared-room fixture: B's read never appears in A's model.
 
 **B5. "Always allow" that survives agent patches.**
 - *Control:*
   - The grant is held by the Gateway and keyed on `(principal, compositionId, bindingDigest)`. The digest covers the tool and its definition digest, the literal arguments, the source paths and scopes, the target path and the visible label.
   - The QA report keys the grant on the binding digest, and the #3419 summary says it is bound to the revision and invalidated on agent edit. This design uses the digest key. Any agent edit that could change what the write does or says changes the digest, so the grant is invalidated and the next click prompts again. Edits elsewhere in the composition cannot change what the grant authorizes.
+  - Data cannot bypass the digest. A grant covers a click only when every source value is a literal or the clicker's own `user_input`. If any source value was written by the agent or another member, or carries `viewer_read`, the click prompts and shows the values. This meets the #3419 "argument digest" wording, because the arguments the grant covers then depend only on the digest and on the clicker's own input.
   - Destructive or external actions always prompt, as in the PRD.
-  - **Shared rooms (not in beta):** only signed published compositions (S6) or personal copies may hold "always allow".
+  - **Shared rooms (not in beta):** consent (a) applies to every effect (U1). Each effect needs a single-use consent bound to `(clicker, surfaceId, revision, componentId, bindingDigest, value digest)`, and "always allow" never skips it. The QA's "only signed or personal copies" rule therefore holds by construction.
 - *Enforced at:* Gateway contract (effect engine).
 - *Denial:* a digest mismatch is a normal prompt, never a silent run.
 - *Test:*
   - Grant, then an agent patch that changes a literal argument, a source path or the label: the next click prompts.
   - A patch to an unrelated node: no prompt.
-  - A shared-room unsigned copy cannot store a grant.
+  - After the grant, an agent `updateDataModel` on a source path: the next click prompts and shows the new value.
+  - In a shared room, a stored grant never skips the per-effect consent.
 
 **B6. Catalog authority.**
 - *Control:*
@@ -218,7 +224,7 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - *Test:* each cap plus one fails, including a template that expands past 500 nodes and a cycle through `{componentId, path}` children.
 
 **S3. `navOpen`.**
-- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`, which must be `https`. A host interstitial shows the decoded host in punycode and flags query strings built from data. OAuth, SSO and device-grant URLs are refused. The URL opens in the system browser on desktop or a `noopener` tab on web; the main WebView never navigates. All checks run at click time.
+- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`, which must be `https`. A user-initiated host interstitial (docs/MCP.md external-link confirmation) shows the full URL. It also shows the host prominently, in both its Unicode and punycode forms when they differ, and flags query strings built from data. OAuth, SSO and device-grant URLs are refused. The URL opens in the system browser on desktop or a `noopener` tab on web; the main WebView never navigates. All checks run at click time.
 - *Enforced at:* signed catalog (argument schema), host runtime (interstitial), Gateway contract (ref resolution). *Denial:* a refused target shows a named reason and opens nothing.
 - *Test:* `javascript:`, `http:`, a homograph host, an IdP authorize URL and a data-built query are each refused or flagged; the main WebView's location never changes.
 
