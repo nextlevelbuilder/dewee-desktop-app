@@ -1,12 +1,15 @@
-import type { Transport } from "@dewee/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { RequestOptions, Transport } from "@dewee/core";
+import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
+import { readRequest, useReadRetry } from "../../shared/read-retry";
+import { useRetryInPlace } from "../../shared/retry-action";
+import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
-import { retryOnce, sendFailure } from "./errors";
+import { sendFailure } from "./errors";
 import { parseAgentEvent, parseHistory } from "./parse";
-import { useConversationScope } from "./scope";
+import { scopeOf, useConversationScope } from "./scope";
 import type { ChatMessage } from "./types";
 import {
   checksInFlight,
@@ -20,18 +23,24 @@ import {
 } from "./unsettled";
 import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
-/** One conversation's history query, the same for the screen's observer and for a "Check and retry". */
-function historyQuery(
-  transport: Transport,
-  c: { scope: string; agentId?: string; sessionKey?: string; meId?: string; ownSession: boolean },
-) {
+type HistoryTarget = { scope: string; agentId?: string; sessionKey?: string; meId?: string; ownSession: boolean };
+
+/** One read of a conversation's history, cancelled only through `options.signal`. */
+async function readHistory(transport: Transport, c: HistoryTarget, options?: RequestOptions): Promise<ChatMessage[]> {
+  const raw = await transport.request("chat.history", { agentId: c.agentId, sessionKey: c.sessionKey }, options);
+  return parseHistory(raw, { meId: c.meId, ownSession: c.ownSession });
+}
+
+/**
+ * One conversation's history query for the screen. Its read hands over the query's signal
+ * (`readRequest`), so leaving the conversation cancels it. A "Check and retry" never goes
+ * through it: TanStack Query would join a screen fetch already in flight, and cancel it
+ * with the screen.
+ */
+function historyQuery(transport: Transport, c: HistoryTarget) {
   return {
     queryKey: ["conversation", c.scope, "chat.history", c.agentId, c.sessionKey],
-    queryFn: async () =>
-      parseHistory(await transport.request("chat.history", { agentId: c.agentId, sessionKey: c.sessionKey }), {
-        meId: c.meId,
-        ownSession: c.ownSession,
-      }),
+    queryFn: async (ctx: QueryFunctionContext) => readHistory(transport, c, readRequest(ctx)),
   };
 }
 
@@ -110,13 +119,16 @@ export function useChatSession(target: ChatTarget | null) {
   /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
   const current = state.owner === owner;
 
+  const historyOptions = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession });
   const history = useQuery({
-    ...historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession }),
+    ...historyOptions,
     enabled: !!agentId && !!sessionKey,
-    retry: retryOnce,
+    ...useReadRetry(historyOptions.queryKey),
     // The transport, not the browser's online flag, knows whether the Gateway is reachable.
     networkMode: "always",
   });
+
+  const historyShown = useRetryInPlace({ ...history, queryKey: historyOptions.queryKey });
 
   // A new conversation or identity starts clean, apart from its own kept unsettled messages.
   // When only verification changed (the sign-in adapter finished loading, say), the same
@@ -226,11 +238,18 @@ export function useChatSession(target: ChatTarget | null) {
         await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true });
         settleSend(from, id, { delivery: "sent" });
       } catch (err) {
-        const f = sendFailure(err, transport.state() === "connected");
-        settleSend(from, id, {
-          delivery: f.delivery,
-          failure: f.delivery === "failed" ? { retryable: f.retryable, reason: f.reason } : undefined,
-        });
+        const f = sendFailure(err, transport.state());
+        // A rate limit's wait, bounded as for every other request (`clampRetryAfter`). It holds
+        // whether the message was refused or its outcome is unknown: neither Retry nor
+        // "Check and retry" sends it again before then.
+        const wait = f.retryAfterMs === undefined ? {} : { retryAt: Date.now() + clampRetryAfter(f.retryAfterMs) };
+        const failure: ChatMessage["failure"] =
+          f.delivery === "failed"
+            ? { retryable: f.retryable, reason: f.reason, clientReason: f.clientReason, ...wait }
+            : "retryAt" in wait
+              ? { retryable: true, ...wait }
+              : undefined;
+        settleSend(from, id, { delivery: f.delivery, failure });
       } finally {
         sendsInFlight.delete(id);
       }
@@ -284,6 +303,9 @@ export function useChatSession(target: ChatTarget | null) {
       const kept = !!stateRef.current.keep;
       const m = stateRef.current.local.find((x) => x.id === id);
       if (!m || !from || !agentId || !sessionKey) return;
+      // Not before the wait a rate limit asked for, whether the message was refused or its
+      // outcome is unknown. Checked before anything settles, which would clear the wait.
+      if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
       if (m.delivery === "failed") {
         if (m.failure?.retryable === false) return;
         return dispatchSend(from, id, m.text, m.toAgentId);
@@ -291,12 +313,20 @@ export function useChatSession(target: ChatTarget | null) {
       if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
       if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
-      const conversation = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession });
+      const conversation: HistoryTarget = { scope, agentId, sessionKey, meId: me?.id, ownSession };
       checksInFlight.add(id);
       settleSend(from, id, { delivery: "sending" });
       let fresh: ChatMessage[] | null = null;
       try {
-        fresh = await queryClient.fetchQuery({ ...conversation, staleTime: 0, retry: false, networkMode: "always" });
+        // The check's own read, with no signal: bound to this outcome, not to the screen, so
+        // it finishes even after the person switches away (and never joins a screen fetch
+        // that leaving would cancel). A person pressed it, so it asks for a fresh answer.
+        fresh = await readHistory(transport, conversation, { fresh: true });
+        // Its answer also refreshes the screen's history, but only under the account and
+        // workspace it was read for: a sign-out meanwhile cleared that cache for good.
+        if (scopeOf(useSession.getState()) === conversation.scope) {
+          queryClient.setQueryData(historyQuery(transport, conversation).queryKey, fresh);
+        }
       } catch {
         fresh = null;
       } finally {
@@ -354,9 +384,15 @@ export function useChatSession(target: ChatTarget | null) {
     messages,
     run: current ? state.run : null,
     connection,
-    historyStatus: history.status,
-    historyError: history.error,
-    reloadHistory: history.refetch,
+    // A failed read stays explained, with its Try again in place, while that retry runs.
+    historyStatus: historyShown.failed ? "error" : history.status,
+    historyError: historyShown.error,
+    historyBusy: historyShown.busy,
+    // After a failure, Try again keeps the notice in place; with history on screen it is a plain reload.
+    reloadHistory: async () => {
+      if (historyShown.failed) historyShown.retry();
+      else await history.refetch();
+    },
     stopError,
     unkept,
     discardUnkept,

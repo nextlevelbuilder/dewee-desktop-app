@@ -2,6 +2,7 @@ import { StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useMemo } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { useRuntime, useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
 import { useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import { safeAppId } from "../apps/panel/panel-link";
@@ -38,6 +39,8 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const { samples, status: samplesStatus } = useConversationSamples();
   const agentsQ = useAgents();
   const sessionsQ = useSessions(!demo);
+  const agentsShown = useRetryInPlace(agentsQ);
+  const sessionsShown = useRetryInPlace(sessionsQ);
   const agents = agentsQ.data ?? [];
   const nameOf = useMemo(() => Object.fromEntries(agents.map((a) => [a.id, a.name])), [agents]);
 
@@ -109,18 +112,21 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
     );
   }
 
-  const listStatus = demo ? "success" : sessionsQ.status;
+  // A failed list stays explained, with its Try again in place, while that retry runs.
+  const listStatus = demo ? "success" : sessionsShown.failed ? "error" : sessionsQ.status;
   const sidebar = (alone?: boolean) => (
     <RoomSidebar
       title={demo ? t("rooms") : t("conversations")}
       entries={entries}
       status={listStatus}
-      error={sessionsQ.error}
-      onRetry={() => void sessionsQ.refetch()}
+      error={sessionsShown.error}
+      onRetry={sessionsShown.retry}
+      busy={sessionsShown.busy}
       agents={agents}
-      agentsStatus={agentsQ.status}
-      agentsError={agentsQ.error}
-      onRetryAgents={() => void agentsQ.refetch()}
+      agentsStatus={agentsShown.failed ? "error" : agentsQ.status}
+      agentsError={agentsShown.error}
+      onRetryAgents={agentsShown.retry}
+      agentsBusy={agentsShown.busy}
       workingAgent={isRunActive(chat.run) ? chat.run?.agentName : undefined}
       alone={alone}
     />

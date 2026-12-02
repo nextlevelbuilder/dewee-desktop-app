@@ -36,6 +36,8 @@ jobs:
             js:
               - 'apps/**'
               - 'packages/**'
+              # Shared contracts (the view proxy and its test vectors) are tested by the packages that use them.
+              - 'contracts/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
@@ -43,6 +45,8 @@ jobs:
               - 'biome.json'
             rust:
               - 'apps/desktop/src-tauri/**'
+              # The desktop host embeds the view proxy and checks its origin rules against the shared vectors.
+              - 'contracts/**'
             workflows:
               - '.github/workflows/**'
 
@@ -74,8 +78,8 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # Shared config or workflow changes affect every package: run them all.
-          SHARED='^(pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json|tsconfig\.base\.json|biome\.json|\.github/)'
+          # Shared config, contract or workflow changes affect every package: run them all.
+          SHARED='^(pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json|tsconfig\.base\.json|biome\.json|\.github/|contracts/)'
           if git cat-file -e "$BASE^{commit}" 2>/dev/null && ! git diff --name-only "$BASE" HEAD | grep -qE "$SHARED"; then
             SELECT=(--filter "...[$BASE]")
           else
@@ -87,6 +91,8 @@ jobs:
           pnpm "${SELECT[@]}" --filter '!dewee-client' -r --if-present test
       - name: Build web
         run: pnpm --filter @dewee/web build
+      - name: Check the built service worker
+        run: pnpm --filter @dewee/web check:sw
 
   # The host is compiled on every desktop release OS, so code behind
   # cfg(target_os = "macos") or cfg(windows) is checked before it is merged.

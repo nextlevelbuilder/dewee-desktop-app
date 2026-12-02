@@ -20,8 +20,11 @@ export type BootView =
   | { kind: "loading" }
   /** `offline`: the BFF did not answer. `busy`: it answered that it is throttled. */
   | { kind: "offline" | "busy"; retrying: boolean; retry: () => void }
-  /** `bff` is null when the BFF is missing or offers no sign-in. */
-  | { kind: "ready"; bff: BffParts | null };
+  /**
+   * `bff` is null when the BFF is missing or offers no sign-in. `appViewOrigin` is where
+   * mini-app views are served from in either case, or null while views are off.
+   */
+  | { kind: "ready"; bff: BffParts | null; appViewOrigin: string | null };
 
 export interface BootDeps {
   probe(timeoutMs: number): Promise<BffProbe>;
@@ -46,11 +49,11 @@ export function startBoot(deps: BootDeps): () => void {
   let stopOnline: () => void = () => {};
   let failing: "offline" | "busy" = "offline";
 
-  const finish = (bff: BffParts | null) => {
+  const finish = (bff: BffParts | null, appViewOrigin: string | null) => {
     done = true;
     stopTimer();
     stopOnline();
-    deps.show({ kind: "ready", bff });
+    deps.show({ kind: "ready", bff, appViewOrigin });
   };
 
   const probe = () => deps.probe(PROBE_TIMEOUT_MS).catch((): BffProbe => ({ status: "unreachable" }));
@@ -59,7 +62,7 @@ export function startBoot(deps: BootDeps): () => void {
   const settle = (result: BffProbe): boolean => {
     if (done) return true;
     if (result.status === "unreachable" || result.status === "busy") return false;
-    finish(result.status === "ready" ? result.bff : null);
+    finish(result.status === "ready" ? result.bff : null, result.appViewOrigin);
     return true;
   };
 

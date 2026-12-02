@@ -5,6 +5,7 @@ import { formatMoney } from "../../features/agents/model";
 import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
+import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
 import { usageMessages } from "./messages";
 
@@ -29,7 +30,7 @@ export function LimitsCard() {
         <div className="row wrap small muted">
           <span className="grow">{t("limitsError")}</span>
           {failure.retryable && (
-            <RetryAction failure={failure} error={quota.error} onRetry={() => void quota.refetch()} className="btn btn-sm" />
+            <RetryAction failure={failure} error={quota.error} onRetry={() => void refetchPressed(quota)} className="btn btn-sm" />
           )}
         </div>
       ) : (

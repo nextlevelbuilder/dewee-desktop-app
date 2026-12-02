@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createSignedOutTransport } from "@dewee/core";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startDemo } from "../../features/start/demo-registry";
 import {
   createFakeAdapter,
@@ -64,6 +64,39 @@ describe("home screen", () => {
     expect(await screen.findByText("4 things wait for you.", {}, { timeout: 2000 })).toBeTruthy();
     expect(screen.getAllByText("DEMO DATA").length).toBeGreaterThanOrEqual(3);
     expect(screen.getByText("Needs you")).toBeTruthy();
+  });
+
+  it("keeps a failed card's Try again in place, busy, until the retry answers", async () => {
+    const demo = await startDemo();
+    const real = demo.home.bind(demo);
+    let release: () => void = () => {};
+    const home = vi
+      .spyOn(demo, "home")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve(real());
+          }),
+      );
+    try {
+      useSession.getState().setSession(TEST_USER, TEST_WORKSPACE);
+      const { runtime } = createTestRuntime({ demo: true });
+      renderScreen(runtime, <HomeScreen />, "/");
+      // The query retries once before it reports the error.
+      const [retry] = await screen.findAllByRole("button", { name: "Try again" }, { timeout: 4000 });
+      fireEvent.click(retry!);
+      await waitFor(() => expect(home).toHaveBeenCalledTimes(3));
+      expect(retry!.isConnected).toBe(true);
+      expect(retry!.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.getAllByText("This card couldn't load.").length).toBeGreaterThan(0);
+      act(() => release());
+      expect(await screen.findByText("4 things wait for you.")).toBeTruthy();
+      expect(screen.queryByText("This card couldn't load.")).toBeNull();
+    } finally {
+      home.mockRestore();
+    }
   });
 
   it("sends an ended demo session back to sign in", async () => {

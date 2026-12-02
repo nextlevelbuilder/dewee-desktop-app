@@ -1,8 +1,10 @@
-import { Button, DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
+import { appViewOrigin } from "@dewee/core";
+import { DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useLocale, useRuntime, useT } from "../../../runtime";
+import { ReadRetry, useRetryInPlace } from "../../../shared/retry-action";
 import { detailHref } from "../dock";
 import { appsMessages } from "../messages";
 import { useAppsData } from "../use-apps-data";
@@ -15,11 +17,15 @@ import { panelHostMessages } from "./messages";
  *
  * - Stable builds: no Gateway method lists mini-apps or serves their `ui://` views yet,
  *   so the server lists none and `fallback` (the room's honest unavailable notice) shows.
- * - Desktop: the desktop shell's content policy forbids frames until the isolation has
- *   passed real WebView escape tests, so the panel says so instead of a blank frame.
- * - Demo builds on the web: an installed catalog app opens its sample view in the
- *   sandboxed frame, under the DEMO DATA marker, with sample data sent over the bridge.
+ * - No sandbox origin (`Runtime.appViewOrigin`): the host does not serve the view proxy,
+ *   or its isolation has not passed review on this platform, so the panel says views are
+ *   off instead of showing a blank frame. Enablement is the host's data, not a platform check.
+ * - Demo builds with a sandbox origin: an installed catalog app opens its sample view
+ *   through the proxy, under the DEMO DATA marker, with sample data sent over the bridge.
  */
+/** The sample view for the panel, shared by every panel that opens one. */
+const VIEW_KEY = ["apps", "panel-view"] as const;
+
 export function MiniAppPanelBody({
   appId,
   name,
@@ -35,15 +41,18 @@ export function MiniAppPanelBody({
   const t = useT(panelHostMessages);
   const ta = useT(appsMessages);
   const locale = useLocale();
-  const { platform } = useRuntime();
-  const { enabled, query } = useAppsData("apps");
-  const desktop = platform === "desktop";
+  const runtime = useRuntime();
+  const origin = appViewOrigin(runtime.appViewOrigin, window.location.origin);
+  const { enabled, query, queryKey } = useAppsData("apps");
   const view = useQuery({
-    queryKey: ["apps", "panel-view"],
+    queryKey: VIEW_KEY,
     queryFn: loadDemoView,
-    enabled: enabled && !desktop,
+    enabled: enabled && origin !== null,
     staleTime: Number.POSITIVE_INFINITY,
   });
+  // Try again keeps the notice and its button in place while the retry runs.
+  const dataShown = useRetryInPlace({ ...query, queryKey });
+  const viewShown = useRetryInPlace({ ...view, queryKey: VIEW_KEY });
 
   if (!enabled) return <>{fallback}</>;
   const listed = query.data?.catalog.find((e) => e.id === appId);
@@ -67,14 +76,16 @@ export function MiniAppPanelBody({
   }
   if (query.isSuccess && !entry) return <>{fallback}</>;
 
-  if (desktop) {
+  if (origin === null) {
     return (
       <div style={{ padding: 12 }}>
-        <StateNotice title={t("desktopOffTitle")} body={t("desktopOffBody")} action={aboutLink} />
+        <StateNotice title={t("viewsOffTitle")} body={t("viewsOffBody")} action={aboutLink} />
       </div>
     );
   }
-  if (query.isError || view.isError) {
+  if (dataShown.failed || viewShown.failed) {
+    // Either read may have failed; Try again asks again for each one that did.
+    const shown = dataShown.failed ? dataShown : viewShown;
     return (
       <div style={{ padding: 12 }}>
         <StateNotice
@@ -82,14 +93,14 @@ export function MiniAppPanelBody({
           title={t("loadErrorTitle", { name })}
           body={t("loadErrorBody")}
           action={
-            <Button
-              onClick={() => {
-                if (query.isError) void query.refetch();
-                if (view.isError) void view.refetch();
+            <ReadRetry
+              error={shown.error}
+              busy={dataShown.busy || viewShown.busy}
+              onRetry={() => {
+                if (dataShown.failed) dataShown.retry();
+                if (viewShown.failed) viewShown.retry();
               }}
-            >
-              {t("retry")}
-            </Button>
+            />
           }
         />
       </div>
@@ -113,6 +124,7 @@ export function MiniAppPanelBody({
       <AppFrame
         key={appId}
         name={entry.name}
+        origin={origin}
         onReopen={onReopen}
         document={view.data.SAMPLE_VIEW_DOCUMENT}
         toolResult={view.data.sampleToolResult(entry, query.data?.profiles[entry.id], locale, ta("demo"))}

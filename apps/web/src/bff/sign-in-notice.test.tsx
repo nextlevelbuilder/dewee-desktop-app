@@ -2,7 +2,7 @@
 import { App, createRouter, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { browserNavigator, probeBff } from "./bff-runtime";
 import { BootScreen, SignInNoticeBanner } from "./boot-screen";
 import { describeNotice, NOTICE_REASONS, type NoticeReason, NoticeStore, takeSignInReason } from "./sign-in-notice";
@@ -160,23 +160,7 @@ describe("new conversation on the web", () => {
 });
 
 describe("no open workspace in the real app", () => {
-  let activeUntil = 0;
-  const activate = () => {
-    activeUntil = Date.now() + 5_000;
-  };
-  beforeAll(() => {
-    // jsdom has no user activation: a press makes the page active for a few seconds, as browsers do.
-    Object.defineProperty(navigator, "userActivation", {
-      configurable: true,
-      get: () => ({ isActive: Date.now() < activeUntil, hasBeenActive: activeUntil > 0 }),
-    });
-    window.addEventListener("click", activate, true);
-  });
-  afterAll(() => {
-    window.removeEventListener("click", activate, true);
-    Reflect.deleteProperty(navigator, "userActivation");
-  });
-
+  // The press is recognised by the screen's own Try again (a fresh request), not by browser user activation.
   it("offers Retry, and a press asks the server past the BFF's cached answer", async () => {
     let ready = false;
     const none = () => Response.json({ workspaces: [] });

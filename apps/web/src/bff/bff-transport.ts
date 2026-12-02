@@ -5,7 +5,7 @@
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read.
  */
-import { type ClientMethod, type ConnectionState, Emitter, RpcError, type Transport } from "@dewee/core";
+import { ClientError, type ClientMethod, type ConnectionState, Emitter, type RequestOptions, RpcError, type Transport } from "@dewee/core";
 import type { BffClient } from "./bff-client";
 
 const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -18,23 +18,23 @@ export interface WorkspaceSource {
   getSession(): { status: "signed-in" | "signed-out" };
   /**
    * Reads the workspace again when start-up could not; resolves null when none is open and
-   * rejects when the list could not be read.
+   * rejects when the list could not be read. A `fresh` read skips the BFF's short cache.
    */
-  ensureWorkspace?(): Promise<string | null>;
+  ensureWorkspace?(fresh?: boolean): Promise<string | null>;
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const list = (v: unknown, key: string): unknown[] => (isRec(v) && Array.isArray(v[key]) ? (v[key] as unknown[]) : []);
 
-const invalid = (message: string) => new RpcError({ code: "INVALID_REQUEST", message });
+const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
 
 /**
  * The client relay cannot start an empty conversation yet (nextlevelbuilder/dewee#3376):
  * a send needs an existing conversation of this member.
  */
 const newConversationUnavailable = () =>
-  new RpcError({
+  new ClientError("new-conversation-unavailable", {
     code: "METHOD_NOT_FOUND",
     message: "Starting a new conversation isn't available in Dewee Chat on the web yet.",
     details: { relayCode: "new_conversation_unavailable" },
@@ -193,25 +193,39 @@ export class BffTransport implements Transport {
     this.agentEvents.clear();
   }
 
-  private async workspacePath(): Promise<string> {
-    if (this.current !== "connected") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
-    const ws = this.source.workspaceId() ?? (await this.source.ensureWorkspace?.()) ?? null;
+  /**
+   * The open workspace's path. The workspace read is shared by every request waiting on it
+   * and has its own deadline, so a caller's signal never cancels it.
+   */
+  private async workspacePath(fresh = false): Promise<string> {
+    if (this.current !== "connected") throw new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue." });
+    const ws = this.source.workspaceId() ?? (await this.source.ensureWorkspace?.(fresh)) ?? null;
     // Retryable: a workspace can open for this member at any time (one still being set up),
     // and a Retry press reads the list again past the BFF's short "none open" cache.
     if (!ws)
-      throw new RpcError({ code: "NOT_FOUND", message: "No workspace is open.", retryable: true, details: { relayCode: "no_workspace" } });
+      throw new ClientError("no-workspace", {
+        code: "NOT_FOUND",
+        message: "No workspace is open.",
+        retryable: true,
+        details: { relayCode: "no_workspace" },
+      });
     return `/bff/api/workspaces/${encodeURIComponent(ws)}`;
   }
 
-  async request<T = unknown>(method: ClientMethod, raw?: unknown): Promise<T> {
+  /**
+   * Reads take the caller's `signal`, which cancels their `fetch`, and its `fresh` flag. A
+   * side effect (send, stop) takes neither: once sent it cannot be withdrawn.
+   */
+  async request<T = unknown>(method: ClientMethod, raw?: unknown, options: RequestOptions = {}): Promise<T> {
     const p = params(raw);
+    const { signal, fresh } = options;
     switch (method) {
       case "agents.list":
-        return mapAgents(await this.client.json("GET", `${await this.workspacePath()}/agents`)) as T;
+        return mapAgents(await this.client.json("GET", `${await this.workspacePath(fresh)}/agents`, undefined, signal)) as T;
       case "sessions.list":
-        return mapSessions(await this.client.json("GET", `${await this.workspacePath()}/sessions?limit=50`)) as T;
+        return mapSessions(await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions?limit=50`, undefined, signal)) as T;
       case "chat.history":
-        return (await this.history(p.sessionKey)) as T;
+        return (await this.history(p.sessionKey, options)) as T;
       case "chat.send":
         return (await this.send(p)) as T;
       case "chat.abort": {
@@ -221,18 +235,21 @@ export class BffTransport implements Transport {
         return (await this.client.json("POST", `${await this.workspacePath()}/chat/abort`, body)) as T;
       }
       default:
-        throw new RpcError({ code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
+        throw new ClientError("not-on-web", { code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
     }
   }
 
-  private async history(sessionKey: string | undefined): Promise<{ messages: Record<string, unknown>[] }> {
+  private async history(
+    sessionKey: string | undefined,
+    { signal, fresh }: RequestOptions,
+  ): Promise<{ messages: Record<string, unknown>[] }> {
     if (!sessionKey) throw invalid("A conversation is required.");
-    const path = `${await this.workspacePath()}/chat/history`;
+    const path = `${await this.workspacePath(fresh)}/chat/history`;
     // Ask past the end to learn the log length, then read the newest page.
-    const probe = await this.client.json("POST", path, { session_key: sessionKey, cursor: PAST_END, limit: 1 });
+    const probe = await this.client.json("POST", path, { session_key: sessionKey, cursor: PAST_END, limit: 1 }, signal);
     const length = isRec(probe) ? Number(probe.next_cursor) : Number.NaN;
     const cursor = Number.isInteger(length) && length > HISTORY_PAGE ? String(length - HISTORY_PAGE) : "0";
-    return mapHistory(await this.client.json("POST", path, { session_key: sessionKey, cursor, limit: HISTORY_PAGE }));
+    return mapHistory(await this.client.json("POST", path, { session_key: sessionKey, cursor, limit: HISTORY_PAGE }, signal));
   }
 
   /**
@@ -259,7 +276,7 @@ export class BffTransport implements Transport {
     }
     if (!res.body) {
       this.streams.delete(controller);
-      throw new RpcError({ code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
     }
     const frames = readFrames(res.body);
     const ctx: { agentId: string; sessionKey: string; runId?: string } = { agentId: p.agentId, sessionKey: p.sessionKey };
@@ -290,11 +307,11 @@ export class BffTransport implements Transport {
       first = await frames.next();
     } catch {
       this.streams.delete(controller);
-      throw new RpcError({ code: "UNAVAILABLE", message: "The answer could not be read." });
+      throw new ClientError("unreadable-answer", { code: "UNAVAILABLE", message: "The answer could not be read." });
     }
     if (first.done) {
       this.streams.delete(controller);
-      throw new RpcError({ code: "UNAVAILABLE", message: "The server closed the answer early." });
+      throw new ClientError("closed-early", { code: "UNAVAILABLE", message: "The server closed the answer early." });
     }
     if (first.value.event === "chat.error") {
       this.streams.delete(controller);

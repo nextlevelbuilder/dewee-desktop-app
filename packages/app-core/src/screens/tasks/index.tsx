@@ -8,8 +8,7 @@ import { DisabledAction, LoadError, Segmented, WorkDemoBadge } from "../../featu
 import { useWorkSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
-import { useReadFailure } from "../../shared/read-failure";
-import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
+import { ReadRetry, useRetryInPlace } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 import { ListView } from "./list-view";
 import { tasksMessages } from "./messages";
@@ -173,15 +172,6 @@ export default function TasksScreen() {
       )}
     </main>
   );
-}
-
-/**
- * Try again for a failed read, shown only when asking again can help (by the shared read
- * rule). `busy` keeps it in place, inert, while a retry runs.
- */
-function ReadRetry({ error, onRetry, busy }: { error: unknown; onRetry: () => void; busy: boolean }) {
-  const failure = useReadFailure(error);
-  return failure.retryable ? <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} /> : null;
 }
 
 function BoardView({ board, loading }: { board: Board; loading: boolean }) {

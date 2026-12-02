@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useRuntime } from "../../runtime";
-import { useReadRetry } from "../../shared/read-retry";
+import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
@@ -313,7 +313,7 @@ export function useApprovals(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async () => parseApprovalList(await transport.request("exec.approval.list", {})),
+    queryFn: async (ctx) => parseApprovalList(await transport.request("exec.approval.list", {}, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }
@@ -362,7 +362,7 @@ export function useNativeTasks(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async () => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 })),
+    queryFn: async (ctx) => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }
@@ -376,7 +376,7 @@ export function useNativeTask(taskId: string, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && taskId !== "",
-    queryFn: async () => parseNativeTaskOne(await transport.request("native_task.get", { taskId })),
+    queryFn: async (ctx) => parseNativeTaskOne(await transport.request("native_task.get", { taskId }, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }
@@ -424,7 +424,7 @@ export function useTeams(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async () => parseTeamList(await transport.request("teams.list", {})),
+    queryFn: async (ctx) => parseTeamList(await transport.request("teams.list", {}, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }
@@ -438,7 +438,7 @@ export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!teamId,
-    queryFn: async () => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId })),
+    queryFn: async (ctx) => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId }, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }
@@ -452,7 +452,7 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && teamId !== "" && taskId !== "",
-    queryFn: async () => parseTeamTaskOne(await transport.request("teams.tasks.get", { teamId, taskId })),
+    queryFn: async (ctx) => parseTeamTaskOne(await transport.request("teams.tasks.get", { teamId, taskId }, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }
@@ -470,7 +470,7 @@ export function useRunTimeline(runId: string | undefined, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!runId,
-    queryFn: async () => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 })),
+    queryFn: async (ctx) => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 }, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }

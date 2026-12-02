@@ -50,7 +50,7 @@ let pwa: Runtime["pwa"];
 const demoBuild = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
 
 /** Mounts the app once, with the parts the BFF probe settled on. */
-async function mount(bff: BffParts | null): Promise<void> {
+async function mount(bff: BffParts | null, appViewOrigin: string | null): Promise<void> {
   const parts = bff
     ? bff.parts
     : demoBuild
@@ -63,6 +63,9 @@ async function mount(bff: BffParts | null): Promise<void> {
     preferences,
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     pwa,
+    // Where views are served from: the Worker reports it in `/bff/session`, signed in or not
+    // (`DEWEE_CHAT_APP_VIEW_ORIGIN`); the dev server serves its own. Null keeps views off.
+    appViewOrigin: appViewOrigin ?? undefined,
   };
   const app = <App runtime={runtime} router={createRouter("browser")} />;
   const content = (
@@ -89,12 +92,12 @@ function start(): void {
   pwa = createWebPwaHost();
   showBoot({ kind: "loading" });
   if (import.meta.env.DEV) {
-    mount(null).catch(startFailed);
+    mount(null, import.meta.env.VITE_DEWEE_APP_VIEW_ORIGIN ?? null).catch(startFailed);
     return;
   }
   startBoot({
     probe: (timeoutMs) => probeBff({ nav: browserNavigator(pwa), timeoutMs, storage, notify: (r) => notices.show(r) }),
-    show: (view) => (view.kind === "ready" ? void mount(view.bff).catch(startFailed) : showBoot(view)),
+    show: (view) => (view.kind === "ready" ? void mount(view.bff, view.appViewOrigin).catch(startFailed) : showBoot(view)),
     onOnline(listener) {
       window.addEventListener("online", listener);
       return () => window.removeEventListener("online", listener);
