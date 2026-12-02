@@ -296,7 +296,7 @@ stored account whose sign-in ended is removed.
 
 ## Native commands
 
-Each command is declared in `build.rs` and granted to the main window in
+Each command is declared in `build.rs` and granted to the main webview in
 `capabilities/default.json`. None returns a token, and there is no generic request command.
 
 | Command | Purpose |
