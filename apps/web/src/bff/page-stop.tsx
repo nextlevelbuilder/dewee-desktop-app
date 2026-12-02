@@ -12,8 +12,9 @@
 import { endAccountOnDevice, type SignedInAccount } from "@dewee/app-core";
 import { type Catalog, type Locale, translate } from "@dewee/core";
 import { Button, Chip } from "@dewee/ui";
-import { type ReactNode, useEffect, useId, useRef, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useId, useRef, useSyncExternalStore } from "react";
 import type { BffSignInAdapter, PageStop } from "./bff-sign-in-adapter";
+import "./page-stop.css";
 
 type Key = "title" | "titleUnnamed" | "body" | "continue" | "continueUnnamed" | "outdatedTitle" | "outdatedBody" | "reload";
 
@@ -58,6 +59,8 @@ export function describePageStop(stop: PageStop, locale: Locale): PageStopCopy {
 
 type Source = Pick<BffSignInAdapter, "stopped" | "onStopped" | "continueAsSignedInAccount" | "reloadPage">;
 
+const OUT_OF_FLOW: CSSProperties = { position: "fixed", top: 0, left: 0 };
+
 /**
  * Ends the previous account on this device once, after the app has been taken down. The
  * effect may run again for the same account (React's development double run), which ends
@@ -84,7 +87,7 @@ function AccountEnded({ copy, onContinue }: { copy: PageStopCopy; onContinue: ()
       <div className="body">
         <main className="main" style={{ padding: 28 }} aria-labelledby={headingId}>
           <div className="card pad col" style={{ maxWidth: 560 }}>
-            <h1 ref={heading} id={headingId} tabIndex={-1} className="h2" style={{ margin: 0 }}>
+            <h1 ref={heading} id={headingId} tabIndex={-1} className="h2 page-stop-heading" style={{ margin: 0 }}>
               {copy.title}
             </h1>
             <p className="sub s13" style={{ margin: 0 }}>
@@ -164,8 +167,12 @@ export function PageStopGate({
       ) : (
         children
       )}
-      {/* In the page before it has anything to say, so the outdated notice is announced when it appears. */}
-      <div role="status" aria-live="polite" className="sr">
+      {/*
+        In the page before it has anything to say, so the outdated notice is announced when it
+        appears. Fixed at the viewport's corner: in the flow it would sit below the full-height
+        shell and give every page a scrollbar.
+      */}
+      <div role="status" aria-live="polite" className="sr" style={OUT_OF_FLOW}>
         {stop?.reason === "client-outdated" && copy ? `${copy.title}. ${copy.body}` : ""}
       </div>
       {stop?.reason === "client-outdated" && copy && <OutdatedBanner copy={copy} onReload={() => adapter.reloadPage()} />}

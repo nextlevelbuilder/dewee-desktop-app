@@ -15,6 +15,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { browserNavigator, probeBff } from "./bff-runtime";
 import type { PageStop } from "./bff-sign-in-adapter";
 import { describePageStop, PageStopGate } from "./page-stop";
+import pageStopCss from "./page-stop.css?raw";
 
 beforeAll(() => {
   // jsdom has no matchMedia; the shell reads it for the theme and narrow layouts.
@@ -147,9 +148,36 @@ describe("page stop gate", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("unsent words");
     expect(screen.getByRole("status")).toBe(status);
     expect(status.textContent).toBe("Dewee Chat đã được cập nhật. Hãy tải lại để tiếp tục.");
+    // Out of the page's flow: below the full-height shell it would give every page a scrollbar.
+    const placed = getComputedStyle(status);
+    expect([placed.position, placed.top, placed.left]).toEqual(["fixed", "0px", "0px"]);
     fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
     expect(s.reloadPage).toHaveBeenCalledOnce();
     expect(endAccount).not.toHaveBeenCalled();
+  });
+
+  it("draws no focus box on the heading it focuses, and leaves keyboard focus to the shared outline", () => {
+    const sheet = document.createElement("style");
+    sheet.textContent = pageStopCss;
+    document.head.append(sheet);
+    try {
+      const s = source();
+      render(
+        <PageStopGate adapter={s} locale="en" endAccount={vi.fn()}>
+          <p>the app</p>
+        </PageStopGate>,
+      );
+      act(() => s.raise({ reason: "account-changed", from: FROM, to: "Bình" }));
+      const heading = screen.getByRole("heading", { level: 1 });
+      expect(document.activeElement).toBe(heading);
+      const rules = [...(sheet.sheet?.cssRules ?? [])].filter((r): r is CSSStyleRule => r instanceof CSSStyleRule);
+      const quiet = rules.filter((r) => r.style.getPropertyValue("outline") === "none" || r.style.outlineStyle === "none");
+      // Only focus the browser does not show as keyboard focus loses the outline.
+      expect(quiet.map((r) => r.selectorText)).toEqual([".page-stop-heading:focus:not(:focus-visible)"]);
+      expect(heading.matches(".page-stop-heading:focus")).toBe(true);
+    } finally {
+      sheet.remove();
+    }
   });
 
   it("ends the previous account once, even when React runs its effects twice", () => {
