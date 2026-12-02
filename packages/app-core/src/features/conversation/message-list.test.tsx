@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import conversationCss from "./conversation.css?raw";
 import type { MessageHandlers } from "./message-item";
 import { MessageList } from "./message-list";
 import { parseHistory } from "./parse";
@@ -86,5 +87,11 @@ describe("density", () => {
     const view = render(list([{ id: "a", author: { kind: "me", name: "Duy" }, text: "chào" }]));
     const log = view.container.querySelector(".cv-list > ol") as HTMLElement;
     expect(log.style.gap).toBe("var(--space-message)");
+  });
+
+  it("spaces the conversation column with the same token", () => {
+    const rule = /\n\.cv-list \{([^}]*)\}/.exec(conversationCss)?.[1] ?? "";
+    expect(rule).toContain("gap: var(--space-message);");
+    expect(rule).not.toMatch(/gap:\s*\d/);
   });
 });

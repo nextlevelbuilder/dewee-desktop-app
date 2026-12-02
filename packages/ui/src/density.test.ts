@@ -65,19 +65,21 @@ describe("density tokens", () => {
     const body = block(COMPACT);
     const props = [...body.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]);
     expect(props.length).toBeGreaterThan(0);
-    for (const prop of props) expect([...DENSITY_TOKENS, "--row-min-height"]).toContain(prop);
+    for (const prop of props) expect(DENSITY_TOKENS).toContain(prop);
   });
 
   it("is applied through tokens, never per-screen density selectors", () => {
     const mentions = [...css.matchAll(/^([^{}\n]*data-density[^{}\n]*)\{/gm)].map((m) => (m[1] as string).trim());
-    expect(mentions).toEqual([COMPACT, COMPACT]);
+    expect(mentions).toEqual([COMPACT]);
   });
 
-  it("keeps touch rows at least 44px in Compact", () => {
+  it("keeps touch rows at least 44px in both densities", () => {
     const media = css.indexOf("@media (pointer: coarse)");
     expect(media).toBeGreaterThan(0);
-    const touch = declarations(block(`  ${COMPACT}`, media));
+    // The floor sits on :root, which both densities share; Compact never sets its own.
+    const touch = declarations(block("  :root", media));
     expect(px(touch.get("--row-min-height"))).toBeGreaterThanOrEqual(44);
+    expect(compact.has("--row-min-height")).toBe(false);
   });
 
   it("drives cards, list rows and table cells from the tokens", () => {

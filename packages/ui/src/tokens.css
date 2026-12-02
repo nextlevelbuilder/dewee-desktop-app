@@ -96,9 +96,9 @@
   --space-message: 10px;
   --space-message-tight: 8px;
 }
-/* On touch screens Compact never shrinks a row below a 44px target. */
+/* On touch screens rows keep a 44px target in both densities, so Compact is never taller. */
 @media (pointer: coarse) {
-  :root[data-density="compact"] {
+  :root {
     --row-min-height: 44px;
   }
 }
