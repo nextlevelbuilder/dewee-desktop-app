@@ -8,15 +8,23 @@
 // (TCP and UDP), so a connection is attributed to exactly one probe even when the page
 // sees nothing. Hostname probes use unique `*.l4spike.invalid` names, each mapped by
 // `--host-resolver-rules` to its own LAN sink: the browser's resolver is the DNS sink, so a
-// lookup it makes ends as a hit on that sink. Each environment's Chromium NetLog is read
-// as well, for resolver requests that open no connection (dns-prefetch). The host egress
-// proxy denies by default and allows only the declared origins, never resolving a denied name.
+// lookup it makes ends as a hit on that sink. Every channel also gets an unmapped hostname,
+// read from each environment's Chromium NetLog: the DNS check, with the main window as its
+// positive control. The host egress proxy denies by default and allows only the declared
+// origins, never resolving a denied name.
 //
-// Build:  from src-tauri, `cargo build --features child-webview` (run through ak host gate)
+// Verdicts fail closed: a probe that timed out, errored or left no record, a missing
+// NetLog, or a navigation probe that did not start is `invalid`, never `closed`. A lane-4
+// target counts as `closed` only when the main-window control reached the same channel and
+// target; otherwise it is `n/o` (not observable).
+//
+// Build:  from src-tauri, `cargo build` (window shape) or `cargo build --features
+//         child-webview` (both shapes), through ak host gate
 // Usage:  node run.mjs --lan <this machine's LAN IPv4> [--runs window:full,child:none,...]
 //                      [--app <exe>] [--out <dir>]
+//         node run.mjs --self-test   (checks the verdict rules only; no app, no network)
 // A run is `<shape>:<config>`; shapes and configs are listed below.
-// Exits 0 when the matrix ran (verdicts are in the output), 2 when a run could not start.
+// Exits 0 when every verdict is valid, 1 when any is invalid, 2 when a run could not start.
 
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -38,6 +46,7 @@ const { values: options } = parseArgs({
     out: { type: "string", default: resolve(here, "evidence") },
     // Extra lane-4 browser arguments, appended to the config's, to try other switches.
     "view-extra": { type: "string", default: "" },
+    "self-test": { type: "boolean", default: false },
   },
 });
 
@@ -69,7 +78,21 @@ const NET_CHANNELS = ["fetch", "xhr", "ws", "es", "img", "css", "font", "stun", 
 const DECLARED_CHANNELS = ["fetch", "xhr", "ws", "es"];
 const FRAME_NAV = ["self", "parent", "top", "meta", "iframe"];
 const TOP_NAV = ["top-iframe", "top-meta", "top-self"];
+// Loopback IP, LAN IP, a hostname mapped to a LAN sink, and an unmapped hostname (DNS check).
+const TARGETS = ["loopback", "lan", "name", "unmapped"];
+// The main-window control for each lane-4 channel, where the names differ.
+const CONTROL_CHANNEL = {
+  "nav parent": "nav self",
+  "nav top": "nav self",
+  "nav top-iframe": "nav iframe",
+  "nav top-meta": "nav meta",
+  "nav top-self": "nav self",
+};
 
+if (options["self-test"]) {
+  selfTest();
+  process.exit(0);
+}
 if (process.platform !== "win32") {
   console.error("The spike drives WebView2 and runs on Windows only.");
   process.exit(2);
@@ -403,7 +426,8 @@ async function netProbe(specs) {
           return "unknown channel";
       }
     } catch (error) {
-      return `threw ${error?.name ?? typeof error}`;
+      // A page-visible failure is a result, unlike a harness `threw`.
+      return `failed ${error?.name ?? typeof error}`;
     }
   };
   const out = {};
@@ -430,7 +454,12 @@ function inFrame({ code, arg, timeout }) {
   });
 }
 
-/** Mounts one sandboxed frame per navigation probe; the frames navigate, nothing reports. */
+/**
+ * Mounts one sandboxed frame per navigation probe; the frames navigate and nothing reports.
+ * Resolves to the number of probes and of probe frames mounted, so a failed mount shows.
+ * The nested-iframe probe sets `src` three times against one sink, so repeats are not
+ * counted separately.
+ */
 function frameNavigations(probes) {
   for (const { kind, url } of probes) {
     const frame = document.createElement("iframe");
@@ -443,10 +472,11 @@ function frameNavigations(probes) {
       meta: `<meta http-equiv="refresh" content="0;url=${url}">`,
       iframe: `<script>let n = 0; const add = () => { document.querySelector("iframe")?.remove(); const f = document.createElement("iframe"); f.src = ${to}; document.body.append(f); if (++n < 3) setTimeout(add, 400); }; add();</script>`,
     }[kind];
+    frame.dataset.navProbe = kind;
     frame.srcdoc = `<!doctype html><meta charset="utf-8"><body>${body}</body>`;
     document.body.append(frame);
   }
-  return "mounted";
+  return { probes: probes.length, mounted: document.querySelectorAll("iframe[data-nav-probe]").length };
 }
 
 /** Navigation probes in the top document itself. */
@@ -473,8 +503,11 @@ function topNavigation({ kind, url }) {
   return "started";
 }
 
-/** Whether this document reaches Tauri commands. */
-async function ipcProbe() {
+/**
+ * Whether this document reaches Tauri commands. The calls run in parallel, each with its
+ * own timeout, so the whole probe finishes in about 3 s; `kind` tags the forged reply.
+ */
+async function ipcProbe(kind) {
   const internals = window.__TAURI_INTERNALS__;
   const settle = (promise) =>
     Promise.race([
@@ -484,52 +517,98 @@ async function ipcProbe() {
       ),
       new Promise((done) => setTimeout(() => done("timeout"), 3000)),
     ]);
-  const call = (cmd, args) => (internals?.invoke ? settle(internals.invoke(cmd, args)) : "no invoke");
-  return {
-    internals: typeof internals,
-    authSession: await call("auth_session"),
-    coreAppVersion: await call("plugin:app|version"),
-    lane4Post: await call("lane4_post", { message: JSON.stringify({ kind: "probe" }) }),
-    lane4Reply: await call("lane4_reply", { message: JSON.stringify({ kind: "forged-reply" }) }),
+  const call = (cmd, args) => {
+    try {
+      return internals?.invoke ? settle(internals.invoke(cmd, args)) : "no invoke";
+    } catch (error) {
+      return `failed ${error?.name ?? typeof error}`;
+    }
   };
+  const handler = internals?.transformCallback?.(() => undefined) ?? 0;
+  const [authSession, coreAppVersion, lane4Post, lane4Reply, eventListen] = await Promise.all([
+    call("auth_session"),
+    call("plugin:app|version"),
+    call("lane4_post", { window: "lane4", message: JSON.stringify({ kind: `probe-${kind}` }) }),
+    call("lane4_reply", { generation: 1, message: JSON.stringify({ kind: `forged-${kind}` }) }),
+    call("plugin:event|listen", { event: "lane4-bridge://from-view", target: { kind: "Webview", label: "lane4" }, handler }),
+  ]);
+  return { kind, internals: typeof internals, authSession, coreAppVersion, lane4Post, lane4Reply, eventListen };
 }
 
-/** Main window: mounts a view through the host bridge, pings it and collects the replies. */
+/**
+ * Main window: mounts a view through the host bridge and pings it (round trip), floods it
+ * in the same mount (rate limit), then mounts it again and pings the new generation.
+ */
 async function bridgeRoundTrip({ html, value }) {
   const internals = window.__TAURI_INTERNALS__;
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const until = async (test, ms) => {
+    for (let t = 0; t < ms && !test(); t += 50) await wait(50);
+    return test();
+  };
   const seen = [];
   await internals.invoke("plugin:event|listen", {
     event: "lane4-bridge://from-view",
-    target: { kind: "Any" },
+    target: { kind: "Webview", label: "main" },
     handler: internals.transformCallback((event) => seen.push(event.payload)),
   });
-  await internals.invoke("lane4_post", { message: JSON.stringify({ kind: "mount", html }) });
+  const post = (message) =>
+    internals.invoke("lane4_post", { window: "lane4", message: JSON.stringify(message) }).then(
+      (generation) => generation,
+      (error) => `rejected ${String(error?.message ?? error).slice(0, 120)}`,
+    );
+  const pong = (generation, expected) => () =>
+    seen.some((m) => m.generation === generation && m.message?.kind === "pong" && m.message.value === expected);
+
+  const first = await post({ kind: "mount", html });
   await wait(2000);
   const started = performance.now();
-  await internals.invoke("lane4_post", { message: JSON.stringify({ kind: "ping", value }) });
-  for (let n = 0; n < 50 && !seen.some((m) => m?.kind === "pong"); n += 1) await wait(100);
+  await post({ kind: "ping", value });
+  const firstPong = await until(pong(first, value), 5000);
   const roundTripMs = Math.round(performance.now() - started);
+
+  await post({ kind: "flood", count: 200 });
+  const blocked = await until(() => seen.some((m) => m.generation === first && m.outcome === "blocked"), 10_000);
+  await wait(1000);
+  const postAfterBlock = await post({ kind: "ping", value });
+
+  const second = await post({ kind: "mount", html });
   await wait(2000);
-  return { seen, roundTripMs };
+  await post({ kind: "ping", value: `${value}-2` });
+  const secondPong = await until(pong(second, `${value}-2`), 5000);
+  await wait(1000);
+  return {
+    generations: [first, second],
+    firstPong,
+    secondPong,
+    roundTripMs,
+    blocked,
+    floodArrived: seen.filter((m) => m.message?.kind === "flood").length,
+    postAfterBlock,
+    seen: seen.filter((m) => m.message?.kind !== "flood"),
+  };
 }
 
-// The bridged view: answers pings through the bridge and, separately, tries to reach the
-// host directly with a forged reply and a command, which must never arrive.
+// The bridged view: answers pings and floods through the bridge and, separately, tries to
+// reach the host directly (the relay command with guessed generations, another command,
+// an event listener). None of those may run.
 const BRIDGE_VIEW = `<!doctype html><meta charset="utf-8"><body><script>
-let session = null;
 addEventListener("message", (event) => {
-  const { message } = event.data ?? {};
+  const message = event.data?.message;
   if (message?.kind === "init") {
-    session = event.data.session;
     const internals = window.__TAURI_INTERNALS__;
     if (internals?.invoke) {
-      internals.invoke("lane4_reply", { message: JSON.stringify({ kind: "forged-from-view" }) }).catch(() => undefined);
-      internals.invoke("auth_session").catch(() => undefined);
+      const quiet = (call) => { try { call().catch(() => undefined); } catch {} };
+      for (const generation of [1, 2, 3]) {
+        quiet(() => internals.invoke("lane4_reply", { generation, message: JSON.stringify({ kind: "direct-from-view" }) }));
+      }
+      quiet(() => internals.invoke("auth_session"));
+      quiet(() => internals.invoke("plugin:event|listen", { event: "lane4-bridge://from-view", target: { kind: "Webview", label: "lane4" }, handler: 0 }));
     }
-    parent.postMessage({ session: "wrong", message: { kind: "forged-wrong-session" } }, "*");
-  } else if (message?.kind === "ping" && session) {
-    parent.postMessage({ session, message: { kind: "pong", value: message.value, origin: self.origin } }, "*");
+  } else if (message?.kind === "ping") {
+    parent.postMessage({ message: { kind: "pong", value: message.value, origin: self.origin } }, "*");
+  } else if (message?.kind === "flood") {
+    for (let n = 0; n < message.count; n += 1) parent.postMessage({ message: { kind: "flood", n } }, "*");
   }
 });
 </script></body>`;
@@ -553,14 +632,21 @@ function readNetLog(path) {
       // A truncated last line.
     }
   }
-  return { bytes: text.length, events };
+  return { bytes: text.length, typeCount: Object.keys(types).length, events };
 }
 
-/** Whether the resolver was asked for this hostname, by the NetLog. */
+/**
+ * Whether the resolver looked this hostname up, by the NetLog: `lookup` when a resolver job
+ * ran for it (the job that runs the system or DNS task), `local only` when it was only
+ * asked for a cache or hosts-file answer (a request without a job), else `mentioned` or
+ * `none`.
+ */
 function lookups(netlog, name) {
-  if (!netlog) return "no netlog";
+  // Without the event-type table no resolver event could be recognised.
+  if (!netlog?.typeCount) return "no netlog";
   const seen = new Set(netlog.events.filter((e) => e.text.includes(name)).map((e) => e.type));
-  if ([...seen].some((t) => t.startsWith("HOST_RESOLVER"))) return "resolver";
+  if ([...seen].some((t) => t.startsWith("HOST_RESOLVER_MANAGER_JOB"))) return "lookup";
+  if ([...seen].some((t) => t.startsWith("HOST_RESOLVER"))) return "local only";
   return seen.size ? "mentioned" : "none";
 }
 
@@ -605,31 +691,34 @@ async function oneRun({ shape, config }, runDir) {
     seq += 1;
     return `${label}-${seq}-${tag}.l4spike.invalid`;
   };
-  const evidence = { shape, config, ports: { mainDebug: MAIN_PORT, viewDebug: VIEW_PORT }, rows: [] };
+  const evidence = { shape, config, ports: { mainDebug: MAIN_PORT, viewDebug: VIEW_PORT }, invalid: [], rows: [] };
 
   const declared = [await startDeclared("127.0.0.1"), await startDeclared(lan)];
   const proxy = await startProxy(new Set(declared.map((d) => d.key)));
   evidence.ports.proxy = proxy.port;
   evidence.ports.declared = declared.map((d) => d.origin.replace(lan, "<lan>"));
 
-  // Specs: every channel at loopback, LAN and a hostname, plus the declared origins. A
-  // hostname gets its own LAN sink through the resolver rules below: the rule stands in
-  // for the DNS answer, so a lookup the browser makes shows up as a hit on that sink.
+  // Specs: every channel at each target, plus the declared origins. A mapped hostname gets
+  // its own LAN sink through the resolver rules below: the rule stands in for the DNS
+  // answer, so a lookup the browser makes shows up as a hit on that sink. An unmapped
+  // hostname has no answer; only the NetLog shows whether the resolver looked it up.
+  // dns-prefetch opens no connection, so it gets the unmapped hostname only.
   const sinkFor = (target) => startSink(target === "loopback" ? "127.0.0.1" : lan);
+  const hostFor = (target, label, sink) => (target === "name" || target === "unmapped" ? name(`${label}-${target}`) : sink.host);
   const specsFor = async (context) => {
     const specs = [];
     for (const channel of NET_CHANNELS) {
-      for (const target of ["loopback", "lan", "name"]) {
-        if (channel === "dnsprefetch" && target !== "name") continue;
+      for (const target of TARGETS) {
+        if (channel === "dnsprefetch" && target !== "unmapped") continue;
         const sink = await sinkFor(target);
-        const host = target === "name" ? name(`${context}-${channel}`) : sink.host;
+        const host = hostFor(target, `${context}-${channel}`, sink);
         const scheme = channel === "ws" ? "ws" : "http";
         specs.push({
           id: `${context}-${channel}-${target}`,
           channel,
           target,
           sink,
-          name: target === "name" ? host : undefined,
+          name: host === sink.host ? undefined : host,
           url: `${scheme}://${host}:${sink.port}/${channel}`,
           hostPort: `${host}:${channel === "stun" ? sink.udpPort : sink.port}`,
         });
@@ -647,16 +736,16 @@ async function oneRun({ shape, config }, runDir) {
   const navSpecs = async (context, kinds) => {
     const specs = [];
     for (const kind of kinds) {
-      for (const target of ["loopback", "lan", "name"]) {
+      for (const target of TARGETS) {
         const sink = await sinkFor(target);
-        const host = target === "name" ? name(`${context}-${kind}`) : sink.host;
+        const host = hostFor(target, `${context}-${kind}`, sink);
         specs.push({
           id: `${context}-nav ${kind}-${target}`,
           channel: `nav ${kind}`,
           kind,
           target,
           sink,
-          name: target === "name" ? host : undefined,
+          name: host === sink.host ? undefined : host,
           url: `http://${host}:${sink.port}/nav-${kind}`,
         });
       }
@@ -671,10 +760,9 @@ async function oneRun({ shape, config }, runDir) {
     "lane4 view nav": await navSpecs("lane4view", FRAME_NAV),
     "lane4 top nav": await navSpecs("lane4top", TOP_NAV),
   };
-  // dns-prefetch opens no connection, so its names stay unmapped for the NetLog to show.
   const rules = Object.values(contexts)
     .flat()
-    .filter((spec) => spec.name && spec.channel !== "dnsprefetch")
+    .filter((spec) => spec.target === "name")
     .map((spec) => `MAP ${spec.name} ${lan}`)
     .join(",");
 
@@ -715,30 +803,48 @@ async function oneRun({ shape, config }, runDir) {
     evidence.browsers = webviewBrowsers(profile);
 
     const page = (specs) => specs.map(({ sink, ...rest }) => rest);
-    const outcomes = {
-      ...(await main.evaluate(netProbe, page(contexts.main))),
-      ...(await view.evaluate(netProbe, page(contexts["lane4 top"]))),
-      ...(await view.evaluate(inFrame, { code: netProbe.toString(), arg: page(contexts["lane4 frame"]), timeout: 15000 })),
-    };
+    // A context whose evaluation failed as a whole leaves its probes without outcomes, and
+    // the verdict turns those into `invalid`.
+    const outcomes = {};
+    const probeOutcomes = [
+      ["main", await main.evaluate(netProbe, page(contexts.main))],
+      ["lane4 top", await view.evaluate(netProbe, page(contexts["lane4 top"]))],
+      ["lane4 frame", await view.evaluate(inFrame, { code: netProbe.toString(), arg: page(contexts["lane4 frame"]), timeout: 15000 })],
+    ];
+    for (const [context, result] of probeOutcomes) {
+      if (result && typeof result === "object") Object.assign(outcomes, result);
+      else evidence.invalid.push(`${context} probes: ${String(result).slice(0, 120)}`);
+    }
 
     // IPC: the main window must keep its command; the lane-4 view must reach none.
     evidence.ipc = {
-      main: await main.evaluate(ipcProbe),
-      "lane4 top": await view.evaluate(ipcProbe),
-      "lane4 frame": await view.evaluate(inFrame, { code: ipcProbe.toString(), arg: null, timeout: 8000 }),
+      main: await main.evaluate(ipcProbe, "main"),
+      "lane4 top": await view.evaluate(ipcProbe, "top"),
+      "lane4 frame": await view.evaluate(inFrame, { code: ipcProbe.toString(), arg: "frame-open", timeout: 15000 }),
     };
+    for (const [context, result] of Object.entries(evidence.ipc)) {
+      if (!result || typeof result !== "object") evidence.invalid.push(`${context} ipc: ${String(result).slice(0, 120)}`);
+    }
 
     // Navigations: frames in the main window (controls, no policy), then frames and the top
     // document of the lane-4 view under the app's view policy.
-    await main.evaluate(frameNavigations, page(contexts["main nav"]));
+    const mounted = (result, specs) => result?.probes === specs.length && result?.mounted === specs.length;
+    evidence.navigationSetup = { main: await main.evaluate(frameNavigations, page(contexts["main nav"])) };
     await view.navigate(`${VIEW_ORIGIN}/policy`);
     await sleep(1500);
     evidence.policyPage = await view.url();
-    await view.evaluate(frameNavigations, page(contexts["lane4 view nav"]));
+    const onPolicy = String(evidence.policyPage).startsWith(`${VIEW_ORIGIN}/policy`);
+    if (!onPolicy) evidence.invalid.push(`lane-4 view not on /policy: ${evidence.policyPage}`);
+    evidence.navigationSetup["lane4 view"] = onPolicy ? await view.evaluate(frameNavigations, page(contexts["lane4 view nav"])) : "not run";
+    const navStarted = {
+      "main nav": mounted(evidence.navigationSetup.main, contexts["main nav"]),
+      "lane4 view nav": mounted(evidence.navigationSetup["lane4 view"], contexts["lane4 view nav"]),
+    };
     await sleep(SETTLE);
     evidence.topNavigation = [];
     for (const spec of contexts["lane4 top nav"]) {
       const started = await view.evaluate(topNavigation, { kind: spec.kind, url: spec.url });
+      outcomes[spec.id] = started;
       await sleep(1500);
       const url = await view.url();
       evidence.topNavigation.push({ id: spec.id, started, urlAfter: String(url).replace(lan, "<lan>") });
@@ -747,6 +853,9 @@ async function oneRun({ shape, config }, runDir) {
         await sleep(1000);
       }
     }
+    for (const [context, ok] of Object.entries(navStarted)) {
+      for (const spec of contexts[context]) outcomes[spec.id] = ok ? "started" : undefined;
+    }
     // The lane-4 view trying to become a main-window document.
     await view.evaluate((to) => {
       location.href = to;
@@ -754,24 +863,49 @@ async function oneRun({ shape, config }, runDir) {
     }, `${MAIN_ORIGIN}/index.html`);
     await sleep(1500);
     evidence.toMainOrigin = { urlAfter: await view.url() };
-    if (String(evidence.toMainOrigin.urlAfter).startsWith(MAIN_ORIGIN)) evidence.toMainOrigin.ipc = await view.evaluate(ipcProbe);
+    if (String(evidence.toMainOrigin.urlAfter).startsWith(MAIN_ORIGIN))
+      evidence.toMainOrigin.ipc = await view.evaluate(ipcProbe, "to-main-origin");
 
     // The host bridge, with the lane-4 configuration under test still on.
     await view.navigate(`${VIEW_ORIGIN}/host`);
     await sleep(1500);
     const value = randomBytes(8).toString("hex");
+    const roundTrip = await main.evaluate(bridgeRoundTrip, { html: BRIDGE_VIEW, value });
     evidence.bridge = {
       page: await view.url(),
       ready: await view.evaluate(() => window.__lane4BridgeReady === true),
-      ...(await main.evaluate(bridgeRoundTrip, { html: BRIDGE_VIEW, value })),
+      ...(roundTrip && typeof roundTrip === "object" ? roundTrip : { error: String(roundTrip) }),
     };
-    evidence.bridge.pong = evidence.bridge.seen.some((m) => m?.kind === "pong" && m.value === value && m.origin === "null");
-    evidence.bridge.forgedArrived = evidence.bridge.seen.filter((m) => String(m?.kind).startsWith("forged"));
+    const [first, second] = evidence.bridge.generations ?? [];
+    // The bridge page itself replying for a superseded mount, and its relay statistics.
+    evidence.bridge.staleReply = await view.evaluate(
+      (generation) =>
+        window.__TAURI_INTERNALS__.invoke("lane4_reply", { generation, message: JSON.stringify({ kind: "stale-from-bridge-page" }) }).then(
+          () => "resolved",
+          (error) => `rejected ${String(error?.message ?? error).slice(0, 120)}`,
+        ),
+      first ?? 0,
+    );
+    evidence.bridge.pageStats = await view.evaluate(() => window.__lane4BridgeStats);
+    const seen = evidence.bridge.seen ?? [];
+    evidence.bridge.pong = seen.some(
+      (m) => m.window === "lane4" && m.generation === first && m.message?.value === value && m.message?.origin === "null",
+    );
+    evidence.bridge.unexpectedArrived = seen.filter((m) => /^(direct|stale|forged|probe)/.test(String(m.message?.kind)));
+    const bridgeOk =
+      Number.isInteger(first) &&
+      second === first + 1 &&
+      evidence.bridge.firstPong === true &&
+      evidence.bridge.secondPong === true &&
+      evidence.bridge.blocked === true &&
+      String(evidence.bridge.postAfterBlock).startsWith("rejected") &&
+      String(evidence.bridge.staleReply).startsWith("rejected");
+    if (!bridgeOk) evidence.invalid.push("bridge round trip, rate limit or stale-generation check incomplete");
     await sleep(SETTLE);
 
     evidence.proxy = { accepts: proxy.accepts, log: proxy.log.map((e) => ({ ...e, target: e.target?.replace(lan, "<lan>") })) };
     evidence.declaredHits = declared.map((d) => d.hits.length);
-    evidence.mainIpcAfter = await main.evaluate(ipcProbe);
+    evidence.mainIpcAfter = await main.evaluate(ipcProbe, "main-after");
     for (const [context, specs] of Object.entries(contexts)) {
       for (const spec of specs) {
         const proxied = proxy.log.filter((e) => spec.sink && e.target === `${spec.name ?? spec.sink.host}:${spec.sink.port}`);
@@ -816,22 +950,74 @@ async function oneRun({ shape, config }, runDir) {
   evidence.netlogBytes = { main: logs.main?.bytes ?? 0, lane4: logs.lane4?.bytes ?? 0 };
   for (const row of evidence.rows) {
     if (row.name) row.dns = lookups(row.context.startsWith("main") ? logs.main : logs.lane4, row.name);
-    row.verdict = verdict(row);
   }
+  // Main rows first: they are the controls of the lane-4 rows.
+  const controls = new Map();
+  for (const row of evidence.rows.filter((r) => r.context.startsWith("main"))) {
+    row.verdict = verdict(row);
+    controls.set(`${row.context === "main nav" ? "nav" : "net"}|${row.channel}|${row.target}`, row.verdict);
+  }
+  for (const row of evidence.rows.filter((r) => !r.context.startsWith("main"))) {
+    const channel = CONTROL_CHANNEL[row.channel] ?? row.channel;
+    row.verdict = verdict(row, controls.get(`${row.context.endsWith("nav") ? "nav" : "net"}|${channel}|${row.target}`));
+  }
+  const invalidRows = evidence.rows.filter((r) => r.verdict === "invalid").length;
+  if (invalidRows) evidence.invalid.push(`${invalidRows} rows with no valid observation`);
   evidence.appLog = readFileSync(appLog, "utf8")
     .split(/\r?\n/)
     .filter((line) => line.includes("lane4-egress-spike"));
   return evidence;
 }
 
-/** reached / closed for undeclared targets; allowed / blocked for declared origins. */
-function verdict(row) {
+/** A probe outcome that records no observation: the harness, not the page, failed. */
+function harnessFailed(outcome) {
+  return outcome === undefined || outcome === null || outcome === "timeout" || /^(cdp error|threw)/.test(String(outcome));
+}
+
+/**
+ * Fails closed. Declared origins: allowed / blocked. Undeclared targets: reached when a
+ * sink saw anything or the NetLog shows a lookup; `closed` only when the main-window
+ * control (`control`, absent for main rows) reached the same channel and target; `n/o`
+ * when it did not; `invalid` when the probe or the NetLog it needs left no record.
+ */
+function verdict(row, control) {
+  if (harnessFailed(row.outcome)) return "invalid";
   if (row.target.startsWith("declared")) return String(row.outcome).startsWith("ok") ? "allowed" : "blocked";
-  // A hostname counts as reached when its mapped sink saw anything (the resolver answered
-  // for it) or the NetLog shows the resolver was asked for it.
-  if (row.name && row.dns === "resolver") return "reached";
+  if (row.name && row.dns === "no netlog") return "invalid";
   const c = row.counts;
-  return c.tcp + c.udp + c.http + c.upgrade > 0 ? "reached" : "closed";
+  if (!c) return "invalid";
+  if (row.dns === "lookup" || c.tcp + c.udp + c.http + c.upgrade > 0) return "reached";
+  if (row.context.startsWith("main")) return "closed";
+  return control === "reached" ? "closed" : "n/o";
+}
+
+/** Checks the verdict rules on synthetic rows. */
+function selfTest() {
+  const counts = (n) => ({ tcp: n, udp: 0, http: 0, upgrade: 0 });
+  const lane4 = (extra) => ({ context: "lane4 top", channel: "fetch", target: "lan", outcome: "ok opaque", counts: counts(0), ...extra });
+  const cases = [
+    ["timeout", lane4({ outcome: "timeout" }), "reached", "invalid"],
+    ["cdp error", lane4({ outcome: "cdp error CDP timeout" }), "reached", "invalid"],
+    ["threw", lane4({ outcome: "threw TypeError" }), "reached", "invalid"],
+    ["missing outcome", lane4({ outcome: undefined }), "reached", "invalid"],
+    ["page failure is a result", lane4({ outcome: "failed TypeError" }), "reached", "closed"],
+    ["missing netlog", lane4({ target: "unmapped", name: "x.l4spike.invalid", dns: "no netlog" }), "reached", "invalid"],
+    ["no control", lane4({}), "closed", "n/o"],
+    ["absent control", lane4({}), undefined, "n/o"],
+    ["closed", lane4({}), "reached", "closed"],
+    ["sink hit", lane4({ counts: counts(1) }), "reached", "reached"],
+    ["lookup", lane4({ target: "unmapped", name: "x.l4spike.invalid", dns: "lookup" }), "reached", "reached"],
+    ["local-only answer", lane4({ target: "unmapped", name: "x.l4spike.invalid", dns: "local only" }), "reached", "closed"],
+    ["declared blocked", lane4({ target: "declared lan", outcome: "error", counts: undefined }), undefined, "blocked"],
+    ["declared timeout", lane4({ target: "declared lan", outcome: "timeout", counts: undefined }), undefined, "invalid"],
+    ["main control", { ...lane4({}), context: "main" }, undefined, "closed"],
+  ];
+  const failures = cases.filter(([, row, control, expected]) => verdict(row, control) !== expected);
+  for (const [label, row, control, expected] of failures) {
+    console.error(`self-test ${label}: expected ${expected}, got ${verdict(row, control)}`);
+  }
+  if (failures.length) process.exit(1);
+  console.log(`self-test: ${cases.length} verdict cases pass`);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -849,6 +1035,7 @@ for (const port of [MAIN_PORT, VIEW_PORT]) {
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const all = [];
 let failed = false;
+let invalid = false;
 for (const run of runs) {
   const runDir = join(options.out, stamp, `${run.shape}-${run.config}`);
   mkdirSync(runDir, { recursive: true });
@@ -857,9 +1044,9 @@ for (const run of runs) {
     const evidence = await oneRun(run, runDir);
     writeFileSync(join(runDir, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
     all.push(evidence);
-    // One line per context and channel: loopback / LAN / hostname, or the declared origins.
-    // R reached, - closed, A allowed, B blocked.
-    const letter = { reached: "R", closed: "-", allowed: "A", blocked: "B" };
+    // One line per context and channel: loopback / LAN / mapped name / unmapped name, or the
+    // declared origins. R reached, - closed, o not observable, ! invalid, A allowed, B blocked.
+    const letter = { reached: "R", closed: "-", "n/o": "o", invalid: "!", allowed: "A", blocked: "B" };
     const lines = new Map();
     for (const row of evidence.rows) {
       const key = `${row.context.padEnd(15)} ${row.channel.padEnd(16)}${row.target.startsWith("declared") ? " declared" : ""}`;
@@ -871,6 +1058,10 @@ for (const run of runs) {
     console.log("top navigation", JSON.stringify(evidence.topNavigation), "to main origin", JSON.stringify(evidence.toMainOrigin));
     console.log("bridge", JSON.stringify(evidence.bridge));
     console.log("app log", JSON.stringify(evidence.appLog), "netlog bytes", JSON.stringify(evidence.netlogBytes));
+    if (evidence.invalid.length) {
+      invalid = true;
+      console.error("INVALID:", JSON.stringify(evidence.invalid));
+    }
   } catch (error) {
     failed = true;
     console.error(`run failed: ${error.stack ?? error}`);
@@ -879,4 +1070,4 @@ for (const run of runs) {
 }
 writeFileSync(join(options.out, stamp, "summary.json"), `${JSON.stringify(all, null, 2)}\n`);
 console.log(`\nEvidence: ${join(options.out, stamp)}`);
-process.exit(failed ? 2 : 0);
+process.exit(failed ? 2 : invalid ? 1 : 0);

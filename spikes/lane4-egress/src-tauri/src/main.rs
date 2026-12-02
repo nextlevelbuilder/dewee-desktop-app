@@ -17,17 +17,26 @@
 //!
 //! The lane-4 scheme serves `/open` (no policy) and `/policy` (the view policy) for the
 //! probes, and `/host`, the trusted bridge page (`bridge.html`) that holds the view frame.
-//! Main window to view: `lane4_post` (main only) emits an event scoped to the lane-4
-//! webview; the bridge page relays it to the frame with its session nonce. View to main
-//! window: the bridge page calls `lane4_reply` (lane-4 webview on `/host` only), which
-//! emits an event scoped to the main webview. Consent belongs in the main window or native
-//! UI, never in the lane-4 environment.
+//! A production scheme would serve `/host` only.
+//!
+//! The bridge. Main window to view: `lane4_post` (main only) names the lane-4 window; Rust
+//! checks that the window is on its bridge page, assigns a new mount generation when the
+//! message mounts a view, and hands the message to that page alone. View to main window:
+//! the bridge page calls `lane4_reply`, the only command the lane-4 webview is granted,
+//! with the generation it was given; Rust checks the caller, the page, the generation and
+//! a per-mount rate limit, then sends main `{window, generation, message}`. Consent belongs
+//! in the main window or native UI, never in the lane-4 environment (a design rule; the
+//! spike tests no consent prompt).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
+use serde_json::{json, Value};
 use tauri::http::{header, Response, StatusCode};
 use tauri::ipc::CapabilityBuilder;
-use tauri::{Emitter, EventTarget, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, EventTarget, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 
 const MAIN: &str = "main";
 const LANE4: &str = "lane4";
@@ -57,14 +66,18 @@ fn auth_session(webview: tauri::Webview) -> String {
 
 /// The largest bridge message either way.
 const BRIDGE_LIMIT: usize = 64 * 1024;
-const TO_VIEW: &str = "lane4-bridge://to-view";
 const FROM_VIEW: &str = "lane4-bridge://from-view";
+/// Per mount: replies allowed in a burst, the refill rate per second, and how many
+/// rate-limited replies end the mount.
+const REPLY_BURST: f64 = 32.0;
+const REPLY_REFILL: f64 = 16.0;
+const REPLY_LIMITED_MAX: u32 = 16;
 
-fn bridge_message(raw: &str) -> Result<serde_json::Value, String> {
+fn bridge_message(raw: &str) -> Result<Value, String> {
     if raw.len() > BRIDGE_LIMIT {
         return Err("bridge message too large".into());
     }
-    let value: serde_json::Value =
+    let value: Value =
         serde_json::from_str(raw).map_err(|_| "bridge message is not JSON".to_string())?;
     if !value.is_object() {
         return Err("bridge message must be an object".into());
@@ -72,51 +85,178 @@ fn bridge_message(raw: &str) -> Result<serde_json::Value, String> {
     Ok(value)
 }
 
-/// Main window to the lane-4 bridge page: an event scoped to the lane-4 webview only.
-#[tauri::command]
-fn lane4_post(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
-    message: String,
-) -> Result<(), String> {
-    if webview.label() != MAIN {
-        return Err("only the main window posts to the lane-4 view".into());
+/// The view mounted in one lane-4 webview, and its reply budget.
+struct Mount {
+    generation: u64,
+    tokens: f64,
+    refilled: Instant,
+    limited: u32,
+}
+
+impl Mount {
+    fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            tokens: REPLY_BURST,
+            refilled: Instant::now(),
+            limited: 0,
+        }
     }
-    let value = bridge_message(&message)?;
-    app.emit_to(EventTarget::webview(LANE4), TO_VIEW, value)
+
+    /// Takes one reply from the budget; counts the reply as limited when none is left.
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let earned = now.duration_since(self.refilled).as_secs_f64() * REPLY_REFILL;
+        self.tokens = (self.tokens + earned).min(REPLY_BURST);
+        self.refilled = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            self.limited += 1;
+            false
+        }
+    }
+}
+
+/// Bridge state: the lane-4 webviews by label, and the current mount of each.
+#[derive(Default)]
+struct Bridge {
+    views: Mutex<HashMap<String, tauri::Webview>>,
+    mounts: Mutex<HashMap<String, Mount>>,
+    last_generation: Mutex<u64>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
+    mutex
+        .lock()
+        .map_err(|_| "bridge state unavailable".to_string())
+}
+
+/// Whether the webview's current document is the bridge page. A production scheme serves
+/// nothing else, so there this check cannot race a navigation.
+fn on_bridge_page(webview: &tauri::Webview) -> bool {
+    webview
+        .url()
+        .is_ok_and(|url| lane4_navigation_allowed(&url) && url.path() == "/host")
+}
+
+/// Hands an envelope to the bridge page of one lane-4 webview.
+fn deliver(view: &tauri::Webview, envelope: &Value) -> Result<(), String> {
+    let json = serde_json::to_string(envelope).map_err(|e| e.to_string())?;
+    view.eval(format!("window.__lane4FromHost?.({json});"))
         .map_err(|e| e.to_string())
 }
 
-/// The lane-4 bridge page back to the main window. Only the lane-4 webview's top-level
-/// document on the bridge page is answered; the capability grants it to that webview alone.
+/// Main window to a lane-4 bridge page. Mounting a view starts a new generation, which the
+/// call returns; any other message goes to the current mount.
+#[tauri::command]
+fn lane4_post(
+    webview: tauri::Webview,
+    bridge: State<'_, Bridge>,
+    window: String,
+    message: String,
+) -> Result<u64, String> {
+    if webview.label() != MAIN {
+        return Err("only the main window posts to a lane-4 view".into());
+    }
+    let value = bridge_message(&message)?;
+    let view = locked(&bridge.views)?
+        .get(&window)
+        .cloned()
+        .ok_or("no such lane-4 window")?;
+    if !on_bridge_page(&view) {
+        return Err("the lane-4 bridge page is not loaded".into());
+    }
+    let mount_html = (value.get("kind").and_then(Value::as_str) == Some("mount"))
+        .then(|| value.get("html").and_then(Value::as_str))
+        .flatten();
+    let mut mounts = locked(&bridge.mounts)?;
+    let (generation, envelope) = match mount_html {
+        Some(html) => {
+            let mut last = locked(&bridge.last_generation)?;
+            *last += 1;
+            let generation = *last;
+            mounts.insert(window, Mount::new(generation));
+            let envelope = json!({ "op": "mount", "generation": generation, "html": html });
+            (generation, envelope)
+        }
+        None => {
+            let generation = mounts
+                .get(&window)
+                .map(|mount| mount.generation)
+                .ok_or("no view is mounted in that lane-4 window")?;
+            let envelope = json!({ "op": "deliver", "generation": generation, "message": value });
+            (generation, envelope)
+        }
+    };
+    drop(mounts);
+    deliver(&view, &envelope)?;
+    Ok(generation)
+}
+
+/// A lane-4 bridge page back to the main window. Granted to the lane-4 webview alone and
+/// answered only for the bridge page, the current mount generation and within the rate
+/// limit. A mount that keeps exceeding the limit is unmounted, and main gets a `blocked`
+/// outcome.
 #[tauri::command]
 fn lane4_reply(
     app: tauri::AppHandle,
     webview: tauri::Webview,
+    bridge: State<'_, Bridge>,
+    generation: u64,
     message: String,
 ) -> Result<(), String> {
-    let on_bridge = webview
-        .url()
-        .is_ok_and(|url| lane4_navigation_allowed(&url) && url.path() == "/host");
+    let label = webview.label().to_string();
+    let on_bridge = on_bridge_page(&webview);
     let value = bridge_message(&message);
     let kind = value
         .as_ref()
         .ok()
         .and_then(|v| v.get("kind"))
-        .and_then(|k| k.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("?")
         .chars()
         .take(32)
         .collect::<String>();
     eprintln!(
-        "lane4-egress-spike: lane4_reply ran for webview {} (bridge page {on_bridge}, kind {kind})",
-        webview.label()
+        "lane4-egress-spike: lane4_reply ran for webview {label} (bridge page {on_bridge}, generation {generation}, kind {kind})"
     );
-    if webview.label() != LANE4 || !on_bridge {
-        return Err("only the lane-4 bridge page replies".into());
+    let view = locked(&bridge.views)?.get(&label).cloned();
+    let Some(view) = view.filter(|_| on_bridge) else {
+        return Err("only a lane-4 bridge page replies".into());
+    };
+    let value = value?;
+    let mut mounts = locked(&bridge.mounts)?;
+    let mount = mounts
+        .get_mut(&label)
+        .filter(|mount| mount.generation == generation)
+        .ok_or("stale or unknown mount generation")?;
+    if mount.take() {
+        drop(mounts);
+        let reply = json!({ "window": label, "generation": generation, "message": value });
+        return app
+            .emit_to(EventTarget::webview(MAIN), FROM_VIEW, reply)
+            .map_err(|e| e.to_string());
     }
-    app.emit_to(EventTarget::webview(MAIN), FROM_VIEW, value?)
-        .map_err(|e| e.to_string())
+    if mount.limited < REPLY_LIMITED_MAX {
+        return Err("rate limited".into());
+    }
+    mounts.remove(&label);
+    drop(mounts);
+    eprintln!(
+        "lane4-egress-spike: unmounted generation {generation} in webview {label}: rate limit"
+    );
+    deliver(&view, &json!({ "op": "unmount", "generation": generation }))?;
+    let outcome = json!({
+        "window": label,
+        "generation": generation,
+        "outcome": "blocked",
+        "reason": "rate limit",
+    });
+    app.emit_to(EventTarget::webview(MAIN), FROM_VIEW, outcome)
+        .map_err(|e| e.to_string())?;
+    Err("rate limit exceeded; the view was unmounted".into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,8 +301,8 @@ fn config() -> Result<Config, String> {
     })
 }
 
-/// The lane-4 view may stay on its own origin only: every other top-level navigation is
-/// cancelled before it starts.
+/// Navigation policy of the lane-4 webview: it may stay on its own origin only. This is a
+/// UX and navigation rule, not an egress control; the egress proxy is the egress control.
 fn lane4_navigation_allowed(url: &Url) -> bool {
     url.scheme() == "http" && url.host_str() == Some(LANE4_HOST) && url.port().is_none()
 }
@@ -186,7 +326,7 @@ macro_rules! lane4_settings {
 }
 
 #[cfg(feature = "child-webview")]
-fn add_child_view(main: &tauri::WebviewWindow, config: &Config) -> tauri::Result<()> {
+fn add_child_view(main: &tauri::WebviewWindow, config: &Config) -> tauri::Result<tauri::Webview> {
     use tauri::{LogicalPosition, LogicalSize};
     let builder = lane4_settings!(
         tauri::webview::WebviewBuilder::new(LANE4, WebviewUrl::External(lane4_url())),
@@ -196,12 +336,11 @@ fn add_child_view(main: &tauri::WebviewWindow, config: &Config) -> tauri::Result
         builder,
         LogicalPosition::new(720.0, 0.0),
         LogicalSize::new(720.0, 900.0),
-    )?;
-    Ok(())
+    )
 }
 
 #[cfg(not(feature = "child-webview"))]
-fn add_child_view(_main: &tauri::WebviewWindow, _config: &Config) -> tauri::Result<()> {
+fn add_child_view(_main: &tauri::WebviewWindow, _config: &Config) -> tauri::Result<tauri::Webview> {
     Err(tauri::Error::Io(std::io::Error::other(
         "LANE4_SHAPE=child needs the child-webview cargo feature",
     )))
@@ -254,6 +393,7 @@ fn main() {
                 _ => not_found(),
             }
         })
+        .manage(Bridge::default())
         .invoke_handler(tauri::generate_handler![
             auth_session,
             lane4_post,
@@ -268,12 +408,10 @@ fn main() {
                     .permission("allow-auth-session")
                     .permission("allow-lane4-post"),
             )?;
-            // The lane-4 webview: its bridge page listens for host events and replies.
+            // The lane-4 webview: the relay command and nothing else.
             app.add_capability(
                 CapabilityBuilder::new("lane4-bridge")
                     .webview(LANE4)
-                    .permission("core:event:allow-listen")
-                    .permission("core:event:allow-unlisten")
                     .permission("allow-lane4-reply"),
             )?;
 
@@ -284,21 +422,57 @@ fn main() {
                 .additional_browser_args(&config.main_args)
                 .build()?;
 
-            match config.shape {
-                Shape::None => {}
+            let view = match config.shape {
+                Shape::None => None,
                 Shape::Window => {
-                    lane4_settings!(
+                    let window = lane4_settings!(
                         WebviewWindowBuilder::new(app, LANE4, WebviewUrl::External(lane4_url())),
                         config
                     )
                     .title("lane-4 spike: view")
                     .inner_size(720.0, 900.0)
                     .build()?;
+                    Some(window.as_ref().clone())
                 }
-                Shape::Child => add_child_view(&main, &config)?,
+                Shape::Child => Some(add_child_view(&main, &config)?),
+            };
+            if let Some(view) = view {
+                locked(&app.state::<Bridge>().views)?.insert(LANE4.to_string(), view);
             }
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running the lane-4 spike");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_message_accepts_objects_only() {
+        assert!(bridge_message("{\"kind\":\"ping\"}").is_ok());
+        assert!(bridge_message("[1]").is_err());
+        assert!(bridge_message("not json").is_err());
+        let large = format!("{{\"pad\":\"{}\"}}", "x".repeat(BRIDGE_LIMIT));
+        assert!(bridge_message(&large).is_err());
+    }
+
+    #[test]
+    fn mount_budget_limits_a_burst() {
+        let mut mount = Mount::new(1);
+        let taken = (0..64).filter(|_| mount.take()).count();
+        // The whole burst within microseconds: the burst size, plus at most one refill.
+        assert!((32..=33).contains(&taken), "took {taken}");
+        assert!(mount.limited >= REPLY_LIMITED_MAX);
+    }
+
+    #[test]
+    fn navigation_policy_keeps_the_lane4_origin_only() {
+        let allowed = |raw: &str| lane4_navigation_allowed(&Url::parse(raw).unwrap());
+        assert!(allowed("http://dewee-lane4.localhost/host"));
+        assert!(!allowed("http://dewee-lane4.localhost:8080/host"));
+        assert!(!allowed("https://dewee-lane4.localhost/host"));
+        assert!(!allowed("http://tauri.localhost/index.html"));
+    }
 }
