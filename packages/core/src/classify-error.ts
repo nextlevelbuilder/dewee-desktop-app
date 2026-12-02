@@ -127,6 +127,9 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["NOT_IMPLEMENTED", "unsupported"],
   // Catalog only (an HTTP refusal of an outdated client contract).
   ["INCOMPATIBLE_VERSION", "unsupported"],
+  // The web client's own: its BFF refused a request from a page older than itself (nothing
+  // reached the server). Reloading is the fix, which the page offers.
+  ["CLIENT_OUTDATED", "unsupported"],
   // PROPOSAL: the Gateway answers an unknown method with INVALID_REQUEST today, the same
   // code as a malformed request. A distinct "method not supported" code is requested in
   // nextlevelbuilder/dewee#3361; METHOD_NOT_FOUND is this client's placeholder name.

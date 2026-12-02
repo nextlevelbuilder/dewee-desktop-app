@@ -30,6 +30,7 @@ const EXPECTED: ReadonlyArray<readonly [code: string, kind: ErrorKind, retryable
   ["TENANT_NOT_FOUND", "not-found", false],
   ["NOT_IMPLEMENTED", "unsupported", false],
   ["INCOMPATIBLE_VERSION", "unsupported", false],
+  ["CLIENT_OUTDATED", "unsupported", false],
   ["METHOD_NOT_FOUND", "unsupported", false],
   ["INVALID_REQUEST", "invalid", false],
   ["TENANT_SELECTION_REQUIRED", "invalid", false],

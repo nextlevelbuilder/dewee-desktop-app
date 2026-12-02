@@ -99,6 +99,7 @@ export class BffSignInAdapter implements SignInAdapter {
   /** The other account's name once the client reported a change (kept if start-up had not finished). */
   private changedTo: string | null | undefined = undefined;
   private readonly stopListeners = new Set<() => void>();
+  private rechecking: Promise<void> | null = null;
 
   constructor(
     private readonly client: BffClient,
@@ -156,6 +157,23 @@ export class BffSignInAdapter implements SignInAdapter {
   /** Loads the page again, with the app the BFF serves now. */
   reloadPage(): void {
     this.nav.reload();
+  }
+
+  /**
+   * Reads the session again while this page is signed in and can go on, because another tab
+   * may have signed its account out (and another in) while this page sat idle: another account
+   * raises `account-changed`, no session ends this one. One read at a time; a failed read
+   * (offline, throttled) changes nothing, and the next request finds out instead.
+   */
+  recheckSession(): Promise<void> {
+    if (this.session.status !== "signed-in" || this.signingOut || this.stop?.reason === "account-changed") return Promise.resolve();
+    this.rechecking ??= this.client
+      .recheck()
+      .catch(() => undefined)
+      .finally(() => {
+        this.rechecking = null;
+      });
+    return this.rechecking;
   }
 
   /** Restores the session the BFF reports on start-up, with the workspace to open. */

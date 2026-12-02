@@ -20,6 +20,7 @@ interface Call {
   path: string;
   headers: Headers;
   body: unknown;
+  signal?: AbortSignal | null;
 }
 
 type Handler = (call: Call) => Response | Promise<Response>;
@@ -30,7 +31,13 @@ function fakeBff(routes: Record<string, Handler>) {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = typeof input === "string" ? input : input instanceof URL ? input.pathname + input.search : input.url;
     const method = init?.method ?? "GET";
-    const call = { method, path, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    const call = {
+      method,
+      path,
+      headers: new Headers(init?.headers),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      signal: init?.signal,
+    };
     calls.push(call);
     // An explicit `fresh` read reaches the same route; tests that care look at `calls`.
     const handler = routes[`${method} ${path}`] ?? routes[`${method} ${path.replace(/\?fresh=1$/, "")}`];
@@ -405,6 +412,90 @@ describe("a page whose account another tab replaced", () => {
     const before = bff.calls.length;
     await expect(parts.parts.transport.request("chat.send", SEND)).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
     expect(bff.calls.length).toBe(before);
+  });
+
+  it("stops reading an open answer once the account changed, and delivers nothing more from it", async () => {
+    const server = switchableBff();
+    const encoder = new TextEncoder();
+    let push: (frame: string) => void = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        push = (frame) => c.enqueue(encoder.encode(frame));
+      },
+    });
+    const { parts, bff } = await boot({
+      ...server.routes,
+      [STREAM]: () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const events: { type: string }[] = [];
+    parts.parts.transport.subscribe("agent", (e) => events.push(e as { type: string }));
+    push('event: chat.started\ndata: {"run_id":"r1"}\n\n');
+    await parts.parts.transport.request("chat.send", SEND);
+    push('event: message.delta\ndata: {"delta":"for An"}\n\n');
+    await vi.waitFor(() => expect(events.map((e) => e.type)).toEqual(["run.started", "chunk"]));
+
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed" });
+    expect(sends(bff.calls)[0]?.signal?.aborted).toBe(true);
+
+    // This stand-in keeps the body open after the abort: the page must still deliver nothing more.
+    push('event: message.delta\ndata: {"delta":"after the change"}\n\n');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events.map((e) => e.type)).toEqual(["run.started", "chunk"]);
+  });
+
+  it("discards an answer for this page's account that arrives after the page learned the account changed", async () => {
+    const server = switchableBff();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { parts, bff } = await boot({
+      ...server.routes,
+      "GET /bff/api/workspaces/ws_1/agents": async () => {
+        await held;
+        // Served before the switch, so it names this page's account.
+        const res = Response.json({ agents: [{ key: "late", name: "Late agent" }] });
+        res.headers.set("x-dewee-account", A.id);
+        return res;
+      },
+    });
+    const late = parts.parts.transport.request("agents.list").then(
+      (data) => ({ data }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.waitFor(() => expect(bff.calls.some((c) => c.path.endsWith("/agents"))).toBe(true));
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    release();
+    const result = await late;
+    expect(result).toEqual({ error: expect.objectContaining({ code: "ACCOUNT_CHANGED" }) });
+    expect(JSON.stringify(result)).not.toContain("Late agent");
+  });
+
+  it("goes on with its own account when the session is this page's again by the time it is read", async () => {
+    const renewed = "n".repeat(43);
+    let refusing = true;
+    let csrf = CSRF;
+    const { parts, bff } = await boot({
+      "GET /bff/session": () => Response.json({ ...SESSION, csrfToken: csrf }),
+      [STREAM]: (call) => {
+        if (refusing) return Response.json({ error: { code: "account_changed", message: "Another account." } }, { status: 409 });
+        if (call.headers.get("x-dewee-csrf") !== renewed) return Response.json({ error: { code: "csrf_failed" } }, { status: 403 });
+        return new Response('event: chat.started\ndata: {"run_id":"r1"}\n\n', { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    // Another tab signed the other account out and this one back in, with a new session.
+    csrf = renewed;
+    await expect(parts.parts.transport.request("chat.send", SEND)).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    await vi.waitFor(() => expect(bff.calls.filter((c) => c.path === "/bff/session")).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(parts.adapter.stopped()).toBeNull();
+
+    refusing = false;
+    await expect(parts.parts.transport.request("chat.send", SEND)).resolves.toEqual({ runId: "r1" });
+    expect(sends(bff.calls).at(-1)?.headers.get("x-dewee-csrf")).toBe(renewed);
   });
 
   it("binds a page that starts signed in to that account, with nothing changed", async () => {

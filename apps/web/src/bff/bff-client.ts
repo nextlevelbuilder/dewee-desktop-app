@@ -225,7 +225,10 @@ export class BffClient {
   /**
    * A request was refused, or answered, for another account. Calls stop at once; then the
    * session is read to learn who is signed in now, without keeping its token. A session that
-   * is gone altogether ends this one like any other ended session.
+   * is gone altogether ends this one like any other ended session. A session that belongs to
+   * this page's account again (the other account signed out and this one back in, between
+   * the refusal and the read) is this page's to go on with: its token is taken, as any
+   * session read for this account does, and calls resume.
    */
   private accountMismatch(): void {
     if (this.changed) return;
@@ -237,9 +240,28 @@ export class BffClient {
           this.onSessionEnded();
           return;
         }
+        if (this.account !== null && info.session.user.id === this.account) {
+          this.csrf = info.csrfToken;
+          this.changed = false;
+          return;
+        }
         this.onAccountChanged(info.session.user);
       })
       .catch(() => this.onAccountChanged(null));
+  }
+
+  /**
+   * Reads the session again to learn whether it still belongs to this page's account, which
+   * another tab may have signed out (and another account in) while this page sat idle.
+   * Another account is reported as a change (`session`); no session at all ends this one, as
+   * a 401 would. Does nothing before the page is bound or once the change is known.
+   */
+  async recheck(signal?: AbortSignal): Promise<void> {
+    if (this.changed || this.account === null) return;
+    const info = await this.session(signal);
+    if (info.session || this.changed || this.account === null) return;
+    this.csrf = null;
+    this.onSessionEnded();
   }
 
   /** Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer. */

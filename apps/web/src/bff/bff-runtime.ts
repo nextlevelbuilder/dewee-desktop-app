@@ -6,7 +6,7 @@
  * retries instead of guessing a signed-out state. A throttled BFF (429) is `busy`: it is
  * reachable, so the page says it is busy and retries after the wait it asked for.
  */
-import type { SignInAdapter } from "@dewee/app-core";
+import type { Runtime, SignInAdapter } from "@dewee/app-core";
 import { type Capabilities, createCapabilities, RpcError, type Transport } from "@dewee/core";
 import { safeReturnPath } from "@dewee/web-worker/return-path";
 import { BffClient } from "./bff-client";
@@ -68,11 +68,27 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
   return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES } } };
 }
 
-/** The in-app page sign-in returns to: where the session observer sent the user from, else home. */
-export function browserNavigator(): Navigator {
+/**
+ * Loads the app the BFF serves now, for a page the BFF found out of date. A plain reload of
+ * an installed app would load the same cached, outdated bundle again, so it goes through
+ * the PWA host: a waiting new version is activated (`applyUpdate`), and otherwise the page
+ * reloads past the cached app shell (`reloadFromNetwork`, which guards against loops).
+ */
+export function reloadForUpdate(pwa: Runtime["pwa"]): void {
+  if (!pwa) {
+    window.location.reload();
+    return;
+  }
+  const { updateReady, reloadRequired } = pwa.getSnapshot();
+  void (updateReady || reloadRequired ? pwa.applyUpdate() : pwa.reloadFromNetwork());
+}
+
+/** The browser's navigation; `reload` goes through `reloadForUpdate`. */
+export function browserNavigator(pwa?: Runtime["pwa"]): Navigator {
   return {
     assign: (url) => window.location.assign(url),
-    reload: () => window.location.reload(),
+    reload: () => reloadForUpdate(pwa),
+    /** The in-app page sign-in returns to: where the session observer sent the user from, else home. */
     returnPath() {
       const from = (window.history.state as { usr?: { from?: unknown } } | null)?.usr?.from;
       // The Worker checks `return_to` again; this keeps an unsafe path from being sent at all.

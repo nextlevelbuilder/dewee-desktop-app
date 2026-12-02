@@ -263,13 +263,15 @@ export class BffTransport implements Transport {
     }
     const frames = readFrames(res.body);
     const ctx: { agentId: string; sessionKey: string; runId?: string } = { agentId: p.agentId, sessionKey: p.sessionKey };
+    // An aborted stream delivers nothing more, even frames already read: the page that
+    // stopped it (signed out, or its account ended) must not show them.
     const pump = async (first?: Frame) => {
       let ended = false;
       try {
-        if (first) ended = this.emit(first, ctx);
-        while (!ended) {
+        if (first && !controller.signal.aborted) ended = this.emit(first, ctx);
+        while (!ended && !controller.signal.aborted) {
           const next = await frames.next();
-          if (next.done) break;
+          if (next.done || controller.signal.aborted) break;
           ended = this.emit(next.value, ctx);
         }
       } catch {

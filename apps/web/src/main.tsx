@@ -1,22 +1,13 @@
-import {
-  App,
-  createRouter,
-  createSignedOutParts,
-  endAccountOnDevice,
-  type Runtime,
-  type SignedInAccount,
-  SignInAdapterProvider,
-} from "@dewee/app-core";
+import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
-import { type ReactNode, StrictMode } from "react";
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { bffApp } from "./bff/bff-app";
 import { type BffParts, browserNavigator, probeBff } from "./bff/bff-runtime";
 import type { ChoiceStorage } from "./bff/bff-sign-in-adapter";
 import { type BootView, startBoot } from "./bff/boot";
 import { BootScreen, SignInNoticeBanner } from "./bff/boot-screen";
-import { PageStopGate } from "./bff/page-stop";
 import { NoticeStore, takeSignInReason } from "./bff/sign-in-notice";
-import { connectWorkspaces } from "./bff/workspace-bridge";
 import { createWebPwaHost } from "./pwa";
 
 const storage: PreferenceStorage & ChoiceStorage = {
@@ -34,22 +25,7 @@ function Notice() {
   return <SignInNoticeBanner store={notices} locale={preferences((s) => s.locale)} />;
 }
 
-/** The app, until another tab replaces this page's account or the BFF outdates the page. */
-function Stoppable({
-  adapter,
-  endAccount,
-  children,
-}: {
-  adapter: BffParts["adapter"];
-  endAccount: (account: SignedInAccount) => void;
-  children: ReactNode;
-}) {
-  return (
-    <PageStopGate adapter={adapter} locale={preferences((s) => s.locale)} endAccount={endAccount}>
-      {children}
-    </PageStopGate>
-  );
-}
+const useLocale = () => preferences((s) => s.locale);
 
 function Boot({ view }: { view: Exclude<BootView, { kind: "ready" }> }) {
   return <BootScreen view={view} locale={preferences((s) => s.locale)} />;
@@ -88,8 +64,6 @@ async function mount(bff: BffParts | null): Promise<void> {
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     pwa,
   };
-  // The shell's workspace menu switches through the BFF adapter.
-  const stopWorkspaces = bff ? connectWorkspaces(bff.adapter) : () => {};
   const app = <App runtime={runtime} router={createRouter("browser")} />;
   const content = (
     <>
@@ -97,22 +71,8 @@ async function mount(bff: BffParts | null): Promise<void> {
       <Notice />
     </>
   );
-  // The previous account's session ends on this device: nothing of it is published to the shell again.
-  const endAccount = (account: SignedInAccount) => {
-    stopWorkspaces();
-    endAccountOnDevice(account);
-  };
-  root.render(
-    <StrictMode>
-      {bff ? (
-        <Stoppable adapter={bff.adapter} endAccount={endAccount}>
-          {content}
-        </Stoppable>
-      ) : (
-        content
-      )}
-    </StrictMode>,
-  );
+  // Signed in through the BFF: the workspace menu, the watch on other tabs and the page stop.
+  root.render(<StrictMode>{bff ? bffApp(bff, content, { useLocale }) : content}</StrictMode>);
 }
 
 function startFailed(error: unknown): void {
@@ -133,7 +93,7 @@ function start(): void {
     return;
   }
   startBoot({
-    probe: (timeoutMs) => probeBff({ nav: browserNavigator(), timeoutMs, storage, notify: (r) => notices.show(r) }),
+    probe: (timeoutMs) => probeBff({ nav: browserNavigator(pwa), timeoutMs, storage, notify: (r) => notices.show(r) }),
     show: (view) => (view.kind === "ready" ? void mount(view.bff).catch(startFailed) : showBoot(view)),
     onOnline(listener) {
       window.addEventListener("online", listener);

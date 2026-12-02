@@ -10,8 +10,9 @@ import {
 } from "@dewee/app-core";
 import { createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode, useEffect, useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { probeBff } from "./bff-runtime";
+import { browserNavigator, probeBff } from "./bff-runtime";
 import type { PageStop } from "./bff-sign-in-adapter";
 import { describePageStop, PageStopGate } from "./page-stop";
 
@@ -37,6 +38,16 @@ const FROM: SignedInAccount = {
   server: "cloud",
   where: "issuer.example",
 };
+
+/** A stateful part of the app that counts its mounts. */
+let draftMounts = 0;
+function Draft() {
+  const [text, setText] = useState("");
+  useEffect(() => {
+    draftMounts += 1;
+  }, []);
+  return <textarea aria-label="Message" value={text} onChange={(e) => setText(e.target.value)} />;
+}
 
 function source(initial: PageStop | null = null) {
   let stop = initial;
@@ -98,31 +109,104 @@ describe("page stop gate", () => {
     );
     expect(screen.getByText("Lan Nguyen · Acme Corp")).toBeTruthy();
     expect(endAccount).not.toHaveBeenCalled();
+    // Someone is typing when the page changes under them.
+    screen.getByRole("textbox").focus();
 
     act(() => s.raise({ reason: "account-changed", from: FROM, to: "Bình" }));
     expect(document.body.textContent).not.toMatch(/Lan|Acme|unsent for/);
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("You're now signed in as Bình in another tab");
+    // What happened is the page's heading, and focus is on it, so a screen reader says it.
+    const heading = screen.getByRole("heading", { level: 1, name: "You're now signed in as Bình in another tab" });
+    expect(document.activeElement).toBe(heading);
+    expect(screen.getByRole("main", { name: "You're now signed in as Bình in another tab" })).toBeTruthy();
+    expect(screen.getByText("Unsent messages from the previous account were not kept.")).toBeTruthy();
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(endAccount).toHaveBeenCalledExactlyOnceWith(FROM);
     fireEvent.click(screen.getByRole("button", { name: "Continue as Bình" }));
     expect(s.continueAsSignedInAccount).toHaveBeenCalledOnce();
   });
 
-  it("keeps the app under a reload notice when the page is out of date", () => {
+  it("keeps the app mounted as it was under a reload notice when the page is out of date", () => {
     const s = source();
     const endAccount = vi.fn();
+    draftMounts = 0;
     render(
       <PageStopGate adapter={s} locale="vi" endAccount={endAccount}>
         <p>the app</p>
+        <Draft />
       </PageStopGate>,
     );
+    // The status region is there before it has anything to say, so screen readers announce what appears in it.
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "unsent words" } });
+
     act(() => s.raise({ reason: "client-outdated" }));
     expect(screen.getByText("the app")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("Dewee Chat đã được cập nhật");
+    expect(draftMounts).toBe(1);
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("unsent words");
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("Dewee Chat đã được cập nhật. Hãy tải lại để tiếp tục.");
     fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
     expect(s.reloadPage).toHaveBeenCalledOnce();
     expect(endAccount).not.toHaveBeenCalled();
+  });
+
+  it("ends the previous account once, even when React runs its effects twice", () => {
+    const s = source();
+    const endAccount = vi.fn();
+    render(
+      <StrictMode>
+        <PageStopGate adapter={s} locale="en" endAccount={endAccount}>
+          <p>the app</p>
+        </PageStopGate>
+      </StrictMode>,
+    );
+    act(() => s.raise({ reason: "account-changed", from: FROM, to: null }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Another tab is now signed in with a different account");
+    expect(endAccount).toHaveBeenCalledExactlyOnceWith(FROM);
+  });
+
+  it("reloads an out-of-date page through the installed app's update path, past its cached shell", async () => {
+    const fetch: typeof globalThis.fetch = async (input) => {
+      const p = String(input);
+      if (p === "/bff/session")
+        return Response.json({
+          signIn: "available",
+          issuer: "https://issuer.example",
+          session: { user: { id: "u_1", email: "lan@example.com", displayName: "Lan" }, expiresAt: "" },
+          csrfToken: "a".repeat(43),
+        });
+      if (p.startsWith("/bff/api/workspaces?") || p === "/bff/api/workspaces")
+        return Response.json({ workspaces: [{ id: "ws_1", name: "Acme Corp", status: "active" }] });
+      return Response.json({ error: { code: "client_outdated", message: "Dewee Chat was updated. Reload to continue." } }, { status: 409 });
+    };
+    let updateReady = false;
+    const pwa = {
+      getSnapshot: () => ({ install: "unsupported" as const, installHintDismissed: true, updateReady, reloadRequired: false }),
+      subscribe: () => () => {},
+      promptInstall: vi.fn(async () => {}),
+      dismissInstallHint: vi.fn(),
+      applyUpdate: vi.fn(async () => {}),
+      reload: vi.fn(),
+      reloadFromNetwork: vi.fn(async () => {}),
+    };
+    const probe = await probeBff({ fetch, nav: browserNavigator(pwa), timeoutMs: 1_000 });
+    if (probe.status !== "ready") throw new Error("probe");
+    await probe.bff.parts.transport.request("chat.abort", { sessionKey: "k" }).catch(() => undefined);
+    render(
+      <PageStopGate adapter={probe.bff.adapter} locale="en">
+        <p>the app</p>
+      </PageStopGate>,
+    );
+    // No new version is waiting: reload past the cached app shell.
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(pwa.reloadFromNetwork).toHaveBeenCalledOnce();
+    // A new version is waiting: activate it.
+    updateReady = true;
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(pwa.applyUpdate).toHaveBeenCalledOnce();
+    expect(pwa.reload).not.toHaveBeenCalled();
   });
 });
 

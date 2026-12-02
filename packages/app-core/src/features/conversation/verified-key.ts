@@ -201,7 +201,9 @@ export function discardIfSignedOut(adapter: SignInAdapter, account: SignedInAcco
 
 // Other windows of this app (same origin) hear about an explicit sign-out too. The message
 // carries only a SHA-256 digest of the account part of the key: no ids, names or secrets.
-const CHANNEL = "dewee:sign-out";
+/** The cross-window channel (and storage key fallback) a sign-out is announced on. */
+export const SIGN_OUT_CHANNEL = "dewee:sign-out";
+const CHANNEL = SIGN_OUT_CHANNEL;
 const DIGEST = /^[0-9a-f]{64}$/;
 
 interface SignOutMessage {
