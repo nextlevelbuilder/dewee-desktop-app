@@ -38,6 +38,7 @@ DETAIL=""
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 ax() { osascript "$AX" "$@" 2>&1; }
 now() { perl -MTime::HiRes=time -e 'printf "%.2f\n", time'; }
+since() { perl -e "printf '%.1f', $(now) - $1"; }
 # A child that exited but was not reaped yet still answers `kill -0`, so read its state.
 alive() { [ -n "$PID" ] && ps -o stat= -p "$PID" 2>/dev/null | grep -qv Z; }
 running() { if alive; then echo yes; else echo no; fi; }
@@ -261,19 +262,31 @@ if launch nothing-unsent && open_chat "" && composer_has ""; then
   shot nothing-unsent
   t0=$(now)
   r=$(ax keys "$PID" cmd-q)
-  # Nothing answers for the user from here on: a prompt would keep the app open for good.
-  # Right after Cmd+Q the window is expected to be gone already; once the app has left the
-  # UI, System Events no longer finds it, so "no app UI" also means no prompt is open.
-  sleep 0.5
+  t_keys=$(since "$t0")
+  # Nothing answers for the user from here on: a prompt would keep the app open for good,
+  # so the app must end unaided. Times are seconds since the keystroke was requested. Once
+  # the app has left the UI, System Events no longer finds it, so no prompt can be open.
   shot nothing-unsent-after-cmd-q
+  t_shot=$(since "$t0")
   n=$(prompts)
+  t_prompts=$(since "$t0")
   [[ "$n" =~ ^[0-9]+$ ]] || n="no app UI"
-  w=$(ax windows "$PID")
-  [[ "$w" =~ ^[0-9]+$ ]] || w="no app UI"
-  d="Cmd+Q ($r): 0.5s later windows=$w, prompts=$n"
+  t_ui="still shown 10s later"
+  while perl -e "exit !($(now) - $t0 < 10)"; do
+    w=$(ax windows "$PID")
+    if [ "$w" = 0 ]; then
+      t_ui="$(since "$t0")s (0 windows)"
+      break
+    elif ! [[ "$w" =~ ^[0-9]+$ ]]; then
+      t_ui="$(since "$t0")s (System Events no longer lists the app)"
+      break
+    fi
+    sleep 0.1
+  done
+  d="Cmd+Q ($r) returned at ${t_keys}s; screenshot at ${t_shot}s; prompts=$n read at ${t_prompts}s; window gone by $t_ui"
   if wait_gone 10 "$t0"; then
     left=$(leftovers)
-    d="$d; the process ended ${GONE_AFTER}s after Cmd+Q with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
+    d="$d; the process ended at ${GONE_AFTER}s with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
     if { [ "$n" = 0 ] || [ "$n" = "no app UI" ]; } && num_is "$EXIT_STATUS" 0 && [ -z "$left" ]; then record 4 PASS "$d"; else record 4 FAIL "$d"; fi
   else
     record 4 FAIL "$d; still running 10s after Cmd+Q, prompts=$(prompts)"
@@ -310,7 +323,9 @@ if launch minimized && open_chat "$TEXT"; then
     record 6 FAIL "harness: the window did not minimize (AXMinimized=$before)"
   else
     begin_item
-    r=$(ax keys "$PID" cmd-q)
+    # Not brought forward first: activating the app could restore the window itself, so
+    # Cmd+Q goes only to an app that is still frontmost after minimizing.
+    r=$(ax keys-as-is "$PID" cmd-q)
     sleep 2.5
     after=$(ax minimized "$PID")
     n=$(prompts)

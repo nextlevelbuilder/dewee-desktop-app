@@ -8,7 +8,9 @@
 --   minimized <pid> / minimize <pid> read or set the first window's minimized state
 --   close-button <pid>               click the first window's red close button
 --   keys <pid> <spec>                cmd-q, cmd-q-twice, cmd-w or type:<text>, sent only
---                                    while the app is frontmost ("not-frontmost" otherwise)
+--                                    after bringing the app forward ("not-frontmost" if it fails)
+--   keys-as-is <pid> <spec>          the same without bringing the app forward: sent only if
+--                                    it is frontmost already; reports AXMinimized just before
 --   count <pid> <role> <needle>      elements of the first window with this role ("*": any)
 --   press <pid> <role> <needle>      AXPress the first match
 --   focus <pid> <role> <needle>      focus the first match (clicks it if focusing fails)
@@ -40,7 +42,17 @@ on run argv
 		tell application "System Events" to click (first button of window 1 of p whose subrole is "AXCloseButton")
 		return "clicked"
 	end if
-	if cmd is "keys" then return my sendKeys(p, item 3 of argv)
+	if cmd is "keys" then
+		if my bringFront(p) is not "true" then return "not-frontmost"
+		return my sendKeys(item 3 of argv)
+	end if
+	if cmd is "keys-as-is" then
+		tell application "System Events"
+			if not (frontmost of p) then return "not-frontmost"
+			set m to (value of attribute "AXMinimized" of window 1 of p) as text
+		end tell
+		return my sendKeys(item 3 of argv) & " (AXMinimized just before: " & m & ")"
+	end if
 	if cmd is "count" then return (count of my findAll(p, item 3 of argv, item 4 of argv)) as text
 	if cmd is "press" then
 		set found to my findAll(p, item 3 of argv, item 4 of argv)
@@ -75,8 +87,7 @@ on bringFront(p)
 	end tell
 end bringFront
 
-on sendKeys(p, spec)
-	if my bringFront(p) is not "true" then return "not-frontmost"
+on sendKeys(spec)
 	tell application "System Events"
 		if spec is "cmd-q" then
 			keystroke "q" using command down
