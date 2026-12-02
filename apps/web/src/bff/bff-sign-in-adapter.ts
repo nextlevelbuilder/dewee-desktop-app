@@ -59,6 +59,18 @@ const sameList = (a: readonly SessionWorkspace[], b: readonly SessionWorkspace[]
 
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
 
+/**
+ * This page's account was signed out in another tab of the browser and another account
+ * signed in there. The page keeps showing `from`, with its unsent work still keyed to it,
+ * and sends nothing more; the one way on is to continue as the account now signed in.
+ */
+export interface AccountChange {
+  /** The account this page still acts for. */
+  from: SignedInAccount;
+  /** The name of the account now signed in in this browser, or null when it could not be read. */
+  to: string | null;
+}
+
 /** Every workspace this member can open now (active or ready), in the BFF's order. */
 export function openWorkspaces(raw: unknown): SessionWorkspace[] {
   const list = typeof raw === "object" && raw !== null ? (raw as { workspaces?: unknown }).workspaces : undefined;
@@ -82,6 +94,10 @@ export class BffSignInAdapter implements SignInAdapter {
   private loadingWorkspace: { fresh: boolean; done: Promise<string | null> } | null = null;
   /** Bumped by every switch and confirmation: only the latest may change the workspace. */
   private switchSeq = 0;
+  private change: AccountChange | null = null;
+  /** The other account's name once the client reported a change (kept if start-up had not finished). */
+  private changedTo: string | null | undefined = undefined;
+  private readonly changeListeners = new Set<() => void>();
 
   constructor(
     private readonly client: BffClient,
@@ -95,6 +111,37 @@ export class BffSignInAdapter implements SignInAdapter {
       if (this.session.status === "signed-in" && !this.signingOut) this.opts.notify?.("session_ended");
       this.set(SIGNED_OUT);
     };
+    client.onAccountChanged = (to) => {
+      this.changedTo = to ? to.displayName || to.email || null : null;
+      this.raiseChange();
+    };
+  }
+
+  /**
+   * The session stays this page's account: switching it to the other one would move this
+   * account's unsent work into it, and signing out would drop it.
+   */
+  private raiseChange(): void {
+    if (this.change || this.changedTo === undefined || this.session.status !== "signed-in") return;
+    this.change = { from: this.session.account, to: this.changedTo };
+    for (const listener of this.changeListeners) listener();
+  }
+
+  /** Set once another account signed in in this browser while this page showed its own. */
+  readonly accountChange = (): AccountChange | null => this.change;
+
+  /** Called when `accountChange` is set. */
+  readonly onAccountChange = (listener: () => void): (() => void) => {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  };
+
+  /**
+   * Continues as the account now signed in: the app starts again from its home page, so
+   * nothing of this page's account (route, conversation, unsent work) is carried into it.
+   */
+  continueAsSignedInAccount(): void {
+    this.nav.assign("/");
   }
 
   /** Restores the session the BFF reports on start-up, with the workspace to open. */
@@ -121,6 +168,8 @@ export class BffSignInAdapter implements SignInAdapter {
         where: this.issuer.host,
       },
     });
+    // Another account may have signed in while start-up read the workspaces.
+    this.raiseChange();
   }
 
   /** Runs before subscribers are notified, so the transport drops the old session's work first. */
