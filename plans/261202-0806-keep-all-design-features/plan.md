@@ -35,11 +35,11 @@ Fixtures are for tests only. A fixture-backed screen never closes an issue and i
 
 ## Capability ids (#111) and their server mapping (#135)
 
-Draft PR #144 implements #111. It adds the kept ids to `FeatureId` and to `DEMO_CAPABILITIES` in `packages/core/src/capabilities.ts`, and exports the list as `KEPT_FEATURE_IDS`. Twelve ids are `dark` and twelve are `gated` in demo builds; production resolves all of them to `gated`. Feature lanes need to know the difference:
+PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DEMO_CAPABILITIES` in `packages/core/src/capabilities.ts`, and exports the list as `KEPT_FEATURE_IDS`. Twelve ids are `dark` and twelve are `gated` in demo builds; PR #153 adds two more `gated` ids, so the count becomes 12 `dark` and 14 `gated` when it merges. Production resolves all of them to `gated`. Feature lanes need to know the difference:
 - A `dark` id shows its screen inside the "off in this build" frame in demo builds.
 - A `gated` id shows nothing.
 
-#135 then resolves each id from the server's capability read (dewee#3366). An id is `live` only when its group, and its child entry where the upstream issue adds one, are `on`. dewee#3366 reports coarse groups today; the `group.child` names below are proposals requested on dewee#3366. #147 and #148 reuse the existing `members` and `usage` ids with server child entries, so they add no id.
+#135 then resolves each id from the server's capability read (dewee#3366). An id is `live` only when its group, and its child entry where the table names one, are `on`. A kept id that enables a write needs its own server entry: `member-roles` needs `members.roles`, and `spend-caps` needs `usage.caps` (the cap read) and `usage.caps_write`. While the server does not report that entry, the id resolves to `gated`, so a group flag alone never turns it on. dewee#3366 reports coarse groups today; the `group.child` names below are proposals requested on dewee#3366. The role-change control of #147 and the spend-cap edits of #148 sit inside the Members and Usage pages, which render in demo builds, so they have their own ids, `member-roles` and `spend-caps`, `gated` in demo builds (PR #153). The pages keep `members` and `usage`.
 
 | Id | Demo state (#144) | Issue | Server group.child (proposal) | Upstream owner |
 | --- | --- | --- | --- | --- |
@@ -65,6 +65,8 @@ Draft PR #144 implements #111. It adds the kept ids to `FeatureId` and to `DEMO_
 | `approval-policy` | dark | #131 | `policy.agent_approvals` | dewee#3399 |
 | `search` | gated | #138 | `search` | dewee#3411 |
 | `crash-reports` | gated | #141 | `diagnostics.crash_reports` | dewee#3415 |
+| `member-roles` | gated (PR #153) | #147 | `members.roles` (requested on dewee#3372) | dewee#3372 |
+| `spend-caps` | gated (PR #153) | #148 | `usage.caps` (requested on dewee#3372) and `usage.caps_write` | dewee#3369 |
 
 No id: #114 (an explicit Cargo feature `dev-reload` and a web build flag, both off in release), #115 and #116 (the native `app_view_origin` command from #85), #139 (local managed policy), #140 (a local preference).
 
@@ -88,9 +90,9 @@ A wave item starts only when its listed blockers are merged into `dev`, in the c
 | Wave | Repo | Items | Blocked by |
 | --- | --- | --- | --- |
 | U-A (running, not this plan) | dewee | dewee#3366–dewee#3370, dewee#3373, dewee#3374 (relay routes) | In flight with the routes agent |
-| C-0 | client | #111 (draft PR #144); then #135 | #111: nothing. #135: dewee#3366; web part after #108; desktop part takes the desktop shared files when ready |
+| C-0 | client | #111 (PR #144, merged); then #135 | #111: nothing. #135: dewee#3366; web part ready (#108 has merged); desktop part takes the desktop shared files when ready |
 | U-B | dewee | dewee#3371, dewee#3372, dewee#3375, dewee#3381, dewee#3382; dewee#3387 (text create); dewee#3409 (agent writes); dewee#3404 (TLS trust capability); parity dewee#3405–dewee#3408 | dewee#3387 after dewee#3370. dewee#3409 after dewee#3371. dewee#3404 after dewee#3366. Each parity issue after its domain's U-A route |
-| C-1 | client | #139; #112 (design note first); #114, #115, #116; #140 | #139 after #107. #112 after #139 and dewee#3404. #114, #115 and #116 after #85; #114 also after #93. #140 after #111. Desktop shared files go by readiness (below) |
+| C-1 | client | #139; #112 (design note first); #114, #115, #116; #140 | #139 after #107 and, for the desktop shared files, #85. #112 after #139 and dewee#3404. #114, #115 and #116 after #85; #114 also after #93. #140 after #111. Desktop shared files go by readiness (below) |
 | External | dewee | dewee#3232 (MCP conformance and Apps bridge) gates #118 and #121; dewee#3234 (attachments) gates the upload half of #128 (dewee#3410) | Delivery owners: the G5a lane (client epic #7) delivers dewee#3232 and the G7 lane (client epic #10) delivers dewee#3234, each under dewee's claim rule. Neither is claimed yet (open item below) |
 | U-C | dewee | dewee#3233 and dewee#3416 (review pipeline), then dewee#3390, which depends on both; dewee#3417 (catalog listing); dewee#3230 (pins, widgets, retract window), then dewee#3400 (room link); dewee#3231 (acceptance revert), then dewee#3403 (metrics); dewee#3418 (run budget); dewee#3395 and dewee#3388 (Google connectors), then dewee#3397 (refund adapter); dewee#3398 (amend); dewee#3399 (cadence policy); dewee#3401 and dewee#3402 (pause, templates); dewee#2865 and dewee#2757 (spend dimensions); dewee#3386 (after dewee#3373); dewee#3410 (after dewee#3234); dewee#3411 (search); dewee#3415 (crash report intake) | Each under its own claim; no claim taken here |
 | C-2 | client | Everything else: #113, #117–#131 not listed above, #137, #138, #141, #147, #148 | #135 and #96 part 2 merged, plus each issue's own gate below |
@@ -115,8 +117,8 @@ C-2 gates per issue:
 - **#137:** dewee#3231.
 - **#138:** dewee#3411.
 - **#141:** dewee#3415 and a privacy review.
-- **#147:** dewee#3372, dewee#3408.
-- **#148:** dewee#3369, dewee#3407.
+- **#147:** dewee#3372, dewee#3408, PR #153 (`member-roles`).
+- **#148:** dewee#3369, dewee#3407, PR #153 (`spend-caps`).
 
 ## Lanes and file ownership (client)
 
@@ -124,8 +126,8 @@ No two parallel lanes edit the same file. Each shared file below has exactly one
 
 | Lane | Issues | Owns |
 | --- | --- | --- |
-| Core ids | #111, then #135 | `packages/core/src/capabilities.ts` (sole owner); #135 also edits `apps/web/src/bff/bff-runtime.ts` (after #108) and `apps/desktop/src/desktop-session.ts` (desktop shared-file rule) |
-| Relay integrator | every wire-up slice | `packages/core/src/protocol.ts` (`CLIENT_METHODS`), the `apps/web/src/bff/*` allowlist, desktop relay commands, and `packages/core/src/index.ts` and `packages/app-core/src/runtime.tsx` after #93 releases them. It alone adds `ClientMethod` entries, one route at a time, in merge order. Starts after #108 merges |
+| Core ids | #111, then #135 | `packages/core/src/capabilities.ts` (sole owner); #135 also edits `apps/web/src/bff/bff-runtime.ts` and `apps/desktop/src/desktop-session.ts` (desktop shared-file rule) |
+| Relay integrator | every wire-up slice | `packages/core/src/protocol.ts` (`CLIENT_METHODS`), the `apps/web/src/bff/*` allowlist, desktop relay commands, and `packages/core/src/index.ts` and `packages/app-core/src/runtime.tsx` after #93 releases them. It alone adds `ClientMethod` entries, one route at a time, in merge order. Can start: #108 has merged |
 | Desktop isolation | #113, #114, #115, #116 | `apps/desktop/src-tauri/src/app_view_scheme.rs` and per-OS `tauri.*.conf.json`, as handed over by #85. Runs after #85 and #93 in the same lane: no third isolation lane |
 | Desktop trust | #139, #112 | New preset and TLS trust modules in `apps/desktop/src-tauri/src/`, `auth/api.rs` and `auth/*` after #107, a native confirmation window, and `screens/login/server-panel.tsx` |
 | Apps | #117, #118, #121 | `features/apps/**` except `panel/*` until #93 merges; `screens/app-store/**`; `screens/{app-detail,app-install,app-sdk}/**` after #30 releases them (#113 and #119 add section files only); `shell/mini-app-dock.tsx`, `shell/dock-persistence.ts` |
@@ -134,25 +136,23 @@ No two parallel lanes edit the same file. Each shared file below has exactly one
 | Work | #119, #125, #126, #137, and the W18 and W30 tiles of #127 | `features/work/**`, `features/conversation/widgets/approval-card.tsx`, `screens/{inbox,tasks,mcp-task}/**` |
 | Admin | #127 (except its Work tiles), #128, #129, #130, #131, #140, #141, #147, #148 | `screens/{usage,knowledge,audit,members,agents}/**`, `screens/settings/**`, a new policy screen, `screens/shared/room-panel.tsx` |
 
-**Desktop shared files** (`apps/desktop/src-tauri/src/lib.rs`, `capabilities/default.json`, `Cargo.toml`, `Cargo.lock`, `build.rs`, `apps/desktop/src/desktop-session.ts`) have one owner at a time. #107 takes them first and #85 second. After that they go by readiness: whichever PR among #135's desktop part, #139, #112, #114, #115, #116, #113 and the relay integrator's desktop commands is ready next takes them, and the others rebase after it merges. A slow #112 therefore never stalls the isolation work. Each lane puts its commands in its own module and adds only a registration line.
+**Desktop shared files** (`apps/desktop/src-tauri/src/lib.rs`, `capabilities/default.json`, `Cargo.toml`, `Cargo.lock`, `build.rs`, `apps/desktop/src/desktop-session.ts`) have one owner at a time. #107 has merged; #85 takes them next. After that they go by readiness: whichever PR among #135's desktop part, #139, #112, #114, #115, #116, #113 and the relay integrator's desktop commands is ready next takes them, and the others rebase after it merges. A slow #112 therefore never stalls the isolation work. Each lane puts its commands in its own module and adds only a registration line.
 
-**Settings navigation.** The canonical list is `SETTINGS_SECTIONS` in `packages/app-core/src/shell/nav.ts`, rendered by `shell/settings-nav.tsx`. `dev` also has local copies in `screens/settings/settings-nav.tsx`, `screens/usage/settings-nav.tsx` and `screens/audit/settings-nav.tsx`. The Admin lane's first PR converges those copies onto `SETTINGS_SECTIONS`; until it merges, no other PR adds a settings entry. After that, new pages (#131, #140, #141, #148) add one entry to `SETTINGS_SECTIONS` and their own section file.
+**Settings navigation.** The canonical list is `SETTINGS_SECTIONS` in `packages/app-core/src/shell/nav.ts`, rendered by `shell/settings-nav.tsx`. `dev` also has local copies in `screens/settings/settings-nav.tsx`, `screens/usage/settings-nav.tsx` and `screens/audit/settings-nav.tsx`. The Admin lane's first PR converges those copies onto `SETTINGS_SECTIONS`; until it merges, no other PR adds a settings entry. After that, new pages (#112's Settings, Server section, #131, #140, #141, #148) add one entry to `SETTINGS_SECTIONS` and their own section file.
 
 **Registration files** (`packages/app-core/src/routes.ts`, `shell/nav.ts`, `shell/messages.ts`, `shell/settings-nav.tsx`) take append-only registration lines. Only the earliest open PR in the C-2 order may touch them; the next one rebases after it merges.
 
 **Home** (`screens/home/{index,home-cards}.tsx`) takes one issue at a time, in this order: #117 (A24), #118 (A22), #127 (A21). Each card is a new file, and only the registration line moves between owners.
 
 **Collisions with in-flight work:**
-- **#144 (draft, #111):** `packages/core/src/capabilities.ts` and the production-gated tests.
+- **#153 (draft):** `packages/core/src/capabilities.ts` and the production-gated tests (#144 has merged).
 - **#96 part 2:** it threads an `AbortSignal` through `Transport.request` (`packages/core/src/transport.ts`), `bff-transport.ts` and the read hooks, and rewrites `features/conversation/errors.ts`. C-2 starts after it merges.
 - **#93 (draft PR #133):** `features/apps/panel/*`, `runtime.tsx`, `packages/core/src/index.ts`, `docs/MCP.md` until it merges.
 - **#85 (in progress):** desktop shared files and the view scheme. Its design is `plans/reports/261202-0818-design-desktop-app-view-origin.md`.
-- **#107:** `auth/*`, `lib.rs`, `desktop-session.ts`, login screens.
-- **#108:** `apps/web/src/bff/*`, `apps/web-worker/*`, `packages/app-core/src/index.ts`.
 - **#30:** app-store, detail, install and SDK screens.
 - **#89:** onboarding test.
 - **G3 room lanes (#5):** rooms and composer.
-- **Resolved:** #102 has merged and #110 is closed.
+- **Resolved:** #102, #107, #108 and #144 have merged, and #110 is closed. #111 stays open although PR #144 implements it; it closes when its done box is checked.
 
 ## Risks
 
@@ -163,7 +163,7 @@ No two parallel lanes edit the same file. Each shared file below has exactly one
 | An isolated app escapes its frame (#113–#116) | Medium × high | Reuse the #85 and #93 escape probes per OS; Security QA before each platform is enabled |
 | A refund is decided by app content, the wrong person, or twice (#119) | Low × high | Host-rendered controls; enabled only with dewee#3397; idempotency; recheck at the side effect |
 | A workspace-reviewed package is shown as official (#113, #117) | Medium × medium | Review record with reviewer role (dewee#3416, served by dewee#3390); a test per surface |
-| A Google connection activates for the wrong person (#118, #128) | Low × high | `pending_confirmation` and a same-user authenticated confirm with a TTL (dewee#3395) |
+| A Google connection activates for the wrong person (#118, #128) | Low × high | `pending_confirmation` and a same-user authenticated confirm with a TTL (dewee#3395); the client shows "Connect <google email>?" and tests expiry, a different user, and a confirm after sign-out or a workspace switch |
 | An undo window has a client-side race (#124, #137) | Medium × medium | The server owns the window; there is no client delay |
 | Metrics computed in the client (#127) | Medium × medium | Server-computed (dewee#3403, dewee#3418); a test that the client does no arithmetic |
 | Upstream issues are slow or reshaped (U-C) | High × medium | Features stay gated; nothing counts as done on fixtures |
@@ -206,12 +206,12 @@ Recorded under D23 in DECISIONS.md.
 
 - **Crash reports (#141):** only to the server's own Gateway (dewee#3415), opt-in only, scrubbed on the device first; local export is the fallback; no third-party processor.
 - **Notes and kanban apps (#118):** notes use Dewee knowledge documents; the kanban app uses workspace tasks.
-- **Google OAuth app (dewee#3395):** an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending the owner's choice of billing account and Google account.
-- **Google connection confirm (dewee#3395, dewee#3388):** every Google connection, personal and shared, is `pending_confirmation` until the same user confirms it through an authenticated request within a TTL.
+- **Google OAuth app (dewee#3395):** an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup.
+- **Google connection confirm (dewee#3395, dewee#3388):** every Google connection, personal and shared, is `pending_confirmation` until the same user confirms it through an authenticated request within a TTL. #118 (Calendar and Sheets) and #128 (Drive) render the pending state with a "Connect <google email>?" confirm and the expiry, and call the confirm through the relay.
 
 ## Owner prerequisites and open items
 
-- **Prerequisite:** a registered Google Cloud OAuth app for Dewee's hosted service. Upstream has no Google connector for Calendar, Drive or Sheets today; tracked on dewee#3395. A temporary staging app is approved and waits on the billing and Google account choice. Bring-your-own clients do not wait for it.
+- **Prerequisite:** a registered Google Cloud OAuth app for Dewee's hosted service. Upstream has no Google connector for Calendar, Drive or Sheets today; tracked on dewee#3395. A temporary staging app is approved, pending owner setup. Bring-your-own clients do not wait for it.
 - **Open:** dewee#3232 and dewee#3234 have named delivery lanes (G5a for dewee#3232, G7 for dewee#3234) but no claim yet. #118, #121 and the upload half of #128 cannot finish until they are claimed and merged.
 
 ## Assumptions

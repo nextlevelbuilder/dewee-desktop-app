@@ -110,6 +110,8 @@ describe("capabilities", () => {
     "approval-policy",
     "search",
     "crash-reports",
+    "member-roles",
+    "spend-caps",
   ];
 
   it("lists every kept design feature exactly once", () => {
@@ -122,6 +124,14 @@ describe("capabilities", () => {
       expect(Object.hasOwn(DEMO_CAPABILITIES, id), id).toBe(true);
       expect(["dark", "gated"], id).toContain(DEMO_CAPABILITIES[id]);
     }
+  });
+
+  it("keeps the role and spend-cap ids gated in demo builds while members and usage stay demo", () => {
+    const demo = createCapabilities(DEMO_CAPABILITIES);
+    expect(demo.get("members")).toBe("demo");
+    expect(demo.get("usage")).toBe("demo");
+    expect(demo.get("member-roles")).toBe("gated");
+    expect(demo.get("spend-caps")).toBe("gated");
   });
 });
 
