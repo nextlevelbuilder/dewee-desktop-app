@@ -224,21 +224,9 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - *Test:* each cap plus one fails, including a template that expands past 500 nodes and a cycle through `{componentId, path}` children.
 
 **S3. `navOpen`.**
-- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`. A URL is refused when any of these holds:
-  - it is not `https`;
-  - its origin is an identity endpoint the Gateway knows: Dewee SSO and every configured connector IdP, covering their authorize, token, device-grant and verification pages;
-  - it carries a credential-shaped query parameter: `code`, `token`, `access_token`, `id_token`, `client_secret` or `password`.
-
-  The Gateway maintains the list, and the host applies the copy it reads. An allowed URL opens in the external browser (on web, a `noopener` tab) only after a user-initiated host-chrome confirmation (docs/MCP.md). The confirmation shows the full URL with the full origin prominent, in both Unicode and punycode forms when they differ, and flags query strings built from data. The main WebView never navigates. All checks run at click time.
+- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`. A URL is refused if it is not `https`; if its origin is an identity endpoint the Gateway knows (Dewee SSO and every configured connector IdP: authorize, token, device-grant and verification pages); or if it carries a credential-shaped query parameter (`code`, `token`, `access_token`, `id_token`, `client_secret`, `password`). The Gateway maintains the list, and the host applies the copy it reads. An allowed URL opens in the external browser (on web, a `noopener` tab) only after a user-initiated host-chrome confirmation (docs/MCP.md). The confirmation shows the full URL with the full origin prominent, in both Unicode and punycode forms when they differ, and flags query strings built from data. The main WebView never navigates. All checks run at click time.
 - *Enforced at:* signed catalog (argument schema), Gateway contract (identity-endpoint list, ref resolution, recheck at dispatch), host runtime (confirmation). *Denial:* `EFFECT_DENIED` with reason `nav_refused` (proposal); the host shows the named reason and opens nothing.
-- *Test:* each of these is refused or flagged:
-  - `javascript:` and `http:`;
-  - the SSO authorize page and a connector IdP's device-verification page;
-  - an otherwise allowed URL with `?access_token=` or `?code=`;
-  - a homograph host;
-  - a data-built query.
-
-  In every case, the main WebView's location never changes.
+- *Test:* `javascript:`, `http:`, the SSO authorize page, a connector IdP's device-verification page, an otherwise allowed URL with `?access_token=` or `?code=`, a homograph host and a data-built query are each refused or flagged, and the main WebView's location never changes.
 
 **S4. `mediaPlay` (images only in the first slice).**
 - *Control:* `mediaRef` is an attachment id, never a URL. Each fetch is authorized per viewer and per requester, through the dewee#3234 pipeline (sniff, re-encode, strip metadata). Only still PNG, JPEG and WebP up to 40 MP (proposal) are accepted; SVG, animation, audio and video are refused. Nothing loads before the gesture: the media widget shows a placeholder until `mediaPlay`.
