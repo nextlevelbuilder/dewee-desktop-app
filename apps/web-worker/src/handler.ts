@@ -31,7 +31,8 @@ import {
   sessionCookie,
   withCookies,
 } from "./http";
-import { authorizeUrl, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
+import type { IssuerReadiness } from "./issuer-readiness";
+import { authorizeUrl, CLIENT_API, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
 import { type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
 import type { SessionApi, SessionView } from "./session-store";
@@ -55,10 +56,11 @@ export interface Deps {
   session(id: string): SessionApi;
   fetch: typeof fetch;
   now: () => number;
+  /** The isolate's issuer readiness check, run before a sign-in start leaves for the issuer. */
+  readiness: IssuerReadiness;
 }
 
 const LOGIN_TTL_MS = 10 * 60_000;
-const CLIENT_API = "/api/client/v1";
 const RELAY_TIMEOUT_MS = 30_000;
 
 const loginFailure = (reason: SignInFailure) => redirect(`/login?${SIGN_IN_QUERY}=${reason}`, 303);
@@ -192,6 +194,10 @@ const sessionEnded = () =>
 
 const unavailable = () => errorResponse(503, "sign_in_unavailable", "Sign-in for this app is not available right now.");
 
+/** The BFF's own answer when the upstream could not answer usefully: 503 when nothing came back, else the upstream's 5xx status. */
+const upstreamUnavailable = (status = 503, extra: { retryAfterSeconds?: number } = {}) =>
+  errorResponse(status, "upstream_unavailable", "Dewee is not reachable. Try again.", extra);
+
 /** A URL's host name as DNS compares it: lower case, without a trailing dot. */
 const hostName = (url: URL) => url.hostname.toLowerCase().replace(/\.$/, "");
 
@@ -292,6 +298,14 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   if (!(await signInAllowed(request, deps))) {
     console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "rate_limited", step: "login" }));
     return rateLimited();
+  }
+  // Nobody is sent to an issuer that cannot take the sign-in (down, too slow, or without the
+  // client API): the app explains it instead. Checked before anything is created or replaced,
+  // so another tab's pending sign-in and its cookie stay as they are.
+  const issuer = await deps.readiness.check(config.signIn.issuer, deps.fetch, deps.now);
+  if (!issuer.ready) {
+    console.warn(JSON.stringify({ event: "bff.sign_in", outcome: "issuer_unavailable", code: loggableCode(issuer.code) }));
+    return loginFailure("unavailable");
   }
   // A sign-in already pending in this browser (another tab) is replaced. Its `state` is kept,
   // so that tab's return can be told the sign-in continued elsewhere.
@@ -410,7 +424,11 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
   }
 }
 
-/** Passes the upstream answer through with only its content type, retry hint and status. */
+/**
+ * Passes the upstream answer through with only its content type, retry hint and status. An
+ * upstream failure (5xx) keeps its status and retry hint but gets the BFF's own envelope, so
+ * nothing of its body, whatever its shape, reaches the browser.
+ */
 function relayResponse(upstream: Response): Response {
   const type = upstream.headers.get("content-type") ?? "";
   const known = /^application\/json\b/i.test(type) || /^text\/event-stream\b/i.test(type);
@@ -425,9 +443,14 @@ function relayResponse(upstream: Response): Response {
       return errorResponse(404, "client_api_unavailable", "Sign-in for this app is not available on this server.");
     return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
   }
-  const headers = new Headers({ "content-type": type, "cache-control": "no-store" });
   const retryAfter = upstream.headers.get("retry-after");
-  if (retryAfter && /^\d{1,6}$/.test(retryAfter)) headers.set("retry-after", retryAfter);
+  const retryHint = retryAfter && /^\d{1,6}$/.test(retryAfter) ? retryAfter : null;
+  if (upstream.status >= 500) {
+    void upstream.body?.cancel();
+    return upstreamUnavailable(upstream.status, retryHint ? { retryAfterSeconds: Number(retryHint) } : {});
+  }
+  const headers = new Headers({ "content-type": type, "cache-control": "no-store" });
+  if (retryHint) headers.set("retry-after", retryHint);
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
@@ -485,8 +508,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   if (refused) return refused;
 
   let access = await session.accessToken();
-  if (!access.ok)
-    return access.reason === "ended" ? sessionEnded() : errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
+  if (!access.ok) return access.reason === "ended" ? sessionEnded() : upstreamUnavailable();
   if (op.name === "workspaces") {
     // An explicit retry reads the upstream again; otherwise a recent "no open workspace" answer is reused.
     if (op.fresh) await session.forgetWorkspaces();
@@ -501,8 +523,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
     // The access token was refused before anything ran: refresh once (unless another request did) and retry.
     void upstream.body?.cancel();
     access = await session.refreshAfterReject(access.token);
-    if (!access.ok)
-      return access.reason === "ended" ? sessionEnded() : errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
+    if (!access.ok) return access.reason === "ended" ? sessionEnded() : upstreamUnavailable();
     upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
     if (upstream?.status === 401) {
       void upstream.body?.cancel();
@@ -510,7 +531,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
       return sessionEnded();
     }
   }
-  if (!upstream) return errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
+  if (!upstream) return upstreamUnavailable();
   if (upstream.status >= 500) console.warn(JSON.stringify({ event: "bff.relay", op: op.name, status: upstream.status }));
   return forAccount(op.name === "workspaces" ? await workspacesResponse(upstream, session) : relayResponse(upstream), account);
 }
