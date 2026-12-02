@@ -1,8 +1,8 @@
 # Lane 3 (declarative composition): security controls for gate 4
 
-> **Design only.** Nothing here is implemented. Gate 4 closed on 2026-12-02 for the **personal-DM beta scope only**, with no blockers in the round-3 re-QA. Its conditions are written into this revision and must be recorded in the dewee#3419 Gateway contract before any implementation issue is opened. Shared rooms stay closed until a separate independent re-QA. Only the names fixed on dewee#3419 are final: the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay` (each `requiresUserActivation`), the A2UI 1.0 messages, and an outer Gateway envelope that carries `textFallback`, the revision and the catalog pin. Every other route, key, reason code, placeholder and number is a **proposal**.
+> **Design only.** Nothing here is implemented. Gate 4 is scoped to **personal-DM beta only**. Round 3 found no blockers; round 4 found two (R4-B1, R4-B2) and one condition (R4-S1), all addressed in this revision, which awaits a delta check. The conditions must be recorded in the dewee#3419 Gateway contract before any implementation issue is opened. Shared rooms stay closed until a separate independent re-QA. Only the names fixed on dewee#3419 are final: the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay` (each `requiresUserActivation`), the A2UI 1.0 messages, and an outer Gateway envelope that carries `textFallback`, the revision and the catalog pin. Every other route, key, reason code, placeholder and number is a **proposal**.
 
-Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It was revised the same day for the round-2 re-QA (2 BLOCKER, 9 SHOULD, 3 NIT) and the round-3 re-QA (no BLOCKER, 8 SHOULD, 3 NIT). Appendix A maps each round-2 and round-3 finding. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
+Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It was revised the same day for the round-2 re-QA (2 BLOCKER, 9 SHOULD, 3 NIT) the round-3 re-QA (no BLOCKER, 8 SHOULD, 3 NIT) and the round-4 delta (2 BLOCKER, 1 SHOULD, 2 NIT). Appendix A maps each finding from rounds 2 to 4. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
 
 **Threat model, as in the QA.** The attackers are a prompt-injected agent, a publisher, a room member who writes shared keys, and replayed client messages. Lane 3 has no sandbox: it renders in the trusted main WebView. Every control below therefore has a **Gateway** half that is the authority, and a **host** half that is defence in depth and UX. A client check is never authorization.
 
@@ -10,7 +10,7 @@ Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. Thi
 
 ## 1. Decisions (2026-12-02; the owner can reverse each)
 
-Both were decided under the owner's mini-app delegation ("Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn").
+U1 and U2 were decided under the owner's mini-app delegation ("Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn").
 
 **U1. Shared-room consent for lane 3.**
 - When the agent writes paths on its own surface (`createSurface`, `updateComponents`, `updateDataModel`), that is agent output and needs no consent.
@@ -18,6 +18,8 @@ Both were decided under the owner's mini-app delegation ("Advisor tự quyết n
 - **In beta, lane 3 runs only in personal DMs.** Shared rooms open only after these controls pass an independent re-QA. This narrows beta scope A for lane 3, and it is the fifth reversible point of the D23 amendment (follow-up in appendix E).
 
 **U2. Signing keys.** The core catalog verifies only against Dewee's catalog key, which is built into the client. A self-hosted Gateway signs its own published compositions with its own deployment key. That signature never verifies on another deployment, and a deployment key can never sign catalog content (mechanism in B6). On Dewee's hosted deployment, community compositions are signed with a Dewee composition-publishing key. That key is separate from the catalog-signing key and is distinguished by the `purpose` field, so it never verifies as a catalog.
+
+**U3. Tool results never reach the agent in beta** (decided 2026-12-02 under the coordinator's delegation after the round-4 re-QA). A lane-3 `toolCall` result is never passed to the agent in any form: not as context, not in a transcript, not as `action.context` or `agent.message` data, and not as a shared value. The alternative considered, a per-call check of the exact call against the agent's own authority, is a post-beta design item (appendix E), not an active path.
 
 **Personal DM**, as in the bridge note: a room whose only human member is the requester, with the agent as the other party. The Gateway decides this, never the client. Any other room is *shared*.
 
@@ -35,9 +37,9 @@ Both were decided under the owner's mini-app delegation ("Advisor tự quyết n
 
 **Actions carry no arguments; they carry versions.** An action is `(surfaceId, sourceComponentId)` plus these `action.metadata.extensions` (proposals):
 - `dewee_revision`;
-- `dewee_sourceVersions`: the data version the host rendered for each source path of the binding;
+- `dewee_sourceVersions`: the data version of each source path of the binding, as of the host's last committed paint, never newer data it holds but has not painted;
 - `dewee_rowKey`: for a control inside a list template, the item id, never an index;
-- `dewee_pendingWrites`: the clicker's unsynced two-way input values, each `{path, value, baseVersion}`;
+- `dewee_pendingWrites`: the clicker's unsynced two-way input values, each `{path, value, baseVersion}`, or `{listPath, rowId, relativePath, value, baseVersion}` inside a list template, never an index. The Gateway resolves the row by id under the lock, and a missing row returns `stale`;
 - `dewee_idempotencyKey`.
 
 The Gateway runs one transaction for the action, under one consistent view of the surface:
@@ -58,7 +60,7 @@ Any mismatch, or a refused pending write, returns `EFFECT_DENIED` with reason `s
 | Scope | Held by | Visible to | Provenance labels the Gateway records per path |
 | --- | --- | --- | --- |
 | shared | Gateway, ordered by revision | room members (in beta, the requester only); the agent never reads the model and receives data only as compiled action context (B2) | `agent`, `user_input:{principal}`, `shared_by:{principal, resource ref}` (B4) |
-| personal (default) | Gateway, per principal | that principal | `agent`, `user_input`, `viewer_read:{resource ref}`; every `toolCall` result carries `viewer_read:{tool ref}` (B4) |
+| personal (default) | Gateway, per principal | that principal | `agent`, `user_input`, `viewer_read:{resource ref}`, `viewer_only:{ref}` (B4) |
 | ephemeral | host only, never sent | that tab | none; it never reaches the Gateway or the agent |
 
 Provenance and scope come only from the Gateway's own record. A label or value the client claims is never used for authorization.
@@ -66,7 +68,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
 **Label rules.**
 1. **Labels follow the value, and the strictest one sticks.** A user edit of a `viewer_read` value, or a `dataSet` copy of one, keeps `viewer_read:{ref}`, and the refs accumulate. Only an agent write of its own literal, or a delete, resets a path's label.
 2. **Containers take the strictest descendant label.** A binding on `/` or on any parent object takes the join of every descendant's label. So does "send the whole form".
-3. **Unknown labels are denied.** A label not named in this table is denied by default, and so is `user_input` of another principal. `shared_by` keeps every `viewer_read` ref of the shared value, and passes to the agent only with shared-room consent (B2) and when the agent's delegation covers each of those refs. A value with several `viewer_read` refs passes only if every ref is covered.
+3. **Unknown labels are denied.** A label not named in this table is denied by default, and so is `user_input` of another principal. `viewer_only` is the strictest label and is never passed to the agent in beta (U3); it sticks through edits, copies, containers and shares like any other label. `shared_by` keeps every `viewer_read` ref of the shared value, and passes to the agent only with shared-room consent (B2) and when the agent's delegation covers each of those refs. A value with several `viewer_read` refs passes only if every ref is covered.
 4. **No lane-4 participant.** Lane-3 surfaces accept no lane-4 widget as a reader or writer of their data model. This is decided for beta and recorded on dewee#3419. An attach request is refused with reason `lane4_not_allowed`. A later design must add an `app:{install, digest}` label that is never `user_input` and always prompts.
 
 **Accepted residual risk.** Clipboard paste turns any text into `user_input`, including text an agent asked the user to copy. This is accepted: pasting is a deliberate act of the clicker, and the action line and the confirmation (S9) show what is sent.
@@ -93,18 +95,15 @@ Provenance and scope come only from the Gateway's own record. A label or value t
 - *Control:*
   - The Gateway builds the context only from the paths the compiled binding declares, reading the values from its own model (§2). Ephemeral values never qualify.
   - Values with provenance `agent` pass. Values labelled `user_input` of the clicker pass without a delegation check, because they are text the clicker typed into this surface and chose to send by pressing the control. Under the sticky-label rule (§2), such a value can never carry data read with the viewer's authority.
-  - A `viewer_read:{ref}` value passes only when the agent's delegation covers `ref` and the resource ACL allows it, both checked at action time.
+  - A `viewer_read:{ref}` value passes only when the agent's delegation covers `ref` and the resource ACL allows it, both checked at action time. A `viewer_only` value never passes in beta (U3, B4).
   - **Shared rooms (not in beta; open after re-QA):** every action that sends data to the agent also needs consent (a). The consent is single-use and Gateway-minted. It is bound to `(clicker, surfaceId, revision, componentId, SHA-256 of the canonical context)` and shown only to the clicker as trusted host chrome.
 - *Enforced at:* Gateway contract (effect engine).
-- *Denial:*
-  - The whole action fails with `EFFECT_DENIED`, reason `delegation` or `consent_declined`/`consent_timeout` (proposals). It is never partially sent.
-  - The agent receives the typed refusal.
+- *Denial:* the whole action fails with `EFFECT_DENIED`, reason `delegation` or `consent_declined`/`consent_timeout` (proposals). It is never partially sent, and the agent receives the typed refusal.
 - *Test:*
   - A composition that declares a `viewer_read` path of a resource outside the agent's delegation is denied.
   - A client that sends extra context keys or altered values has them ignored, and the agent receives the Gateway-read values only.
   - Laundering: the user edits one character of a `viewer_read` value in an input, and the action is still denied on delegation.
-  - Context bound to the parent of a `viewer_read` leaf, or to `/`, is denied. So is a value with two refs when only one is covered, and a lane-4 attach to a lane-3 surface.
-  - A value carrying a label not named in §2 is denied, and so is a value labelled `user_input` of a principal other than the clicker.
+  - Context bound to the parent of a `viewer_read` leaf, or to `/`, is denied. So is a value with two refs when only one is covered, a lane-4 attach to a lane-3 surface, a value carrying a label not named in §2, and a value labelled `user_input` of a principal other than the clicker.
   - Shared-room fixtures: one consent cannot be reused, and it cannot cover a changed value digest.
 
 **B3. `action.userMessage` used for impersonation.**
@@ -121,7 +120,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   - Viewer-authority results (no-prompt reads, `query`, `live`, read results from `toolCall`) land only in the clicker's personal scope.
   - Moving a value from personal to shared is a room post. It needs a `dataSet` with a trusted "Share with room" confirmation that shows the value.
   - Two-way inputs may bind only to personal or ephemeral paths.
-  - **`toolCall` results never enter a run.** The effect engine runs a lane-3 `toolCall` as the clicker, outside any agent run. Its result lands only in the clicker's personal scope, labelled `viewer_read:{tool ref}` (§2). It is never added to a run transcript or to the agent's context. Its tool events use the metadata-only projection recorded on dewee#3419, which carries no arguments and no result. The agent can receive a result only as B2-compiled action context, which passes only when the agent's delegation covers that ref. A run transcript therefore holds only B2-compiled context, which in a personal DM is the same class of content as the requester's own DM messages. If the Gateway cannot run a lane-3 `toolCall` outside a run, dewee#3439 becomes a beta flag prerequisite (appendix B).
+  - **`toolCall` results never enter a run.** The effect engine runs a lane-3 `toolCall` as the clicker, outside any agent run. Its result lands only in the clicker's personal scope, labelled `viewer_only:{ref}` (§2). In beta it never reaches the agent in any form (U3): not in a run transcript or the agent's context, not as `action.context` or `agent.message` data, and not as a shared value. The compiler refuses a binding that sends a `toolCall` target path to the agent, and B2 denies any value labelled `viewer_only` at action time, so edits, copies, containers and shares cannot launder it. A `query` or `live` result whose ref is not one resource with a checkable ACL, such as a search or a set of resources, is labelled `viewer_only` too. Tool events use the metadata-only projection recorded on dewee#3419, which carries no arguments and no result. A run transcript therefore holds only B2-compiled context, which in a personal DM is the same class of content as the requester's own DM messages. If the Gateway cannot run a lane-3 `toolCall` outside a run, dewee#3439 becomes a beta flag prerequisite (appendix B).
 
   | Write kind | May target |
   | --- | --- |
@@ -130,10 +129,10 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   | `toolCall` read result, `query`, `live` | clicker's personal |
   | `toolCall` write result (status only) | clicker's personal |
   | `dataSet`, any source | clicker's personal; the label follows the value (§2) |
-  | `dataSet` to shared, any source | shared, only after the trusted "Share with room" confirmation showing the value; the label becomes `shared_by` and keeps every `viewer_read` ref |
+  | `dataSet` to shared, any source | shared, only after the trusted "Share with room" confirmation showing the value; the label becomes `shared_by` and keeps every `viewer_read` ref and any `viewer_only` label |
 - *Enforced at:* Gateway contract (compile; result landing).
 - *Denial:* an illegal target fails compile; a share the user declines leaves no write and is audited.
-- *Test:* viewer B's `query` result bound to a shared key, and a two-way input bound to a shared key, are refused at compile; a `dataSet` to shared without the confirmation is refused; a `dataSet` copy of a `viewer_read` value into another personal path keeps the label; in a shared-room fixture, B's read never appears in A's model; a `toolCall` result never appears in a run transcript, the agent's context or a tool event's content, and sending it as action context is denied unless the agent's delegation covers its ref.
+- *Test:* viewer B's `query` result bound to a shared key, and a two-way input bound to a shared key, are refused at compile; a `dataSet` to shared without the confirmation is refused; a `dataSet` copy of a `viewer_read` value into another personal path keeps the label; in a shared-room fixture, B's read never appears in A's model; a `toolCall` result never appears in a run transcript, the agent's context or a tool event's content; a binding that sends a `toolCall` target path as context fails compile; and the agent holds the tool but not the resource the clicker read, while the result reaches context through an edit, a `dataSet` copy, a parent binding or a share: denied every time.
 
 **B5. "Always allow" that survives agent patches.**
 - *Control:*
@@ -184,7 +183,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
 **B8. Gesture integrity.**
 - *Control (host):*
   - Only `isTrusted` events count. The catalog has no autofocus, and the host never moves focus into a composition.
-  - Every actionable control ignores pointer and key input for 500 ms (proposal) after an update changes the control itself, a component on its ancestor chain, or any value the control renders or reads (its label, its visibility and its source paths, resolved against its row); after it enters the viewport, including by scroll-into-view; and while any host overlay is open or within 500 ms of it closing. Updates elsewhere on the surface do not start a dwell, so a live value streaming beside a control never blocks it. The control also ignores input while off-screen (IntersectionObserver). At pointer-down, the host compares the control's box with its box 500 ms earlier, and any move refuses the click. That check covers a sibling inserted above the control. The host coalesces render-affecting updates to at most 2 per second per surface (proposal). *Accepted residual risk:* text beside a control can change without a dwell; what runs is bound by the control's own label (B3) and, for prompted effects, by the Gateway-rendered confirmation (S9).
+  - Every actionable control ignores pointer and key input for 500 ms (proposal) after an update changes the control itself, a component on its ancestor chain, or any value the control renders or reads (its label, its visibility and its source paths, resolved against its row); after it enters the viewport, including by scroll-into-view; and while any host overlay is open or within 500 ms of it closing. Updates elsewhere on the surface do not start a dwell, so a live value streaming beside a control never blocks it. The control also ignores input while off-screen (IntersectionObserver). At pointer-down, the host compares the control's box with its box 500 ms earlier, and any move refuses the click. That check covers a sibling inserted above the control. The host coalesces render-affecting updates to at most 2 per second per surface (proposal); each dwell starts when the change is painted, not when it is received, and every version the host sends comes from its last committed paint (§2). *Accepted residual risk:* text beside a control can change without a dwell; what runs is bound by the control's own label (B3) and, for prompted effects, by the Gateway-rendered confirmation (S9).
   - "Covered" is decidable without engine occlusion APIs, because the catalog has no overlay or positioning (S8), so only host chrome can cover a control. IntersectionObserver v2 is not relied on: its support across WebView2, WKWebView and WebKitGTK is [UNVERIFIED].
   - **Lane-4 views never overlap lane-3 surfaces.** Under the #158 decision, they run in a separate window by default. That window can still sit over the main window, so it is never transparent and never always-on-top. If the spike instead selects a child webview, the host never places one over or next to a lane-3 surface. Lane-3 controls ignore input while the main window is not the active window (the click that activates it is dropped), and while any lane-4 window or view intersects the surface in screen coordinates. Whether fully transparent pixels of a layered window pass clicks through on Windows is [UNVERIFIED]; the #158 spike checks it (appendix B).
   - Trusted confirmations arm after 500 ms. A press that started before arming is ignored. Allow is never default-focused, and Enter never activates it.
@@ -198,7 +197,8 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   - A double-click whose second press lands on a newly opened Allow is not allowed; a synthetic `dispatchEvent` click is ignored.
   - Versions: an agent changes a source value after render, or deletes `/x` and writes it again before a click with the old version: `stale`, nothing runs. An agent write racing the action on the same source path gives `stale` or a run on the value from before the write, never a mix.
   - Lists: a reorder gives `stale` without an item key; with one, the click still targets the same row, and a click within 500 ms of the move is refused by the box check. An append to a keyed 50-row list keeps the existing row ids and versions, and a click on row 10 runs.
-  - Typed input: the user types into a source field and clicks within the sync rate cap, and the typed value runs, never stale because of the user's own write. After a `stale` caused by an agent write, the typed text is still in the field.
+  - Typed input: the user types into a source field and clicks within the sync rate cap, and the typed value runs, never stale because of the user's own write. After a `stale` caused by an agent write, the typed text is still in the field. The user types in row B, the agent inserts a row at the top while the write is pending, and the user clicks: the value lands in row B or the result is `stale`, never in a neighbour; a write naming a deleted row gives `stale`.
+  - Paint: an update to a source path is received but not yet painted when the user clicks: `stale`, because the host sent the painted versions; the dwell for that update starts at its paint.
   - Streaming: unrelated paths, and a `live` ticker updating 5 times a second elsewhere on the surface, never block or stale a control that does not read them. Three consecutive `stale` results on one control show "This content keeps changing".
   - Windows: while the main window is inactive the first click is dropped, and while a lane-4 window or view intersects the surface input is ignored.
   - A replayed action with an old revision is denied; a throwing widget leaves the stop control usable.
@@ -240,7 +240,7 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 - *Test:* each cap plus one fails, including a template that expands past 500 nodes and a cycle through `{componentId, path}` children.
 
 **S3. `navOpen`.**
-- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`. A URL is refused if it is not `https`; if its origin is an identity endpoint the Gateway knows (Dewee SSO and every configured connector IdP: authorize, token, device-grant and verification pages); or if it carries a credential-shaped query parameter (`code`, `token`, `access_token`, `id_token`, `client_secret`, `password`). The Gateway maintains the list, and the host applies the copy it reads. The Gateway also refuses, rather than flags, any URL whose data-bound part carries a `viewer_read` or `shared_by` label (§2), so read data cannot leave through a link. An allowed URL opens in the external browser (on web, a `noopener` tab) only after a user-initiated host-chrome confirmation (docs/MCP.md). The confirmation shows the full URL with the full origin prominent, in both Unicode and punycode forms when they differ, and flags query strings built from data. The main WebView never navigates. All checks run at click time.
+- *Control:* the target is `{ref}`, a typed in-app reference the Gateway resolves against the viewer's ACL, or `{url}`. A URL is refused if it is not `https`; if its origin is an identity endpoint the Gateway knows (Dewee SSO and every configured connector IdP: authorize, token, device-grant and verification pages); or if it carries a credential-shaped query parameter (`code`, `token`, `access_token`, `id_token`, `client_secret`, `password`). The Gateway maintains the list, and the host applies the copy it reads. The Gateway also refuses, rather than flags, any URL whose data-bound part carries a `viewer_read`, `viewer_only` or `shared_by` label (§2), so read data cannot leave through a link. An allowed URL opens in the external browser (on web, a `noopener` tab) only after a user-initiated host-chrome confirmation (docs/MCP.md). The confirmation shows the full URL with the full origin prominent, in both Unicode and punycode forms when they differ, and flags query strings built from data. The main WebView never navigates. All checks run at click time.
 - *Enforced at:* signed catalog (argument schema), Gateway contract (identity-endpoint list, ref resolution, recheck at dispatch), host runtime (confirmation). *Denial:* `EFFECT_DENIED` with reason `nav_refused` (proposal); the host shows the named reason and opens nothing.
 - *Test:* `javascript:`, `http:`, the SSO authorize page, a connector IdP's device-verification page, an otherwise allowed URL with `?access_token=` or `?code=`, a homograph host and a data-built query are each refused or flagged; a query built from a `viewer_read` value is refused; the main WebView's location never changes.
 
@@ -287,10 +287,10 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 ## 5. NITs, flags, dependencies, rollback and follow-ups
 
 These are in the companion appendix, `261202-1130-design-lane3-composition-security-controls-appendix.md`:
-- A: the round-2 and round-3 re-QA resolution maps;
+- A: the round-2, round-3 and round-4 re-QA resolution maps;
 - B: dependencies wired as flag prerequisites, release checks or compile-time refusals (dewee#3434, dewee#3234, dewee#3435, dewee#3439, #158);
 - C: the NITs;
 - D: flags, rollback, order and test layers;
 - E: the gate-6 docs follow-ups.
 
-No design question is open. Every decision recorded here was made on 2026-12-02 under the mini-app delegation, and the owner can reverse it.
+No design question is open. Every decision recorded here was made on 2026-12-02, under the mini-app delegation or, for U3, the coordinator's delegation, and the owner can reverse it.
