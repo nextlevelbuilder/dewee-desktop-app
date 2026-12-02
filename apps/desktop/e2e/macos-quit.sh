@@ -96,6 +96,8 @@ wait_gone() { # timeout seconds, start time; sets EXIT_STATUS and GONE_AFTER
   wait "$PID"
   EXIT_STATUS=$?
   log "[$SCENARIO] pid $PID ended after ${GONE_AFTER}s with status $EXIT_STATUS"
+  # Reaped: forget it, so the exit trap can never signal a reused pid.
+  PID=""
   return 0
 }
 
@@ -142,6 +144,7 @@ stop_app() {
   wait_gone 10 "$(now)" || {
     kill -9 "$PID" 2>/dev/null
     wait "$PID" 2>/dev/null
+    PID=""
   }
 }
 
