@@ -128,6 +128,7 @@ describe("capability gating", () => {
     expect(parts.parts.capabilities.get("chat")).toBe("live");
     expect(parts.parts.capabilities.get("approvals")).toBe("gated");
     for (const id of KEPT_FEATURE_IDS) expect(parts.parts.capabilities.get(id), id).toBe("gated");
+    for (const id of ["member-roles", "spend-caps"] as const) expect(parts.parts.capabilities.get(id), id).toBe("gated");
     expect(openWorkspaces({ workspaces: [{ id: "x", status: "suspended" }] })).toEqual([]);
   });
 });
