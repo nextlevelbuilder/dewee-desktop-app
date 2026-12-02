@@ -109,6 +109,45 @@ describe("web PWA host updates", () => {
     expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: false });
   });
 
+  it("asks for a later update in the same tab after a silent activation, and reloads once accepted", async () => {
+    let deployed = "assets/index-NEW.js";
+    const browser = stubBrowser({
+      entry: "/assets/index-NEW.js",
+      deployedWorker: async () => new Response(`precacheAndRoute([{url:"${deployed}",revision:null}])`),
+    });
+    const host = createWebPwaHost();
+    updateWaiting();
+    await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
+    sw.options.onNeedReload?.();
+    // A newer build is deployed while this tab stays open.
+    deployed = "assets/index-NEWER.js";
+    updateWaiting();
+    await vi.waitFor(() => expect(host.getSnapshot().updateReady).toBe(true));
+    await host.applyUpdate();
+    expect(sw.updateSW).toHaveBeenLastCalledWith(true);
+    sw.options.onNeedReload?.();
+    expect(browser.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told when another tab takes a later update after a silent activation", async () => {
+    let deployed = "assets/index-NEW.js";
+    const browser = stubBrowser({
+      entry: "/assets/index-NEW.js",
+      deployedWorker: async () => new Response(`precacheAndRoute([{url:"${deployed}",revision:null}])`),
+    });
+    const host = createWebPwaHost();
+    updateWaiting();
+    await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
+    sw.options.onNeedReload?.();
+    deployed = "assets/index-NEWER.js";
+    updateWaiting();
+    await vi.waitFor(() => expect(host.getSnapshot().updateReady).toBe(true));
+    // Another tab chose Reload now.
+    sw.options.onNeedReload?.();
+    expect(browser.reload).not.toHaveBeenCalled();
+    expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: true });
+  });
+
   it("asks when the deployed worker brings another version, or cannot be read", async () => {
     const cases: Array<() => Promise<Response>> = [
       async () => new Response('precacheAndRoute([{url:"assets/index-OTHER.js",revision:null}])'),

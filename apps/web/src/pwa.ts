@@ -95,7 +95,7 @@ export function createWebPwaHost(): PwaHost {
   };
   /** Set when the user chose Reload now in this tab. */
   let accepted = false;
-  /** Set when this page already runs the version the waiting worker brings. */
+  /** Set while the worker for the version this page already runs takes control; that takeover clears it. */
   let current = false;
   const update = (patch: Partial<PwaSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
@@ -131,6 +131,7 @@ export function createWebPwaHost(): PwaHost {
   const updateSW = registerSW({
     immediate: true,
     onNeedRefresh: () => {
+      current = false;
       const entry = entryScript();
       if (entry === null) {
         update({ updateReady: true });
@@ -152,7 +153,10 @@ export function createWebPwaHost(): PwaHost {
     // not ask for it. Only the tab that accepted reloads; the others keep their drafts. A
     // tab that already runs the new version has nothing to reload.
     onNeedReload: () => {
-      if (current) return;
+      if (current) {
+        current = false;
+        return;
+      }
       if (accepted) window.location.reload();
       else update({ updateReady: false, reloadRequired: true });
     },
