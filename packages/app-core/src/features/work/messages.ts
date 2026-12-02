@@ -10,6 +10,7 @@ export const workMessages = defineMessages({
     "status.stale": "Stale",
     "status.outcome-unknown": "Outcome unknown",
     "status.paused": "Paused",
+    "status.signed-out": "Session expired",
     "status.unknown": "Unknown status",
     "status.queued": "Queued",
     "status.running": "Running",
@@ -75,7 +76,11 @@ export const workMessages = defineMessages({
     "outcome.denied": "Denied",
     "outcome.stale":
       "Dewee can't find this request for you any more. It may have been decided, expired or withdrawn. The list is up to date.",
-    "outcome.refused": "Dewee refused this decision. You may not be the person who can decide, or the request changed.",
+    "outcome.refused": "Dewee refused this decision.",
+    "refusedWhy.access": "Reason: you may not be the person who can decide it, or a workspace policy doesn't allow it.",
+    "refusedWhy.membership": "Reason: your access to this workspace was removed.",
+    "refusedWhy.invalid": "Reason: Dewee couldn't take the decision as sent. The request may have changed.",
+    "refusedWhy.unsupported": "Reason: this Dewee server doesn't offer deciding requests from this app.",
     "outcome.prior-unknown":
       "Dewee reports that an earlier attempt of this request may not have finished. Check what happened before approving it again.",
     "outcome.unknown": "Dewee didn't confirm the outcome. We checked again:",
@@ -108,6 +113,7 @@ export const workMessages = defineMessages({
     "status.stale": "Quá hạn xử lý",
     "status.outcome-unknown": "Chưa rõ kết quả",
     "status.paused": "Tạm dừng",
+    "status.signed-out": "Phiên đã hết hạn",
     "status.unknown": "Trạng thái lạ",
     "status.queued": "Đang chờ",
     "status.running": "Đang chạy",
@@ -173,7 +179,11 @@ export const workMessages = defineMessages({
     "outcome.denied": "Đã từ chối",
     "outcome.stale":
       "Dewee không còn tìm thấy yêu cầu này cho bạn. Có thể nó đã được quyết định, đã hết hạn hoặc đã bị rút lại. Danh sách đã được cập nhật.",
-    "outcome.refused": "Dewee từ chối quyết định này. Có thể bạn không phải người được quyết định, hoặc yêu cầu đã thay đổi.",
+    "outcome.refused": "Dewee từ chối quyết định này.",
+    "refusedWhy.access": "Lý do: có thể bạn không phải người được quyết định, hoặc chính sách của không gian làm việc không cho phép.",
+    "refusedWhy.membership": "Lý do: quyền truy cập của bạn vào không gian làm việc này đã bị thu hồi.",
+    "refusedWhy.invalid": "Lý do: Dewee không nhận được quyết định như đã gửi. Có thể yêu cầu đã thay đổi.",
+    "refusedWhy.unsupported": "Lý do: máy chủ Dewee này chưa hỗ trợ quyết định yêu cầu từ ứng dụng này.",
     "outcome.prior-unknown": "Dewee báo rằng một lần thử trước của yêu cầu này có thể chưa hoàn tất. Hãy kiểm tra trước khi duyệt lại.",
     "outcome.unknown": "Dewee chưa xác nhận kết quả. Chúng tôi đã kiểm tra lại:",
     "outcome.paused":

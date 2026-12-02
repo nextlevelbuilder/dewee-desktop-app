@@ -36,10 +36,24 @@ export type SideEffectOutcome =
   /**
    * No reliable answer (network, timeout, server failure such as INTERNAL): state must
    * be re-checked. `notApplied` marks a reply the server flagged retryable (unavailable
-   * or rate limited), which says the change was not made; the UI still re-checks before
-   * offering to decide again.
+   * or rate limited, but never an agent timeout), which says the change was not made; the
+   * UI still re-checks before offering to decide again.
    */
   | { kind: "unknown"; notApplied?: boolean };
+
+/**
+ * Codes whose kind reads as final, or as "not applied", for a read, but which cannot say
+ * that a side effect did not run. Each stays an unknown outcome, reconciled by the re-check:
+ * - IDEMPOTENCY_KEY_REUSED: the key was already used for another request, so an earlier
+ *   attempt with it ran; what it did is not known here.
+ * - AGENT_TIMEOUT: the agent ran out of time, possibly after part of the work was done,
+ *   even when the server flags the reply retryable.
+ * - TENANT_NOT_FOUND: the workspace did not resolve. It is answered only at connect, so
+ *   "Dewee can't find this item any more" would be the wrong claim.
+ * None of these is listed for approve, deny or stop today; the mapping is a proposal that
+ * keeps the first method or server that sends one from getting a final answer.
+ */
+const UNKNOWN_ON_EFFECT = new Set(["IDEMPOTENCY_KEY_REUSED", "AGENT_TIMEOUT", "TENANT_NOT_FOUND"]);
 
 /**
  * Explains a failed side effect with the shared classifier (`operation: "effect"`), so an
@@ -52,6 +66,8 @@ export function sideEffectOutcome(err: unknown, connection: ConnectionState): Si
   const c = classifyError(err, { connection, operation: "effect" });
   // Raised by this client before anything is sent; see `WORKSPACE_UNCONFIRMED`.
   if (c.code === WORKSPACE_UNCONFIRMED) return { kind: "paused" };
+  // Checked before the kind, so no flag or remediation turns one of these into a final answer.
+  if (c.code !== undefined && UNKNOWN_ON_EFFECT.has(c.code)) return { kind: "unknown" };
   switch (c.kind) {
     case "signed-out":
       return { kind: "signed-out" };

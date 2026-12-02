@@ -140,7 +140,7 @@ function StopResult({
           </>
         ) : outcome.kind === "signed-out" ? (
           <>
-            <Chip tone="warn">{tw("status.blocked")}</Chip> {t("stop.signed-out")}
+            <Chip tone="warn">{tw("status.signed-out")}</Chip> {t("stop.signed-out")}
           </>
         ) : outcome.kind === "paused" ? (
           <>

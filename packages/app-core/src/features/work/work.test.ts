@@ -219,6 +219,22 @@ describe("side-effect outcomes", () => {
     expect(outcome(rpc("RESOURCE_EXHAUSTED"))).toEqual({ kind: "unknown" });
   });
 
+  it("keeps an answer that cannot say the change did not run as an unknown outcome, never refused, stale or not applied", () => {
+    // The key was already used, so an earlier attempt with it ran: not a plain refusal.
+    expect(outcome(rpc("IDEMPOTENCY_KEY_REUSED"))).toEqual({ kind: "unknown" });
+    expect(outcome(rpc("IDEMPOTENCY_KEY_REUSED", false))).toEqual({ kind: "unknown" });
+    // An agent may time out after doing part of the work, whatever the server's flag says.
+    expect(outcome(rpc("AGENT_TIMEOUT", true))).toEqual({ kind: "unknown" });
+    expect(outcome(rpc("AGENT_TIMEOUT"))).toEqual({ kind: "unknown" });
+    // A workspace that did not resolve is not "this item is gone".
+    expect(outcome(rpc("TENANT_NOT_FOUND"))).toEqual({ kind: "unknown" });
+    // A remediation asking to sign in again does not turn one of them into "not taken".
+    const reauth = new RpcError({ code: "AGENT_TIMEOUT", message: "x", details: { remediation: { action: "reauthenticate" } } });
+    expect(outcome(reauth)).toEqual({ kind: "unknown" });
+    // The other invalid codes are still refusals: nothing ran.
+    expect(outcome(rpc("IDEMPOTENCY_KEY_INVALID"))).toEqual({ kind: "refused", reason: "invalid" });
+  });
+
   it("explains every shared error kind, and nothing unlisted as refused or stale", () => {
     const byKind: Record<ErrorKind, string> = {
       "signed-out": "UNAUTHENTICATED",

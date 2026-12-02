@@ -12,7 +12,7 @@ const OUTCOME_CHIP = {
   refused: { tone: "bad", label: "status.blocked" },
   "prior-unknown": { tone: "warn", label: "status.outcome-unknown" },
   paused: { tone: "warn", label: "status.paused" },
-  "signed-out": { tone: "warn", label: "status.blocked" },
+  "signed-out": { tone: "warn", label: "status.signed-out" },
 } as const;
 
 /**
@@ -58,6 +58,7 @@ export function ApprovalOutcome({
       ) : (
         <p className="s13" style={{ margin: 0 }}>
           <Chip tone={OUTCOME_CHIP[outcome.kind].tone}>{t(OUTCOME_CHIP[outcome.kind].label)}</Chip> {t(`outcome.${outcome.kind}`)}
+          {outcome.kind === "refused" && <> {t(`refusedWhy.${outcome.reason}`)}</>}
         </p>
       )}
       <div className="row">
