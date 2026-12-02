@@ -230,17 +230,11 @@ describe("mini-app panel host", () => {
     const add = vi.spyOn(window, "addEventListener");
     const remove = vi.spyOn(window, "removeEventListener");
     const notes: DockApp = { id: "ghi-chu", name: "Ghi chú", mono: "GHI", trust: "official", href: "/apps/ghi-chu" };
-    const { rerender, runtime } = show();
+    const { showApp } = show();
     useDock.getState().setApps([LICH, notes]);
     const first = await frame();
     const firstListener = add.mock.calls.filter(([type]) => type === "message").at(-1)?.[1];
-    rerender(
-      <RuntimeProvider runtime={runtime}>
-        <MemoryRouter>
-          <MiniAppPanel appId="ghi-chu" onClose={() => {}} variant="panel" />
-        </MemoryRouter>
-      </RuntimeProvider>,
-    );
+    showApp("ghi-chu");
     const second = await screen.findByTitle("Ghi chú mini-app");
     expect(second).not.toBe(first);
     expect(first.isConnected).toBe(false);

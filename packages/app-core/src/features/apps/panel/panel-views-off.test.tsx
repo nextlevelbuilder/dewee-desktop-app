@@ -24,6 +24,9 @@ vi.mock("./app-frame", async () => {
  */
 async function settled(client: QueryClient) {
   await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+  // query-core tells its observers on a setTimeout(0) once a read settles; this later tick
+  // lets the panel render that result before anything is checked.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   await import("./demo-view");
   await act(async () => {});
 }

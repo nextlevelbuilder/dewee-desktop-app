@@ -55,7 +55,9 @@ export function showPanel({
   const { runtime, request } = runtimeFor(demo, platform, appViewOrigin);
   const onClose = vi.fn();
   let queryClient: QueryClient | undefined;
-  const view = render(
+  // One tree for the first render and every later one, so a rerender keeps the same shape
+  // and React updates the panel in place instead of remounting it.
+  const tree = (appId: string) => (
     <RuntimeProvider runtime={runtime}>
       <GrabClient
         onClient={(c) => {
@@ -63,13 +65,16 @@ export function showPanel({
         }}
       />
       <MemoryRouter>
-        <MiniAppPanel appId={app.id} onClose={onClose} variant={variant} />
+        <MiniAppPanel appId={appId} onClose={onClose} variant={variant} />
       </MemoryRouter>
-    </RuntimeProvider>,
+    </RuntimeProvider>
   );
+  const view = render(tree(app.id));
   const client = () => {
     if (!queryClient) throw new Error("no query client");
     return queryClient;
   };
-  return { ...view, runtime, request, onClose, client };
+  /** Shows another pinned app in the same mounted panel, as switching apps in a room does. */
+  const showApp = (appId: string) => view.rerender(tree(appId));
+  return { ...view, runtime, request, onClose, client, showApp };
 }
