@@ -19,8 +19,19 @@ vi.mock("virtual:pwa-register", () => ({
   },
 }));
 
-/** A browser window as far as the host uses it; storage can be blocked like a strict privacy mode. */
-function stubBrowser({ blockedStorage = false } = {}) {
+/**
+ * A browser window as far as the host uses it; storage can be blocked like a strict privacy
+ * mode. `entry` is the page's own entry script; `deployedWorker` is what `/sw.js` answers now.
+ */
+function stubBrowser({
+  blockedStorage = false,
+  entry,
+  deployedWorker,
+}: {
+  blockedStorage?: boolean;
+  entry?: string;
+  deployedWorker?: () => Promise<Response>;
+} = {}) {
   const reload = vi.fn();
   const getRegistrations = vi.fn(async () => [] as ServiceWorkerRegistration[]);
   const values = new Map<string, string>();
@@ -34,7 +45,10 @@ function stubBrowser({ blockedStorage = false } = {}) {
   Object.defineProperty(win, "sessionStorage", { get: read });
   vi.stubGlobal("window", win);
   vi.stubGlobal("navigator", { userAgent: "test", maxTouchPoints: 0, serviceWorker: { getRegistrations } });
-  return { reload, getRegistrations };
+  vi.stubGlobal("document", { querySelector: () => (entry ? { getAttribute: () => entry } : null) });
+  const fetch = vi.fn(deployedWorker ?? (async () => new Response("", { status: 404 })));
+  vi.stubGlobal("fetch", fetch);
+  return { reload, getRegistrations, fetch };
 }
 
 /** The service worker found a new version waiting, as every open tab sees it. */
@@ -77,6 +91,40 @@ describe("web PWA host updates", () => {
     expect(browser.reload).not.toHaveBeenCalled();
     sw.options.onNeedReload?.();
     expect(browser.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask a page that already runs the waiting version, and activates it without a reload", async () => {
+    const browser = stubBrowser({
+      entry: "/assets/index-NEW.js",
+      deployedWorker: async () => new Response('precacheAndRoute([{url:"assets/index-NEW.js",revision:null}])'),
+    });
+    const host = createWebPwaHost();
+    updateWaiting();
+    await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
+    expect(browser.fetch).toHaveBeenCalledWith("/sw.js", { cache: "no-store" });
+    expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: false });
+    // The new worker takes control: this page runs that version already, so nothing changes.
+    sw.options.onNeedReload?.();
+    expect(browser.reload).not.toHaveBeenCalled();
+    expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: false });
+  });
+
+  it("asks when the deployed worker brings another version, or cannot be read", async () => {
+    const cases: Array<() => Promise<Response>> = [
+      async () => new Response('precacheAndRoute([{url:"assets/index-OTHER.js",revision:null}])'),
+      async () => new Response("", { status: 503 }),
+      async () => {
+        throw new TypeError("offline");
+      },
+    ];
+    for (const deployedWorker of cases) {
+      stubBrowser({ entry: "/assets/index-NEW.js", deployedWorker });
+      sw.updateSW.mockClear();
+      const host = createWebPwaHost();
+      updateWaiting();
+      await vi.waitFor(() => expect(host.getSnapshot().updateReady).toBe(true));
+      expect(sw.updateSW).not.toHaveBeenCalled();
+    }
   });
 
   it("keeps the offline app shell on a plain reload", () => {

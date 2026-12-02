@@ -37,6 +37,26 @@ function writeFlag(storage: StorageGetter, key: string, value: string): void {
   }
 }
 
+/** This page's own entry script as the service worker's precache lists it (`assets/…`), or null. */
+function entryScript(): string | null {
+  const src = document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.getAttribute("src");
+  return src?.startsWith("/assets/") ? src.slice(1) : null;
+}
+
+/**
+ * True when the deployed service worker, the one now waiting, precaches `entry`: this page
+ * already runs the version it brings, because page loads reach the network
+ * (`pwa-navigation.ts`). Any doubt (offline, an error) reads as false, so the user is asked.
+ */
+async function runsDeployedVersion(entry: string): Promise<boolean> {
+  try {
+    const res = await fetch("/sw.js", { cache: "no-store" });
+    return res.ok && (await res.text()).includes(`"${entry}"`);
+  } catch {
+    return false;
+  }
+}
+
 function isStandalone(): boolean {
   return window.matchMedia?.("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
 }
@@ -57,6 +77,11 @@ function isIos(): boolean {
  * unregisters the worker and reloads the current network version; a session flag stops
  * this from looping. Retry and failed pages use a plain reload that keeps the offline
  * app shell. Only the public app shell is cached.
+ *
+ * Page loads reach the network, so a reload while online already runs the new version
+ * under the old worker. Such a page is not asked to update: the waiting worker is activated
+ * at once, without a reload, so the offline shell matches the version it runs. Other tabs
+ * still on the old version are told as when an update is accepted elsewhere.
  */
 export function createWebPwaHost(): PwaHost {
   const listeners = new Set<() => void>();
@@ -70,6 +95,8 @@ export function createWebPwaHost(): PwaHost {
   };
   /** Set when the user chose Reload now in this tab. */
   let accepted = false;
+  /** Set when this page already runs the version the waiting worker brings. */
+  let current = false;
   const update = (patch: Partial<PwaSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
     for (const l of listeners) l();
@@ -103,10 +130,29 @@ export function createWebPwaHost(): PwaHost {
 
   const updateSW = registerSW({
     immediate: true,
-    onNeedRefresh: () => update({ updateReady: true }),
+    onNeedRefresh: () => {
+      const entry = entryScript();
+      if (entry === null) {
+        update({ updateReady: true });
+        return;
+      }
+      void runsDeployedVersion(entry).then((deployed) => {
+        if (!deployed) {
+          update({ updateReady: true });
+          return;
+        }
+        current = true;
+        updateSW(false).catch(() => {
+          current = false;
+          update({ updateReady: true });
+        });
+      });
+    },
     // Runs in every open tab once the new version takes control, including tabs that did
-    // not ask for it. Only the tab that accepted reloads; the others keep their drafts.
+    // not ask for it. Only the tab that accepted reloads; the others keep their drafts. A
+    // tab that already runs the new version has nothing to reload.
     onNeedReload: () => {
+      if (current) return;
       if (accepted) window.location.reload();
       else update({ updateReady: false, reloadRequired: true });
     },
