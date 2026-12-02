@@ -23,14 +23,15 @@ const MAX_HEAD: usize = 8 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Connections served at once. A new connection beyond this closes the oldest idle one
 /// (no complete request line yet), so a flood of idle connections cannot keep the
-/// browser's callback out. A connection that sent its request line is never closed for
-/// a newcomer; when all of them have, the newcomer is closed instead, for at most the
-/// read deadline.
+/// browser's callback out. Only this sign-in's callback (`GET /callback` with the exact
+/// `state`) marks a connection busy, and a busy connection is never closed for a
+/// newcomer; any other request line is answered with a 400 and closed at once, so it
+/// frees its slot. When every slot is busy, the newcomer is closed instead.
 const MAX_CONNECTIONS: usize = 16;
 
 /// A connection's progress, shared by its task and the eviction in `wait`.
 const IDLE: u8 = 0;
-/// It sent a complete request line: its answer is moments away.
+/// Its request line is this sign-in's callback: its answer is moments away.
 const BUSY: u8 = 1;
 /// Closed to make room; its task is being stopped.
 const EVICTED: u8 = 2;
@@ -148,8 +149,8 @@ impl Loopback {
                     let (stream, _) = accepted.map_err(|_| CallbackError::Io)?;
                     open.retain(|c: &Connection| !c.task.is_finished());
                     if open.len() >= MAX_CONNECTIONS {
-                        // Claim the oldest idle connection; one that reads its request
-                        // line at the same moment wins that race and is kept.
+                        // Claim the oldest idle connection; one whose request line proves
+                        // to be the callback at the same moment wins that race and is kept.
                         let idle = open.iter().position(|c| {
                             c.progress
                                 .compare_exchange(IDLE, EVICTED, Ordering::SeqCst, Ordering::SeqCst)
@@ -176,6 +177,14 @@ impl Loopback {
     }
 }
 
+/// What a connection's request line turned out to be.
+enum Request {
+    /// The callback for this sign-in, with its head read in full.
+    Callback(Result<Secret, CallbackError>),
+    /// Any other request line, including a bare line break or a wrong `state`.
+    Other,
+}
+
 /// `None` when the request was not the callback for this sign-in, so the wait goes on.
 async fn handle(
     mut stream: TcpStream,
@@ -183,14 +192,14 @@ async fn handle(
     locale: PageLocale,
     progress: &AtomicU8,
 ) -> Option<Result<Secret, CallbackError>> {
-    let head = match tokio::time::timeout(READ_TIMEOUT, read_head(&mut stream, progress)).await {
-        Ok(Some(head)) => head,
+    let request = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, state, progress));
+    let outcome = match request.await {
+        Ok(Some(Request::Callback(outcome))) => outcome,
+        Ok(Some(Request::Other)) => {
+            respond(&mut stream, "400 Bad Request", locale, Page::NotThisRequest).await;
+            return None;
+        }
         _ => return None,
-    };
-    let outcome = callback_target(&head).and_then(|target| parse_callback(&target, state));
-    let Some(outcome) = outcome else {
-        respond(&mut stream, "400 Bad Request", locale, Page::NotThisRequest).await;
-        return None;
     };
     let page = match &outcome {
         Ok(_) => Page::SignedIn,
@@ -201,37 +210,48 @@ async fn handle(
     Some(outcome)
 }
 
-/// Read the request head. Once the request line is complete the connection is marked
-/// busy, which keeps it from being evicted; `None` if it was evicted first.
-async fn read_head(stream: &mut TcpStream, progress: &AtomicU8) -> Option<String> {
+/// Read the request line and decide on it alone: anything but this sign-in's callback is
+/// `Other` straight away, without waiting for the rest of the head. The callback marks
+/// the connection busy, which keeps it from being evicted, then its head is read in full
+/// before the answer. `None` if the connection closed, sent too much, or was evicted.
+async fn read_request(stream: &mut TcpStream, state: &str, progress: &AtomicU8) -> Option<Request> {
     let mut buf = Vec::with_capacity(1024);
+    let line_end = read_until(stream, &mut buf, b"\r\n").await?;
+    let outcome = std::str::from_utf8(&buf[..line_end])
+        .ok()
+        .and_then(callback_target)
+        .and_then(|target| parse_callback(&target, state));
+    let Some(outcome) = outcome else {
+        return Some(Request::Other);
+    };
+    progress
+        .compare_exchange(IDLE, BUSY, Ordering::SeqCst, Ordering::SeqCst)
+        .ok()?;
+    read_until(stream, &mut buf, b"\r\n\r\n").await?;
+    Some(Request::Callback(outcome))
+}
+
+/// Read until `buf` holds `marker`, and return where it starts. `None` when the
+/// connection closes or fails, or the head grows past `MAX_HEAD` first.
+async fn read_until(stream: &mut TcpStream, buf: &mut Vec<u8>, marker: &[u8]) -> Option<usize> {
     let mut chunk = [0u8; 1024];
     loop {
+        if let Some(at) = buf.windows(marker.len()).position(|w| w == marker) {
+            return Some(at);
+        }
+        if buf.len() > MAX_HEAD {
+            return None;
+        }
         let n = stream.read(&mut chunk).await.ok()?;
         if n == 0 {
             return None;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(2).any(|w| w == b"\r\n")
-            && progress.load(Ordering::SeqCst) != BUSY
-            && progress
-                .compare_exchange(IDLE, BUSY, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-        {
-            return None;
-        }
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            return String::from_utf8(buf).ok();
-        }
-        if buf.len() > MAX_HEAD {
-            return None;
-        }
     }
 }
 
-/// The request target when the request is `GET /callback?...`, else `None`.
-fn callback_target(head: &str) -> Option<String> {
-    let line = head.lines().next()?;
+/// The request target when the request line is `GET /callback?...`, else `None`.
+fn callback_target(line: &str) -> Option<String> {
     let mut parts = line.split(' ');
     let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
     if method != "GET" || !version.starts_with("HTTP/1.") || parts.next().is_some() {
@@ -441,7 +461,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_newcomer_is_closed_while_every_connection_is_mid_request() {
+    async fn only_the_valid_callback_can_hold_a_slot() {
         let loopback = Loopback::bind().await.unwrap();
         let port = loopback.port;
         let (_cancel_tx, cancel_rx) = oneshot::channel();
@@ -451,25 +471,108 @@ mod tests {
             cancel_rx,
             PageLocale::En,
         ));
-        let mut stalled = Vec::new();
-        for _ in 0..MAX_CONNECTIONS {
+        // Every slot taken by a request line that is not this sign-in's callback: bare
+        // line breaks and callbacks with a wrong state, each holding its connection open.
+        let mut flood = Vec::new();
+        for i in 0..MAX_CONNECTIONS {
+            let line: &[u8] = if i % 2 == 0 {
+                b"\r\n"
+            } else {
+                b"GET /callback?code=dfc_forged&state=wrong-state HTTP/1.1\r\n"
+            };
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-            stream.write_all(b"GET /x HTTP/1.1\r\n").await.unwrap();
-            stalled.push(stream);
+            stream.write_all(line).await.unwrap();
+            flood.push(stream);
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let mut newcomer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let request = "GET /callback?code=dfc_ok&state=expected-state HTTP/1.1\r\n\r\n";
-        let _ = newcomer.write_all(request.as_bytes()).await;
-        let mut page = String::new();
-        let _ = newcomer.read_to_string(&mut page).await;
-        assert!(page.is_empty(), "{page}");
-        assert!(!waiter.is_finished());
-        // The stalled ones hit the read deadline, and the callback gets through again.
-        tokio::time::sleep(READ_TIMEOUT + Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // The browser's one and only attempt gets through at once.
+        let started = Instant::now();
         let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        // Each of them was answered with a 400 and closed without waiting for more.
+        for mut stream in flood {
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer).await;
+            assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_line_that_is_not_the_callback_is_refused_at_once() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let _waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        for line in [
+            "\r\n",
+            "GET /x HTTP/1.1\r\n",
+            "GET /callback?code=x&state=wrong-state HTTP/1.1\r\n",
+            "POST /callback?code=x&state=expected-state HTTP/1.1\r\n",
+        ] {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            // The rest of the head never comes, and the answer does not wait for it.
+            stream.write_all(line.as_bytes()).await.unwrap();
+            let started = Instant::now();
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer).await;
+            assert!(answer.starts_with("HTTP/1.1 400"), "{line:?}: {answer}");
+            assert!(started.elapsed() < READ_TIMEOUT, "{line:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_newcomer_is_closed_while_every_slot_holds_a_callback() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        // Every slot holds a callback with the exact state whose head is still arriving.
+        let mut held = Vec::new();
+        for i in 0..MAX_CONNECTIONS {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let line = format!("GET /callback?code=dfc_{i}&state=expected-state HTTP/1.1\r\n");
+            stream.write_all(line.as_bytes()).await.unwrap();
+            held.push(stream);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // The newcomer is closed straight away, without an answer.
+        let mut newcomer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let started = Instant::now();
+        let mut answer = Vec::new();
+        let _ = newcomer.read_to_end(&mut answer).await;
+        assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+        assert!(started.elapsed() < READ_TIMEOUT, "{:?}", started.elapsed());
+
+        // None of the held connections was closed to make room for it.
+        for (i, stream) in held.iter_mut().enumerate() {
+            let mut byte = [0u8; 1];
+            let read = tokio::time::timeout(Duration::from_millis(50), stream.read(&mut byte));
+            assert!(read.await.is_err(), "held connection {i} was closed");
+        }
+        // And the oldest one still completes the sign-in.
+        held[0].write_all(b"Host: 127.0.0.1\r\n\r\n").await.unwrap();
+        let mut page = String::new();
+        let _ = held[0].read_to_string(&mut page).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_0");
     }
 
     #[tokio::test(flavor = "multi_thread")]
