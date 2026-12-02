@@ -26,6 +26,7 @@ use tokio::sync::{oneshot, Mutex};
 use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale};
+use super::peer::{self, SameUser};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tombstones::{LoadError, Mark, Tombstones};
@@ -167,6 +168,9 @@ pub enum AuthFailure {
     SecureStore,
     /// The device already keeps the most accounts it can.
     AccountLimit,
+    /// The system does not let the app check which account a connection to its sign-in
+    /// listener comes from, so the sign-in does not start.
+    LocalCheck,
     Failed,
 }
 
@@ -313,6 +317,8 @@ pub struct Host {
     pub callback_timeout: Duration,
     /// Accounts signed out whose stored copy is not deleted yet, kept across restarts.
     pub tombstones: Tombstones,
+    /// Whether a connection to the sign-in listener is owned by this app's OS account.
+    pub same_user: SameUser,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -722,9 +728,19 @@ impl SessionManager {
             let active = self.active.lock().await;
             self.flush_removals(&active).await;
         }
+        // The listener must be able to turn away other accounts' connections, and still
+        // know the person's own browser; otherwise the browser does not open.
+        let same_user = self.host.same_user.clone();
+        let check = same_user.clone();
+        tokio::task::spawn_blocking(move || peer::probe(&check))
+            .await
+            .map_err(|_| AuthFailure::LocalCheck)?
+            .map_err(|_| AuthFailure::LocalCheck)?;
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
-        let loopback = Loopback::bind().await.map_err(|_| AuthFailure::Failed)?;
+        let loopback = Loopback::bind(same_user)
+            .await
+            .map_err(|_| AuthFailure::Failed)?;
         let redirect_uri = loopback.redirect_uri();
         let mut url = issuer.url("/oauth/client/authorize");
         url.query_pairs_mut()
@@ -754,6 +770,7 @@ impl SessionManager {
                     CallbackError::Denied => AuthFailure::Denied,
                     CallbackError::Expired => AuthFailure::Expired,
                     CallbackError::Cancelled => AuthFailure::Cancelled,
+                    CallbackError::Unchecked => AuthFailure::LocalCheck,
                     CallbackError::Refused(_) | CallbackError::Io => AuthFailure::Failed,
                 })?;
             self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)

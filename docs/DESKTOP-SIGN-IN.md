@@ -16,12 +16,25 @@ calls the client API. The WebView sees display identity and server answers only.
    `unreachable`. The client API reports no server version, so none is shown.
 3. Before any browser opens, the host checks the OS secure store and the account count. It
    refuses with `secure-store` when the store is unavailable (there is no plaintext fallback),
-   and with `account-limit` when the device already keeps 20 accounts.
+   and with `account-limit` when the device already keeps 20 accounts. It also makes a
+   connection to itself and requires the account check in step 5 to find it and to attribute
+   it to the app's own computer account. When the system blocks that check, it refuses with
+   `local-check`, and the app asks the person to sign in on another device or to ask whoever
+   manages the computer. It never signs in unchecked.
 4. It binds a listener on `127.0.0.1` with an ephemeral port (RFC 8252), then opens the system
    browser at `<issuer>/oauth/client/authorize` with PKCE S256, a random `state`, and
-   `redirect_uri=http://127.0.0.1:<port>/callback`.
-5. Each connection to the listener is served on its own task with a 2-second read deadline, at
-   most 16 at a time. The listener decides on the request line alone:
+   `redirect_uri=http://127.0.0.1:<port>/callback`. On macOS the address goes to the system's
+   URL handler (`NSWorkspace`) directly, so no helper process carries it on its command line.
+   On Windows and Linux the opener plugin starts the browser with it. "Open the sign-in page
+   again" opens the same address the same way.
+5. Each connection to the listener is served on its own task, at most 16 at a time. On Linux the
+   task first looks up which computer account owns the connecting end, in the kernel's socket
+   table (`/proc/net/tcp`, and `/proc/net/tcp6` for a dual-stack socket), before it reads or
+   sends anything. A connection owned by another account is closed without an answer, even
+   when it carries the exact `state`: it never holds a slot or ends the wait. If the lookup
+   itself fails, the sign-in ends with `local-check`. On Windows and macOS there is no such
+   lookup. The listener then reads the request line within a 2-second deadline and decides on
+   it alone:
    - Only `GET /callback` with the exact `state` (compared in constant time, no repeated
      parameters) is this sign-in's callback. It marks the connection busy, its head is read in
      full, and it ends the wait.
@@ -38,12 +51,24 @@ calls the client API. The WebView sees display identity and server answers only.
    the valid callback, the timeout (5 minutes) or a cancel. The result page follows the app
    language (English or Vietnamese).
 
-   Known limit: the listener trusts any request that carries the exact `state`, and `state` is
-   part of the sign-in address the app hands to the system browser. On Linux, and possibly on
-   macOS, that address is passed on the process command line, which other local accounts on the
-   same computer may be able to read unless the system hides other users' processes. On a
-   computer shared with other local accounts, such an account could interfere with a sign-in in
-   progress. Removing the sign-in address from the process command line is planned.
+   Other accounts on the same computer: the sign-in address carries `state`, and other accounts
+   may be able to read the arguments of processes that carry it.
+   - **Linux:** the browser is still started with the address on its command line. The account
+     check above is what keeps another account's connection from completing or holding up the
+     sign-in. The person's browser must run under the same computer account as the app.
+   - **macOS:** the address goes to the system directly, so no helper process carries it on
+     its command line.
+   - **Windows:** other standard accounts cannot read another account's process arguments, so
+     nothing changes there.
+   - **On every platform:** programs running under the person's own account, and administrators,
+     are outside this protection.
+
+   Verified so far: unit tests on every platform with an injected account lookup, the lookup's
+   table parsing against fixed rows, and a real `/proc` self-connection test on Linux CI. Not
+   yet verified on real systems: two accounts on one Linux computer with a distribution-packaged
+   browser, a Snap browser and a Flatpak browser; a real Mac, checking that no process with the
+   address appears for another account, with the browser cold and already running; and a second
+   standard Windows account.
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
    `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
    secure store and makes the account active. A cancel that reaches the host before this point
@@ -183,7 +208,7 @@ Each command is declared in `build.rs` and granted to the main window in
 | `client_stream` | Send a chat turn; events arrive on the `onEvent` channel |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
-`cancelled`, `secure-store`, `account-limit` or `failed`. Relay failures use the client error shape
+`cancelled`, `secure-store`, `account-limit`, `local-check` or `failed`. Relay failures use the client error shape
 (`{code, message, retryable?, retryAfterMs?, details}`) so `classifyError` handles them:
 
 | Client API answer | Code |

@@ -1,8 +1,10 @@
 //! The session manager against the fake issuer: sign-in through the loopback, refresh
 //! rotation, sign-out, store failures, relay errors and the chat stream.
 
+use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +17,7 @@ use super::api::{Api, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
+use super::peer::{SameUser, Unchecked};
 use super::secret::Secret;
 use super::session::{
     AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot,
@@ -30,6 +33,9 @@ enum Browser {
     Deny,
     /// A request with a guessed `state` reaches the loopback before the real callback.
     ForgedThenApprove,
+    /// Another account on the computer approves with the exact sign-in address and its
+    /// browser follows the redirect to the loopback.
+    OtherAccount,
     Ignore,
 }
 
@@ -40,6 +46,8 @@ struct Harness {
     manager: Arc<SessionManager>,
     events: Arc<Mutex<Vec<SessionView>>>,
     opened: Arc<Mutex<Vec<String>>>,
+    /// The system does not let the app look up a connection's account.
+    table_unreadable: Arc<AtomicBool>,
 }
 
 impl Harness {
@@ -70,13 +78,26 @@ impl Harness {
     ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let opened = Arc::new(Mutex::new(Vec::new()));
+        let table_unreadable = Arc::new(AtomicBool::new(false));
+        // Listener ports whose connections come from another account.
+        let others = Arc::new(Mutex::new(HashSet::new()));
         let port = server.port;
         let (seen, browsed, fake) = (events.clone(), opened.clone(), server.clone());
+        let (unreadable, other_listeners) = (table_unreadable.clone(), others.clone());
+        let same_user: SameUser = Arc::new(move |_peer, local: SocketAddr| {
+            if unreadable.load(Ordering::SeqCst) {
+                return Err(Unchecked);
+            }
+            Ok(!others.lock().unwrap().contains(&local.port()))
+        });
         let host = Host {
             api: Api::new().unwrap(),
             accounts: Accounts::new(Arc::new(store.clone())),
             open_browser: Box::new(move |url: &str| {
                 browsed.lock().unwrap().push(url.to_string());
+                if matches!(browser, Browser::OtherAccount) {
+                    other_listeners.lock().unwrap().insert(redirect_port(url));
+                }
                 let (fake, url) = (fake.clone(), url.to_string());
                 tokio::spawn(async move { visit(&fake, &url, browser).await });
                 Ok(())
@@ -87,6 +108,7 @@ impl Harness {
             resolve_issuer: Box::new(move |_, _| Ok(Issuer::local_for_tests(port))),
             callback_timeout,
             tombstones: Tombstones::new(Some(tombstones.clone())),
+            same_user,
         };
         Self {
             server,
@@ -95,6 +117,7 @@ impl Harness {
             manager: Arc::new(SessionManager::new(host)),
             events,
             opened,
+            table_unreadable,
         }
     }
 
@@ -141,23 +164,27 @@ async fn visit(server: &FakeServer, url: &str, browser: Browser) {
     let approve = match browser {
         Browser::Ignore => return,
         Browser::Deny => false,
-        Browser::Approve | Browser::ForgedThenApprove => true,
+        Browser::Approve | Browser::ForgedThenApprove | Browser::OtherAccount => true,
     };
     let Some(target) = server.authorize(url, approve) else {
         return;
     };
-    let redirect = url::Url::parse(url)
-        .unwrap()
-        .query_pairs()
-        .find(|(k, _)| k == "redirect_uri")
-        .map(|(_, v)| url::Url::parse(&v).unwrap())
-        .unwrap();
-    let port = redirect.port().unwrap();
+    let port = redirect_port(url);
     if matches!(browser, Browser::ForgedThenApprove) {
         let forged = target.replace("state=", "state=forged");
         assert!(get(port, &forged).await.starts_with("HTTP/1.1 400"));
     }
     get(port, &target).await;
+}
+
+/// The loopback port in a sign-in address's `redirect_uri`.
+fn redirect_port(url: &str) -> u16 {
+    url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .and_then(|(_, v)| url::Url::parse(&v).unwrap().port())
+        .unwrap()
 }
 
 async fn get(port: u16, target: &str) -> String {
@@ -316,6 +343,53 @@ async fn refuses_to_start_without_the_secure_store() {
         h.opened.lock().unwrap().is_empty(),
         "the browser must not open"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refuses_to_start_when_the_system_blocks_the_account_check() {
+    let h = Harness::new(Browser::Approve).await;
+    h.table_unreadable.store(true, Ordering::SeqCst);
+    let failure = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failure, AuthFailure::LocalCheck);
+    assert_eq!(
+        serde_json::to_value(AuthError::from(failure)).unwrap(),
+        json!({ "reason": "local-check" })
+    );
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser must not open"
+    );
+    assert_eq!(h.stored_tokens(), 0);
+
+    // Once the system allows the check again, sign-in works.
+    h.table_unreadable.store(false, Ordering::SeqCst);
+    assert_eq!(h.sign_in().await.user.name, "lan");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callback_from_another_account_does_not_sign_in() {
+    let server = FakeServer::start().await;
+    let h = Harness::build(
+        server,
+        MemoryStore::default(),
+        Browser::OtherAccount,
+        Duration::from_secs(1),
+    );
+    assert_eq!(
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .await
+            .unwrap_err(),
+        AuthFailure::Expired
+    );
+    assert_eq!(h.opened.lock().unwrap().len(), 1);
+    assert!(!matches!(h.manager.session(), SessionView::SignedIn { .. }));
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

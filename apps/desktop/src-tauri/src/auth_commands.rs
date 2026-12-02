@@ -12,12 +12,14 @@ use tauri_plugin_opener::OpenerExt;
 use crate::auth::api::{Api, StreamFrame};
 use crate::auth::issuer::Issuer;
 use crate::auth::loopback::PageLocale;
+use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
     ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tombstones::{self, Tombstones};
+use crate::browser;
 
 /// The event the WebView follows for session changes, including ones the host starts.
 pub const SESSION_EVENT: &str = "dewee://session";
@@ -56,10 +58,17 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
         api: Api::new()?,
         accounts: Accounts::new(Arc::new(KeyringStore::default())),
         open_browser: Box::new(move |url: &str| {
-            opener
-                .opener()
-                .open_url(url, None::<&str>)
-                .map_err(|e| e.to_string())
+            browser::open(
+                browser::SIGN_IN,
+                url,
+                |url| {
+                    opener
+                        .opener()
+                        .open_url(url, None::<&str>)
+                        .map_err(|e| e.to_string())
+                },
+                browser::open_with_system,
+            )
         }),
         notify: Box::new(move |snapshot: &SessionSnapshot| {
             let _ = emitter.emit_to("main", SESSION_EVENT, snapshot);
@@ -74,6 +83,7 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
                 .ok()
                 .map(|dir| dir.join(tombstones::FILE_NAME)),
         ),
+        same_user: peer::for_this_platform(),
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();

@@ -66,7 +66,9 @@ export interface SignedInAccount {
  * Why sign-in stopped. `not-offered`: the server answers but does not offer sign-in for
  * this app (switched off, or a server without it). `secure-store`: the device cannot keep
  * a session safely, so the app refuses to start one rather than store it in plain text.
- * `account-limit`: the device already keeps the most accounts it can.
+ * `account-limit`: the device already keeps the most accounts it can. `local-check`: the
+ * system does not let the app check that the browser's return comes from this computer
+ * account, so the app does not start a sign-in it could not protect.
  */
 export type SignInError =
   | "invalid-address"
@@ -78,6 +80,7 @@ export type SignInError =
   | "denied"
   | "secure-store"
   | "account-limit"
+  | "local-check"
   | "failed";
 
 /** Typed failure an adapter throws so the UI can explain it and offer the right next step. */

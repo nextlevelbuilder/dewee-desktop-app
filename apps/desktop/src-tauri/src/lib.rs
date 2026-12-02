@@ -8,6 +8,7 @@ use tauri_plugin_opener::OpenerExt;
 
 mod auth;
 mod auth_commands;
+mod browser;
 
 /// Only absolute http(s) URLs with a host may leave the app for the system browser.
 /// URLs with user info are rejected: `https://dewee.sh@evil.example` looks like a

@@ -81,6 +81,7 @@ const REASONS: ReadonlySet<string> = new Set<SignInError>([
   "denied",
   "secure-store",
   "account-limit",
+  "local-check",
   "failed",
 ]);
 const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>([

@@ -55,6 +55,8 @@ export const loginMessages = defineMessages({
     errSecureStore:
       "Dewee can't use {store}, so it can't keep you signed in. Make sure {store} is unlocked and running, then try again. Nothing was saved.",
     errAccountLimit: "This computer already keeps as many Dewee accounts as it can. Sign out of one you no longer use, then try again.",
+    errLocalCheck:
+      "This computer blocks a check Dewee needs to sign you in safely, so the browser wasn't opened. Sign in on another device, or ask whoever manages this computer for help. Nothing was saved.",
     storeKeychain: "your Keychain",
     storeCredentialManager: "Windows Credential Manager",
     storeSecretService: "your keyring (Secret Service)",
@@ -139,6 +141,8 @@ export const loginMessages = defineMessages({
     errSecureStore:
       "Dewee không dùng được {store} nên không thể giữ đăng nhập. Hãy kiểm tra {store} đã mở khóa và đang chạy, rồi thử lại. Không có gì được lưu.",
     errAccountLimit: "Máy tính này đã lưu số tài khoản Dewee tối đa. Hãy đăng xuất một tài khoản không còn dùng rồi thử lại.",
+    errLocalCheck:
+      "Máy tính này chặn một bước kiểm tra Dewee cần để đăng nhập an toàn, nên trình duyệt chưa được mở. Hãy đăng nhập trên thiết bị khác, hoặc nhờ người quản lý máy tính này hỗ trợ. Không có gì được lưu.",
     storeKeychain: "Keychain",
     storeCredentialManager: "Windows Credential Manager",
     storeSecretService: "kho khóa (Secret Service)",

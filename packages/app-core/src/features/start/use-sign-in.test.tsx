@@ -198,6 +198,10 @@ describe("sign-in adapter seam", () => {
       new SignInFailure("account-limit"),
       "This computer already keeps as many Dewee accounts as it can. Sign out of one you no longer use, then try again.",
     ],
+    [
+      new SignInFailure("local-check"),
+      "This computer blocks a check Dewee needs to sign you in safely, so the browser wasn't opened. Sign in on another device, or ask whoever manages this computer for help. Nothing was saved.",
+    ],
     [new Error("socket closed"), "Sign-in didn't finish. Nothing was saved."],
   ])("explains a failed browser step (%s) and offers to start again", async (failure, message) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
