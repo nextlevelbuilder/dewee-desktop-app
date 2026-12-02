@@ -2,10 +2,11 @@
 
 > **ON HOLD.** The mini-app direction is decided (docs/PRD.md "Mini-app direction", and the D23 amendment in DECISIONS.md, whose item 2 records the bridge's shared-room consents). The bridge stays on hold until all the PRD's pre-build gates close, including gate 5 (the independent QA re-read of this note) and gate 2 (#158, which closes the frame's network egress). This note is a design only: do not merge it, do not open a PR to dev for it, and do not open implementation issues from it. Nothing here is implemented, and every upstream route, event, field and author-kind name is a **proposal**, not an existing contract.
 
-Date: 2026-12-02 (Asia/Saigon). It was revised three times that day:
+Date: 2026-12-02 (Asia/Saigon). It was revised four times that day:
 - after the first security QA of this design (8 BLOCKER, 11 SHOULD, 6 NIT; §13);
 - after the owner's decision on shared rooms (§12);
-- after the gate-5 re-read of revision `fdb3bc6` (3 BLOCKER, 7 SHOULD, 6 NIT; summary on dewee#3419; §13), together with the gate (a), (b) and (c) results recorded on dewee#3419 and #158.
+- after the gate-5 re-read of revision `fdb3bc6` (3 BLOCKER, 7 SHOULD, 6 NIT; summary on dewee#3419; §13), together with the gate (a), (b) and (c) results recorded on dewee#3419 and #158;
+- after the gate-5 round-2 re-QA of `c4f0445` and `6fba0ed` (1 BLOCKER, 1 SHOULD, 10 NIT; §13).
 
 Client issue #151, Gateway issue dewee#3419. Builds on the #93 nonce bridge (`packages/app-core/src/features/apps/panel/bridge.ts` on `feat/apps-content-origin`, #133) and `contracts/app-view/`. §13 maps every review finding to its resolution.
 
@@ -39,7 +40,7 @@ Both wait for a stable spec and a separate design and review.
 **The fact (gate (b) on dewee#3419, and #158).** A view's content policy (`connect-src 'none'`, `frame-src 'none'` and the rest) blocks fetches, subresource loads and frames. It does not close the network. These channels still reach hosts the view chooses:
 - WebRTC: STUN over UDP and TURN over TCP;
 - `<link rel=preconnect>` and DNS prefetch;
-- navigations that the policy blocks (setting `location` on the frame or its parent, a meta refresh, a nested `<iframe src>`), each of which still opens a TCP connection and, for a hostname, a DNS lookup;
+- navigations that the policy blocks: the view navigating itself (`location.href`), a meta refresh and a nested `<iframe src>`. Each still opened a TCP connection, and a hostname target probably also leaks through a DNS lookup. In the #133 QA runs, `top.location` and `parent.location` made no connection (#158 correction); the spike still tests them;
 - DNS lookups for hostname targets in general.
 
 None of these can be blocked per origin or per frame in WebView2, and no engine control exists at all on web/PWA. A view that set `webrtc 'block'` in its policy still sent STUN in the #134 escape test.
@@ -57,9 +58,19 @@ None of these can be blocked per origin or per frame in WebView2, and no engine 
 - **The broker in the separate-window layout is settled with the #158 spike.** This note assumes the host page parents the proxy frame and renders prompts next to it, but a separate window moves the view into a different WebView2 environment, where `postMessage` from the host window cannot reach it. The spike and #158 decide three things:
   - which page parents the proxy frame: a trusted host page in the lane-4 window that the app cannot script;
   - how the broker in the host window reaches that page: over a host-owned channel that the view frame cannot reach;
-  - where trusted prompts render. They render in the host window, or in host chrome that the app's content cannot cover, never inside the area the app's content fills.
+  - where trusted prompts render (item 3 below).
 
   The bridge protocol in §2, the checks in §6, and the invariant that the view frame has no IPC do not change with the layout.
+- **Security sign-off the #158 spike must satisfy** (also proposed for #158's acceptance criteria). A separate window brings native IPC back into a window that holds untrusted frames: the channel between the windows is in practice a relay command called by the trusted page in the lane-4 window. The chosen layout ships only when all four hold:
+  1. **One instance per window.** The host-window broker binds each lane-4 window to exactly one `(instance_id, bridge session)` by its window label.
+     - A relay message is accepted only from the trusted parent page of the window bound to that instance, with the session check carried end to end.
+     - A message from another lane-4 window, or another app's window, is refused, the same way today's source, origin and session checks refuse a stray message.
+  2. **One command, unreachable from the frames.**
+     - The relay command is the only command granted to the lane-4 window, scoped to its window label and to the trusted parent page's origin.
+     - No main-window capability applies to that window.
+     - The #134 probes, re-run in the lane-4 window, show that neither the view frame (opaque origin) nor the proxy frame (sandbox origin) can invoke the relay command or any other command, including through injected init scripts.
+  3. **Prompts only in the host window.** Trusted prompts render only in the host window, never in the lane-4 window, because the app owns that window's whole content area and an inert overlay does not carry across windows. A lane-4 window can sit on top of the host window, so a prompt's Confirm arms only once the prompt is visible and focused.
+  4. **Independent review.** The chosen layout and its relay get an independent security review, with the escape-test evidence from items 1 to 3, before any bridge id leaves `dark` (§9 "Security QA scope").
 
 **What the bridge may hand the frame.** "Data into the frame" means flow A's `tool-input` and `tool-result`, flow B arguments, flow D results, and flow E media (`media/get`, picked and granted chat media).
 
@@ -120,9 +131,10 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
 
 1. **Mount.** The panel opens for one install in one room or session. The host checks the client id and the server flag. When **any** bridge flag is on, it registers an **instance** with the Gateway (`POST …/apps/{install_id}/instances {room}` → `{instance_id, lease_s}`, proposal). The Gateway checks membership, the active install, the room binding and the flags at register. Flows B to E all bind to this `instance_id`; with every bridge flag off, nothing is registered and the bridge offers only the #133 methods.
 
-   The Gateway also registers an instance only where the §1.1 isolation is live (proposal). Two conditions must both hold:
+   The Gateway also registers an instance only where the §1.1 isolation is live, and only for a reviewed package (proposal). Three conditions must all hold:
    - **A desktop session.** The session must be a desktop session, never a web/PWA one. AGENTS.md requires the desktop session to be a separate, audience-bound session, and relying on that audience here is a proposal.
    - **The isolation capability.** The client must report the isolation in its typed capability negotiation, as a client capability `apps-lane4-isolated` (proposal). The desktop client reports it only on an engine where #158's checks pass: WebView2 with the dedicated environment first, and not on WKWebView, WebKitGTK or a build without that environment.
+   - **A reviewed-package install.** Registration requires the install to be a reviewed package. A third-party `ui://` app never registers an instance, so the Gateway refuses flows B to E for it, not only by their absence from §4.3.
 
    The Gateway cannot observe the engine, so this capability is the client's own report. It is bounded by the desktop audience, and it protects the user against an app, not against a user who modifies their own client. Before #158 closes, the bridge ids are `dark` and nothing registers on any host.
 2. **Ready and nonce.** As in #133: the proxy is ready, the host mints a 32-byte session and sends the view; it then waits for `ui/initialize` and `initialized`. Nothing is sent before `initialized` (spec MUST). The session value is the proxy's proof of origin and **never leaves the client**: it is not sent to the Gateway or written to logs or traces. Server requests bind with `instance_id`.
@@ -142,6 +154,11 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
 ## 4. Flows
 
 **A. Agent → server tool with a UI (stable; owned by G5a #7 and dewee#3232, not by #151).** The Gateway runs the MCP server tool. The run stream's `tool.call` and `tool.result` events (`packages/core/src/protocol.ts` on this branch) carry the UI resource reference. The host forwards `tool-input` and `tool-result` to the instance opened for that call. #7 also owns the generic host methods (`tools/call` to the view's own server, `resources/read`). #151 adds B–E on top. Flow A hands data into the frame, so it follows the §1.1 table: no flow-A data reaches a third-party or untrusted view before #158 closes, and none reaches a view on web/PWA in beta.
+- **This is a client rule.** #7 and the web host enforce it; no Gateway check backs it, which is acceptable under the §3 threat model (an app, not a modified client).
+- **Proposed for #7's acceptance criteria:**
+  - no `tool-input` or `tool-result` reaches a third-party or untrusted view before #158 closes;
+  - none reaches any view on web/PWA in beta;
+  - where feasible, the Gateway also refuses the `ui://` `resources/read` for web/PWA sessions.
 
 **B. Agent → app-registered tool (draft; new upstream semantics).**
 - **Tool definitions come from the review, not the frame.** The agent sees an app tool only when the reviewed manifest declares it at the instance's running `version_digest`, the admin approved it in catalog review, the install is bound to the room, and the flag is on. The agent sees the manifest's `name`, `description`, `inputSchema` and `class` only. The frame's runtime `tools/list` contributes a presence bit per reviewed name and nothing else; its descriptions and schemas are discarded, never merged.
@@ -152,6 +169,7 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
   - The whole name has a length budget of 64 characters (proposal), to be checked against each provider's limit at implementation. When sanitising or truncating makes two names collide, the Gateway appends a short digest of the install id.
   - The Gateway maps the name back to `(install_id, tool)` from its own table, never by parsing the string.
 - **Requester binding.** The target is the instance of the member whose own credential-verified turn started the run. A synchronous child delegation inside the same turn inherits that requester. Async tasks, scheduled continuations, runs resumed after a restart, system and background runs, and channel runs whose user comes from a contact link are refused with `requester_unverified`.
+  - **Group runs need a new upstream primitive.** A group run carries the group key as its user id, and today no credential-bound sender exists for it. A verified sender for group runs is therefore a dependency for shared rooms, listed on dewee#3419. Until it exists, a shared-room call fails closed with `requester_unverified`. That fence is accidental, so the shared-room switch below does not rely on it.
 - **Room kinds.** The Gateway decides the room kind at dispatch, not the client.
   - A room is *personal* when all three hold:
     - its only human member is the requester;
@@ -159,6 +177,7 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
     - the agent, the room and the install all belong to the install's workspace.
   - A room is *external* when it has any participant or agent from another workspace (docs/FEDERATION.md: a DM is a restricted shared context, and an external agent executes in its own workspace). A cross-workspace DM is therefore never personal. Flows B to E are refused in external rooms with `external_room` until an explicit bilateral app policy exists.
   - Every other room is *shared*.
+- **Shared rooms are behind their own switch.** Every shared-room path is refused with `shared_room_unavailable` unless the server child `app_bridge_shared_rooms` is on (§8). This covers dispatch, both consent mints and context use. The switch cannot be turned on until the fixes for dewee#3435 and dewee#3439 are in the running Gateway build, which the Gateway checks through their capability markers (§8). Enabling the bridge for personal rooms never enables shared rooms.
 - **Shared rooms: consent before every agent-driven call (owner decision, final answer 2, §12).**
   - **The prompt.** In a shared room, before any `app_tool.call` is emitted, the Gateway emits `app_tool.consent_requested {call_id, tool, class, summary, egress_origins, expires_at}` (proposal), only to the requester (§4.1). The call is then in state `consent_pending`.
   - **What the host shows.** The prompt is trusted host chrome outside the frame, shown on each of the requester's connected clients. It shows:
@@ -171,7 +190,7 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
     - binds it to `(verified requester, install, version_digest, tool, SHA-256 of the canonical arguments, call_id)`;
     - makes it single-use;
     - expires it after 60 s (proposal).
-  - **No standing consent.** There is no "allow for this session": every read asks again, and a `write` asks too, in the same prompt as its approval. A Gateway-held "always allow" grant (PRD; for lane 3 it is keyed on the control's binding digest, #165) can skip only the personal-room write approval. It never satisfies a shared-room consent, and it never skips the confirmation of a sensitive call (§4.D).
+  - **No standing consent.** There is no "allow for this session": every read asks again, and a `write` asks too, in the same prompt as its approval. A bridge "always allow" grant, if one exists at all, is Gateway-held and keyed on `(principal, install, version_digest, tool, schema digest)`. That is the same key as the reviewed approval, so a package update invalidates it. It can skip only the personal-room write approval. It never satisfies a shared-room consent, and it never skips the confirmation of a sensitive call (§4.D). A lane-3 per-control grant (keyed on the control's binding digest, #165) never applies to a lane-4 app tool.
   - **Refusals.** Denial returns `consent_declined` to the agent, and expiry returns `consent_timeout`. Both are typed refusals, and the app is never called.
   - **What other members see.** Only the non-sensitive status "Waiting for {requester}", then the agent's reply. They receive no app tool event, and no event carries the arguments, the summary or the raw result to them. Stored records follow §4.1, and that section is why shared rooms wait on the read scope of stored records.
 - **Personal rooms.** Reads need no consent. Writes follow the approval policy, where the "always allow" grant applies.
@@ -226,7 +245,7 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
   - On every flow-D call, it looks up the agent → app calls for that `instance_id` that are `dispatched` or `acked`, or that reached a terminal state other than `cancelled` less than 5 s earlier (proposal) by the Gateway's clock.
   - If one exists, the call is agent-driven whether or not the client sent a `call_id`. It is checked against **requester ∩ agent delegation ∩ manifest ∩ admin approval** and the catalog's "callable by the app while agent-driven" mark, whose default is no. It is audited with `initiator: agent_via_app` and the causal `call_id`.
   - A `call_id` the client sends is used only for correlation. A `call_id` that is not live for that instance is refused with `invalid_call`.
-  - The window closes at once, with no grace period, when the call is cancelled (§4.2).
+  - The window closes at once, with no grace period, when the call is cancelled. For the next 5 s every flow-D call from the instance is refused (§4.2).
 - **Sensitive calls.** A call is sensitive when it is a `write`, or when its arguments leave the workspace: a remote or third-party connector, search or fetch.
   - A sensitive call returns `approval_required` with a Gateway-minted `interaction_id`. The id is single-use, expires quickly, and is bound to `(principal, instance_id, room, tool, SHA-256 of the canonical arguments)`.
   - The host shows trusted native confirmation with the arguments, then resumes. **Resume runs the stored request** and never accepts new arguments. The PRD's "always allow" grant never skips this confirmation.
@@ -271,8 +290,10 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
    - The metadata, including the tool name, therefore reaches the requester and admins. Other members see only the room status.
    - Rule 3 keeps these events off the broadcast that a missing user id would trigger.
 2. **App data travels only by requester-addressed delivery (proposal, depends on dewee#3419).**
-   - Each app-data event carries a `recipient` field: the verified requester principal. The Gateway sets it in the call or consent record at dispatch, from the run's verified requester (§4.B). It never uses the run's user id or the group key.
-   - A connection receives the event only when its authenticated principal equals `recipient`. `app_tool.call` and `app_tool.cancel` go further, to the one connection that registered the target instance.
+   - Each app-data event carries a `recipient` field: the pair `(workspace, principal)` of the verified requester. The Gateway sets it in the call or consent record at dispatch, from the run's verified requester and the run's workspace (§4.B). It never uses the run's user id or the group key.
+   - A connection receives the event only when both its authenticated workspace and its principal equal `recipient`. A device signed in to another workspace never shows this workspace's consent summary or write arguments.
+   - `app_tool.call` and `app_tool.cancel` go further, to the one connection that registered the target instance.
+   - **A dropped connection is not rebound silently.** If the connection that registered the instance drops, delivery to it fails closed: the ack deadline passes and the call ends `app_unresponsive`. Only an explicit re-attach rebinds delivery. The re-attach is an attach for that `instance_id` (proposal), made by the instance's owner from the same desktop session and workspace, and checked like a lease renewal. The newer attach replaces the older connection. Otherwise the panel registers a new instance. A call already dispatched is never re-sent to the new connection.
    - The event never enters the agent-event bus path, so the admin bypass and the broadcast for a missing user id never see it.
    - The desktop client receives it on the relay's authenticated event stream for its desktop session, not only through the web-chat SSE tap. This uses dewee's connected-browser relay pattern, the same one §4.B proposes for `app_tool.call`.
    - The run's user id and the routing of its other events are unchanged.
@@ -281,11 +302,12 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
 5. **Stored content.** Arguments, results and consent summaries are kept in the app-tool-call record. Only the requester, or the run's own agent, can read it, through the reconcile read (§6). Admins get no content access in this design; if one is ever added, it is a separate audited path.
 6. **Channels.** Channel progress never names an app tool in a shared room. It shows only a generic "Using an app" status, or nothing. It never carries arguments in any room.
 7. **Other members.** They see the room status "Waiting for {requester}" and then the agent's reply, which the requester's consent covers (§4.B).
+8. **Scope of the rule.** The requester-only rule covers app tool events and stored app-tool records. It does not cover what the agent writes in its reply. A reply that quotes an app result is an ordinary chat message under the room's normal visibility; in a personal DM, that includes today's admin event bypass. In a shared room, the consent prompt warns the requester that the result can appear in the conversation.
 
 **Stored records and their dependencies.** Event delivery (rules 1 to 4) waits on neither of the items below. Under rule 1, timeline items hold metadata only, but two stored records still matter:
 - **Run timeline (dewee#3435).** dewee#3435 asks for the read scope of run timelines to be confirmed and limited. With metadata-only items this concerns metadata, plus any items stored before this design.
 - **Run transcript (dewee#3439).** The app result enters the run as untrusted tool output, so the agent's run transcript holds it in full. dewee#3439 asks for every transcript read path to be scoped: app-tool content only for the requester, and metadata only for everyone else, including admins and derived summaries or indexes. dewee#3435 does not cover transcripts.
-- **Shared rooms wait on both.** Shared-room flow B and shared-room context injection stay off until both are resolved: timeline reads limited by dewee#3435, and transcript reads limited by dewee#3439.
+- **Shared rooms wait on both, enforced by a switch.** Shared-room flow B and shared-room context injection run only when `app_bridge_shared_rooms` is on (§8). That switch has the dewee#3435 fix (timeline reads) and the dewee#3439 fix (transcript reads) as prerequisites, and cannot be enabled while either is missing from the running build. With it off, the Gateway refuses shared-room dispatch and both consent mints with `shared_room_unavailable`, and withholds shared-room context (§6).
 - **Personal rooms.** The requester's own transcript follows the existing policy for that DM.
 
 ### 4.2 Stop, run failure and timeout
@@ -305,7 +327,18 @@ The same applies to a run that completes while calls are still open. In the same
 - withdraws pending context consents;
 - invalidates pending `interaction_id` approvals of agent-driven calls;
 - expires the run's "Open {app}" chips;
-- closes the causal window at once (§4.D), with no grace period.
+- closes the causal window at once (§4.D), with no grace period;
+- opens a 5 s post-cancel window for the instance (below).
+
+**Fencing rule.** Every liveness check is atomic with the state change it guards. Each check-side transition is a conditional write that requires the run's state to be live, made in the same transaction as the call-state CAS. Those transitions are:
+- creating the call record at dispatch;
+- either consent mint;
+- the ack;
+- accepting a result;
+- claiming an `interaction_id` at resume;
+- recording an agent-driven flow-D call.
+
+The Stop sweep writes the run's state in its own transaction. Whichever commits second fails, so no call can be created or advanced after the sweep has committed. A side effect that has already started when Stop lands is reported, never undone: as `outcome_unknown` for a `write`, and in the audit for a flow-D server tool call that was already executing.
 
 **Signals (requester-addressed, §4.1).**
 - `app_tool.consent_withdrawn {call_id}` goes to every connection of the requester, and the host dismisses the prompt or chip on each device.
@@ -318,7 +351,9 @@ The same applies to a run that completes while calls are still open. In the same
 
 **Late results.** A result for a cancelled call is refused with `run_not_live` and never enters the run record. It is audited as `app_tool.late_result`, with metadata only. A late `write` stays `outcome_unknown` until reconciled.
 
-**After the cancel.** Any further flow-D call from that instance is app-initiated. It runs under the app's own authority (§6 "App → server tool"), never the agent's, and its sensitive calls still need the user's confirmation.
+**After the cancel.**
+- **The refusal window.** For 5 s after a cancel (proposal, measured on the Gateway's clock), the Gateway refuses every flow-D call from that instance with `run_not_live`. The view's follow-on calls for the stopped work are therefore refused, not reclassified as app-initiated with the app's broader read authority.
+- **After the window.** A flow-D call from the instance is app-initiated. It runs under the app's own authority (§6 "App → server tool"), never the agent's, and its sensitive calls still need the user's confirmation.
 
 ### 4.3 Third-party MCP `ui://` apps
 
@@ -333,7 +368,7 @@ Third-party `ui://` apps follow PRD R44 and the D23 amendment item 1:
 - #7's generic host methods: `tools/call` limited to their own server's tools whose visibility includes `"app"`, through the Gateway, and `resources/read` for their own server.
 - Both follow §1.1: desktop only, after #158 closes, and never on web/PWA. Their egress allowlist is the server's declared `connectDomains` and `resourceDomains`, intersected with the workspace policy (docs/MCP.md).
 
-**What they do not get.** None of the reviewed-package flows in this note:
+**What they do not get.** They never register a bridge instance (§3, §6), so the Gateway refuses every reviewed-package flow in this note for them:
 - flow B (app-registered tools), which needs a reviewed manifest;
 - flow C (`ui/message`, `ui/update-model-context`), so they produce no `app_output`;
 - flow D (manifest-scoped tool calls);
@@ -347,7 +382,7 @@ A `ui://` app that passes package review and is pinned or published becomes a re
 | --- | --- |
 | Malicious app | Opaque origin; content policy as one layer (it blocks fetches, but not the channels in §1.1); no IPC (#134 proof); method allowlist; manifest-bounded tools; Gateway-side enforcement; per-instance rate and size caps; host-mediated egress methods out of the catalogue |
 | App exfiltrates data it was given (WebRTC STUN/TURN, preconnect, DNS, CSP-blocked navigations) | Data reaches a frame only on an engine where #158 has closed these channels (§1.1): a dedicated WebView2 environment, a deny-by-default egress proxy, `disable_non_proxied_udp`. Bridge ids stay `dark` until then. Web/PWA gets no bridge data in beta. Residual risk: the reviewed, manifest-declared origins, which the catalog review checks and every consent prompt names. Minimal data. Consents and grants decide what an app receives, not where it goes next |
-| App data reaches admins, other members or channels through tool events or stored records | Metadata-only generic events and timeline items, stripped at the source; requester-addressed delivery that fails closed; no app tool names in shared-room channel progress; content readable only through the reconcile read. Shared-room flow B waits on timeline read scope (dewee#3435) and transcript read scope (dewee#3439) (§4.1) |
+| App data reaches admins, other members or channels through tool events or stored records | Metadata-only generic events and timeline items, stripped at the source; requester-addressed delivery that fails closed; no app tool names in shared-room channel progress; content readable only through the reconcile read. Shared-room flow B is held off by the `app_bridge_shared_rooms` switch, which cannot be enabled until the dewee#3435 and dewee#3439 fixes are in the build (§4.1, §8) |
 | Work continues after the user's Stop, or a stale consent dispatches | Gateway run-liveness check at consent mint, dispatch, ack, result, agent-driven call and resume; CAS to `cancelled` or `outcome_unknown`; consent withdrawn on every device; late results refused and audited (§4.2) |
 | Cross-workspace leakage through a DM with a partner's agent | A cross-workspace DM is never personal; flows B to E are refused in external rooms until a bilateral app policy exists (§4.B) |
 | Unverified third-party `ui://` app | Flow A and its own server's tools only; none of flows B to E; "Unverified" label; admin-enabled per server; desktop only after #158 (§4.3) |
@@ -378,19 +413,19 @@ All checks are on the Gateway unless the row says otherwise. "Membership" means 
 
 | Side effect | Rechecked at |
 | --- | --- |
-| Instance register and renew | Flags; a desktop session audience, never a web/PWA session, and the `apps-lane4-isolated` client capability (§3, proposal); membership; install active and bound; room not external; lease current (renew from a superseded instance → `instance_superseded`) |
-| Tool consent mint (`POST …/consent`) | Caller is the verified requester of the call; call still `consent_pending` and unexpired; run live (§4.2); membership, flag, install binding and digest still hold; room still shared, not external; the consent is bound to the argument digest and `call_id`, single-use |
-| Agent → app dispatch | Flag; run live; verified requester (§4.B propagation rules); agent delegation; install active and bound; room not external; tool in the reviewed manifest at the approved digest; instance owned by the requester and current; shared room → a valid, unused requester consent for this call and argument digest (an "always allow" grant never counts); `write` → approval policy |
+| Instance register and renew | Flags; a desktop session audience, never a web/PWA session, and the `apps-lane4-isolated` client capability (§3, proposal); the install is a reviewed package, never a third-party `ui://` app; membership; install active and bound; room not external; lease current (renew from a superseded instance → `instance_superseded`) |
+| Tool consent mint (`POST …/consent`) | `app_bridge_shared_rooms` on, otherwise `shared_room_unavailable`; caller is the verified requester of the call; call still `consent_pending` and unexpired; run live (§4.2); membership, flag, install binding and digest still hold; room still shared, not external; the consent is bound to the argument digest and `call_id`, single-use |
+| Agent → app dispatch | Flag; run live; verified requester (§4.B propagation rules); agent delegation; install active and bound; room not external; tool in the reviewed manifest at the approved digest; instance owned by the requester and current; shared room → `app_bridge_shared_rooms` on (otherwise `shared_room_unavailable`, before any consent prompt), then a valid, unused requester consent for this call and argument digest (an "always allow" grant never counts); `write` → approval policy |
 | Agent → app ack | Caller is the requester; `instance_id` is the dispatched, current instance; run live and call not `cancelled`; state CAS `dispatched → acked`; membership, binding, flag and digest; room kind re-evaluated (shared without consent → `consent_required`; external → `external_room`) |
 | Agent → app result | Caller is the requester; same instance, still current; run live and call not `cancelled` (otherwise refused with `run_not_live` and audited as a late result); CAS `acked → done`; before the deadline and not `outcome_unknown`; membership, binding, flag and digest; room kind re-evaluated (shared without consent → result withheld, `consent_required`); idempotency key scoped to `(principal, route, key)`, a different body hash → 409, keys kept at least 120 s |
 | Reconcile read (`GET …/app-tool-calls/{call_id}`) | Caller is the call's verified requester, or the run's own agent; nobody else, including admins, through this route; returns the state and outcome; app data in the detail follows §4.1 |
 | App tool event delivery | Every app-data event is requester-addressed and dropped when `recipient` is missing; generic run events and timeline items for app tools carry metadata only; no app tool name in shared-room channel progress (§4.1) |
 | Run stop, failure or timeout | CAS of every open call of the run to `cancelled`, or `outcome_unknown` for an acked `write`; withdraw context consents, agent-driven `interaction_id` approvals and "Open {app}" chips; emit `app_tool.consent_withdrawn` and `app_tool.cancel` (§4.2) |
-| App → server tool | Flag; the user's own permission for the underlying tool or connector; manifest ∩ admin approval ∩ visibility includes `app`; room binding; room not external; agent-driven state derived from the Gateway's call table (§4.D), and if agent-driven: run live, ∩ agent delegation and the catalog's agent-driven mark; a client `call_id` that is not live for the instance → `invalid_call`; sensitive → `interaction_id` confirmation |
+| App → server tool | Flag; the user's own permission for the underlying tool or connector; manifest ∩ admin approval ∩ visibility includes `app`; room binding; room not external; agent-driven state derived from the Gateway's call table (§4.D), and if agent-driven: run live, ∩ agent delegation and the catalog's agent-driven mark; a client `call_id` that is not live for the instance → `invalid_call`; within 5 s after a cancel on the instance → `run_not_live` (§4.2); sensitive → `interaction_id` confirmation |
 | Approval resume | The `interaction_id` is unused, unexpired and bound to this principal, instance and argument digest; the stored request runs, not new arguments; flag, membership and binding rechecked; the instance still exists; for an agent-driven call, the run is live |
 | App message post | Flag; membership; install bound; room not external; `confirmation_id` valid and bound to the content digest, or `dm_session_skip` only when the room is still a personal DM, the post has no attachment ids and it is not "Post and ask"; attachment ids owned by the poster and in the same room; author kind `app`; inert-content rules; recheck at publish if the scan is asynchronous |
-| Context consent mint (`POST …/app-context-consent`) | Caller is the verified requester and owner of the context; the run is that requester's, live and still waiting for the context; the consent prompt is unexpired; the stored context's SHA-256 is unchanged; membership, flag and binding still hold |
-| Model context consumed by a run | Flag; run started by the context's owner under the §4.B propagation rules; instance live; install bound; room not external; shared room → a valid, unused context consent bound to requester, install, digest, `run_id` and the context's SHA-256, otherwise the run proceeds without it (`app_context_withheld`) |
+| Context consent mint (`POST …/app-context-consent`) | `app_bridge_shared_rooms` on, otherwise `shared_room_unavailable`; caller is the verified requester and owner of the context; the run is that requester's, live and still waiting for the context; the consent prompt is unexpired; the stored context's SHA-256 is unchanged; membership, flag and binding still hold |
+| Model context consumed by a run | Flag; run started by the context's owner under the §4.B propagation rules; instance live; install bound; room not external; shared room → `app_bridge_shared_rooms` on and a valid, unused context consent bound to requester, install, digest, `run_id` and the context's SHA-256, otherwise the run proceeds without it (`app_context_withheld`, with no prompt when the switch is off) |
 | Media upload | Flag; quota; sniffed MIME; header caps; metadata strip; scan state (dewee#3234) |
 | Media read by the app | Flag; a valid app media grant for this instance, attachment and principal; attachment in the instance's room; resource ACL (dewee#3114 gate); the instance is a desktop registration (§1.1) |
 | Panel open (client) | Client id and server flag, for visibility only; authority is the Gateway's register check above |
@@ -420,13 +455,23 @@ All checks are on the Gateway unless the row says otherwise. "Membership" means 
 | `apps-bridge-messages` | `app_bridge_messages` | Flow C, including model context |
 | `apps-bridge-tool-calls` | `app_bridge_tool_calls` | Flow D |
 | `apps-bridge-media` | `app_bridge_media` (also needs dewee#3234) | Flow E and the `blob:` view policy |
+| none (server-only; the client learns it from the capability read, only to explain a refusal) | `app_bridge_shared_rooms` (dewee#3419), default off, with its own kill switch | Shared-room flow B and shared-room context injection (§4.1, §4.B) |
 
+- **The shared-room switch (`app_bridge_shared_rooms`, proposal).**
+  - **Where it sits.** It is a child of both `app_bridge_agent_tools` and `app_bridge_messages`. It takes effect for a flow only while that flow's parent is also on.
+  - **Default and kill switch.** It is off by default and has its own kill switch, which wins as at every other level.
+  - **Prerequisite, checked by the Gateway.** The fixes for dewee#3435 (timeline read scope) and dewee#3439 (transcript read scope) each register a capability marker in the Gateway build that contains them.
+    - The flag service refuses to turn the switch on at operator or tenant level (`prerequisite_missing`) unless both markers are present.
+    - If the switch is on but a marker is missing, for example after a rollback to an older build, the switch evaluates as off.
+    - Whether the switch can be enabled is therefore decided by the running code, not by a note.
+  - **Personal rooms never imply shared rooms.** Enabling a bridge child for personal rooms never turns on shared rooms. With the switch off, a shared-room dispatch and both consent mints return `shared_room_unavailable` before any prompt is shown, and shared-room context is withheld (§6).
+  - **The group-run fence is not relied on.** Shared rooms also need a verified sender for group runs (§4.B), and until that exists they already fail as `requester_unverified`. The switch does not rely on that fence.
 - **Parent chain and precedence.** `first_party_clients` → the Apps host (#7, dewee#3232) → each bridge child. A parent that is off disables every child below it; the kill switch at any level wins; a tenant may only narrow what the operator enabled. Throwing the Apps-host kill switch stops B to E.
 - **Every bridge id depends on #158.** Each of the four ids stays `dark` until #158 closes the §1.1 channels on desktop WebView2. After that, the Gateway registers instances only for desktop sessions that report `apps-lane4-isolated` (§3). The web/PWA host advertises none of the four ids in beta (§1.1).
 - **Further dependencies.**
-  - `apps-bridge-agent-tools` in shared rooms, and shared-room context injection under `apps-bridge-messages`, also wait on timeline read scope (dewee#3435) and transcript read scope (§4.1).
+  - `apps-bridge-agent-tools` in shared rooms, and shared-room context injection under `apps-bridge-messages`, are gated by `app_bridge_shared_rooms`. Its prerequisites are dewee#3435 and dewee#3439, plus a verified sender for group runs (dewee#3419).
   - `apps-bridge-messages` also waits on dewee#3434 for the `app` author kind and sender-kind routing.
-- **Recheck points.** At register and renew, both consent mints, dispatch, ack, result, reconcile, approval resume, post and publish, upload, media read, and context consumption (§6). Run liveness is checked at the points listed in §4.2.
+- **Recheck points.** At register and renew, both consent mints (including the shared-room switch), dispatch, ack, result, reconcile, approval resume, post and publish, upload, media read, and context consumption (§6). Run liveness is checked at the points listed in §4.2.
 - **Revocation latency.** Server-side side effects stop at the next check. Client-only methods (`media/pick`, `media/capture`, `media/get` from the session store, the preview) learn of a flag-off from the capability read (dewee#3366) or from the next lease renewal, whichever comes first, so the bound is the lease length. A flag turning off tears down the matching methods on open panels; they then answer `-32601`.
 
 ### 8.1 `blob:` in the view's `img-src` and `media-src`
@@ -487,7 +532,15 @@ Acceptable under these conditions, and not approved for shipping until each has 
   - An `app` post containing `@agent …` is not routed by team-room routing and is not mirrored to any channel (dewee#3434). A remote image or link URI is refused. Inline binary in `/app-messages` (proposal) and in tool results is refused.
   - An agent-supplied attachment id is not resolved without a per-file approval; a grant for another room is refused.
   - Model context from a dead instance is not injected.
-  - Instance registration from a web/PWA session is refused.
+  - Instance registration from a web/PWA session is refused, and so is registration for a third-party `ui://` install.
+  - Shared-room switch:
+    - with `app_bridge_shared_rooms` off and the bridge on for personal rooms, a shared-room call is refused with `shared_room_unavailable` before any consent prompt; a direct consent mint is refused; shared-room context is withheld with `app_context_withheld`, and no prompt is shown;
+    - turning the switch on is refused while either prerequisite marker is missing;
+    - a build without the markers evaluates the switch as off.
+  - A requester signed in to two workspaces: the consent prompt for workspace A reaches only that requester's connections in workspace A.
+  - After a cancel, a flow-D call from the same instance within 5 s is refused with `run_not_live`.
+  - A dropped instance connection is not rebound without an explicit attach by the owner from the same desktop session; the pending call ends `app_unresponsive` and is not re-sent.
+  - A personal-room bridge "always allow" grant stops applying after a package update, and a lane-3 control grant never satisfies a bridge write approval.
 - **Escape-style (desktop WebView2 harness per #134 and the #158 spike; web real browsers per #93 for the baseline methods only).**
   - The #134 probes re-run with the bridge live: no `invoke` and no `open_external`.
   - The #158 egress matrix with the bridge live and data in the frame, from the view and the proxy frame. Each check runs against both loopback and non-loopback sinks, plus a DNS sink, while a host-page control still reaches its sink:
@@ -508,7 +561,7 @@ Acceptable under these conditions, and not approved for shipping until each has 
   - The app calls a declared read tool, and a write tool that needs confirmation.
   - The user picks a chat image into the app.
   - The user presses Stop during an agent → app call, and the app shows the call as cancelled.
-- **Security QA scope.** A re-review of this revision, then sign-off of §1.1, §4.1, §4.2, §5, §6, §8.1, the media extension methods and the `ui/message` role deviation, with evidence, before any id leaves `dark`.
+- **Security QA scope.** A re-review of this revision, then sign-off of §1.1 (including the independent review of the chosen lane-4 layout and its relay under the four-item spike sign-off), §4.1, §4.2, §5, §6, §8, §8.1, the media extension methods and the `ui/message` role deviation, with evidence, before any id leaves `dark`.
 
 ## 10. Ownership and order
 
@@ -534,6 +587,7 @@ Acceptable under these conditions, and not approved for shipping until each has 
   - dewee#3434 for the `app` author kind and routing only human senders;
   - dewee#3435 for the read scope of run timelines, which shared-room flow B and shared-room context injection wait on (§4.1);
   - dewee#3439 for transcript read scope: app-tool content only for the requester and metadata only for others. Shared-room flow B and shared-room context injection wait on it too (§4.1);
+  - dewee#3419 for the `app_bridge_shared_rooms` switch and its prerequisite markers (§8), and for a verified sender in group runs, which shared rooms need (§4.B);
   - dewee#3233 for manifest tool scope, version-pinned review and the agent-driven mark;
   - dewee#3234 for the media slice only.
 - **Client files:**
@@ -611,7 +665,7 @@ Each blocker names where it is enforced, the check, and when it is rechecked.
 
 **B5. Inert `app_output`.** *Resolution:* enforced on the **server** at post, at routing and at fan-out, and on the **client** at render. `app_output` has its own `app` author kind, team-room routing routes only human senders (dewee#3434), and the kind is excluded from keyword and trigger parsing, extra notifications and automations, and is never mirrored to channels (gate-5 S-3). The Gateway accepts only plain text or restricted Markdown and `dewee-media:` attachments, and refuses every other URI scheme; nothing is unfurled. The host refuses the same schemes before posting and renders plain text. Rechecked at post and at publish. See §4.C.
 
-**B6. Inline base64 bypass.** *Resolution:* enforced on the **client** at the bridge and on the **server** at the routes. The host routes every inline `image` or `audio` block through the `media/put` pipeline and ignores the declared type; the Gateway refuses inline binary on `/app-messages` (proposal), on app tool results and in model context. Refused outright while the media flag is off. Rechecked at upload and at post. See §2 and §4.E.
+**B6. Inline base64 bypass.** *Resolution:* enforced on the **client** at the bridge and on the **server** at the routes. The host routes every inline `image` block through the `media/put` pipeline and ignores the declared type, and refuses inline `audio` with `unsupported_media`, because the first slice is images only; the Gateway refuses inline binary on `/app-messages` (proposal), on app tool results and in model context. Refused outright while the media flag is off. Rechecked at upload and at post. See §2 and §4.E.
 
 **B7. Chat media to the app.** *Resolution:* enforced on the **server** at every media read. The app read route requires a Gateway-minted grant `(instance_id, attachment_id, principal, expiry)` that exists only after the trusted picker or a per-file trusted approval, and the attachment must be in the instance's room. Agent-supplied attachment ids are never resolved without that approval. Rechecked at every media read; audited as `app.media_read` with its grant source. See §4.E.
 
@@ -678,13 +732,28 @@ Each blocker names where it is enforced, the check, and when it is rechecked.
 - **N-5 (parity):** addressed. See §14.
 - **N-6 (images only):** addressed. `media/capture` takes photos only, and inline `audio` is refused (§2, §4.E, §9).
 
+### Gate-5 round 2 (re-QA of `c4f0445` and `6fba0ed`: 1 BLOCKER, 1 SHOULD, 10 NIT)
+
+- **R2-B1 (the shared-room hold is a Gateway switch):** fixed. A new server child, `app_bridge_shared_rooms`, is off by default and has its own kill switch. Its prerequisites are capability markers that the dewee#3435 and dewee#3439 fixes register in the build. The flag service refuses to enable it while a marker is missing, and it evaluates as off without them (§8). §6 checks it in four rows: dispatch, the tool-consent mint, the context-consent mint and context use. §9 has the test. Enabling personal rooms never implies shared rooms (§4.B, §8).
+- **R2-S1 (spike sign-off):** fixed. §1.1 lists the four items the #158 spike must satisfy: one instance per window, bound by window label; the relay command as the only grant, unreachable from either frame per the #134 probes; prompts only in the host window; and an independent review of the chosen layout. §9's security QA scope names that review.
+- **R2-N1:** fixed. For 5 s after a cancel, the Gateway refuses flow-D calls from the instance with `run_not_live` (§4.2, §4.D, §6, §9).
+- **R2-N2:** fixed. `recipient` is `(workspace, principal)`, and a connection must match both (§4.1, §9).
+- **R2-N3:** fixed. A verified sender for group runs is listed as an upstream dependency on dewee#3419, and shared rooms fail closed with `requester_unverified` until it exists (§4.B, §8, §10).
+- **R2-N4:** fixed. A dropped instance connection fails closed as `app_unresponsive`. Only an explicit attach by the owner, from the same desktop session and workspace, rebinds delivery. Nothing is re-sent (§4.1, §9).
+- **R2-N5:** fixed. The fencing rule makes every liveness check a conditional write in the same transaction as the call-state change it guards. A side effect that has already started is reported, never undone (§4.2).
+- **R2-N6:** fixed. Flow-A and web/PWA gating are client rules, written as proposed acceptance criteria for #7, with an optional Gateway refusal of `ui://` `resources/read` for web/PWA sessions (§4.A).
+- **R2-N7:** fixed. Registration requires a reviewed-package install, so a third-party `ui://` app never registers an instance, and the Gateway refuses flows B to E for it (§3, §4.3, §6, §9).
+- **R2-N8:** fixed. The requester-only rule covers app tool events and records, not the agent's reply text (§4.1 rule 8).
+- **R2-N9:** fixed. The B6 resolution routes inline `image` only and refuses inline `audio`. §1.1 no longer lists top or parent `location` as a confirmed channel, per the #158 correction, and the spike still tests it.
+- **R2-N10:** fixed. A bridge "always allow" grant, if any, is keyed on `(principal, install, version_digest, tool, schema digest)`. A lane-3 per-control grant never applies to a bridge tool (§4.B, §9).
+
 ## 14. Surface parity
 
 The surface-parity tables live on #151 (client) and dewee#3419 (Gateway); this note does not copy them. These are **proposed additions** to those tables, for their owners to apply. Every name is a proposal.
 
 | Surface | Addition |
 | --- | --- |
-| Gateway API/RPC | Tool-consent and context-consent mints; reconcile read limited to the requester and the run's own agent; run-liveness checks and run-stop cancellation; requester-addressed delivery; metadata-only projection of app tool events and timeline items (dewee#3419). The `app` author kind and routing by sender kind (dewee#3434). Timeline read scope (dewee#3435). Transcript read scope (dewee#3439) |
+| Gateway API/RPC | Tool-consent and context-consent mints; reconcile read limited to the requester and the run's own agent; run-liveness checks and run-stop cancellation; requester-addressed delivery; metadata-only projection of app tool events and timeline items (dewee#3419). The `app` author kind and routing by sender kind (dewee#3434). Timeline read scope (dewee#3435). Transcript read scope (dewee#3439). The `app_bridge_shared_rooms` switch with prerequisite markers, workspace-scoped `recipient`, and a verified sender for group runs (dewee#3419) |
 | CLI | Proposed N/A for the live consent, cancel and delivery transport, because it is an interactive panel flow. The rationale still has to be recorded on dewee#3419. Which CLI surface stops a run, and whether it triggers §4.2, is not verified |
 | MCP | Base MCP `notifications/cancelled` from host to view for app-registered tools (draft spec, flag-gated). Third-party `ui://` apps limited per §4.3 |
 | CCP / RGD / ACP | Metadata-only app tool events; consent, cancel, late-result and refused-delivery spans |
