@@ -35,11 +35,11 @@ Fixtures are for tests only. A fixture-backed screen never closes an issue and i
 
 ## Capability ids (#111) and their server mapping (#135)
 
-PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DEMO_CAPABILITIES` in `packages/core/src/capabilities.ts`, and exports the list as `KEPT_FEATURE_IDS`. Twelve ids are `dark` and twelve are `gated` in demo builds; production resolves all of them to `gated`. Feature lanes need to know the difference:
+PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DEMO_CAPABILITIES` in `packages/core/src/capabilities.ts`, and exports the list as `KEPT_FEATURE_IDS`. Twelve ids are `dark` and twelve are `gated` in demo builds; PR #153 adds two more `gated` ids, so the count becomes 12 `dark` and 14 `gated` when it merges. Production resolves all of them to `gated`. Feature lanes need to know the difference:
 - A `dark` id shows its screen inside the "off in this build" frame in demo builds.
 - A `gated` id shows nothing.
 
-#135 then resolves each id from the server's capability read (dewee#3366). An id is `live` only when its group, and its child entry where the upstream issue adds one, are `on`. dewee#3366 reports coarse groups today; the `group.child` names below are proposals requested on dewee#3366. The role-change control of #147 and the spend-cap edits of #148 sit inside the Members and Usage pages, which render in demo builds, so they have their own ids, `member-roles` and `spend-caps`, `gated` in demo builds (PR #153). The pages keep `members` and `usage`.
+#135 then resolves each id from the server's capability read (dewee#3366). An id is `live` only when its group, and its child entry where the table names one, are `on`. A kept id that enables a write needs its own server entry: `member-roles` needs `members.roles`, and `spend-caps` needs `usage.caps` (the cap read) and `usage.caps_write`. While the server does not report that entry, the id resolves to `gated`, so a group flag alone never turns it on. dewee#3366 reports coarse groups today; the `group.child` names below are proposals requested on dewee#3366. The role-change control of #147 and the spend-cap edits of #148 sit inside the Members and Usage pages, which render in demo builds, so they have their own ids, `member-roles` and `spend-caps`, `gated` in demo builds (PR #153). The pages keep `members` and `usage`.
 
 | Id | Demo state (#144) | Issue | Server group.child (proposal) | Upstream owner |
 | --- | --- | --- | --- | --- |
@@ -65,8 +65,8 @@ PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DE
 | `approval-policy` | dark | #131 | `policy.agent_approvals` | dewee#3399 |
 | `search` | gated | #138 | `search` | dewee#3411 |
 | `crash-reports` | gated | #141 | `diagnostics.crash_reports` | dewee#3415 |
-| `member-roles` | gated (PR #153) | #147 | `members.roles` | dewee#3372 |
-| `spend-caps` | gated (PR #153) | #148 | `usage.caps_write` | dewee#3369 |
+| `member-roles` | gated (PR #153) | #147 | `members.roles` (requested on dewee#3372) | dewee#3372 |
+| `spend-caps` | gated (PR #153) | #148 | `usage.caps` (requested on dewee#3372) and `usage.caps_write` | dewee#3369 |
 
 No id: #114 (an explicit Cargo feature `dev-reload` and a web build flag, both off in release), #115 and #116 (the native `app_view_origin` command from #85), #139 (local managed policy), #140 (a local preference).
 
@@ -90,7 +90,7 @@ A wave item starts only when its listed blockers are merged into `dev`, in the c
 | Wave | Repo | Items | Blocked by |
 | --- | --- | --- | --- |
 | U-A (running, not this plan) | dewee | dewee#3366–dewee#3370, dewee#3373, dewee#3374 (relay routes) | In flight with the routes agent |
-| C-0 | client | #111 (PR #144, merged); then #135 | #111: nothing. #135: dewee#3366; web part after #108; desktop part takes the desktop shared files when ready |
+| C-0 | client | #111 (PR #144, merged); then #135 | #111: nothing. #135: dewee#3366; web part ready (#108 has merged); desktop part takes the desktop shared files when ready |
 | U-B | dewee | dewee#3371, dewee#3372, dewee#3375, dewee#3381, dewee#3382; dewee#3387 (text create); dewee#3409 (agent writes); dewee#3404 (TLS trust capability); parity dewee#3405–dewee#3408 | dewee#3387 after dewee#3370. dewee#3409 after dewee#3371. dewee#3404 after dewee#3366. Each parity issue after its domain's U-A route |
 | C-1 | client | #139; #112 (design note first); #114, #115, #116; #140 | #139 after #107 and, for the desktop shared files, #85. #112 after #139 and dewee#3404. #114, #115 and #116 after #85; #114 also after #93. #140 after #111. Desktop shared files go by readiness (below) |
 | External | dewee | dewee#3232 (MCP conformance and Apps bridge) gates #118 and #121; dewee#3234 (attachments) gates the upload half of #128 (dewee#3410) | Delivery owners: the G5a lane (client epic #7) delivers dewee#3232 and the G7 lane (client epic #10) delivers dewee#3234, each under dewee's claim rule. Neither is claimed yet (open item below) |
@@ -126,8 +126,8 @@ No two parallel lanes edit the same file. Each shared file below has exactly one
 
 | Lane | Issues | Owns |
 | --- | --- | --- |
-| Core ids | #111, then #135 | `packages/core/src/capabilities.ts` (sole owner); #135 also edits `apps/web/src/bff/bff-runtime.ts` (after #108) and `apps/desktop/src/desktop-session.ts` (desktop shared-file rule) |
-| Relay integrator | every wire-up slice | `packages/core/src/protocol.ts` (`CLIENT_METHODS`), the `apps/web/src/bff/*` allowlist, desktop relay commands, and `packages/core/src/index.ts` and `packages/app-core/src/runtime.tsx` after #93 releases them. It alone adds `ClientMethod` entries, one route at a time, in merge order. Starts after #108 merges |
+| Core ids | #111, then #135 | `packages/core/src/capabilities.ts` (sole owner); #135 also edits `apps/web/src/bff/bff-runtime.ts` and `apps/desktop/src/desktop-session.ts` (desktop shared-file rule) |
+| Relay integrator | every wire-up slice | `packages/core/src/protocol.ts` (`CLIENT_METHODS`), the `apps/web/src/bff/*` allowlist, desktop relay commands, and `packages/core/src/index.ts` and `packages/app-core/src/runtime.tsx` after #93 releases them. It alone adds `ClientMethod` entries, one route at a time, in merge order. Can start: #108 has merged |
 | Desktop isolation | #113, #114, #115, #116 | `apps/desktop/src-tauri/src/app_view_scheme.rs` and per-OS `tauri.*.conf.json`, as handed over by #85. Runs after #85 and #93 in the same lane: no third isolation lane |
 | Desktop trust | #139, #112 | New preset and TLS trust modules in `apps/desktop/src-tauri/src/`, `auth/api.rs` and `auth/*` after #107, a native confirmation window, and `screens/login/server-panel.tsx` |
 | Apps | #117, #118, #121 | `features/apps/**` except `panel/*` until #93 merges; `screens/app-store/**`; `screens/{app-detail,app-install,app-sdk}/**` after #30 releases them (#113 and #119 add section files only); `shell/mini-app-dock.tsx`, `shell/dock-persistence.ts` |
@@ -149,11 +149,10 @@ No two parallel lanes edit the same file. Each shared file below has exactly one
 - **#96 part 2:** it threads an `AbortSignal` through `Transport.request` (`packages/core/src/transport.ts`), `bff-transport.ts` and the read hooks, and rewrites `features/conversation/errors.ts`. C-2 starts after it merges.
 - **#93 (draft PR #133):** `features/apps/panel/*`, `runtime.tsx`, `packages/core/src/index.ts`, `docs/MCP.md` until it merges.
 - **#85 (in progress):** desktop shared files and the view scheme. Its design is `plans/reports/261202-0818-design-desktop-app-view-origin.md`.
-- **#108:** `apps/web/src/bff/*`, `apps/web-worker/*`, `packages/app-core/src/index.ts`.
 - **#30:** app-store, detail, install and SDK screens.
 - **#89:** onboarding test.
 - **G3 room lanes (#5):** rooms and composer.
-- **Resolved:** #102, #107 and #144 have merged, and #110 is closed.
+- **Resolved:** #102, #107, #108 and #144 have merged, and #110 is closed. #111 stays open although PR #144 implements it; it closes when its done box is checked.
 
 ## Risks
 
