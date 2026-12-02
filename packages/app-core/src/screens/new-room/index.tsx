@@ -2,10 +2,12 @@ import { Avatar, DemoBadge, Icon, StateNotice } from "@dewee/ui";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useDemoRooms } from "../../features/conversation/demo-store";
+import { ListFailure } from "../../features/conversation/room-sidebar";
 import { useConversationSamples } from "../../features/conversation/samples";
 import { goBack, SamplesNotice } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
 import { useRuntime, useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { useDock } from "../../shell/mini-app-dock";
 import { newRoomMessages } from "./messages";
@@ -21,6 +23,8 @@ export default function NewRoomScreen() {
   const rooms = useDemoRooms();
   const { samples, status: samplesStatus } = useConversationSamples();
   const agentsQ = useAgents();
+  // Try again keeps the notice and its button in place while the retry runs.
+  const agentsShown = useRetryInPlace(agentsQ);
   const dockApps = useDock((s) => s.apps);
   const apps = dockApps.filter((a) => a.trust === "official").slice(0, 2);
   const [name, setName] = useState("");
@@ -165,14 +169,9 @@ export default function NewRoomScreen() {
           <PeoplePicker options={samples.DEMO_PEOPLE} value={people} onChange={setPeople} />
           <div className="card pad col">
             <b className="s13">{t("agents")}</b>
-            {agentsQ.status === "pending" && <div className="small muted">{t("agentsLoading")}</div>}
-            {agentsQ.status === "error" && (
-              <div className="row small muted" style={{ gap: 8 }}>
-                <span className="grow">{t("agentsError")}</span>
-                <button type="button" className="btn btn-sm" onClick={() => void agentsQ.refetch()}>
-                  {t("retry")}
-                </button>
-              </div>
+            {agentsQ.status === "pending" && !agentsShown.failed && <div className="small muted">{t("agentsLoading")}</div>}
+            {agentsShown.failed && (
+              <ListFailure error={agentsShown.error} generic={t("agentsError")} onRetry={agentsShown.retry} busy={agentsShown.busy} />
             )}
             {noAgent && (
               <div className="small" role="alert" style={{ color: "var(--danger)" }}>

@@ -38,7 +38,7 @@ function Heading({ children, action }: { children: ReactNode; action?: ReactNode
  * membership or an unreadable reply; otherwise the list's own words. Try again only when
  * it can help, after any wait the server asked for, and in place while it runs (`busy`).
  */
-function ListFailure({ error, generic, onRetry, busy }: { error: unknown; generic: string; onRetry(): void; busy: boolean }) {
+export function ListFailure({ error, generic, onRetry, busy }: { error: unknown; generic: string; onRetry(): void; busy: boolean }) {
   const t = useT(roomMessages);
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
