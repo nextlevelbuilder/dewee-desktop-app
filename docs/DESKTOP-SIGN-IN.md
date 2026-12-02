@@ -35,19 +35,32 @@ calls the client API. The WebView sees display identity and server answers only.
    - **Windows:** the opener plugin starts the browser with the sign-in address.
 
    "Open the sign-in page again" opens the same address the same way.
-5. Each connection to the listener is served on its own task, at most 16 at a time. On Linux the
-   task first looks up which computer account owns the connecting end, in the kernel's socket
-   table (`/proc/net/tcp`, and `/proc/net/tcp6` for a dual-stack socket), before it reads or
-   sends anything. A connection owned by another account is closed without an answer: it gets
-   no redirect from `/start`, and even with the exact `state` it never holds a slot or ends the
-   wait. If the lookup itself fails, the sign-in ends with `local-check`. On Windows and macOS
-   there is no such lookup. The listener then reads the request line within a 2-second deadline
-   and decides on it alone:
+5. Each connection to the listener is first checked, and only then served.
+   - **Check (Linux).** Before anything is read or sent, the listener asks the kernel which
+     computer account owns the connecting end. It asks about that one connection
+     (`sock_diag`), so a check costs the same however many sockets the computer has. Where the
+     kernel does not offer that, the listener reads the socket table instead (`/proc/net/tcp`,
+     and `/proc/net/tcp6` for a dual-stack socket), matching only the established connection;
+     that costs more the more sockets the computer has. Each sign-in uses the first of the two
+     that passes the self-connection check in step 3.
+   - A connection owned by another account is closed without a byte read or sent. It gets no
+     redirect from `/start`, never takes a slot, and even with the exact `state` cannot end the
+     wait.
+   - At most 16 checks run at once. While all of them run, new connections wait in the
+     system's queue in arrival order; none is closed to make room. A connection whose check
+     takes more than 2 seconds is closed, and the wait goes on. If the lookup stops working
+     altogether, the sign-in ends with `local-check`.
+   - On Windows and macOS every connection passes the check.
+
+   A connection that passed takes one of 16 slots and is served on its own task. The listener
+   reads the request line within a 2-second deadline and decides on it alone:
    - Only `GET /callback` with the exact `state` (compared in constant time, no repeated
      parameters) is this sign-in's callback. It marks the connection busy, its head is read in
      full, and it ends the wait.
-   - On Linux, exactly `GET /start` (no query, no other path) has its head read in full and gets
-     the redirect. It does not mark the connection busy and does not end the wait.
+   - On Linux, exactly `GET /start` (no query, no other path) has its head read in full. With
+     exactly one `Host` header naming `127.0.0.1:<port>` it gets the redirect; with any other
+     `Host`, or none, it gets a 400. Either way it does not mark the connection busy and does
+     not end the wait.
    - Any other request line, including a bare line break, another path or method, and a callback
      with a wrong or missing `state`, gets a 400 page at once and its connection is closed,
      without waiting for the rest of its head. The listener keeps waiting.
@@ -61,27 +74,42 @@ calls the client API. The WebView sees display identity and server answers only.
    the valid callback, the timeout (5 minutes) or a cancel. The result page follows the app
    language (English or Vietnamese).
 
+   On Linux, when another account's connection was turned away and, 5 seconds later, still no
+   connection has come from the app's own account, the waiting screen says that the browser may
+   run under another computer account, and suggests a browser under the person's own account or
+   another device. The hint goes away once the person's browser connects. It never ends the
+   sign-in, because another account could trigger it.
+
    Other accounts on the same computer: the sign-in address carries `state`, and other accounts
    may be able to read the arguments of processes. So the app does not expose the sign-in
    address on the process command line:
    - **Linux:** only the start address, which carries no secret, is on the command line. The
-     account check keeps other accounts from getting the redirect, and from completing or
-     holding up the sign-in. The person's browser must run under the same computer account as
-     the app.
+     account check keeps other accounts from getting the redirect, from taking a slot and from
+     completing the sign-in. It cannot keep them from connecting: their connections wait in the
+     same queue as the browser's, so another account can still slow a sign-in down, more so
+     when the socket-table fallback is in use. The person's browser must run under the same
+     computer account as the app.
    - **macOS:** no helper process carries the address on its command line.
    - **Windows:** other standard accounts cannot read another account's process arguments, so
      nothing changes there.
    - **On every platform:** programs running under the person's own account, and running the
      app as an administrator (root), are outside this protection.
 
-   Verified so far: unit tests on every platform with an injected account lookup and start
-   page, the lookup's table parsing against fixed rows, and a real `/proc` self-connection test
-   on Linux CI. Not yet verified on real systems:
-   - two accounts on one Linux computer, with a distribution-packaged browser, a Snap browser
-     and a Flatpak browser;
+   Verified so far:
+   - unit tests on every platform with an injected account lookup and start page, including a
+     slow lookup under a connection flood from another account, for `/start` and the callback;
+   - the kernel answer and table parsing against fixed messages and rows;
+   - on Linux CI, both real lookups on a self-connection, over IPv4 and dual-stack;
+   - on macOS CI, the real `NSWorkspace` hand-off called off the main thread, with addresses
+     that open nothing.
+
+   Not yet verified on real systems:
+   - a distribution-packaged browser, a Snap browser and a Flatpak browser under two accounts
+     on one Linux computer;
    - the redirect from `/start` in real browsers;
-   - a real Mac, checking that no process with the address appears for another account, with
-     the browser cold and already running;
+   - on a real Mac, the hand-off of a real sign-in address, and that no process with the address
+     appears for another account, with the browser cold and already running. No automated test
+     opens a real address on macOS;
    - a second standard Windows account.
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
    `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
