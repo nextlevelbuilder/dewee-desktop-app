@@ -261,12 +261,22 @@ if launch nothing-unsent && open_chat "" && composer_has ""; then
   shot nothing-unsent
   t0=$(now)
   r=$(ax keys "$PID" cmd-q)
-  if wait_gone 3 "$t0"; then
+  # Nothing answers for the user from here on: a prompt would keep the app open for good.
+  # Right after Cmd+Q the window is expected to be gone already; once the app has left the
+  # UI, System Events no longer finds it, so "no app UI" also means no prompt is open.
+  sleep 0.5
+  shot nothing-unsent-after-cmd-q
+  n=$(prompts)
+  [[ "$n" =~ ^[0-9]+$ ]] || n="no app UI"
+  w=$(ax windows "$PID")
+  [[ "$w" =~ ^[0-9]+$ ]] || w="no app UI"
+  d="Cmd+Q ($r): 0.5s later windows=$w, prompts=$n"
+  if wait_gone 10 "$t0"; then
     left=$(leftovers)
-    d="Cmd+Q ($r): ended after ${GONE_AFTER}s with status $EXIT_STATUS, leftover processes: ${left:-none}"
-    if num_is "$EXIT_STATUS" 0 && [ -z "$left" ]; then record 4 PASS "$d"; else record 4 FAIL "$d"; fi
+    d="$d; the process ended ${GONE_AFTER}s after Cmd+Q with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
+    if { [ "$n" = 0 ] || [ "$n" = "no app UI" ]; } && num_is "$EXIT_STATUS" 0 && [ -z "$left" ]; then record 4 PASS "$d"; else record 4 FAIL "$d"; fi
   else
-    record 4 FAIL "Cmd+Q ($r): still running 3s later, prompts=$(prompts)"
+    record 4 FAIL "$d; still running 10s after Cmd+Q, prompts=$(prompts)"
   fi
 else
   record 4 FAIL "harness: could not open the chat"
