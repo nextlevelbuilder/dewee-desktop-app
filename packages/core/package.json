@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./app-view": "./src/app-view.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

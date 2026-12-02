@@ -51,24 +51,37 @@ const kinds = (views: BootView[]) =>
 
 describe("boot", () => {
   it("shows the skeleton at once and mounts once the BFF answers, with a short timeout", async () => {
-    const h = harness([{ status: "ready", bff: READY_PARTS }]);
+    const h = harness([{ status: "ready", bff: READY_PARTS, appViewOrigin: null }]);
     startBoot(h.deps);
     expect(kinds(h.views)).toEqual(["loading"]);
     await settled();
-    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: READY_PARTS });
+    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: READY_PARTS, appViewOrigin: null });
     expect(h.probe).toHaveBeenCalledExactlyOnceWith(PROBE_TIMEOUT_MS);
     expect(PROBE_TIMEOUT_MS).toBeLessThanOrEqual(3_000);
   });
 
   it("mounts the signed-out or demo parts when the BFF is missing or offers no sign-in", async () => {
-    const h = harness([{ status: "unavailable" }]);
+    const h = harness([{ status: "unavailable", appViewOrigin: null }]);
     startBoot(h.deps);
     await settled();
-    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: null });
+    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: null, appViewOrigin: null });
+  });
+
+  it("passes on where views are served from, signed in or not", async () => {
+    const sandbox = "https://apps-sandbox.chat.example";
+    for (const [answer, bff] of [
+      [{ status: "unavailable", appViewOrigin: sandbox }, null],
+      [{ status: "ready", bff: READY_PARTS, appViewOrigin: sandbox }, READY_PARTS],
+    ] as const) {
+      const h = harness([answer]);
+      startBoot(h.deps);
+      await settled();
+      expect(h.views.at(-1)).toEqual({ kind: "ready", bff, appViewOrigin: sandbox });
+    }
   });
 
   it("retries once quickly before saying the BFF cannot be reached", async () => {
-    const h = harness([{ status: "unreachable" }, { status: "ready", bff: READY_PARTS }]);
+    const h = harness([{ status: "unreachable" }, { status: "ready", bff: READY_PARTS, appViewOrigin: null }]);
     startBoot(h.deps);
     await settled();
     expect(h.waits).toEqual([QUICK_RETRY_MS]);
@@ -89,10 +102,10 @@ describe("boot", () => {
     expect(h.timers.filter((t) => t.live)).toHaveLength(1);
 
     // Back online: one more attempt, which succeeds.
-    h.deps.probe = vi.fn(async () => ({ status: "ready", bff: READY_PARTS }) as BffProbe);
+    h.deps.probe = vi.fn(async () => ({ status: "ready", bff: READY_PARTS, appViewOrigin: null }) as BffProbe);
     for (const l of h.online) l();
     await settled();
-    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: READY_PARTS });
+    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: READY_PARTS, appViewOrigin: null });
     expect(h.online.size).toBe(0);
     expect(h.timers.filter((t) => t.live)).toHaveLength(0);
     expect(h.views.filter((v) => v.kind === "ready")).toHaveLength(1);
@@ -108,15 +121,15 @@ describe("boot", () => {
     offline.retry();
     offline.retry();
     expect(h.deps.probe).toHaveBeenCalledOnce();
-    release({ status: "unavailable" });
+    release({ status: "unavailable", appViewOrigin: null });
     await settled();
-    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: null });
+    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: null, appViewOrigin: null });
   });
 
   it("says a throttled BFF is busy, skips the quick retry and tries again after the wait it asked for", async () => {
     const h = harness([
       { status: "busy", retryAfterMs: 60_000 },
-      { status: "ready", bff: READY_PARTS },
+      { status: "ready", bff: READY_PARTS, appViewOrigin: null },
     ]);
     startBoot(h.deps);
     await settled();
@@ -128,7 +141,7 @@ describe("boot", () => {
     h.fire();
     await settled();
     expect(kinds(h.views).slice(-2)).toEqual(["busy-retrying", "ready"]);
-    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: READY_PARTS });
+    expect(h.views.at(-1)).toEqual({ kind: "ready", bff: READY_PARTS, appViewOrigin: null });
   });
 
   it("switches between busy and unreachable as the answers change, with the matching wait", async () => {

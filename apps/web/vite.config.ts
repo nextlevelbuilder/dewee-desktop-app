@@ -2,11 +2,14 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+import { appViewSandbox } from "./dev/app-view-sandbox";
+import { navigationCaching } from "./src/pwa-navigation";
 
 export default defineConfig({
   build: { target: "es2022" },
   plugins: [
     react(),
+    appViewSandbox(),
     VitePWA({
       // The app registers the worker itself (src/pwa.ts) and asks before activating an update.
       registerType: "prompt",
@@ -32,10 +35,10 @@ export default defineConfig({
       // responses or user content. Server-owned paths always reach the network.
       workbox: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
-        navigateFallback: "/index.html",
+        // Page loads reach the network, so each page has the Worker's current content policy;
+        // offline, the precached shell is used with frames off (src/pwa-navigation.ts).
         // `/api`, `/api/…` and `/api?…` (likewise auth and bff) never get the app shell.
-        navigateFallbackDenylist: [/^\/(api|auth|bff)(\/|\?|$)/],
-        runtimeCaching: [],
+        ...navigationCaching,
       },
     }),
   ],
