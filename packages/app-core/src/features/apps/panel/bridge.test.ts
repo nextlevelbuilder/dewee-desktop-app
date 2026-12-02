@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SANDBOX_PROXY_READY, SANDBOX_RESOURCE_READY } from "@dewee/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type BridgeOptions,
@@ -7,9 +8,14 @@ import {
   MAX_HEIGHT,
   MCP_APPS_PROTOCOL,
   MIN_HEIGHT,
+  mintSession,
   VIEW_METHODS,
   type Violation,
 } from "./bridge";
+
+const ORIGIN = "http://127.0.0.1:5174";
+const SESSION = "S".repeat(43);
+const VIEW = { html: "<!doctype html><p>view</p>", title: "Lịch mini-app" };
 
 const frames: HTMLIFrameElement[] = [];
 function frameWindow(): Window {
@@ -25,64 +31,143 @@ afterEach(() => {
 });
 
 const context: HostContext = { theme: "dark", locale: "vi", displayMode: "inline", availableDisplayModes: ["inline"] };
+const proxyReady = { jsonrpc: "2.0", method: SANDBOX_PROXY_READY, params: {} };
 
-function setup(extra: Partial<BridgeOptions> = {}) {
-  const view = frameWindow();
-  const sent = vi.spyOn(view, "postMessage").mockImplementation(() => {});
+/** A bridge whose proxy has reported ready (unless `ready` is false), with the resource-ready reply cleared. */
+function setup(extra: Partial<BridgeOptions> = {}, { ready = true } = {}) {
+  const proxy = frameWindow();
+  const sent = vi.spyOn(proxy, "postMessage").mockImplementation(() => {});
   const violations: Violation[] = [];
   const bridge = createAppBridge({
     host: window,
-    frame: () => view,
+    frame: () => proxy,
+    origin: ORIGIN,
+    view: VIEW,
+    mintSession: () => SESSION,
     hostContext: () => context,
     onViolation: (v) => violations.push(v),
     ...extra,
   });
-  const from = (data: unknown, source: Window = view, origin = "null") =>
+  /** A message as the proxy relays it: from the frame's window, with the sandbox origin. */
+  const raw = (data: unknown, source: Window = proxy, origin = ORIGIN) =>
     window.dispatchEvent(new MessageEvent("message", { data, source, origin }));
-  const replies = () => sent.mock.calls.map(([m]) => m as Record<string, unknown>);
+  /** A view message inside the proxy's envelope. */
+  const from = (message: unknown, session = SESSION) => raw({ session, message });
+  if (ready) {
+    raw(proxyReady);
+    sent.mockClear();
+  }
+  const replies = () => sent.mock.calls.map(([m]) => (m as { message: Record<string, unknown> }).message);
   const handshake = () => {
     from({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { protocolVersion: MCP_APPS_PROTOCOL } });
     from({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
   };
-  return { view, sent, bridge, from, replies, violations, handshake };
+  return { proxy, sent, bridge, raw, from, replies, violations, handshake };
 }
+
+describe("MCP Apps bridge: binding to one proxy document", () => {
+  it("sends the view once, with a fresh session, to the proxy that reports ready, addressed to its exact origin", () => {
+    const { raw, sent } = setup({}, { ready: false });
+    expect(sent).not.toHaveBeenCalled();
+    raw(proxyReady);
+    expect(sent).toHaveBeenCalledTimes(1);
+    const [envelope, target] = sent.mock.calls[0] as [Record<string, unknown>, string];
+    expect(target).toBe(ORIGIN);
+    expect(envelope).toEqual({ session: SESSION, message: { jsonrpc: "2.0", method: SANDBOX_RESOURCE_READY, params: VIEW } });
+  });
+
+  it("mints 32 random bytes per session, never the same twice", () => {
+    const a = mintSession();
+    const b = mintSession();
+    expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(a).not.toBe(b);
+  });
+
+  it("refuses view messages before the proxy is ready, and messages with any other session", () => {
+    const early = setup({}, { ready: false });
+    early.from({ jsonrpc: "2.0", id: 1, method: "ui/initialize" });
+    expect(early.sent).not.toHaveBeenCalled();
+    expect(early.violations).toEqual(["early"]);
+
+    const { from, raw, sent, violations } = setup();
+    from({ jsonrpc: "2.0", id: 1, method: "ui/initialize" }, "T".repeat(43));
+    from({ jsonrpc: "2.0", id: 1, method: "ui/initialize" }, "");
+    raw({ jsonrpc: "2.0", id: 1, method: "ui/initialize" });
+    raw({ message: { jsonrpc: "2.0", id: 1, method: "ui/initialize" } });
+    // Nothing at all goes back to a message without the session: not even an error.
+    expect(sent).not.toHaveBeenCalled();
+    expect(violations).toEqual(["session", "session", "session", "session"]);
+  });
+
+  it("ends the session, telling nothing to anyone, when the frame reports ready a second time", () => {
+    const onNavigated = vi.fn();
+    const { raw, from, sent, bridge, handshake } = setup({ onNavigated });
+    handshake();
+    sent.mockClear();
+    raw(proxyReady);
+    expect(onNavigated).toHaveBeenCalledTimes(1);
+    expect(bridge.disposed).toBe(true);
+    // The new document gets no view, no session, no reply and no app data.
+    from({ jsonrpc: "2.0", id: 2, method: "ping" });
+    expect(bridge.notify("ui/notifications/tool-result", { structuredContent: { secret: 1 } })).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("ends the session, with nothing sent, when the proxy reports the view frame loaded another document", () => {
+    const onNavigated = vi.fn();
+    const onSizeChanged = vi.fn();
+    const { raw, from, sent, bridge, handshake } = setup({ onNavigated, onSizeChanged });
+    handshake();
+    sent.mockClear();
+    raw({ session: SESSION, stopped: "navigated" });
+    expect(onNavigated).toHaveBeenCalledTimes(1);
+    from({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 1900 } });
+    expect(onSizeChanged).not.toHaveBeenCalled();
+    bridge.dispose("closed");
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("ignores messages from any window other than its own frame", () => {
+    const { raw, sent, violations } = setup();
+    const other = frameWindow();
+    const init = { session: SESSION, message: { jsonrpc: "2.0", id: 1, method: "ui/initialize" } };
+    raw(init, other);
+    raw(init, window);
+    raw(proxyReady, other);
+    // A frame nested inside the proxy, such as the view's own, is still not the proxy.
+    const nested = document.createElement("iframe");
+    frames[0]?.contentDocument?.body.append(nested);
+    if (nested.contentWindow) raw(init, nested.contentWindow);
+    expect(sent).not.toHaveBeenCalled();
+    expect(violations.every((v) => v === "source")).toBe(true);
+    expect(violations.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("ignores its own frame unless the message comes from exactly the sandbox origin", () => {
+    const { raw, sent, violations } = setup({}, { ready: false });
+    for (const origin of ["null", window.location.origin, "http://127.0.0.1:5175", "http://127.0.0.1:5174/", "HTTP://127.0.0.1:5174"]) {
+      raw(proxyReady, undefined, origin);
+    }
+    expect(sent).not.toHaveBeenCalled();
+    expect(violations).toEqual(["origin", "origin", "origin", "origin", "origin"]);
+  });
+});
 
 describe("MCP Apps bridge", () => {
   it("answers the handshake with the pinned protocol, no capabilities and only theme, locale and display mode", () => {
     const { from, sent } = setup();
     from({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
     expect(sent).toHaveBeenCalledTimes(1);
-    const [message, target] = sent.mock.calls[0] as [Record<string, unknown>, string];
-    // An opaque-origin frame cannot be addressed by origin; the reply goes to its own window only.
-    expect(target).toBe("*");
-    expect(message).toEqual({
-      jsonrpc: "2.0",
-      id: 1,
-      result: { protocolVersion: "2026-01-26", hostInfo: { name: "Dewee", version: "1" }, hostCapabilities: {}, hostContext: context },
+    const [envelope, target] = sent.mock.calls[0] as [Record<string, unknown>, string];
+    expect(target).toBe(ORIGIN);
+    expect(envelope).toEqual({
+      session: SESSION,
+      message: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: { protocolVersion: "2026-01-26", hostInfo: { name: "Dewee", version: "1" }, hostCapabilities: {}, hostContext: context },
+      },
     });
-  });
-
-  it("ignores messages from any window other than its own frame", () => {
-    const { from, sent, violations } = setup();
-    const other = frameWindow();
-    const init = { jsonrpc: "2.0", id: 1, method: "ui/initialize" };
-    from(init, other);
-    from(init, window);
-    // A frame nested inside the view is still not the view.
-    const nested = document.createElement("iframe");
-    frames[0]?.contentDocument?.body.append(nested);
-    if (nested.contentWindow) from(init, nested.contentWindow);
-    expect(sent).not.toHaveBeenCalled();
-    expect(violations.every((v) => v === "source")).toBe(true);
-    expect(violations.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it("ignores its own frame when the message does not come from an opaque origin", () => {
-    const { from, sent, violations } = setup();
-    from({ jsonrpc: "2.0", id: 1, method: "ui/initialize" }, undefined, "https://evil.example");
-    from({ jsonrpc: "2.0", id: 1, method: "ui/initialize" }, undefined, window.location.origin);
-    expect(sent).not.toHaveBeenCalled();
-    expect(violations).toEqual(["origin", "origin"]);
   });
 
   it("reaches nothing outside its allowlist: tools, resources, links and native calls are not found", () => {
@@ -100,6 +185,7 @@ describe("MCP Apps bridge", () => {
       "invoke",
       "plugin:shell|execute",
       "__proto__",
+      SANDBOX_RESOURCE_READY,
     ];
     for (const [i, method] of methods.entries()) from({ jsonrpc: "2.0", id: 100 + i, method, params: { cmd: "x" } });
     const errors = replies().filter((m) => typeof m.id === "number" && (m.id as number) >= 100);
@@ -113,7 +199,7 @@ describe("MCP Apps bridge", () => {
   });
 
   it("sends nothing to the view before it reports it is initialized", () => {
-    const { from, bridge, sent, violations } = setup();
+    const { from, bridge, sent, replies, violations } = setup();
     expect(bridge.notify("ui/notifications/tool-result", { structuredContent: {} })).toBe(false);
     // Initialized before the handshake was answered is refused.
     from({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
@@ -123,7 +209,8 @@ describe("MCP Apps bridge", () => {
     expect(bridge.notify("ui/notifications/tool-result", {})).toBe(false);
     from({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
     expect(bridge.notify("ui/notifications/tool-result", { structuredContent: { a: 1 } })).toBe(true);
-    expect(sent.mock.calls.at(-1)?.[0]).toEqual({
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(replies().at(-1)).toEqual({
       jsonrpc: "2.0",
       method: "ui/notifications/tool-result",
       params: { structuredContent: { a: 1 } },
@@ -156,16 +243,17 @@ describe("MCP Apps bridge", () => {
   it("refuses malformed, oversized and flooding messages", () => {
     let now = 0;
     const { from, sent, violations } = setup({ maxMessageChars: 200, maxPerSecond: 3, now: () => now });
+    now = 1000;
     from("not json-rpc");
     from({ jsonrpc: "1.0", id: 1, method: "ui/initialize" });
-    now = 1000;
+    now = 2000;
     from({ jsonrpc: "2.0", id: { bad: true }, method: "ping" });
     from({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(500) } });
     from({ jsonrpc: "2.0", id: 2, method: "ping" });
     from({ jsonrpc: "2.0", id: 3, method: "ping" });
     expect(violations).toEqual(["malformed", "malformed", "malformed", "size", "rate"]);
     expect(sent).toHaveBeenCalledTimes(1);
-    now = 2000;
+    now = 3000;
     from({ jsonrpc: "2.0", id: 4, method: "ping" });
     expect(sent).toHaveBeenCalledTimes(2);
   });
@@ -200,10 +288,12 @@ describe("MCP Apps bridge", () => {
     from({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: { token: "secret" } });
     from({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { token: "secret" } });
     from({ jsonrpc: "2.0", id: 2, method: "ping", params: { pad: "x".repeat(70_000) } });
+    from({ jsonrpc: "2.0", id: 3, method: "ping", params: { token: "secret" } }, "wrong");
     expect(onViolation.mock.calls).toEqual([
       ["early", "ui/notifications/initialized"],
       ["unknown-method", "tools/call"],
       ["size", undefined],
+      ["session", undefined],
     ]);
   });
 

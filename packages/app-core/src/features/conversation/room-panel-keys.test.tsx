@@ -41,6 +41,8 @@ function show(path: string) {
   const runtime: Runtime = {
     platform: "web",
     demo: true,
+    // The host serves the mini-app view proxy here, so pinned apps open in the panel.
+    appViewOrigin: "http://127.0.0.1:5174",
     transport: createFixtureTransport({
       ...demoHandlers,
       "agents.list": () => ({ agents: [{ id: "quote", displayName: "Quote Agent" }] }),

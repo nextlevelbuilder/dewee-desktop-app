@@ -1,10 +1,18 @@
 /**
  * Host side of the MCP Apps (io.modelcontextprotocol/ui, 2026-01-26) bridge for one
- * mini-app frame. The frame is a sandboxed, opaque-origin iframe; everything it sends
- * is untrusted data. The bridge answers only the methods this host implements, and it
- * never reaches the transport, the runtime or any native API: a method that is not in
- * the allowlist below gets "method not found", whatever it is called.
+ * mini-app frame. The frame holds the sandbox proxy (`contracts/app-view/`), served from
+ * a separate origin; the proxy renders the view in an opaque-origin frame of its own and
+ * relays its messages. Everything the frame sends is untrusted data. The bridge answers
+ * only the methods this host implements, and it never reaches the transport, the runtime
+ * or any native API: a method that is not in the allowlist below gets "method not found",
+ * whatever it is called.
+ *
+ * The bridge is bound to one proxy document: it mints a session value when that document
+ * reports ready, sends it there once with the view, and refuses every message that does
+ * not carry it. A second "ready" from the frame is a new document, and ends the session.
  */
+
+import { SANDBOX_PROXY_READY, SANDBOX_RESOURCE_READY } from "@dewee/core";
 
 export const MCP_APPS_PROTOCOL = "2026-01-26";
 
@@ -29,18 +37,24 @@ export interface HostContext {
   availableDisplayModes: ["inline"];
 }
 
-export type Violation = "source" | "origin" | "size" | "rate" | "malformed" | "unknown-method" | "early";
+export type Violation = "source" | "origin" | "session" | "size" | "rate" | "malformed" | "unknown-method" | "early";
 
 export interface BridgeOptions {
   /** The window that receives the frame's messages (the host page). */
   host: Window;
-  /** The frame's own window, or null once it is gone. Messages from any other window are ignored. */
+  /** The proxy frame's own window, or null once it is gone. Messages from any other window are ignored. */
   frame(): Window | null;
+  /** The sandbox origin that serves the proxy, compared as an exact string. */
+  origin: string;
+  /** The view document and its frame title, sent once to the proxy that reports ready. */
+  view: { html: string; title: string };
   hostContext(): HostContext;
   onInitialized?(): void;
   onSizeChanged?(height: number): void;
   /** The view did not finish the handshake in time. */
   onTimeout?(): void;
+  /** The frame holds a document other than the one this session was opened with. */
+  onNavigated?(): void;
   /**
    * A message was refused; for bounded diagnostics, never shown to the view. `method` is
    * the refused method's name when the message got far enough to have one; payloads are
@@ -52,6 +66,8 @@ export interface BridgeOptions {
   /** At most this many messages per second; the rest are dropped. */
   maxPerSecond?: number;
   now?(): number;
+  /** A fresh session value; 32 random bytes, base64url, by default. */
+  mintSession?(): string;
 }
 
 export interface AppBridge {
@@ -85,6 +101,19 @@ function parse(data: unknown): Message | null {
   if (m.id !== undefined && !isId(m.id)) return null;
   if (m.method !== undefined && (typeof m.method !== "string" || m.method.length > 128)) return null;
   return m as Message;
+}
+
+function isProxyReady(data: unknown): boolean {
+  const m = parse(data);
+  return m !== null && m.id === undefined && m.method === SANDBOX_PROXY_READY;
+}
+
+/** 32 random bytes, base64url without padding (43 characters). */
+export function mintSession(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let text = "";
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 const MAX_DEPTH = 8;
@@ -127,16 +156,28 @@ function screenMessage(data: unknown, budget: number): "size" | "malformed" | nu
 }
 
 export function createAppBridge(options: BridgeOptions): AppBridge {
-  const { host, frame, hostContext, initTimeoutMs = 10_000, maxMessageChars = 64_000, maxPerSecond = 60, now = () => Date.now() } = options;
+  const {
+    host,
+    frame,
+    origin,
+    hostContext,
+    initTimeoutMs = 10_000,
+    maxMessageChars = 64_000,
+    maxPerSecond = 60,
+    now = () => Date.now(),
+  } = options;
+  // Set once, when the proxy document reports ready; the only proof a message comes from it.
+  let session: string | null = null;
   let answeredInitialize = false;
   let initialized = false;
   let disposed = false;
   let windowStart = now();
   let windowCount = 0;
 
-  const post = (message: Record<string, unknown>) => {
-    // An opaque-origin frame cannot be addressed by origin; the target is its own window.
-    frame()?.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const send = (message: Record<string, unknown>) => {
+    if (session === null) return;
+    // Addressed by exact origin: if the frame now holds anything else, the browser drops it.
+    frame()?.postMessage({ session, message: { jsonrpc: "2.0", ...message } }, origin);
   };
   const refuse = (kind: Violation, method?: string) => options.onViolation?.(kind, method);
 
@@ -144,11 +185,17 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     if (!initialized && !disposed) options.onTimeout?.();
   }, initTimeoutMs);
 
+  /** The frame holds another document: end the session without a word to it. */
+  function navigated() {
+    stop();
+    options.onNavigated?.();
+  }
+
   function onMessage(event: MessageEvent) {
     if (disposed) return;
-    const view = frame();
-    if (!view || event.source !== view) return refuse("source");
-    if (event.origin !== "null") return refuse("origin");
+    const proxy = frame();
+    if (!proxy || event.source !== proxy) return refuse("source");
+    if (event.origin !== origin) return refuse("origin");
     const t = now();
     if (t - windowStart >= 1000) {
       windowStart = t;
@@ -158,7 +205,19 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     if (windowCount > maxPerSecond) return refuse("rate");
     const verdict = screenMessage(event.data, maxMessageChars);
     if (verdict) return refuse(verdict);
-    const message = parse(event.data);
+
+    if (isProxyReady(event.data)) {
+      if (session !== null) return navigated();
+      session = (options.mintSession ?? mintSession)();
+      send({ method: SANDBOX_RESOURCE_READY, params: { html: options.view.html, title: options.view.title } });
+      return;
+    }
+    if (session === null) return refuse("early");
+    const envelope = event.data as Record<string, unknown> | null;
+    if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) || envelope.session !== session) return refuse("session");
+    if (envelope.stopped === "navigated") return navigated();
+
+    const message = parse(envelope.message);
     if (!message) return refuse("malformed");
     // A reply from the view (to teardown) needs no handling.
     if (message.method === undefined) return;
@@ -168,7 +227,7 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
       switch (method) {
         case "ui/initialize":
           answeredInitialize = true;
-          return post({
+          return send({
             id,
             result: {
               protocolVersion: MCP_APPS_PROTOCOL,
@@ -179,10 +238,10 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
             },
           });
         case "ping":
-          return post({ id, result: {} });
+          return send({ id, result: {} });
         default:
           refuse("unknown-method", method);
-          return post({ id, error: { code: -32601, message: "Method not found" } });
+          return send({ id, error: { code: -32601, message: "Method not found" } });
       }
     }
 
@@ -206,6 +265,12 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     }
   }
 
+  function stop() {
+    disposed = true;
+    clearTimeout(timer);
+    host.removeEventListener("message", onMessage);
+  }
+
   host.addEventListener("message", onMessage);
 
   return {
@@ -218,15 +283,13 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     notify(method, params) {
       // The spec forbids sending anything to the view before it says it is initialized.
       if (disposed || !initialized) return false;
-      post({ method, params });
+      send({ method, params });
       return true;
     },
     dispose(reason, tellView = true) {
       if (disposed) return;
-      if (initialized && tellView) post({ id: "teardown", method: "ui/resource-teardown", params: { reason } });
-      disposed = true;
-      clearTimeout(timer);
-      host.removeEventListener("message", onMessage);
+      if (initialized && tellView) send({ id: "teardown", method: "ui/resource-teardown", params: { reason } });
+      stop();
     },
   };
 }

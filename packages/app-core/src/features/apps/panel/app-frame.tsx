@@ -1,3 +1,4 @@
+import { APP_VIEW_CSP } from "@dewee/core";
 import { Button, StateNotice } from "@dewee/ui";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useT } from "../../../runtime";
@@ -5,25 +6,22 @@ import { type AppBridge, createAppBridge, type HostContext, type Violation } fro
 import { panelHostMessages } from "./messages";
 
 /**
- * The only sandbox this host grants: scripts run, but the frame has an opaque origin
- * (no `allow-same-origin`), so it cannot read the host page, its storage or cookies,
- * and cannot reach any native bridge the host page has. No forms, popups, downloads,
- * modals or top-level navigation.
+ * The sandbox of the frame that holds the proxy. The proxy needs its own origin, the
+ * separate sandbox origin that serves nothing but the proxy, so the host can check where
+ * its messages come from; it gets no forms, popups, downloads, modals or top-level
+ * navigation. The view itself runs one level deeper, in the proxy's scripts-only frame,
+ * with an opaque origin.
  */
-export const FRAME_SANDBOX = "allow-scripts";
+export const PROXY_FRAME_SANDBOX = "allow-scripts allow-same-origin";
 
 /**
- * The content policy the host imposes on every view, whatever the document says: inline
- * script and style only, and no network, images, fonts, media, nested frames, workers,
- * form targets or base URL. A view's own policy can only narrow this (policies
- * intersect). It does not stop a view navigating its own frame; that needs the separate
- * content origin docs/MCP.md describes, and real `ui://` views stay off until it exists.
+ * The view document with the view policy as its first element, ahead of anything the view
+ * wrote. The proxy's response header already imposes this policy on the view's frame;
+ * this copy keeps it in force should a host ever serve the proxy without it. A view's own
+ * policy can only narrow it.
  */
-export const HOST_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
-
-/** The view document with the host policy as the first element, ahead of anything the view wrote. */
 export function withHostPolicy(html: string): string {
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HOST_CSP}">${html.replace(/^\s*<!doctype html>/i, "")}`;
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${APP_VIEW_CSP}">${html.replace(/^\s*<!doctype html>/i, "")}`;
 }
 
 /** Distinct refusal kinds kept per session; the rest are counted together. */
@@ -56,20 +54,24 @@ function currentTheme(): HostContext["theme"] {
 type Stopped = "navigated" | "timeout";
 
 /**
- * One mini-app view in a sandboxed frame, with its own bridge session. The session
- * ends, and its listener and timers go, when the frame unmounts, when the frame loads
- * a second document (the view navigated itself away), or when the view never finishes
- * the handshake. A new session starts only from a fresh mount (Reopen).
+ * One mini-app view, rendered through the sandbox proxy at `origin`, with its own bridge
+ * session. The session ends, and its listener and timers go, when the frame unmounts,
+ * when the frame or the view frame inside it loads a second document (the proxy or the
+ * view navigated away), or when the view never finishes the handshake. A new session
+ * starts only from a fresh mount (Reopen).
  */
 export function AppFrame({
   name,
+  origin,
   document: html,
   toolResult,
   onViolation,
   onReopen,
 }: {
   name: string;
-  /** The view document, rendered as `srcdoc` inside the sandbox. */
+  /** The sandbox origin that serves the proxy, from the runtime; compared as an exact string. */
+  origin: string;
+  /** The view document, which the proxy renders as `srcdoc` inside its own sandbox. */
   document: string;
   /** Sent once, after the view reports it is initialized. */
   toolResult: Record<string, unknown>;
@@ -86,8 +88,8 @@ export function AppFrame({
   const [stopped, setStopped] = useState<Stopped | null>(null);
   const [session, setSession] = useState(0);
   // Latest values for callbacks that outlive a render.
-  const latest = useRef({ toolResult, locale, onViolation });
-  latest.current = { toolResult, locale, onViolation };
+  const latest = useRef({ toolResult, locale, onViolation, html, title: t("frameTitle", { name }) });
+  latest.current = { toolResult, locale, onViolation, html, title: t("frameTitle", { name }) };
 
   // A layout effect, so on close the session ends while the frame is still attached
   // and the view can still be told why.
@@ -99,6 +101,8 @@ export function AppFrame({
     const b = createAppBridge({
       host: window,
       frame: () => ref.current?.contentWindow ?? null,
+      origin,
+      view: { html: withHostPolicy(latest.current.html), title: latest.current.title },
       hostContext: () => ({
         theme: currentTheme(),
         locale: latest.current.locale,
@@ -111,6 +115,8 @@ export function AppFrame({
         b.dispose("timeout");
         setStopped("timeout");
       },
+      // Nothing is sent to the document that replaced the proxy or the view.
+      onNavigated: () => setStopped("navigated"),
       onViolation: (kind, method) => {
         refused.add(kind, method);
         latest.current.onViolation?.(kind, method);
@@ -122,7 +128,7 @@ export function AppFrame({
       refused.report();
       bridge.current = null;
     };
-  }, [session]);
+  }, [session, origin]);
 
   if (stopped) {
     return (
@@ -149,19 +155,18 @@ export function AppFrame({
   }
   return (
     <iframe
-      key={session}
+      key={`${session}:${origin}`}
       ref={ref}
       title={t("frameTitle", { name })}
-      sandbox={FRAME_SANDBOX}
-      srcDoc={withHostPolicy(html)}
+      sandbox={PROXY_FRAME_SANDBOX}
+      src={`${origin}/`}
       referrerPolicy="no-referrer"
       className="app-frame"
       style={{ width: "100%", border: 0, flex: height ? "none" : 1, height: height ?? undefined, minHeight: 120 }}
       onLoad={() => {
         loads.current += 1;
-        // A second document is not the view this session was opened for.
+        // A second document in the frame is not the proxy this session was opened with.
         if (loads.current > 1) {
-          // Nothing is sent to the document that replaced the view.
           bridge.current?.dispose("navigated", false);
           setStopped("navigated");
         }
