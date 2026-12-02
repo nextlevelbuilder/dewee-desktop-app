@@ -25,7 +25,11 @@ Date: 2026-12-02 (Asia/Saigon). This is a design only; nothing is implemented. I
 ## Design
 
 1. **Scheme handler `dewee-app`** (`register_uri_scheme_protocol`)
-   - It serves `GET /` only, and only for webview label `main`. Every other request gets a 404.
+   - It follows the shared contract in `contracts/app-view/README.md`, which lands with #133 and is not on dev yet, and answers only webview label `main`. The query, `Allow` and refused-response details come from `appViewSandboxResponse` in `packages/core/src/app-view.ts` on the same #133 branch:
+     - `GET` and `HEAD` of `/` get the proxy; the query string is ignored, and `HEAD` has no body;
+     - any other method on `/` gets 405 with `Allow: GET, HEAD`;
+     - every other path, and every request from another webview, gets 404 with `default-src 'none'; frame-ancestors 'none'`.
+   - The coordinator accepted this change from the original "`GET /` only" design, recorded on #134 ([comment](https://github.com/nextlevelbuilder/dewee-desktop-app/pull/134#issuecomment-7333876512)).
    - The body is the #93 proxy document, embedded at compile time from one shared source, with the host origin filled in. The host origin is `http://tauri.localhost` on Windows, `tauri://localhost` on macOS and Linux, and the dev URL's origin in development.
    - Headers:
      - the #93 baseline policy with `frame-ancestors <host>`;
