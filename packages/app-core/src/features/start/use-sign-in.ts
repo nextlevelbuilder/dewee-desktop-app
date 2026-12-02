@@ -100,6 +100,9 @@ export function useSignIn(): SignInApi {
           onWaiting: (expiresAt) => {
             if (!c.signal.aborted) dispatch({ type: "waiting", expiresAt });
           },
+          onHint: (hint) => {
+            if (!c.signal.aborted) dispatch({ type: "hint", hint });
+          },
         });
         if (!c.signal.aborted) dispatch({ type: "done", account });
       } catch (e) {

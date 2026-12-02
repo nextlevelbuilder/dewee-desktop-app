@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, RpcError } from "@dewee/core";
+import { classifyError, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -127,6 +127,7 @@ describe("capability gating", () => {
     expect(parts.parts.transport.state()).toBe("connected");
     expect(parts.parts.capabilities.get("chat")).toBe("live");
     expect(parts.parts.capabilities.get("approvals")).toBe("gated");
+    for (const id of KEPT_FEATURE_IDS) expect(parts.parts.capabilities.get(id), id).toBe("gated");
     expect(openWorkspaces({ workspaces: [{ id: "x", status: "suspended" }] })).toEqual([]);
   });
 });
