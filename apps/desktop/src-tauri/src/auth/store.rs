@@ -284,7 +284,7 @@ fn record_key(account_id: &str) -> String {
 /// In-memory store for tests.
 #[cfg(test)]
 pub mod memory {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -292,12 +292,15 @@ pub mod memory {
     use super::{SecretStore, StoreError};
 
     /// Test store. `broken` makes every call fail; `delay_ms` makes every call block
-    /// the calling thread first, as an OS prompt or a slow store would.
+    /// the calling thread first, as an OS prompt or a slow store would. `script` decides
+    /// the next calls one by one (`false` fails that call) before `broken` applies, for
+    /// a store that fails only briefly.
     #[derive(Clone, Default)]
     pub struct MemoryStore {
         pub values: Arc<Mutex<HashMap<String, String>>>,
         pub broken: Arc<AtomicBool>,
         pub delay_ms: Arc<AtomicU64>,
+        pub script: Arc<Mutex<VecDeque<bool>>>,
     }
 
     impl MemoryStore {
@@ -305,6 +308,13 @@ pub mod memory {
             let delay = self.delay_ms.load(Ordering::SeqCst);
             if delay > 0 {
                 std::thread::sleep(Duration::from_millis(delay));
+            }
+            if let Some(answers) = self.script.lock().unwrap().pop_front() {
+                return if answers {
+                    Ok(())
+                } else {
+                    Err(StoreError::Unavailable)
+                };
             }
             if self.broken.load(Ordering::SeqCst) {
                 Err(StoreError::Unavailable)
