@@ -1,4 +1,11 @@
-import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type FocusEvent as ReactFocusEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 /** Space kept between the popover and the edge of the window. */
 const EDGE = 12;
@@ -27,7 +34,7 @@ function isTruncated(el: HTMLElement): boolean {
  *
  * The popover is not modal and has no layer behind it: a press anywhere outside it closes
  * it and still reaches what was pressed. A press inside it keeps it open, so its text can be
- * selected. Escape closes it and is not passed on. With `below`, a selector for an ancestor
+ * selected, by mouse or touch. Escape closes it and is not passed on. With `below`, a selector for an ancestor
  * such as a header, the popover opens under that ancestor so it never covers the controls in
  * it. Place it where no `overflow: hidden` ancestor clips it.
  */
@@ -41,6 +48,8 @@ export function OverflowText({ text, className, below }: { text: string; classNa
   const popRef = useRef<HTMLSpanElement>(null);
   // Opened by a tap or click, or pressed inside: it stays until a press outside, Escape or focus leaving.
   const pinned = useRef(false);
+  // The last press inside the wrapper was on the popover. A touch tap moves focus off the
+  // button only after the tap ends, so this holds until the next press, not for one task.
   const pressInPopover = useRef(false);
   const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -52,8 +61,10 @@ export function OverflowText({ text, className, below }: { text: string; classNa
   const hide = () => {
     cancelLeave();
     pinned.current = false;
+    pressInPopover.current = false;
     setOpenFor(null);
   };
+  // Hover, focus and tap each cancel a pending close from the pointer leaving earlier.
   const enter = () => {
     cancelLeave();
     show();
@@ -66,21 +77,20 @@ export function OverflowText({ text, className, below }: { text: string; classNa
   };
   const tap = () => {
     pinned.current = true;
-    show();
+    enter();
   };
-  const blur = () => {
-    // Pressing inside the popover moves focus off the button; keep it so the text can be selected.
-    if (pressInPopover.current) return;
+  const blur = (e: ReactFocusEvent) => {
+    // A press (mouse or touch) inside the popover moves focus off the button to nothing;
+    // keep it so the text can be selected. Focus moving to another element closes it.
+    if (pressInPopover.current && e.relatedTarget === null) return;
     hide();
   };
   const press = (e: ReactPointerEvent) => {
-    if (!popRef.current?.contains(e.target as Node)) return;
+    const inPopover = !!popRef.current?.contains(e.target as Node);
+    pressInPopover.current = inPopover;
+    if (!inPopover) return;
+    cancelLeave();
     pinned.current = true;
-    pressInPopover.current = true;
-    // The button's blur from this press runs in the same task.
-    setTimeout(() => {
-      pressInPopover.current = false;
-    }, 0);
   };
 
   useLayoutEffect(() => {
@@ -97,22 +107,22 @@ export function OverflowText({ text, className, below }: { text: string; classNa
 
   useEffect(() => {
     if (!open) return;
+    const close = () => {
+      clearTimeout(leaveTimer.current);
+      pinned.current = false;
+      pressInPopover.current = false;
+      setOpenFor(null);
+    };
     // No preventDefault: the press goes on to whatever it was meant for.
     const onPointer = (e: PointerEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) {
-        clearTimeout(leaveTimer.current);
-        pinned.current = false;
-        setOpenFor(null);
-      }
+      if (!wrapRef.current?.contains(e.target as Node)) close();
     };
     // Captured on the document, so one Escape closes only the popover and nothing behind it.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
-      clearTimeout(leaveTimer.current);
-      pinned.current = false;
-      setOpenFor(null);
+      close();
     };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey, true);
@@ -153,7 +163,7 @@ export function OverflowText({ text, className, below }: { text: string; classNa
         type="button"
         className="ovt-text"
         tabIndex={truncated ? undefined : -1}
-        onFocus={show}
+        onFocus={enter}
         onBlur={blur}
         onClick={tap}
       >

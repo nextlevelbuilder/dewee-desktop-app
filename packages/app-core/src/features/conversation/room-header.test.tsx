@@ -159,6 +159,48 @@ describe("room header title", () => {
         expect(popover()).toBeNull();
       });
 
+      it("stays open for a touch tap inside it, whose blur comes after the tap", async () => {
+        setup(LONG, compact);
+        const name = screen.getByRole("button", { name: LONG });
+        // A tap on the name opens and focuses it.
+        fireEvent.click(name);
+        act(() => name.focus());
+        const pop = popover() as HTMLElement;
+        // A touch tap inside: the pointer events come first, the focus change only after
+        // the touch ends, in a later task, then the click.
+        fireEvent.pointerDown(pop, { pointerType: "touch" });
+        fireEvent.pointerUp(pop, { pointerType: "touch" });
+        await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+        act(() => name.blur());
+        fireEvent.click(pop);
+        expect(popover()).not.toBeNull();
+        // A tap outside still closes it.
+        fireEvent.pointerDown(document.body, { pointerType: "touch" });
+        expect(popover()).toBeNull();
+      });
+
+      it("closes when focus moves on to another control after a press inside it", () => {
+        setup(LONG, compact);
+        const name = screen.getByRole("button", { name: LONG });
+        act(() => name.focus());
+        fireEvent.pointerDown(popover() as HTMLElement);
+        fireEvent.blur(name, { relatedTarget: document.body.querySelector("a, button:not(.ovt-text)") });
+        expect(popover()).toBeNull();
+      });
+
+      it("keeps a hover-opened popover when the name takes focus before the hover's close", () => {
+        setup(LONG, compact);
+        const name = screen.getByRole("button", { name: LONG });
+        const hoverArea = name.parentElement as HTMLElement;
+        vi.useFakeTimers();
+        fireEvent.mouseEnter(hoverArea);
+        fireEvent.mouseLeave(hoverArea);
+        act(() => vi.advanceTimersByTime(100));
+        act(() => name.focus());
+        act(() => vi.advanceTimersByTime(1000));
+        expect(popover()?.textContent).toBe(LONG);
+      });
+
       it("stays open for a press inside it, so its text can be selected", () => {
         setup(LONG, compact);
         const name = screen.getByRole("button", { name: LONG });
