@@ -69,6 +69,14 @@ The round-5 delta reviewed `e144c02..7ca627b` and found 1 BLOCKER, 1 SHOULD and 
 | R5-S1 data-bound options and defaults | A value picked from data-bound options, or a default prefilled from data, keeps its sources' joined labels and is never `user_input`; core catalog v1 has no data-bound picker options, and the compiler refuses an `@path` there (note §2, rule 1) | Gateway (compile; labels) | Compile error, or context denied | Picker bound to a `toolCall` result fails compile; a prefilled `viewer_only` input sends nothing to the agent (B2) |
 | R5-N1 paste in U3 | U3 names clipboard paste as the one accepted exception (note U3, §2) | — | — | — |
 
+### A.5 Round 6
+
+The round-6 delta approved `a465d42` on 2026-12-02 with one SHOULD, and gate 4 closed for personal-DM beta.
+
+| Finding | Resolution | Enforced at | Denial | Test |
+| --- | --- | --- | --- | --- |
+| R6-S1 renderer errors | An A2UI `error` from the renderer reaches the agent with only its code, `surfaceId`, `componentId` and path; the Gateway drops any free text and every other field (note B1) | Gateway (message routing) | Fields dropped | A renderer `error` carrying a `viewer_only` value in its message or an extra field: the agent channel receives none of it (B1) |
+
 ## B. Dependencies, wired
 
 Each dependency is enforced, not left as a note. A **flag prerequisite** is checked by the Gateway: it refuses to enable the lane-3 capability in any tenant until the dependency is deployed (the check is a proposal for dewee#3419). A **release check** is a test the Gateway cannot observe at runtime. It must pass on staging and be recorded in `plans/EVIDENCE.md`, with an independent reviewer, before the owner approves enabling the flag anywhere. Both lane-3 release checks have rows there, marked NOT TESTED. Release-check names are proposals.
