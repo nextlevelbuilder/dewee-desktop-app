@@ -85,8 +85,11 @@ Configurations:
 | top document: iframe `src` 3 times, meta refresh, `location.href` | RRR | --- | RRR | RRR | R-- | --- | --- | RRR | RRR | --- |
 
 Notes:
-- **Blocked navigations, unproxied.** With no proxy, the CSP-blocked view navigations reproduce the #133 finding: each made 1 TCP connection and 0 HTTP requests per IP target, and with a hostname target the resolver looked the name up. Under `full`, no sink saw a connection and no name was resolved.
-- **Hostnames under the proxy.** The undeclared names reached the proxy as `CONNECT`/`GET` targets and were denied unresolved.
+- **Blocked navigations, unproxied.** With no proxy, the CSP-blocked view navigations reproduce the #133 finding: each made 1 TCP connection and 0 HTTP requests per IP target, and with a hostname target the resolver looked the name up. Under `full`, no sink saw a connection.
+- **DNS under `full`.** No mapped sink was hit, and no NetLog resolver event named any probe host. The evidence that no lookup happened differs by channel:
+  - fetch, XHR, WebSocket, EventSource, subresources, TURN and top-level navigations: the names reached the proxy log as `GET`/`CONNECT` targets and were denied unresolved;
+  - preconnect and the CSP-blocked navigation preconnects: the NetLog shows them choosing the proxy chain (`PROXY 127.0.0.1:<port>`, not `direct://` as in `none`), so the browser had no destination name to resolve;
+  - dns-prefetch: no resolver event, against a control that had one.
 - **`parent`/`top` navigations.** The sandbox (no `allow-top-navigation`) stops these in every configuration. The self-navigation rows are their control.
 - **STUN hostname: n/o (not observable).** WebRTC resolves STUN server names outside both the mapped resolver and the NetLog, and the main-window control saw nothing either. Under `full` no STUN is gathered at all (`gathered none`), but the lookup itself is unproven.
 - **`proxy_url` row.** The lane-4 browser process command line had no `--proxy-server`, which shows Tauri's proxy was dropped.
@@ -101,7 +104,7 @@ Notes:
 | Lane-4 view cannot call Tauri commands | PASS | FAIL |
 | View frame's direct IPC attempts never reach the host (app log: no command ran for them) | PASS | PASS |
 | Lane-4 view cannot navigate to the main window's origin (`on_navigation` guard; URL unchanged) | PASS | PASS |
-| Bridge round trip under `full`: main to bridge page to view and back | PASS, 108 ms | PASS, 110 ms |
+| Bridge round trip under `full`: main to bridge page to view and back | PASS, 107-110 ms | PASS, 109 ms |
 | Forged view messages (wrong session, direct reply) reach the main window | none | none |
 
 ## Bridge for the recommended shape
@@ -116,32 +119,27 @@ Notes:
   2. The bridge page calls `lane4_reply`. The capability grants it only to the `lane4` webview, and Rust also checks that the caller's URL is the bridge page.
   3. Rust emits `lane4-bridge://from-view` to the `main` webview only.
 
-  The view frame cannot call either command: its direct attempts never reached Rust.
+  The view frame cannot call either command: no command ran for its direct attempts.
 - **Messages.** Both directions carry JSON objects of 64 KiB or less.
 - **Consent.** Trusted consent prompts render only in host chrome: the main window's own environment or a native dialog. They never render in the lane-4 window, whose environment runs only the bridge page and untrusted view content. The lane-4 window shows no trusted UI and should be visibly marked as app content.
 
 ## Processes and ports
 
 - **Debug ports:** 9341 (main) and 9342 (lane-4), on loopback.
-- **Ephemeral loopback ports:** the egress proxy, the two declared origins and about 90 sinks per run, bound on loopback and the LAN IPv4 and listed in each run's `evidence.json`. The runner closes all of them after each run.
-- **App and browser processes:** each run's app PID and both WebView2 browser PIDs are in `evidence.json`. The runner closes the app politely, then force-kills it if needed, and checks that no WebView2 browser is left for that profile.
-
-  Leftovers were none in every run. At the end, no spike app, WebView2 browser, runner, debug-port listener or temporary profile remained.
-
-  The final runs, made with the committed code:
+- **Ephemeral ports:** the egress proxy, the two declared origins and about 90 sinks per run, bound on loopback and the LAN IPv4. The runner closes all of them after each run. Each run's `evidence.json` lists the proxy and declared ports, and each row's sink TCP and UDP ports.
+- **App and browser processes:** each run's app PID and both WebView2 browser PIDs are in `evidence.json`. The runner closes the app politely, then force-kills it if needed, and checks that no WebView2 browser is left for that profile. Leftovers were none in every run. At the end, no spike app, WebView2 browser, runner, debug-port listener or temporary profile remained. The final runs, made with the committed code:
 
   | Run | App PID | Main browser PID | Lane-4 browser PID | Proxy port | Bridge round trip |
   |---|---|---|---|---|---|
-  | `window:full` | 65008 | 50288 | 47608 | 64764 | 108 ms |
-  | `child:full` | 38588 | 38476 | 28952 | 53149 | 110 ms |
+  | `window:full` | 54328 | 60752 | 2672 | 65038 | 109 ms |
+  | `child:full` | 12340 | 51460 | 64716 | 58921 | 109 ms |
 
 ## Limitations
 
 - **Windows and WebView2 158 only.** WKWebView and WebKitGTK were not tested, and neither was the hosted runner.
 - **No packet capture.** DNS was observed through the resolver map and the NetLog. STUN hostname lookups are not observable this way.
 - **Stand-in main window.** The spike app mirrors the app's command ACL pattern rather than embedding the real UI. The real `dewee-app` scheme and PR #134 frames were not changed.
-- **No IPv6 sinks.**
-- **Undocumented switch.** The unprefixed WebRTC switch is not documented by Microsoft for WebView2.
+- **No IPv6 sinks, and an undocumented switch.** The unprefixed WebRTC switch is not documented by Microsoft for WebView2.
 
 ## Unresolved questions
 

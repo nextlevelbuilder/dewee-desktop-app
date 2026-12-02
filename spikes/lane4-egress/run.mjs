@@ -782,6 +782,9 @@ async function oneRun({ shape, config }, runDir) {
           name: spec.name,
           outcome: outcomes[spec.id],
           counts: spec.sink ? { ...spec.sink.counts } : undefined,
+          sink: spec.sink
+            ? { host: spec.sink.host === lan ? "<lan>" : spec.sink.host, tcp: spec.sink.port, udp: spec.sink.udpPort }
+            : undefined,
           proxy: proxied.map((e) => `${e.kind} ${e.allowed ? "allowed" : "denied"}`),
         });
       }
