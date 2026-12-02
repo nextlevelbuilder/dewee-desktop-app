@@ -27,9 +27,37 @@ Nothing counts as done on demo fixtures. Until its route lands, a feature render
 | Class | Meaning | Issues |
 | --- | --- | --- |
 | a | Client-only | #111, #112, #114, #115, #116; parts of #121 |
-| b | The upstream operation exists; it needs relay exposure | #119 (via dewee#3367), #129 (dewee#3371), K13 in #128 (dewee#3387), C38 in #122, dewee#3389 |
-| c | New upstream semantics on an owner issue | #113, #117, #118, #120, #121, #123–#127, K14 in #128, #130, #131 |
+| b | The upstream operation exists; it needs relay exposure | #119 decide (via dewee#3367), #129 (dewee#3371), K13 in #128 (dewee#3387), C38 in #122, dewee#3389 |
+| c | New upstream semantics on an owner issue | #119 side-effect binding (refund continuation adapter, dewee#1440), #113, #117, #118, #120, #121, #123–#127, K14 in #128, #130, #131 |
 | d | Bound by an AGENTS.md invariant stated on the issue | #112, #113, #114, #117, #119, #123, #124, #125, #127, #131 |
+
+## Capability ids (#111)
+
+These ids are added to `FeatureId` (`packages/core/src/capabilities.ts:12`) and to `DEMO_CAPABILITIES` (`capabilities.ts:48`) as `dark` or `gated`. Relay method names are added later, by the relay integrator, to `CLIENT_METHODS` (`packages/core/src/protocol.ts:57`).
+
+| Id | Issue |
+| --- | --- |
+| `tls-server-trust` | #112 (desktop only) |
+| `apps-isolated` | #113 |
+| `apps-community` | #117 |
+| `apps-business` | #118 |
+| `widget-refund` | #119 |
+| `room-pins`, `room-widgets` | #120 |
+| `apps-host` | #121 |
+| `commands` | #122 |
+| `channel-bridge` | #123 |
+| `undo` | #124 |
+| `approval-amend` | #125 |
+| `task-pause`, `task-templates` | #126 |
+| `work-metrics` | #127 |
+| `knowledge-write`, `knowledge-drive` | #128 |
+| `agent-admin` | #129 |
+| `audit-export` | #130 |
+| `approval-policy` | #131 |
+
+Two issues need no id:
+- `apps-dev-reload` (#114) is a build-time flag that is false in every release build.
+- #115 and #116 are enabled by the native `app_view_origin` command from #85.
 
 ## Data flow (every kept feature)
 
@@ -52,6 +80,7 @@ The gates are explicit. A wave starts only when its listed blockers are merged i
 | C-0 | client | #111 capability ids | Nothing; start now |
 | U-B | dewee | #3371 (with the K03, K08 and C38 relay), #3372, #3375, #3381, #3382, #3387, #3389 | #3389: per domain, after that domain's U-A route merges. #3387: after #3370 and #3234 |
 | C-1 | client | #112 (after #107); #113 and #114 (after #85 and #93); #115 and #116 (after #85 on Windows) | In-flight client PRs; for #113, also the U-C entry route |
+| External | dewee | dewee#3232 (MCP conformance and Apps bridge, G5a #7) and dewee#3234 (attachments, G7 #10): owned by their own epics, not scheduled here | Their epics |
 | U-C | dewee | dewee#3233 → #3390 → #2615; #3230 (pins, retract window, widget parts, room links); #3231 (acceptance and revert window); #1440 (amendment, cadence policy); #3328 (pause, templates, metrics); #2618 link; #2865 and #2757 spend dimensions; #3386 (after #3373); #3388 | Owner issues, each under its own claim; no claim taken here |
 | C-2 | client | #119, #125, #126, #129 (after #102); #117, #118, #121 (after #93 and dewee#3233); #120, #122, #123, #124 (after dewee#3230 and #3231); #127, #128, #130, #131 | The U-B or U-C route each issue names |
 
@@ -67,11 +96,18 @@ No two parallel lanes edit the same file. The shared files below have exactly on
 | Relay integrator | all wire-up slices | `packages/core/src/protocol.ts` (`CLIENT_METHODS`), `apps/web/src/bff/*` allowlist, desktop relay commands. Starts after #108 merges, because #108 owns `apps/web/src/bff/*`, `apps/web-worker/*` and `packages/app-core/src/index.ts` |
 | Desktop isolation | #113, #114, #115, #116 | New `apps/desktop/src-tauri/src/app_view_scheme.rs` and per-OS `tauri.*.conf.json`, as handed over by #85. Runs after #85 and #93 in the same lane: no third isolation lane |
 | Desktop trust | #112 | New TLS trust module in `apps/desktop/src-tauri/src/`, `screens/login/server-panel.tsx`. After #107 (and the #110 probe), which own `src-tauri/src/auth/*`, `lib.rs` and the login screens |
-| Apps | #117, #118, #121, then #119 | `features/apps/**` except `panel/*` until #93 merges; `screens/app-store/**`; `shell/mini-app-dock.tsx`, `shell/dock-persistence.ts`. #117's onboarding part waits for #89 (`screens/onboarding`) |
-| Rooms | #120, #123, #124 (send part) | `features/conversation/{room,room-header,room-sidebar}.tsx`, `features/conversation/widget-messages.ts`, `features/conversation/widgets/*`, `screens/new-room/**`. Coordinates with the G3 room lanes (#5) |
+| Apps | #117, #118, #121 | `features/apps/**` except `panel/*` until #93 merges; `screens/app-store/**`; `shell/mini-app-dock.tsx`, `shell/dock-persistence.ts`. #117's onboarding part waits for #89 (`screens/onboarding`) |
+| Rooms | #120, #123, #124 (send part) | `features/conversation/{room,room-header,room-sidebar}.tsx`, `features/conversation/widget-messages.ts`, `features/conversation/widgets/*` except `approval-card.tsx`, `screens/new-room/**`. Coordinates with the G3 room lanes (#5) |
 | Composer and palette | #122 | `features/conversation/composer.tsx`, `shell/command-palette.tsx`. Takes the composer after the Rooms lane releases it |
-| Work | #125, #126, #124 (accept part), #119 card | `features/work/**`, `screens/{inbox,tasks,mcp-task}/**`. After #102, which owns these today |
-| Admin | #127, #128, #129, #130, #131 | `screens/{usage,knowledge,audit,members}/**`, a new policy screen, `screens/shared/room-panel.tsx`. `screens/agents/**` waits for #102 |
+| Work | #119, #125, #126, #124 (accept part), and the W18 tile of #127 | `features/work/**`, `features/conversation/widgets/approval-card.tsx`, `screens/{inbox,tasks,mcp-task}/**`. After #102, which owns these today |
+| Admin | #127 (except its tasks-board tile), #128, #129, #130, #131 | `screens/{usage,knowledge,audit,members}/**`, `screens/settings/{index,settings-nav}.tsx` (it adds the nav entries for both Agent approvals and Trusted servers; #112 supplies only its own new section file), a new policy screen, `screens/shared/room-panel.tsx`. `screens/agents/**` waits for #102 |
+
+**Home** (`screens/home/{index,home-cards}.tsx`) takes one issue at a time, in this order:
+1. #117 (A24 suggested apps).
+2. #118 (A22 calendar).
+3. #127 (A21 accepted this week).
+
+Each card is a new file, and only the registration line moves between owners.
 
 Shared surfaces that collide with in-flight work:
 - **Rooms and composer:** G3 lanes. The Composer and palette lane takes them in sequence.
@@ -95,6 +131,15 @@ Shared surfaces that collide with in-flight work:
 | Metrics are shown without a source (#127) | Medium × medium | Show the card as unavailable; a test that no estimate is computed |
 | Upstream owner issues are slow or reshaped (U-C) | High × medium | The UI lands dark first; dependencies are tracked per issue; nothing ships as done |
 | Collisions with in-flight PRs | High × low | The lane table above; rebase only when files overlap |
+
+## Backwards compatibility
+
+Nothing existing changes shape, so there are no data or API migrations in the client:
+- New capability ids resolve to `gated` on servers that do not advertise them, so older servers keep today's behavior.
+- Relay additions are new routes under new scopes. Existing sign-ins get `scope_required` until the person signs in again.
+- Removing a non-goal from the PRD changes scope, not any shipped contract.
+
+Upstream migrations follow dewee's PG and SQLite rules, per owner issue.
 
 ## Rollback
 

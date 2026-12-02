@@ -1065,7 +1065,7 @@ Client issues are in this repository. Upstream owners are in nextlevelbuilder/de
 | Mini-app panels on macOS / Linux | a, d | #115 / #116 | none (Windows is #85) |
 | X01–X04, A16, A24, X30 community catalog and publishing | c, d | #117 | dewee#2615 (under dewee#329) |
 | C25, A22, X10 official stock, orders and calendar apps | c | #118 | dewee#3233, dewee#3232, dewee#3374 |
-| X11 refund from a widget | b, d | #119 | dewee#3367 (existing refund action kind) |
+| X11 refund from a widget | b, c, d | #119 | dewee#3367 (decide; existing refund action kind), dewee#1440 (refund continuation adapter binding the side effect) |
 | C07, C15, C16, C26, C35, X22, X23, X25 pins and widgets | c | #120 | dewee#3230 |
 | S10, C24, Z13, C44, X08, X27 dock, panel, room bindings, SDK | a, c | #121 | dewee#3233, dewee#3374 |
 | C38 agent commands, C22 extension commands | b, c | #122 | dewee#3371, dewee#3233 |
