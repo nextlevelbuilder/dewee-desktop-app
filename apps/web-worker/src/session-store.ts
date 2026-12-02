@@ -72,6 +72,12 @@ export interface SessionApi {
   supersedeLogin(): Promise<string[]>;
   create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
   view(): Promise<SessionView | null>;
+  /**
+   * The session as stored (account, CSRF token, end of its refresh lifetime), or null when
+   * there is none or its refresh lifetime is over. Unlike `view`, it never refreshes, so a
+   * request can be refused on it before anything reaches the upstream.
+   */
+  identity(): Promise<SessionView | null>;
   accessToken(): Promise<AccessResult>;
   /** Called after the upstream refused `rejected`: refresh unless another request already did. */
   refreshAfterReject(rejected: string): Promise<AccessResult>;
@@ -172,6 +178,10 @@ export class SessionStore implements SessionApi {
   async view(): Promise<SessionView | null> {
     const access = await this.accessToken();
     if (!access.ok && access.reason === "ended") return null;
+    return this.identity();
+  }
+
+  async identity(): Promise<SessionView | null> {
     const s = await this.load();
     return s ? { user: s.user, csrf: s.csrf, expiresAt: s.tokens.refreshExpiresAt } : null;
   }
