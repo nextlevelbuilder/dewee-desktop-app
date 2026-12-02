@@ -1,36 +1,16 @@
-import { RpcError } from "@dewee/core";
-import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
+import { type ConnectionState, type ErrorKind, RpcError } from "@dewee/core";
+import { classifyEffect } from "../../shared/effect-failure";
+import { UnreadableReplyError } from "../../shared/read-failure";
 
-/** A response whose envelope this client cannot read (a contract change, not "no data"). */
-export class WireShapeError extends Error {
+/**
+ * A response whose envelope this client cannot read (a contract change, not "no data").
+ * The shared read rule explains it as unreadable and never retries it.
+ */
+export class WireShapeError extends UnreadableReplyError {
   constructor(method: string) {
     super(`${method} returned a response this version cannot read`);
     this.name = "WireShapeError";
   }
-}
-
-/**
- * How a failed request should be presented:
- * - denied: the caller has no access; the next action is asking an owner, never retrying.
- * - unreadable: the server answered in a shape this client cannot read; updating is the fix.
- * - retryable: no server answer (network, timeout) or the server says trying again may work.
- * - refused: the server answered no for another reason; its message is the human reason.
- */
-export type FailureKind = "denied" | "unreadable" | "retryable" | "refused";
-
-// Codes the Gateway uses for missing authority; shared with the work lane's classifier.
-const NO_ACCESS = new Set(["UNAUTHENTICATED", "UNAUTHORIZED", "PERMISSION_DENIED", "POLICY_DENIED", "TENANT_ACCESS_REVOKED"]);
-
-/** Codes that are a definitive server answer to `chat.send`: the message was not accepted. */
-const NOT_ACCEPTED = new Set([...NO_ACCESS, "INVALID_REQUEST", "INVALID_PARAMS", "NOT_FOUND", "BUSY", "RATE_LIMITED"]);
-
-export function failureKind(error: unknown): FailureKind {
-  if (error instanceof WireShapeError) return "unreadable";
-  if (error instanceof RpcError) {
-    if (NO_ACCESS.has(error.code)) return "denied";
-    return error.retryable ? "retryable" : "refused";
-  }
-  return "retryable";
 }
 
 /** Server-provided reason for a refusal, shown as plain text; undefined for transport failures. */
@@ -38,21 +18,38 @@ export function failureReason(error: unknown): string | undefined {
   return error instanceof RpcError && error.message ? error.message : undefined;
 }
 
-/** TanStack Query retry policy: one more attempt only when trying again can help. */
-export function retryOnce(failureCount: number, error: unknown): boolean {
-  return failureCount < 1 && failureKind(error) === "retryable";
-}
+/**
+ * Kinds that are a definitive refusal of `chat.send`: the server (or this client, before
+ * sending) did not accept the message. A rate limit refuses before doing anything, so it
+ * is one too, and sending the message again after the wait is safe.
+ */
+const NOT_ACCEPTED: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
+  "signed-out",
+  "denied",
+  "not-member",
+  "not-found",
+  "unsupported",
+  "invalid",
+  "rate-limited",
+]);
 
 /**
- * A failed `chat.send` is "failed" only when the server definitively refused it while
- * connected. Anything else (lost connection, timeout, unrecognised error) may have been
- * accepted, so it stays "unknown" and must be reconciled before it is ever sent again.
+ * A failed `chat.send`, read with the side-effect rules every lane shares
+ * (`classifyEffect`). It is "failed" only when the answer definitively refused it while
+ * connected; `retryable` then says whether sending it again can help. Anything else (no
+ * answer, a timeout, a server failure such as INTERNAL, an unrecognised code, or a code
+ * that cannot say the message was not taken) may have been accepted, so it stays
+ * "unknown" and must be reconciled against history before it is ever sent again.
  */
-export function sendFailure(error: unknown, connected: boolean): { delivery: "failed" | "unknown"; retryable: boolean; reason?: string } {
+export function sendFailure(
+  error: unknown,
+  connection: ConnectionState,
+): { delivery: "failed" | "unknown"; retryable: boolean; reason?: string } {
+  const c = classifyEffect(error, connection);
   // Held by the client while the active workspace is being confirmed: never sent, safe to send again later.
-  if (error instanceof RpcError && error.code === WORKSPACE_UNCONFIRMED) return { delivery: "failed", retryable: true };
-  if (connected && error instanceof RpcError && NOT_ACCEPTED.has(error.code)) {
-    return { delivery: "failed", retryable: error.retryable, reason: failureReason(error) };
+  if (c.held) return { delivery: "failed", retryable: true };
+  if (connection === "connected" && !c.mayHaveRun && NOT_ACCEPTED.has(c.kind)) {
+    return { delivery: "failed", retryable: c.retryable, reason: failureReason(error) };
   }
   return { delivery: "unknown", retryable: true };
 }

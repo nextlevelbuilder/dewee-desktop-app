@@ -126,6 +126,19 @@ describe("live approval card", () => {
     expect(await screen.findByRole("button", { name: "Check again" }, SLOW)).toBeTruthy();
   }, 10_000);
 
+  for (const code of ["INTERNAL", "UNAVAILABLE"]) {
+    it(`offers a re-check after an unflagged ${code}, once its one automatic retry also failed`, async () => {
+      const list = vi.fn(() => {
+        throw new RpcError({ code, message: "down" });
+      });
+      renderCard({ approvalId: "ap-1" }, { "exec.approval.list": list });
+      const check = await screen.findByRole("button", { name: "Check again" }, SLOW);
+      expect(list).toHaveBeenCalledTimes(2);
+      fireEvent.click(check);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    }, 10_000);
+  }
+
   it("reads the same approvals query as the Inbox instead of fetching separately", async () => {
     const list = vi.fn(() => ({ pending: [{ id: "ap-1", commandSummary: "Send supplier quote" }] }));
     renderCard({ approvalId: "ap-1" }, { "exec.approval.list": list }, "live", true);
