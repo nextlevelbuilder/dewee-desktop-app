@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createPreferences, memoryStorage, type PreferenceStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { peekDraft, writeDraft } from "../../features/conversation/drafts";
@@ -46,6 +47,126 @@ describe("settings", () => {
     expect(runtime.preferences.getState().theme).toBe("dark");
     fireEvent.click(screen.getByLabelText("Paper"));
     expect(runtime.preferences.getState().theme).toBe("light");
+  });
+
+  describe("density", () => {
+    /** Device storage that records which keys were written. */
+    function deviceStorage() {
+      const inner = memoryStorage();
+      const written: string[] = [];
+      const storage: PreferenceStorage = {
+        get: (k) => inner.get(k),
+        set: (k, v) => {
+          written.push(k);
+          inner.set(k, v);
+        },
+      };
+      return { storage, written };
+    }
+    const withPreferences = (storage: PreferenceStorage, locale: "en" | "vi" = "en") => {
+      const { runtime } = createTestRuntime({ demo: false, locale });
+      return { ...runtime, preferences: createPreferences(storage, locale) };
+    };
+    const radio = (name: string) => screen.getByRole("radio", { name }) as HTMLInputElement;
+
+    afterEach(() => {
+      delete document.documentElement.dataset.density;
+    });
+
+    it("defaults to Comfortable and toggles the density on the document", () => {
+      const runtime = withPreferences(memoryStorage());
+      renderScreen(runtime, <SettingsScreen version="1.2.3" />, "/settings");
+      expect(radio("Comfortable").checked).toBe(true);
+      expect(radio("Compact").checked).toBe(false);
+      expect(document.documentElement.dataset.density).toBe("comfortable");
+
+      fireEvent.click(radio("Compact"));
+      expect(runtime.preferences.getState().density).toBe("compact");
+      expect(radio("Compact").checked).toBe(true);
+      expect(document.documentElement.dataset.density).toBe("compact");
+
+      fireEvent.click(radio("Comfortable"));
+      expect(runtime.preferences.getState().density).toBe("comfortable");
+      expect(document.documentElement.dataset.density).toBe("comfortable");
+    });
+
+    it("keeps the choice across a reload, on this device only, without calling the server", () => {
+      const { storage, written } = deviceStorage();
+      const first = withPreferences(storage);
+      const request = vi.spyOn(first.transport, "request");
+      renderScreen(first, <SettingsScreen version="1.2.3" />, "/settings");
+      fireEvent.click(radio("Compact"));
+      cleanup();
+      delete document.documentElement.dataset.density;
+
+      // One device-wide key, not scoped by workspace or account.
+      expect(new Set(written)).toEqual(new Set(["dewee.prefs.v1"]));
+      expect(request).not.toHaveBeenCalled();
+
+      // A reload reads the same device storage, even after switching workspace.
+      useSession.getState().setSession(TEST_USER, { ...TEST_WORKSPACE, id: "other-ws", name: "Other" });
+      const reloaded = withPreferences(storage);
+      renderScreen(reloaded, <SettingsScreen version="1.2.3" />, "/settings");
+      expect(reloaded.preferences.getState().density).toBe("compact");
+      expect(radio("Compact").checked).toBe(true);
+      expect(document.documentElement.dataset.density).toBe("compact");
+    });
+
+    it("falls back to Comfortable when device storage is unavailable", () => {
+      const broken: PreferenceStorage = {
+        get: () => {
+          throw new Error("storage blocked");
+        },
+        set: () => {
+          throw new Error("storage blocked");
+        },
+      };
+      const runtime = withPreferences(broken);
+      renderScreen(runtime, <SettingsScreen version="1.2.3" />, "/settings");
+      expect(radio("Comfortable").checked).toBe(true);
+      fireEvent.click(radio("Compact"));
+      expect(document.documentElement.dataset.density).toBe("compact");
+    });
+
+    it.each(["light", "dark"] as const)("works in the %s theme with reduced motion on", (theme) => {
+      const runtime = withPreferences(memoryStorage());
+      runtime.preferences.getState().setTheme(theme);
+      runtime.preferences.getState().setReduceMotion(true);
+      renderScreen(runtime, <SettingsScreen version="1.2.3" />, "/settings");
+      fireEvent.click(radio("Compact"));
+      const root = document.documentElement.dataset;
+      expect(root).toMatchObject({ density: "compact", theme, motion: "reduce" });
+      // Changing the theme keeps the density.
+      fireEvent.click(screen.getByLabelText(theme === "dark" ? "Paper" : "Lamplight"));
+      expect(root.density).toBe("compact");
+    });
+
+    it("is one named radio group that keyboard users can reach, with its hint announced", () => {
+      const runtime = withPreferences(memoryStorage());
+      renderScreen(runtime, <SettingsScreen version="1.2.3" />, "/settings");
+      const group = screen.getByRole("group", { name: "Density" });
+      const radios = within(group).getAllByRole("radio") as HTMLInputElement[];
+      expect(radios.map((r) => r.value)).toEqual(["comfortable", "compact"]);
+      // One native group: the browser gives it a single tab stop and arrow-key selection.
+      expect(new Set(radios.map((r) => r.name)).size).toBe(1);
+      for (const r of radios) {
+        expect(r.disabled).toBe(false);
+        expect(r.tabIndex).toBeGreaterThanOrEqual(0);
+      }
+      radios[1]?.focus();
+      expect(document.activeElement).toBe(radios[1]);
+      const hint = document.getElementById(group.getAttribute("aria-describedby") ?? "");
+      expect(hint?.textContent).toContain("Saved on this device only");
+    });
+
+    it("is labelled in Vietnamese", () => {
+      const runtime = withPreferences(memoryStorage(), "vi");
+      renderScreen(runtime, <SettingsScreen version="1.2.3" />, "/settings");
+      const group = screen.getByRole("group", { name: "Mật độ" });
+      expect(within(group).getByRole("radio", { name: "Thoải mái" })).toBeTruthy();
+      fireEvent.click(within(group).getByRole("radio", { name: "Thu gọn" }));
+      expect(runtime.preferences.getState().density).toBe("compact");
+    });
   });
 
   it("switches language and re-renders in Vietnamese", () => {

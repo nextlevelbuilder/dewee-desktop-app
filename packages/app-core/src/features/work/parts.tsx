@@ -224,8 +224,7 @@ export function Segmented<V extends string>({
     const common = {
       type: "button" as const,
       tabIndex: on ? 0 : -1,
-      className: on ? "btn btn-sm" : "btn-g btn-sm",
-      style: on ? { border: 0, boxShadow: "var(--shadow-2)", fontWeight: 600 } : undefined,
+      className: on ? "btn btn-sm seg-on" : "btn-g btn-sm",
       onClick: () => onChange(o.value),
     };
     return tabs ? (

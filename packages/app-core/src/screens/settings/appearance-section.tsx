@@ -1,4 +1,4 @@
-import type { Locale, ThemePref } from "@dewee/core";
+import type { Density, Locale, ThemePref } from "@dewee/core";
 import { type ReactNode, useId, useSyncExternalStore } from "react";
 import { OFF_STYLE } from "../../features/start/off-control";
 import { Segmented } from "../../features/start/segmented";
@@ -69,12 +69,18 @@ export function AppearanceSection() {
   const locale = preferences((s) => s.locale);
   const setTheme = preferences((s) => s.setTheme);
   const setLocale = preferences((s) => s.setLocale);
+  const density = preferences((s) => s.density);
+  const setDensity = preferences((s) => s.setDensity);
   const reducedMotion = usePrefersReducedMotion();
   const densityHint = useId();
   const themes: { value: ThemePref; label: string }[] = [
     { value: "system", label: t("themeSystem") },
     { value: "light", label: t("themeLight") },
     { value: "dark", label: t("themeDark") },
+  ];
+  const densities: { value: Density; label: string }[] = [
+    { value: "comfortable", label: t("densityComfortable") },
+    { value: "compact", label: t("densityCompact") },
   ];
   return (
     <section className="card pad col" style={{ gap: 14 }} aria-labelledby="settings-appearance">
@@ -102,24 +108,15 @@ export function AppearanceSection() {
           ))}
         </select>
       </label>
-      <label className="row wrap" style={{ alignItems: "flex-start" }}>
+      <div className="row wrap" style={{ alignItems: "flex-start" }}>
         <span className="grow s13">
           {t("density")}
           <span id={densityHint} className="small muted" style={{ display: "block" }}>
             {t("densityHint")}
           </span>
         </span>
-        <select
-          className="input"
-          aria-label={t("density")}
-          style={{ width: "auto", ...OFF_STYLE }}
-          aria-disabled="true"
-          aria-describedby={densityHint}
-          defaultValue="comfortable"
-        >
-          <option value="comfortable">{t("densityComfortable")}</option>
-        </select>
-      </label>
+        <Segmented label={t("density")} value={density} options={densities} onChange={setDensity} describedBy={densityHint} />
+      </div>
       <ToggleRow label={t("drum")} hint={t("drumHint")} checked off />
       <ToggleRow label={t("reduceMotion")} hint={t("reduceMotionHint")} checked={reducedMotion} off />
     </section>
