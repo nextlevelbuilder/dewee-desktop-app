@@ -1,4 +1,4 @@
-/// Every app command. Each is denied to a window unless its capability grants it.
+/// Every app command. Each is denied to a webview unless its capability grants it.
 const COMMANDS: [&str; 16] = [
     "open_external",
     "app_view_origin",
@@ -19,7 +19,7 @@ const COMMANDS: [&str; 16] = [
 ];
 
 fn main() {
-    // Declaring the app commands makes them permission-gated: a window can call
+    // Declaring the app commands makes them permission-gated: a webview can call
     // a command only when its capability file grants `allow-<command>`.
     tauri_build::try_build(
         tauri_build::Attributes::new()

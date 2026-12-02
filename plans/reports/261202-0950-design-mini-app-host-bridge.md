@@ -68,8 +68,8 @@ None of these can be blocked per origin or per frame in WebView2, and no engine 
      - A relay message is accepted only from the trusted parent page of the window bound to that instance, with the session check carried end to end.
      - A message from another lane-4 window, or another app's window, is refused, the same way today's source, origin and session checks refuse a stray message.
   2. **One command, unreachable from the frames.**
-     - The relay command is the only command granted to the lane-4 window, scoped to that window's webview label and to the trusted parent page's origin.
-     - No main-webview capability applies to that window.
+     - The relay command is the only command granted to the lane-4 window, scoped to that window's webview label. The host accepts a relay only from the trusted parent page.
+     - No main-webview capability applies to that window's webview.
      - The #134 probes, re-run in the lane-4 window, show that neither the view frame (opaque origin) nor the proxy frame (sandbox origin) can invoke the relay command or any other command, including through injected init scripts.
   3. **Prompts only in the host window.** Trusted prompts render only in the host window, never in the lane-4 window, because the app owns that window's whole content area and an inert overlay does not carry across windows. A lane-4 window can sit on top of the host window, so a prompt's Confirm arms only once the prompt is visible and focused.
   4. **Independent review.** The chosen layout and its relay get an independent security review, with the escape-test evidence from items 1 to 3, before any bridge id leaves `dark` (§9 "Security QA scope").
