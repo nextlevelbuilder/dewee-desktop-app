@@ -22,7 +22,8 @@ export const APP_VIEW_HOST_PLACEHOLDER = "__DEWEE_APP_VIEW_HOST_ORIGIN__";
  * The view's content policy, without `frame-ancestors`. Inline script and style, and
  * `data:` images, media and fonts only: no fetch, subresource or navigation requests
  * (WebRTC and preconnect are outside CSP; see #158), no frames and no navigation of
- * frames (so a view cannot navigate itself to carry data out), no workers, plugins, base
+ * frames (a view that navigates itself sends no HTTP request, though the refused navigation
+ * can still open a connection and a DNS lookup; see #158), no workers, plugins, base
  * URL or form targets. `'self'` appears nowhere, so the view cannot load from the proxy's
  * origin either. A view's own policy can only narrow this.
  */
@@ -135,17 +136,17 @@ const REFUSED_HEADERS = {
   "referrer-policy": "no-referrer",
 };
 
+/** The sandbox origin's refusal: 404 with no body for HEAD, and none of the proxy's headers. */
+export function appViewRefusal(method: string): AppViewSandboxResponse {
+  return { status: 404, headers: { ...REFUSED_HEADERS }, body: method === "HEAD" ? null : "Not found" };
+}
+
 /**
  * The sandbox origin's whole surface, for every host that serves it: `GET` or `HEAD` of `/`
  * returns `proxyDocument` (from `fillAppViewProxy`) with `appViewProxyHeaders`; any other
  * method on `/` is 405 and every other path is 404, so the origin serves no app code, API
  * or asset. `pathname` is the request path without its query.
  */
-/** The sandbox origin's refusal: 404 with no body for HEAD, and none of the proxy's headers. */
-export function appViewRefusal(method: string): AppViewSandboxResponse {
-  return { status: 404, headers: { ...REFUSED_HEADERS }, body: method === "HEAD" ? null : "Not found" };
-}
-
 export function appViewSandboxResponse(
   method: string,
   pathname: string,

@@ -18,7 +18,7 @@ Every host serves the same bytes: the web dev server (`apps/web/dev/app-view-san
   - The proxy accepts messages only from that origin and posts only to it.
   - It never reads `document.referrer` or `location.ancestorOrigins`.
 - **Response headers:**
-  - `content-security-policy`: the view policy with `frame-ancestors <host origin>` (see `vectors.json`). It must be a header, not a `<meta>` element. Its `frame-src 'none'` is what stops a view from navigating itself: the browser refuses before any request leaves. The policy stops fetches, subresource loads, frames and navigation. It does not govern WebRTC ICE (STUN/TURN) or `<link rel=preconnect>` connections; browsers apply no CSP directive to them, and CSP `webrtc 'block'` is not implemented in Chromium or WebKit. Until #158 is closed, only bundled first-party views may render.
+  - `content-security-policy`: the view policy with `frame-ancestors <host origin>` (see `vectors.json`). It must be a header, not a `<meta>` element. Its `frame-src 'none'` is what stops a view from navigating itself: the browser refuses the navigation, so no HTTP request leaves. A refused self-navigation, a meta refresh or a nested `<iframe src>` can still open a connection and a DNS lookup; #158 tracks that. The policy stops fetches, subresource loads, frames and navigation. It does not govern WebRTC ICE (STUN/TURN) or `<link rel=preconnect>` connections; browsers apply no CSP directive to them, and CSP `webrtc 'block'` is not implemented in Chromium or WebKit. Until #158 is closed, only bundled first-party views may render.
   - `cache-control: no-store`
   - `x-content-type-options: nosniff`
   - `referrer-policy: no-referrer`
