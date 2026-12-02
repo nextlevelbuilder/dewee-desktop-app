@@ -54,8 +54,11 @@ calls the client API. The WebView sees display identity and server answers only.
    Other accounts on the same computer: the sign-in address carries `state`, and other accounts
    may be able to read the arguments of processes that carry it.
    - **Linux:** the browser is still started with the address on its command line. The account
-     check above is what keeps another account's connection from completing or holding up the
-     sign-in. The person's browser must run under the same computer account as the app.
+     check above keeps another account's connections from completing or holding up the sign-in.
+     It covers connections made by other accounts' programs only: a callback that arrives
+     through the person's own programs, such as their browser, is accepted as before while the
+     sign-in waits. The person's browser must run under the same computer account as the app,
+     and the app must not run as an administrator (root).
    - **macOS:** the address goes to the system directly, so no helper process carries it on
      its command line.
    - **Windows:** other standard accounts cannot read another account's process arguments, so
