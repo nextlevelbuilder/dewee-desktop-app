@@ -82,6 +82,25 @@ describe("signInReducer", () => {
     const s = run([{ type: "start" }, { type: "cancel" }, { type: "waiting", expiresAt: 10 }]);
     expect(s.status).toBe("idle");
   });
+  it("keeps a hint only while waiting for the browser", () => {
+    const waiting = run([{ type: "check" }, { type: "found", server }, { type: "start" }, { type: "waiting", expiresAt: 10 }]);
+    expect(waiting.hint).toBeNull();
+    const hinted = signInReducer(waiting, { type: "hint", hint: "other-account" });
+    expect(hinted).toMatchObject({ status: "waiting-browser", hint: "other-account" });
+    expect(signInReducer(hinted, { type: "hint", hint: null }).hint).toBeNull();
+    for (const event of [
+      { type: "done", account },
+      { type: "fail", error: "failed" },
+      { type: "cancel" },
+      { type: "expire" },
+      { type: "start" },
+    ] as const) {
+      expect(signInReducer(hinted, event).hint).toBeNull();
+    }
+    // Before the browser step, or after it ended, a hint changes nothing.
+    expect(run([{ type: "start" }, { type: "hint", hint: "other-account" }]).hint).toBeNull();
+    expect(run([{ type: "start" }, { type: "cancel" }, { type: "hint", hint: "other-account" }]).hint).toBeNull();
+  });
 });
 
 describe("formatting helpers", () => {

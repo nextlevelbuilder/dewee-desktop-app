@@ -10,6 +10,7 @@ mod app_menu;
 mod app_view_scheme;
 mod auth;
 mod auth_commands;
+mod browser;
 
 use app_menu::QUIT_MENU_ID;
 

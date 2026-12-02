@@ -6,6 +6,7 @@ import {
   type SignInAdapter,
   type SignInError,
   SignInFailure,
+  type SignInHint,
   type SignInSession,
 } from "@dewee/app-core";
 import {
@@ -98,6 +99,7 @@ const REASONS: ReadonlySet<string> = new Set<SignInError>([
   "denied",
   "secure-store",
   "account-limit",
+  "local-check",
   "failed",
 ]);
 const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>([
@@ -119,6 +121,13 @@ const messages = defineMessages({
 });
 
 const abortError = () => new DOMException("Aborted", "AbortError");
+
+/** A hint the host sends while the browser step is pending; anything unknown is ignored. */
+function toHint(value: unknown): SignInHint | null | undefined {
+  if (value === "other-account") return "other-account";
+  if (value === "cleared") return null;
+  return undefined;
+}
 
 /** The host's sign-in failure as the start screens explain it. */
 function toSignInError(error: unknown): Error {
@@ -217,7 +226,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
         throw signal.aborted ? abortError() : toSignInError(error);
       }
     },
-    async begin(server, { signal, onWaiting }) {
+    async begin(server, { signal, onWaiting, onHint }) {
       if (signal.aborted) throw abortError();
       const cancel = () => void bridge.invoke("auth_cancel").catch(() => undefined);
       signal.addEventListener("abort", cancel, { once: true });
@@ -227,6 +236,10 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
           kind: server.kind,
           locale: locale(),
           onWaiting: bridge.channel<number>((expiresAt) => onWaiting(expiresAt)),
+          onHint: bridge.channel<unknown>((value) => {
+            const hint = toHint(value);
+            if (hint !== undefined) onHint?.(hint);
+          }),
         });
         // The host keeps nothing when the cancel reaches it before the sign-in is saved.
         // A sign-in it finished first stays: signing that account out here would also
