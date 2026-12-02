@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex as SyncMutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,8 @@ use tokio::sync::{oneshot, Mutex};
 
 use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
-use super::loopback::{CallbackError, Loopback, PageLocale};
+use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
+use super::peer::{self, Lookup};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tombstones::{LoadError, Mark, Tombstones};
@@ -167,6 +168,9 @@ pub enum AuthFailure {
     SecureStore,
     /// The device already keeps the most accounts it can.
     AccountLimit,
+    /// The system does not let the app check which account a connection to its sign-in
+    /// listener comes from, so the sign-in does not start.
+    LocalCheck,
     Failed,
 }
 
@@ -313,6 +317,12 @@ pub struct Host {
     pub callback_timeout: Duration,
     /// Accounts signed out whose stored copy is not deleted yet, kept across restarts.
     pub tombstones: Tombstones,
+    /// Ways to look up whether a connection to the sign-in listener is owned by this
+    /// app's OS account, preferred first; each sign-in uses the first that works.
+    pub owner_lookups: Vec<Lookup>,
+    /// Open the browser at the listener's `/start`, which redirects to the authorization
+    /// URL, instead of at that URL itself.
+    pub start_page: bool,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -699,14 +709,16 @@ impl SessionManager {
     }
 
     /// Sign in through the system browser. `on_waiting` gets the time (ms since the
-    /// epoch) when the pending browser step expires; `locale` is the language of the
-    /// page the browser shows when it returns.
+    /// epoch) when the pending browser step expires; `on_hint` gets what the person
+    /// should know while it is pending; `locale` is the language of the page the
+    /// browser shows when it returns.
     pub async fn begin(
         &self,
         origin: &str,
         kind: &str,
         locale: PageLocale,
         on_waiting: impl FnOnce(u64),
+        on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
         // Refuse before the browser opens: a session we could not keep is no session,
@@ -722,9 +734,19 @@ impl SessionManager {
             let active = self.active.lock().await;
             self.flush_removals(&active).await;
         }
+        // The listener must be able to turn away other accounts' connections, and still
+        // know the person's own browser; otherwise the browser does not open.
+        let lookups = self.host.owner_lookups.clone();
+        let same_user = tokio::task::spawn_blocking(move || peer::choose(&lookups))
+            .await
+            .map_err(|_| AuthFailure::LocalCheck)?
+            .map_err(|_| AuthFailure::LocalCheck)?;
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
-        let loopback = Loopback::bind().await.map_err(|_| AuthFailure::Failed)?;
+        let mut loopback = Loopback::bind(same_user)
+            .await
+            .map_err(|_| AuthFailure::Failed)?;
+        loopback.on_hint(Arc::new(on_hint));
         let redirect_uri = loopback.redirect_uri();
         let mut url = issuer.url("/oauth/client/authorize");
         url.query_pairs_mut()
@@ -735,6 +757,13 @@ impl SessionManager {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             .append_pair("scope", "workspaces chat");
+        // With a start page, the browser opens a loopback address without the secrets and
+        // is redirected from there, so they never travel as a process argument.
+        let open_at = if self.host.start_page {
+            loopback.serve_start(url.as_str())
+        } else {
+            url.to_string()
+        };
 
         let (cancel, cancelled) = oneshot::channel();
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
@@ -742,10 +771,10 @@ impl SessionManager {
         *lock(&self.pending) = Some(Pending {
             attempt,
             cancel,
-            url: url.to_string(),
+            url: open_at.clone(),
         });
         let outcome = async {
-            (self.host.open_browser)(url.as_str()).map_err(|_| AuthFailure::Failed)?;
+            (self.host.open_browser)(&open_at).map_err(|_| AuthFailure::Failed)?;
             on_waiting(now_ms().saturating_add(duration_ms(self.host.callback_timeout)));
             let code = loopback
                 .wait(&state, self.host.callback_timeout, cancelled, locale)
@@ -754,7 +783,8 @@ impl SessionManager {
                     CallbackError::Denied => AuthFailure::Denied,
                     CallbackError::Expired => AuthFailure::Expired,
                     CallbackError::Cancelled => AuthFailure::Cancelled,
-                    CallbackError::Refused(_) | CallbackError::Io => AuthFailure::Failed,
+                    CallbackError::Unchecked => AuthFailure::LocalCheck,
+                    CallbackError::Refused(_) => AuthFailure::Failed,
                 })?;
             self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)
                 .await
