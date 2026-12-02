@@ -1,10 +1,19 @@
-import { Button, Skeleton } from "@dewee/ui";
+import { Skeleton } from "@dewee/ui";
 import { type ReactNode, useId } from "react";
 import { Link } from "react-router";
 import { startMessages } from "../../features/start/messages";
 import { useT } from "../../runtime";
+import { ReadRetry } from "../../shared/retry-action";
 
-export type CardLoad = { status: "pending" } | { status: "error"; retry: () => void } | { status: "success" };
+/**
+ * A card's load state. A failure carries its error, so Try again appears only when it can
+ * help (the shared read rule), and `busy` while a retry runs, so the notice and its button
+ * stay in place instead of a skeleton replacing them.
+ */
+export type CardLoad =
+  | { status: "pending" }
+  | { status: "error"; error: unknown; busy: boolean; retry: () => void }
+  | { status: "success" };
 
 /**
  * One Home card: title row with an optional link and marker, then a loading
@@ -45,9 +54,7 @@ export function HomeCard({
       ) : load.status === "error" ? (
         <div className="row wrap s13" role="alert">
           <span className="chip chip-bad">{t("cardFailed")}</span>
-          <Button small onClick={load.retry}>
-            {t("retry")}
-          </Button>
+          <ReadRetry error={load.error} onRetry={load.retry} busy={load.busy} className="btn btn-sm" />
         </div>
       ) : (
         children

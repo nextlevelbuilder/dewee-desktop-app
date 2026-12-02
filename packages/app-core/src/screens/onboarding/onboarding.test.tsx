@@ -108,6 +108,39 @@ describe("onboarding screen", () => {
     expect(screen.getByText("Công ty Hạ Long · Singapore (sg-1)")).toBeTruthy();
   });
 
+  it("keeps the workspace options' Try again in place, busy, until the retry answers", async () => {
+    const demo = await startDemo();
+    const real = demo.workspaceOptions.bind(demo);
+    let release: () => void = () => {};
+    const options = vi
+      .spyOn(demo, "workspaceOptions")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve(real());
+          }),
+      );
+    try {
+      useSession.getState().setSession(TEST_USER, null);
+      const { runtime } = createTestRuntime({ demo: true });
+      renderScreen(runtime, <OnboardingScreen />, "/onboarding");
+      // The query retries once before it reports the error.
+      const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+      fireEvent.click(retry);
+      await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(3));
+      expect(retry.isConnected).toBe(true);
+      expect(retry.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.getByText("This card couldn't load.")).toBeTruthy();
+      act(() => release());
+      expect(await screen.findByLabelText("Workspace name")).toBeTruthy();
+      expect(screen.queryByText("This card couldn't load.")).toBeNull();
+    } finally {
+      options.mockRestore();
+    }
+  });
+
   it("keeps the create action reachable but off, with its reason, before sign-in", async () => {
     const { signIn } = await startDemo();
     await signIn.signOut("acc-cloud", new AbortController().signal);

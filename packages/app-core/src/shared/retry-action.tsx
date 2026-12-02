@@ -2,7 +2,7 @@ import { hashKey, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../runtime";
 import { readMessages } from "./messages";
-import type { ReadFailure } from "./read-failure";
+import { type ReadFailure, useReadFailure } from "./read-failure";
 import { markPressed } from "./read-retry";
 
 /** When each failed read may be retried, so a re-render never restarts the server's requested wait. */
@@ -176,6 +176,15 @@ export function RetryAction({
       </span>
     </span>
   );
+}
+
+/**
+ * Try again for a failed read, shown only when asking again can help (by the shared read
+ * rule). `busy` keeps it in place, inert, while a retry runs.
+ */
+export function ReadRetry({ error, onRetry, busy, className }: { error: unknown; onRetry: () => void; busy: boolean; className?: string }) {
+  const failure = useReadFailure(error);
+  return failure.retryable ? <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} className={className} /> : null;
 }
 
 /** The parts of a read query that `useRetryInPlace` follows. */

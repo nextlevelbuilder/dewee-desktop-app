@@ -1,8 +1,9 @@
-import { Button, DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
+import { DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useLocale, useRuntime, useT } from "../../../runtime";
+import { ReadRetry, useRetryInPlace } from "../../../shared/retry-action";
 import { detailHref } from "../dock";
 import { appsMessages } from "../messages";
 import { useAppsData } from "../use-apps-data";
@@ -20,6 +21,9 @@ import { panelHostMessages } from "./messages";
  * - Demo builds on the web: an installed catalog app opens its sample view in the
  *   sandboxed frame, under the DEMO DATA marker, with sample data sent over the bridge.
  */
+/** The sample view for the panel, shared by every panel that opens one. */
+const VIEW_KEY = ["apps", "panel-view"] as const;
+
 export function MiniAppPanelBody({
   appId,
   name,
@@ -36,14 +40,17 @@ export function MiniAppPanelBody({
   const ta = useT(appsMessages);
   const locale = useLocale();
   const { platform } = useRuntime();
-  const { enabled, query } = useAppsData("apps");
+  const { enabled, query, queryKey } = useAppsData("apps");
   const desktop = platform === "desktop";
   const view = useQuery({
-    queryKey: ["apps", "panel-view"],
+    queryKey: VIEW_KEY,
     queryFn: loadDemoView,
     enabled: enabled && !desktop,
     staleTime: Number.POSITIVE_INFINITY,
   });
+  // Try again keeps the notice and its button in place while the retry runs.
+  const dataShown = useRetryInPlace({ ...query, queryKey });
+  const viewShown = useRetryInPlace({ ...view, queryKey: VIEW_KEY });
 
   if (!enabled) return <>{fallback}</>;
   const listed = query.data?.catalog.find((e) => e.id === appId);
@@ -74,7 +81,9 @@ export function MiniAppPanelBody({
       </div>
     );
   }
-  if (query.isError || view.isError) {
+  if (dataShown.failed || viewShown.failed) {
+    // Either read may have failed; Try again asks again for each one that did.
+    const shown = dataShown.failed ? dataShown : viewShown;
     return (
       <div style={{ padding: 12 }}>
         <StateNotice
@@ -82,14 +91,14 @@ export function MiniAppPanelBody({
           title={t("loadErrorTitle", { name })}
           body={t("loadErrorBody")}
           action={
-            <Button
-              onClick={() => {
-                if (query.isError) void query.refetch();
-                if (view.isError) void view.refetch();
+            <ReadRetry
+              error={shown.error}
+              busy={dataShown.busy || viewShown.busy}
+              onRetry={() => {
+                if (dataShown.failed) dataShown.retry();
+                if (viewShown.failed) viewShown.retry();
               }}
-            >
-              {t("retry")}
-            </Button>
+            />
           }
         />
       </div>

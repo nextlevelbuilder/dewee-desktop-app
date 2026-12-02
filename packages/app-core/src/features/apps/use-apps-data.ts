@@ -12,6 +12,9 @@ const loadDemoAppsData: () => Promise<AppsData> =
     ? () => import("./demo").then((m) => m.demoAppsData)
     : () => Promise.reject(new Error("Demo data is not part of this build"));
 
+/** The one query key for the apps data, shared by every screen that reads it. */
+const APPS_DATA_KEY = ["apps", "demo-data"] as const;
+
 /** Same build-time constant, for deciding whether a query may run at all. */
 const DEMO_BUILD: boolean = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
 
@@ -27,10 +30,10 @@ export function useAppsData(feature: FeatureId) {
   const availability = useAvailability(feature);
   const enabled = DEMO_BUILD && demo && availability === "demo";
   const query = useQuery({
-    queryKey: ["apps", "demo-data"],
+    queryKey: APPS_DATA_KEY,
     queryFn: loadDemoAppsData,
     enabled,
     staleTime: Number.POSITIVE_INFINITY,
   });
-  return { enabled, query };
+  return { enabled, query, queryKey: APPS_DATA_KEY };
 }

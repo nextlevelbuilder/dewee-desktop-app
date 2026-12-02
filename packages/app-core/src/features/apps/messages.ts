@@ -17,7 +17,6 @@ export const appsMessages = defineMessages({
     loading: "Loading mini-apps…",
     loadErrorTitle: "Couldn't load the mini-app catalog",
     loadErrorBody: "Check your connection, then try again.",
-    retry: "Try again",
     unavailableTitle: "Mini-app catalog not available yet",
     unavailableBody:
       "This Dewee server does not offer a mini-app catalog yet. Apps your admin adds will appear here once your workspace's signed catalog is available.",
@@ -48,7 +47,6 @@ export const appsMessages = defineMessages({
     loading: "Đang tải mini-app…",
     loadErrorTitle: "Không tải được danh mục mini-app",
     loadErrorBody: "Hãy kiểm tra kết nối rồi thử lại.",
-    retry: "Thử lại",
     unavailableTitle: "Chưa có danh mục mini-app",
     unavailableBody:
       "Máy chủ Dewee này chưa cung cấp danh mục mini-app. Các app do quản trị viên thêm sẽ hiện ở đây khi danh mục đã ký của không gian làm việc sẵn sàng.",
