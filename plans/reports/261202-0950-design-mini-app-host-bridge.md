@@ -1,6 +1,6 @@
 # Mini-app ↔ host bridge: agent control, chat output, tools and media
 
-Date: 2026-12-02 (Asia/Saigon). Design only; nothing is implemented. Client issue #151, Gateway issue dewee#3419. A wave after #134. Builds on the #93 nonce bridge (`packages/app-core/src/features/apps/panel/bridge.ts` on `feat/apps-content-origin`, #133) and `contracts/app-view/`.
+Date: 2026-12-02 (Asia/Saigon). Design only; nothing is implemented. On hold: the owner is reviewing the broader mini-app direction, so the bridge is not yet recorded in DECISIONS.md D23 or the keep-all waves. Client issue #151, Gateway issue dewee#3419. A wave after #134. Builds on the #93 nonce bridge (`packages/app-core/src/features/apps/panel/bridge.ts` on `feat/apps-content-origin`, #133) and `contracts/app-view/`.
 
 **Owner (verbatim).** "Mini-app và Tauri app nên có thể giao tiếp được với nhau, vd như cho phép dewee agent điều khiển mini-app, hoặc mini-app trả ngược kết quả phản hồi vào phần chat của Tauri app,..." and "Giao tiếp của Mini-app và Tauri app cần hỗ trợ cả multi-media nữa".
 
