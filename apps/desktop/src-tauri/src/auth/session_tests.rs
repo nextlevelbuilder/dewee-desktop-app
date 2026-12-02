@@ -11,14 +11,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use super::api::{Api, StreamFrame};
+use super::api::{Api, ApiError, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::secret::Secret;
 use super::session::{
-    AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot,
-    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, SECURE_STORE,
+    map_api_error, AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager,
+    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, NO_ANSWER,
+    SECURE_STORE,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1409,4 +1410,24 @@ fn the_webview_sees_the_documented_shapes() {
         "secret-service"
     };
     assert_eq!(SECURE_STORE, expected);
+}
+
+#[test]
+fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
+    let marked = Some(json!({ "relay_code": NO_ANSWER }));
+    let read = map_api_error(&ApiError::Network, false);
+    assert_eq!((read.code, &read.details), ("UNAVAILABLE", &marked));
+    // A side effect's outcome stays unknown; the mark only says no answer came.
+    let effect = map_api_error(&ApiError::Network, true);
+    assert_eq!((effect.code, &effect.details), ("INTERNAL", &marked));
+    // The server's own answer is never marked, whatever its status.
+    let answered = ApiError::Status {
+        status: 503,
+        code: String::new(),
+        message: "busy".to_string(),
+        retry_after_seconds: None,
+    };
+    for side_effect in [false, true] {
+        assert_ne!(map_api_error(&answered, side_effect).details, marked);
+    }
 }

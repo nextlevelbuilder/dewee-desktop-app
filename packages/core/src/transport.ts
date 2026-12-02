@@ -54,6 +54,51 @@ export class RpcError extends Error {
 }
 
 /**
+ * A request that got no answer from the server: it could not be reached, the connection
+ * was lost, or no answer came in time. Unlike a server's own error, it says nothing about
+ * the request: a read may simply be asked again, while a side effect's outcome is unknown.
+ * It keeps the code a transport gives it (UNAVAILABLE by default), so `classifyError`
+ * reads it as before; `isNoAnswer` is how a screen tells it apart from a server answer.
+ */
+export class NoAnswerError extends RpcError {
+  constructor(err: ErrorShape = { code: "UNAVAILABLE", message: "No answer from the server." }) {
+    super(err);
+    this.name = "NoAnswerError";
+  }
+}
+
+/** True when `err` is a caller's cancellation (an `AbortError`), not a failure of the request. */
+export function isAbortError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError";
+}
+
+/**
+ * True when a request got no server answer: a `NoAnswerError` from a transport, or any
+ * other failure that carries no error code and is not an `RpcError` (a lost connection
+ * in a transport that does not mark it yet). A caller's cancellation is not one.
+ */
+export function isNoAnswer(err: unknown): boolean {
+  if (err instanceof NoAnswerError) return true;
+  if (err instanceof RpcError || isAbortError(err)) return false;
+  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code !== "string" || code === "";
+}
+
+/** How a caller asks for one request. */
+export interface RequestOptions {
+  /**
+   * Stops the request: the transport cancels it where it can and rejects with an
+   * `AbortError`. Pass it only for reads; a side effect that was sent cannot be withdrawn.
+   */
+  signal?: AbortSignal;
+  /**
+   * The request follows a person's explicit action (a Try again press), so the answer
+   * must not come from a short-lived cache a transport keeps in front of the server.
+   */
+  fresh?: boolean;
+}
+
+/**
  * Platform-neutral transport to the Dewee Gateway. Implementations never expose
  * credentials to UI code: desktop delegates to the Rust host over allowlisted IPC,
  * web delegates to the same-origin BFF, and the fixture transport serves labelled
@@ -61,7 +106,7 @@ export class RpcError extends Error {
  */
 export interface Transport {
   readonly kind: "desktop" | "web" | "fixture";
-  request<T = unknown>(method: ClientMethod, params?: unknown): Promise<T>;
+  request<T = unknown>(method: ClientMethod, params?: unknown, options?: RequestOptions): Promise<T>;
   subscribe(event: string, listener: (payload: unknown) => void): () => void;
   onState(listener: (state: ConnectionState) => void): () => void;
   state(): ConnectionState;

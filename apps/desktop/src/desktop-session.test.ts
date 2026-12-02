@@ -1,5 +1,5 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, RpcError } from "@dewee/core";
+import { classifyError, isNoAnswer, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopSession, type HostBridge, SESSION_EVENT } from "./desktop-session";
 
@@ -280,6 +280,29 @@ describe("desktop session", () => {
     await relay.stream({ workspaceId: "ws_acme", message: "hi" }, (f) => frames.push(f));
     expect(frames).toEqual([{ event: "chat.started", data: { run_id: "r1" } }]);
     expect(host.calls.at(-1)?.args).toMatchObject({ request: { workspaceId: "ws_acme", message: "hi" } });
+  });
+
+  it("marks a relay call the server never answered, keeping the host's code and its meaning", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_agents: reject({ code: "UNAVAILABLE", message: "The server could not be reached.", details: { relay_code: "no_answer" } }),
+      client_stream: reject({ code: "INTERNAL", message: "No answer; the outcome is unknown.", details: { relay_code: "no_answer" } }),
+      client_workspaces: reject({ code: "UNAVAILABLE", message: "busy", details: { relay_code: "internal", status: 503 } }),
+      client_sessions: () => Promise.reject("host gone"),
+    });
+    const { relay } = await createDesktopSession(host.bridge);
+    const read = await relay.agents("ws_acme").catch((e: unknown) => e);
+    expect(read).toBeInstanceOf(NoAnswerError);
+    expect(isNoAnswer(read)).toBe(true);
+    expect(classifyError(read)).toMatchObject({ kind: "unavailable", code: "UNAVAILABLE" });
+    // A chat turn with no answer keeps its unknown outcome.
+    const turn = await relay.stream({ workspaceId: "ws_acme", message: "hi" }, () => {}).catch((e: unknown) => e);
+    expect(isNoAnswer(turn)).toBe(true);
+    expect(classifyError(turn)).toMatchObject({ kind: "unknown", code: "INTERNAL" });
+    // The server's own failure is not marked.
+    expect(isNoAnswer(await relay.workspaces().catch((e: unknown) => e))).toBe(false);
+    // A call the host itself never answered.
+    expect(isNoAnswer(await relay.sessions({ workspaceId: "ws_acme" }).catch((e: unknown) => e))).toBe(true);
   });
 
   it.each([

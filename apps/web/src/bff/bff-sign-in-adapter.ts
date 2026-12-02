@@ -31,25 +31,8 @@ export interface ChoiceStorage {
   set(key: string, value: string): void;
 }
 
-/**
- * True while the page has transient user activation: the request follows a press or key
- * (such as a Retry button) within the browser's activation window, not only a timer.
- * A browser without the User Activation API counts every request as explicit, so a
- * press there is never answered from a cache.
- */
-export function userActivated(): boolean {
-  const activation = (globalThis.navigator as { userActivation?: { isActive?: boolean } } | undefined)?.userActivation;
-  return activation ? activation.isActive === true : true;
-}
-
 export interface BffAdapterOptions {
   storage?: ChoiceStorage;
-  /**
-   * Whether the current request is an explicit user action (defaults to `userActivated`).
-   * An explicit read of the workspace list asks the upstream again (`fresh=1`); automatic
-   * reads may get the BFF's short-lived "no open workspace" answer.
-   */
-  explicitAction?: () => boolean;
   /** Receives `session_ended` when a session ends without the user signing out. */
   notify?: (reason: NoticeReason) => void;
 }
@@ -239,14 +222,13 @@ export class BffSignInAdapter implements SignInAdapter {
   /**
    * The open workspace, reading the list again when start-up could not (slow or failed) or
    * the member had none. One read at a time. Resolves null when no workspace is open and
-   * rejects with the read's own error when the list could not be read. A read started by
-   * the user (a Retry press) bypasses the BFF's cached "no open workspace" answer;
-   * automatic reads may use it.
+   * rejects with the read's own error when the list could not be read. A `fresh` read (the
+   * request follows a person's Try again, see `RequestOptions.fresh`) asks the upstream
+   * again past the BFF's cached "no open workspace" answer; automatic reads may use it.
    */
-  ensureWorkspace(): Promise<string | null> {
+  ensureWorkspace(fresh = false): Promise<string | null> {
     const current = this.workspaceId();
     if (current || this.session.status !== "signed-in") return Promise.resolve(current);
-    const fresh = (this.opts.explicitAction ?? userActivated)();
     // Join a read in flight unless this one must be fresh and that one is not.
     if (this.loadingWorkspace && (this.loadingWorkspace.fresh || !fresh)) return this.loadingWorkspace.done;
     const flight = { fresh, done: Promise.resolve<string | null>(null) };

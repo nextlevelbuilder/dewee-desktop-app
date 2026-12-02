@@ -16,10 +16,14 @@ import {
   Emitter,
   type ErrorShape,
   type Locale,
+  NoAnswerError,
   RpcError,
   type Transport,
   translate,
 } from "@dewee/core";
+
+/** The host's relay code for a call that got no usable answer from the server. */
+const NO_ANSWER = "no_answer";
 
 /**
  * What this module needs from the native host. `main.tsx` passes the Tauri functions;
@@ -115,15 +119,19 @@ function toSignInError(error: unknown): Error {
  * `ACCOUNT_CHANGED` means the active account changed while the request ran: the host
  * sent nothing more and dropped any answer. It classifies as `unknown` with its code
  * kept, so the screen that sent the request decides what to do; its message is shown
- * in the app's language.
+ * in the app's language. A call the host marks `no_answer` (the server sent no usable
+ * answer), and a call the host itself never answered, become a `NoAnswerError` that keeps
+ * the host's code.
  */
 function toRpcError(error: unknown, locale: Locale): RpcError {
   if (typeof error === "object" && error !== null && "code" in error) {
     const shape = error as ErrorShape;
     if (shape.code === "ACCOUNT_CHANGED") return new RpcError({ ...shape, message: translate(messages, locale, "accountChanged") });
-    return new RpcError(shape);
+    const details: unknown = shape.details;
+    const relayCode = typeof details === "object" && details !== null ? (details as { relay_code?: unknown }).relay_code : undefined;
+    return relayCode === NO_ANSWER ? new NoAnswerError(shape) : new RpcError(shape);
   }
-  return new RpcError({ code: "", message: typeof error === "string" ? error : "The app could not reach its native host." });
+  return new NoAnswerError({ code: "", message: typeof error === "string" ? error : "The app could not reach its native host." });
 }
 
 function isSnapshot(value: unknown): value is Snapshot {

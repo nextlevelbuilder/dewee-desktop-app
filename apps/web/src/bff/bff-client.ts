@@ -4,7 +4,7 @@
  * the CSRF token the BFF handed out in `/bff/session`. Errors become `RpcError`s with
  * the client's error codes, so `classifyError` explains them like any other failure.
  */
-import { RpcError } from "@dewee/core";
+import { isAbortError, NoAnswerError, RpcError } from "@dewee/core";
 
 export interface BffUser {
   id: string;
@@ -140,7 +140,10 @@ export class BffClient {
     this.csrf = null;
   }
 
-  /** Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer. */
+  /**
+   * Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer,
+   * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
+   */
   async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (method === "POST") {
@@ -158,8 +161,10 @@ export class BffClient {
         signal,
       });
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") throw error;
-      throw new RpcError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+      // The caller cancelled: not a failure of the request. Anything else (no network, a
+      // deadline's TimeoutError) means no answer arrived.
+      if (isAbortError(error)) throw error;
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
     }
     if (res.ok) return res;
     const err = toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));

@@ -253,7 +253,9 @@ impl ClientError {
 }
 
 /// Map a relay answer to the client's error codes. `side_effect` marks calls whose
-/// outcome is unknown when no answer arrives (a chat turn, a stop).
+/// outcome is unknown when no answer arrives (a chat turn, a stop). A call with no
+/// usable answer carries the `no_answer` relay code, so the app can say the server did
+/// not answer instead of explaining it as the server's own failure.
 pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     let ApiError::Status {
         status,
@@ -262,7 +264,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         retry_after_seconds,
     } = error
     else {
-        return if side_effect {
+        let lost = if side_effect {
             ClientError::new(
                 "INTERNAL",
                 "No answer from the server; the outcome is unknown.",
@@ -270,6 +272,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         } else {
             ClientError::new("UNAVAILABLE", "The server could not be reached.")
         };
+        return lost.with_relay_code(NO_ANSWER);
     };
     let mapped = match (*status, code.as_str()) {
         (401, _) => "UNAUTHENTICATED",
@@ -297,6 +300,9 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     out.details = Some(json!({ "relay_code": code, "status": status }));
     out
 }
+
+/// Relay code of a call that got no usable answer (see `map_api_error`).
+pub const NO_ANSWER: &str = "no_answer";
 
 type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type Notifier = Box<dyn Fn(&SessionSnapshot) + Send + Sync>;
