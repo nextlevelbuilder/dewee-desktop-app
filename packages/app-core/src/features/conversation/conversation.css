@@ -63,6 +63,10 @@ label.cv-off {
 .cv-head .cv-title {
   min-width: 0;
 }
+/* The narrow header's name is a 24px-tall target. */
+.cv-head .cv-title-sm .ovt-text {
+  line-height: 24px;
+}
 .cv-head .cv-title + .demo {
   flex: none;
 }

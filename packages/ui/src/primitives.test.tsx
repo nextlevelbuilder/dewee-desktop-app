@@ -64,9 +64,9 @@ describe("Tabs markup", () => {
 });
 
 describe("OverflowText", () => {
-  it("renders the text once, in a plain button, with no popover until it is asked for", () => {
+  it("renders the text once, in a button out of the tab order until it is measured as cut off, with no popover", () => {
     expect(renderToStaticMarkup(<OverflowText text="# ops-đơn-hàng" className="x" />)).toBe(
-      '<span class="ovt x"><button type="button" class="ovt-text"># ops-đơn-hàng</button></span>',
+      '<span class="ovt x"><button type="button" class="ovt-text" tabindex="-1"># ops-đơn-hàng</button></span>',
     );
   });
 });

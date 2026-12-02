@@ -2,8 +2,8 @@
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
 import { RoomHeader } from "./room-header";
 
@@ -24,7 +24,12 @@ function setup(title: string, compact = false) {
   };
   const wrap = (node: ReactNode) => (
     <RuntimeProvider runtime={runtime}>
-      <MemoryRouter>{node}</MemoryRouter>
+      <MemoryRouter initialEntries={["/chat/r"]}>
+        <Routes>
+          <Route path="/chat/r" element={node} />
+          <Route path="/tasks" element={<p>Tasks page</p>} />
+        </Routes>
+      </MemoryRouter>
     </RuntimeProvider>
   );
   const view = render(wrap(header(title, compact)));
@@ -47,6 +52,8 @@ describe("room header title", () => {
   });
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth;
     delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
   });
@@ -72,7 +79,7 @@ describe("room header title", () => {
 
   for (const compact of [false, true]) {
     describe(compact ? "compact header" : "wide header", () => {
-      it("is one heading whose only focusable part is the name, announced once", () => {
+      it("is one heading whose only focusable part is the name while it is cut off, announced once", () => {
         setup(LONG, compact);
         const heading = screen.getByRole("heading", { level: 1 });
         expect(heading.textContent).toBe(LONG);
@@ -81,6 +88,42 @@ describe("room header title", () => {
         expect(name.hasAttribute("aria-describedby")).toBe(false);
         expect(name.hasAttribute("title")).toBe(false);
         expect(heading.hasAttribute("title")).toBe(false);
+        expect(name.hasAttribute("tabindex")).toBe(false);
+      });
+
+      it("takes no tab stop for a name that fits", () => {
+        layout(false);
+        setup("# kho-hcm", compact);
+        expect(screen.getByRole("button", { name: "# kho-hcm" }).getAttribute("tabindex")).toBe("-1");
+      });
+
+      it("counts a name cut off by less than a pixel as cut off", () => {
+        // Whole-pixel widths read as equal (783 and 783): the text is 783.34px in a 783.19px button.
+        Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get: () => 783 });
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 783 });
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 783.19, 26));
+        Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 783.34, 26);
+        try {
+          setup(LONG, compact);
+          const name = screen.getByRole("button", { name: LONG });
+          expect(name.hasAttribute("tabindex")).toBe(false);
+          act(() => name.focus());
+          expect(popover()?.textContent).toBe(LONG);
+        } finally {
+          delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+        }
+      });
+
+      it("opens under the header, clear of the controls in it", () => {
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+          if (this.classList.contains("cv-head")) return new DOMRect(0, 0, 700, 91);
+          if (this.classList.contains("ovt")) return new DOMRect(22, 12, 384, 26);
+          return new DOMRect(22, 0, 100, 26);
+        });
+        setup(LONG, compact);
+        fireEvent.click(screen.getByRole("button", { name: LONG }));
+        // The header ends at 91px and the name starts at 12px: the popover starts 79px below the name.
+        expect((popover() as HTMLElement).style.top).toBe("79px");
       });
 
       it("shows the full name of a truncated room on keyboard focus and hides it on Escape or blur", () => {
@@ -91,8 +134,15 @@ describe("room header title", () => {
         // The popover repeats the button's own name, so assistive technology skips it.
         expect(popover()?.getAttribute("aria-hidden")).toBe("true");
         expect(screen.getAllByRole("button", { name: LONG })).toHaveLength(1);
-        fireEvent.keyDown(document, { key: "Escape" });
+        // One Escape closes the popover only: nothing behind it (a panel, a dialog) hears it.
+        const behind = vi.fn();
+        window.addEventListener("keydown", behind);
+        fireEvent.keyDown(name, { key: "Escape" });
         expect(popover()).toBeNull();
+        expect(behind).not.toHaveBeenCalled();
+        fireEvent.keyDown(name, { key: "Escape" });
+        expect(behind).toHaveBeenCalledOnce();
+        window.removeEventListener("keydown", behind);
         act(() => name.blur());
         act(() => name.focus());
         expect(popover()).not.toBeNull();
@@ -109,17 +159,41 @@ describe("room header title", () => {
         expect(popover()).toBeNull();
       });
 
+      it("stays open for a press inside it, so its text can be selected", () => {
+        setup(LONG, compact);
+        const name = screen.getByRole("button", { name: LONG });
+        act(() => name.focus());
+        const pop = popover() as HTMLElement;
+        // Pressing on the popover takes focus off the name.
+        fireEvent.pointerDown(pop);
+        act(() => name.blur());
+        expect(popover()).not.toBeNull();
+        fireEvent.mouseLeave(name.parentElement as HTMLElement);
+        expect(popover()).not.toBeNull();
+        fireEvent.pointerDown(document.body);
+        expect(popover()).toBeNull();
+      });
+
       it("shows the full name while hovered, and keeps it while the name has focus", () => {
         setup(LONG, compact);
         const name = screen.getByRole("button", { name: LONG });
         const hoverArea = name.parentElement as HTMLElement;
+        vi.useFakeTimers();
         fireEvent.mouseEnter(hoverArea);
         expect(popover()?.textContent).toBe(LONG);
+        // A short grace after leaving lets the pointer cross to the popover.
         fireEvent.mouseLeave(hoverArea);
+        expect(popover()).not.toBeNull();
+        fireEvent.mouseEnter(hoverArea);
+        act(() => vi.advanceTimersByTime(1000));
+        expect(popover()).not.toBeNull();
+        fireEvent.mouseLeave(hoverArea);
+        act(() => vi.advanceTimersByTime(300));
         expect(popover()).toBeNull();
         act(() => name.focus());
         fireEvent.mouseEnter(hoverArea);
         fireEvent.mouseLeave(hoverArea);
+        act(() => vi.advanceTimersByTime(1000));
         expect(popover()).not.toBeNull();
       });
       it("shows nothing extra for a name that fits", () => {
@@ -141,6 +215,17 @@ describe("room header title", () => {
       });
     });
   }
+
+  it("lets the first click on Tasks navigate while the name's popover is open", () => {
+    setup(LONG);
+    fireEvent.click(screen.getByRole("button", { name: LONG }));
+    expect(popover()).not.toBeNull();
+    const tasks = screen.getByRole("link", { name: "Tasks 1" });
+    fireEvent.pointerDown(tasks);
+    expect(popover()).toBeNull();
+    fireEvent.click(tasks);
+    expect(screen.getByText("Tasks page")).toBeTruthy();
+  });
 
   it("keeps the header actions in one group that may wrap its buttons", () => {
     setup(LONG);

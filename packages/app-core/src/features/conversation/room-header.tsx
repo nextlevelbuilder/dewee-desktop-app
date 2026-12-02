@@ -31,8 +31,8 @@ export function RoomHeader({
         <Link to="/chat" className="btn-g" aria-label={t("backToList")} title={t("backToList")}>
           <Icon name="back" size={18} />
         </Link>
-        <h1 className="grow s13 cv-title" style={{ margin: 0, fontSize: 15 }}>
-          <OverflowText text={title} />
+        <h1 className="grow s13 cv-title cv-title-sm" style={{ margin: 0, fontSize: 15 }}>
+          <OverflowText text={title} below=".cv-head" />
         </h1>
         {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
         {onOpenApps && (
@@ -48,7 +48,7 @@ export function RoomHeader({
       <div className="grow cv-head-main">
         <div className="row cv-title-row" style={{ gap: 8 }}>
           <h1 className="h2 cv-title" style={{ fontSize: 22, margin: 0 }}>
-            <OverflowText text={title} />
+            <OverflowText text={title} below=".cv-head" />
           </h1>
           {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
         </div>
