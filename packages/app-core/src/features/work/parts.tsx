@@ -1,11 +1,13 @@
-import { RpcError } from "@dewee/core";
 import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
 import { type ComponentProps, type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { Link, useLocation } from "react-router";
 import { useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { type CardStatus, STATUS_VIEW } from "./board";
 import { workMessages } from "./messages";
-import { WireError } from "./wire";
+import { safeReturnPath } from "./return-path";
 
 /** Status chip: always label plus tone, never colour alone. */
 export function StatusChip({ status, children }: { status: CardStatus; children?: ReactNode }) {
@@ -94,41 +96,68 @@ export function DisabledAction({
   );
 }
 
-const NO_ACCESS = new Set(["UNAUTHORIZED", "PERMISSION_DENIED", "POLICY_DENIED", "TENANT_ACCESS_REVOKED"]);
-
-/** Transient failures worth retrying even when the transport did not flag them. */
-const TRANSIENT = new Set(["UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED", "TIMEOUT"]);
-
-/** How a failed read should be explained. Exported for tests. */
-export function loadErrorKind(error: unknown): "no-access" | "unreadable" | "rejected" | "retry" {
-  if (error instanceof WireError) return "unreadable";
-  if (error instanceof RpcError) {
-    if (NO_ACCESS.has(error.code)) return "no-access";
-    return error.retryable || TRANSIENT.has(error.code) ? "retry" : "rejected";
-  }
-  // Network and unknown failures: nothing suggests a retry cannot succeed.
-  return "retry";
+/** Sign in again, then come back to this exact page, as long as it is a safe app path. */
+export function SignInAgain() {
+  const t = useT(workMessages);
+  const location = useLocation();
+  const from = safeReturnPath(`${location.pathname}${location.search}${location.hash}`);
+  return (
+    <Link className="btn-p" to="/login" state={from ? { from } : undefined}>
+      {t("signIn")}
+    </Link>
+  );
 }
 
 /**
- * Load failure with one next action. Retry is offered only when it can help; a
- * refusal explains access, and a reply this version cannot read says so. `next`
- * is the action offered when retrying cannot help.
+ * Load failure with one next action, explained by the shared read helpers
+ * (`useReadFailure`, on top of `classifyError` with `operation: "read"`):
+ * - an expired session offers sign-in, which returns here;
+ * - Try again is offered only when asking again can help, after any wait the server
+ *   asked for (a countdown); "Dewee didn't answer" only when no answer arrived;
+ * - a refusal, a lost membership or a reply this version cannot read says so, with
+ *   `next`, the action offered when retrying cannot help;
+ * - `notFound`, when given, replaces the notice for a read of something that is not there.
+ * Called with no `error` (a read that never answered in time), it offers Try again.
+ * `busy` marks a Try again in flight (see `useRetryInPlace`): the notice and the button stay
+ * where they are, the button inert with its reason, so focus stays on it.
  */
-export function LoadError({ error, onRetry, next }: { error?: unknown; onRetry: () => void; next?: ReactNode }) {
+export function LoadError({
+  error,
+  onRetry,
+  next,
+  notFound,
+  busy = false,
+}: {
+  error?: unknown;
+  onRetry: () => void;
+  next?: ReactNode;
+  notFound?: ReactNode;
+  busy?: boolean;
+}) {
   const t = useT(workMessages);
-  switch (loadErrorKind(error)) {
-    case "no-access":
+  const failure = useReadFailure(error);
+  switch (failure.kind) {
+    case "signed-out":
+      return <StateNotice title={t("signedOut")} body={t("signedOutBody")} action={<SignInAgain />} />;
+    case "denied":
       return <StateNotice title={t("noAccess")} body={t("noAccessBody")} action={next} />;
+    case "not-member":
+      return <StateNotice tone="bad" title={t("notMember")} body={t("notMemberBody")} action={next} />;
     case "unreadable":
       return <StateNotice tone="bad" title={t("unreadable")} body={t("unreadableBody")} action={next} />;
-    case "rejected":
-      return <StateNotice tone="bad" title={t("loadError")} body={t("rejectedBody")} action={next} />;
-    default:
-      return (
-        <StateNotice tone="bad" title={t("loadError")} body={t("loadErrorBody")} action={<Button onClick={onRetry}>{t("retry")}</Button>} />
-      );
+    case "not-found":
+      if (notFound) return <>{notFound}</>;
+      break;
   }
+  if (!failure.retryable) return <StateNotice tone="bad" title={t("loadError")} body={t("rejectedBody")} action={next} />;
+  return (
+    <StateNotice
+      tone="bad"
+      title={t("loadError")}
+      body={t(failure.noAnswer ? "loadErrorBody" : "loadErrorRetryBody")}
+      action={<RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} />}
+    />
+  );
 }
 
 /** A raw identifier in a primary view: short form plus a copy action for the full value. */
