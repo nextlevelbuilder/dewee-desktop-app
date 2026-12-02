@@ -25,7 +25,7 @@ asother() { sudo -n -u qaother "$@"; }
 # Processes whose arguments contain the pattern in file $1, as the second account sees them.
 scan() { asother sh -c 'grep -l -a -F -f "$1" /proc/[0-9]*/cmdline 2>/dev/null | wc -l' sh "$1"; }
 
-sleep 30 qa-control-marker & CTRL=$!
+sh -c 'sleep 30' qa-control-marker & CTRL=$!
 sleep 0.5
 check "control: the second account can read this account's process arguments" '[ "$(scan "$OD/control")" -ge 1 ]'
 kill "$CTRL"
@@ -89,26 +89,45 @@ touch "$QA_DIR/go"
 wait $LPID
 check "control: that ended the wait" '[ "$(cat "$QA_DIR/outcome")" = "ok:dfc_other" ]'
 
-flood() { # $1 mode, $2 label, $3 flooding (yes/no)
+flood() { # $1 mode, $2 label, $3 flooding (yes/no), $4 target (callback/start)
   rm -f "$QA_DIR"/{port,flood-result,stop}
   local FPID=""
   if [ "$3" = yes ]; then
     asother python3 "$OD/flood.py" "$QA_DIR/port" "$QA_DIR/stop" > "$QA_DIR/flood-$2.log" 2>&1 & FPID=$!
   fi
-  QA_MODE=$1 cargo test --lib qa_linux_flood -- --ignored > "$QA_DIR/flood-test-$2.log" 2>&1
+  QA_MODE=$1 QA_TARGET=${4:-callback} cargo test --lib qa_linux_flood -- --ignored > "$QA_DIR/flood-test-$2.log" 2>&1
   touch "$QA_DIR/stop"
   [ -n "$FPID" ] && wait "$FPID"
   echo "flood [$2]: $(cat "$QA_DIR/flood-result" 2>/dev/null || echo missing); $(cat "$QA_DIR/flood-$2.log" 2>/dev/null)"
 }
-echo "== flood from the second account while this account's browser calls back once"
+base() { # $1 label: the listener before the account check, same flood
+  rm -f "$QA_DIR/port" "$QA_DIR/flood-result" "$QA_DIR/stop"
+  asother python3 "$OD/flood.py" "$QA_DIR/port" "$QA_DIR/stop" > "$QA_DIR/flood-base.log" 2>&1 &
+  local FPID=$!
+  (cd /tmp/base/apps/desktop/src-tauri && cargo test --lib qa_base_flood -- --ignored > "$QA_DIR/base-test.log" 2>&1)
+  touch "$QA_DIR/stop"; wait "$FPID"
+  echo "flood [$1]: $(cat "$QA_DIR/flood-result" 2>/dev/null || echo missing); $(cat "$QA_DIR/flood-base.log")"
+}
+echo "== build the listener before the account check"
+git fetch -q --depth=1 origin a07567d9ee604a8403a675d6a174fcb91273d218
+git worktree add -q --detach /tmp/base a07567d9ee604a8403a675d6a174fcb91273d218
+cat ../../../.github/qa/base-flood.rs >> /tmp/base/apps/desktop/src-tauri/src/auth/loopback.rs
+mkdir -p /tmp/base/apps/desktop/dist && echo '<!doctype html>' > /tmp/base/apps/desktop/dist/index.html
+(cd /tmp/base/apps/desktop/src-tauri && cargo test --lib --no-run > /dev/null 2>&1) && echo "base built"
+
+echo "== flood from the second account while this account's browser makes one request"
 flood real "real check, no flood" no
-flood real "real check, flood" yes
-flood control "accept-all check, flood" yes
+flood real "real check, flood, callback" yes
+flood real "real check, flood, start page" yes start
+flood control "accept-all check, flood, callback" yes
+base "before the check, flood, callback"
 asother python3 "$OD/inflate.py" 20000 "$OD/stop-inflate" "$OD/inflated" & IPID=$!
 for _ in $(seq 1 600); do asother test -f "$OD/inflated" && break; sleep 0.1; done
 echo "second account holds $(asother cat "$OD/inflated") extra sockets; table rows: $(wc -l < /proc/net/tcp)"
 flood real "real check, no flood, large table" no
-flood real "real check, flood, large table" yes
+flood real "real check, flood, callback, large table" yes
+flood real "real check, flood, start page, large table" yes start
+base "before the check, flood, callback, large table"
 asother touch "$OD/stop-inflate"; wait $IPID
 
 exit $fail

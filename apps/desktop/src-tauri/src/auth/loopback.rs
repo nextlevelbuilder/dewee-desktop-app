@@ -1085,7 +1085,11 @@ mod qa_linux_probe {
         let mut kinds: BTreeMap<&str, u32> = BTreeMap::new();
         let mut worst = Duration::ZERO;
         for _ in 0..trials {
-            let loopback = Loopback::bind(check.clone()).await.unwrap();
+            let start = std::env::var("QA_TARGET").as_deref() == Ok("start");
+            let mut loopback = Loopback::bind(check.clone()).await.unwrap();
+            if start {
+                loopback.serve_start("https://issuer.example/oauth/client/authorize?state=dummy-state");
+            }
             let port = loopback.port;
             put("port", &port.to_string());
             let (_cancel, rx) = oneshot::channel();
@@ -1101,11 +1105,11 @@ mod qa_linux_probe {
                 Err(_) => "refused",
                 Ok(mut stream) => {
                     let _ = stream
-                        .write_all(b"GET /callback?code=dfc_ok&state=dummy-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                        .write_all(if start { b"GET /start HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".as_slice() } else { b"GET /callback?code=dfc_ok&state=dummy-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".as_slice() })
                         .await;
                     let mut out = Vec::new();
                     let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
-                    if out.starts_with(b"HTTP/1.1 200") {
+                    if out.starts_with(b"HTTP/1.1 200") || out.starts_with(b"HTTP/1.1 302") {
                         "ok"
                     } else if out.is_empty() {
                         "empty"
