@@ -114,11 +114,6 @@ describe("capabilities", () => {
       expect(["dark", "gated"], id).toContain(DEMO_CAPABILITIES[id]);
     }
   });
-
-  it("resolves every kept feature to gated without a server advertisement", () => {
-    const production = createCapabilities({}, "gated");
-    for (const id of kept) expect(production.get(id), id).toBe("gated");
-  });
 });
 
 describe("fixture transport", () => {

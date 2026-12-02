@@ -58,9 +58,9 @@ export type FeatureId =
   | "crash-reports";
 
 /**
- * Designed features the owner kept that have no server route yet. Each one renders its
- * gated or dark state until the server advertises it; none is ever `live` or `demo` by
- * default. `search` was already an id and joins this set.
+ * Kept design-feature ids. No client-side map turns them on: the demo map holds them
+ * `dark` or `gated`, and production maps leave them absent, so they resolve to `gated`
+ * unless the server's capability read enables them.
  */
 export const KEPT_FEATURE_IDS: readonly FeatureId[] = [
   "tls-server-trust",
