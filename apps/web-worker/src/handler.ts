@@ -438,7 +438,6 @@ function relayResponse(upstream: Response): Response {
   }
   const retryAfter = upstream.headers.get("retry-after");
   const retryHint = retryAfter && /^\d{1,6}$/.test(retryAfter) ? retryAfter : null;
-  // Any 5xx, whatever its content type (an edge or proxy often answers HTML), is an outage.
   if (upstream.status >= 500) {
     void upstream.body?.cancel();
     return upstreamUnavailable(upstream.status, retryHint ? { retryAfterSeconds: Number(retryHint) } : {});

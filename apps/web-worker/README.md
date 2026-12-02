@@ -200,10 +200,10 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
     edge or proxy HTML page included), keeps its status and gets the Worker's own
     `upstream_unavailable` envelope ("Dewee is not reachable. Try again."), with the upstream's
     `Retry-After` only when it is whole seconds (as the header and as `retry_after_seconds`); an
-    HTTP-date `Retry-After` is dropped. A redirect, or a 2xx or 4xx that is neither JSON nor an
-    event stream, becomes `502 upstream_invalid`. Nothing of the upstream body or headers, such
-    as messages, traces or host names, is passed on; the log line `bff.relay` carries only the
-    operation name and the status.
+    HTTP-date `Retry-After` is dropped. A redirect, or a 2xx or 4xx (other than the plain 404
+    above) that is neither JSON nor an event stream, becomes `502 upstream_invalid`. Nothing else
+    of the upstream body or headers, such as messages, traces or host names, is passed on; the log
+    line `bff.relay` carries only the operation name and the status.
 - **Logs.** Logs carry only event names, operation names, status and error codes. They never
   contain a token, a code, a cookie or a request body.
 - **Headers.** Every response carries:

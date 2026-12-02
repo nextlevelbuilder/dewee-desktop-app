@@ -1259,6 +1259,26 @@ describe("relay allowlist", () => {
     },
   );
 
+  it("answers an HTML 5xx on the workspace list and the chat stream as unavailable too", async () => {
+    const h = createHarness();
+    const html = () => new Response("<h1>pq: db-7</h1>", { status: 503, headers: { "content-type": "text/html", "retry-after": "20" } });
+    h.upstream.routes.set("GET /api/client/v1/workspaces", html);
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/stream", html);
+    const c = await signIn(h);
+    const list = await handle(req("/bff/api/workspaces", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const stream = await handle(
+      postJson("/bff/api/workspaces/ws_1/chat/stream", { agent_key: "super-agent", message: "Hi", session_key: "k" }, c),
+      h.deps,
+    );
+    for (const res of [list, stream]) {
+      expect(res.status).toBe(503);
+      expect(res.headers.get("retry-after")).toBe("20");
+      const text = await res.text();
+      expect(text).not.toMatch(LEAK);
+      expect(JSON.parse(text)).toEqual({ error: { ...UNAVAILABLE.error, retry_after_seconds: 20 } });
+    }
+  });
+
   it.each<[number, string]>([
     [200, "text/plain"],
     [400, "text/html"],
