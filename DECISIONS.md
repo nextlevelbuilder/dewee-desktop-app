@@ -1,6 +1,6 @@
 # Dewee client decision brief
 
-Version 0.10 | 2026-12-02 | Design baseline, not release approval.
+Version 0.11 | 2026-12-02 | Design baseline, not release approval.
 
 ## Executive decision
 
@@ -19,7 +19,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D01 | Baseline | Greenfield Apache-2.0 client, public repo | No source copy from noncommercial/copy-left systems without separate clearance. Permissive license with patent grant; owner may review license before external contributions. |
 | D02 | Baseline | Dewee authoritative backend; native collaboration is a Dewee module with adapter to existing Team Room coordinator | No duplicate backend, auth, or agent runtime; avoid breaking external group/mailbox semantics. |
 | D03 | Baseline / Spike | Shared React/TS/Vite/pnpm application core with web/PWA and desktop platform adapters; Tauri 2/Rust/Cargo preferred desktop shell pending F01 | Electron fallback if native spike fails; platform-independent TS logic/contracts, not a second backend. |
-| D04 | Baseline | Plugin-first with non-replaceable trusted kernel; built-ins consume versioned extension contracts | Do not run arbitrary npm/Rust third-party code in privileged host. Declarative first-party UI and isolated standard MCP Apps in alpha; arbitrary executable UI plugins later. Superseded in part by D23 (isolated publisher apps from signed, reviewed packages). |
+| D04 | Baseline | Plugin-first with non-replaceable trusted kernel; built-ins consume versioned extension contracts | Do not run arbitrary npm/Rust third-party code in privileged host. Declarative first-party UI and isolated standard MCP Apps in alpha; arbitrary executable UI plugins later. Superseded in part by D23 (isolated publisher apps from signed, reviewed packages). Declarative generative-UI compositions: see the [D23 amendment](#amendment-to-d23-2026-12-02-mini-app-direction). |
 | D05 | Baseline | Home-cell routing, PostgreSQL authoritative, scoped desktop SQLite / web memory or IndexedDB cache | No cross-cell shared DB; no global chat DB or active-active writes. Browser persistence policy-gated; no sensitive service-worker cache by default. |
 | D06 | Spike | Centrifugo + Valkey for realtime; scoped connection/subscription authorization; REST durable writes, WS event delivery | Self-built Go WS fallback if revocation/recovery gates fail. Keep durable event cursor independent of transport history. |
 | D07 | Baseline | Transactional PostgreSQL outbox and bounded workers initially | NATS JetStream later only when measurable lag/contention requires it; no duplicate broker just for fashion. |
@@ -28,7 +28,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D10 | Baseline | Separate DevBox execution worker and session gateway before broad shared access | gVisor on supported Linux hosts; no raw Docker fallback or host shell; fence by generation and lease. |
 | D11 | Baseline / Spike | A collaborative background-first -> B delegated attended foreground -> C autonomous isolated desktop; macOS/Windows/Linux capability-based; adaptive concurrency and configurable governance via Rust Device Broker | Cua Driver preferred P0 candidate, native alternatives; no approved dependency. Browser/files first; exclusive global input, current Dewee + local authority, stop. No unattended personal desktop. See [ADR 0007](docs/adr/0007-device-broker.md). |
 | D12 | Spike | Cloudflare edge/Workers/R2 plus existing Dewee infrastructure, Linux K8s or Docker Compose | Confirm actual regions, cost, residency, HA and load; portable interfaces, no Cloudflare requirement for on-prem. |
-| D13 | Deferred (superseded in part by D23) | WebRTC/SFU calls, arbitrary sandboxed UI plugins, public marketplace, local external runtimes | Establish seams now, deliver only if real usage justifies; signed private catalog first. D23 brings the designed community mini-app catalog and isolated publisher apps into scope; calls and local external runtimes stay deferred. |
+| D13 | Deferred (superseded in part by D23) | WebRTC/SFU calls, arbitrary sandboxed UI plugins, public marketplace, local external runtimes | Establish seams now, deliver only if real usage justifies; signed private catalog first. D23 brings the designed community mini-app catalog and isolated publisher apps into scope; calls and local external runtimes stay deferred. Mini-app direction: see the [D23 amendment](#amendment-to-d23-2026-12-02-mini-app-direction). |
 | D14 | Baseline | Secure authorization and trace parity across Gateway, desktop, CCP/RGD, CLI and appropriately scoped MCP | No new generic privileged proxy, no UI-only authorization. |
 | D15 | Owner | Product launch scope, staffing, pricing, supported OS versions, enterprise retention/data residency | Actual scope requires product owner and security review; use measured agent-slice throughput, not human labor estimates. |
 | D16 | Baseline | First-party Dewee SSO and conversational onboarding across web/PWA and desktop | Web BFF session cookie, native OIDC/PKCE and separate desktop credentials; canonical provisioning and Setup Concierge. See [onboarding](docs/ONBOARDING.md). |
@@ -38,7 +38,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D20 | Baseline | Agent Plugins 1.0.0 portable format and Claude/ChatGPT/Codex adapters; native UI SDK is host-specific overlay | No vendor credential import or blanket hook/runtime parity; standard Apps before OpenAI extensions. See [compatibility](docs/PLUGIN-COMPATIBILITY.md). |
 | D21 | Baseline | MVP-first vertical releases; G1 real existing Dewee chat before native room, G2 self-service onboarding, G3–G5 real collaboration/MCP; separately gated G6 DevBox | Retain target scope; [MVP roadmap](plans/MVP.md) governs first pilot sequencing; [gap audit](docs/MVP-GAP-AUDIT.md), [evidence ledger](plans/EVIDENCE.md). No mock counts as product readiness. |
 | D22 | Baseline | Simultaneous web/PWA and desktop delivery from G0, shared capability-based G1–G7 gates; no separate account, backend or repo for web/desktop | Compatible independent hotfixes/rollbacks; public launch coordinated. Native mobile is a separate public Apache-2.0 Swift/Kotlin repository, parallel delivery with independent release gates and progressive parity; shared versioned Gateway contracts, fixtures and design specs, not React UI. See [mobile decisions](https://github.com/nextlevelbuilder/dewee-mobile-app/blob/main/DECISIONS.md). |
-| D23 | Baseline | Keep every feature in the design canvas; drop or defer none (owner, 2026-12-02) | See [owner decision D23](#owner-decision-d23-keep-every-designed-feature) below. |
+| D23 | Baseline | Keep every feature in the design canvas; drop or defer none (owner, 2026-12-02) | See [owner decision D23](#owner-decision-d23-keep-every-designed-feature) below, and its [2026-12-02 amendment](#amendment-to-d23-2026-12-02-mini-app-direction). |
 
 ### Owner decision D23: keep every designed feature
 
@@ -106,11 +106,14 @@ Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 
 Date: 2026-12-02 (Asia/Saigon). Decided by the advisor under the owner's authorization, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). The original D23 text above is unchanged. The direction is recorded in [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui).
 
-These three points change earlier owner decisions. The owner can reverse each of them:
+These four points change earlier owner decisions. The owner can reverse each of them:
 
 1. **D23 applies to packages, not to third-party MCP `ui://` apps.** The signed, reviewed-package rule covers packages. Third-party `ui://` apps from MCP servers follow PRD R44 instead: lane 4 only, off by default and enabled per MCP server by a workspace admin, labelled "Unverified", limited to that server's own tools through the Gateway, and reviewed as a package before they can be pinned or published.
-2. **Shared-room consent is wider than the owner's choice (a).** Besides each agent read of app data, the requester also consents when an app pushes context to the agent and when the agent writes to an app (host bridge, #151).
+2. **Shared-room consent is wider than the owner's choice (a).** Choice (a), made by the owner on 2026-12-02 and recorded on [#151](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/151#issuecomment-7333805580): in a shared room, the requester consents before each agent read of app data, and the consent is server-checked, single-use and bound to the requester, app, tool and argument digest. The requester now also consents when an app pushes context to the agent and when the agent writes to an app (host bridge, #151). These consents keep the same server-checked, single-use binding.
 3. **No review SLA for community packages in beta.** The reviewer roles in answer 3 are unchanged.
+4. **PRD R32 is widened.** The original D23 text above keeps "Other custom UI outside MCP Apps stays under R32 (Later)". This amendment brings generative-UI lanes 2 (core catalog) and 3 (declarative composition) into scope for beta, with option A as beta DONE; see the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui). The coordinator instructed this change under the same authorization.
+
+Published compositions are a package type in the same signed, reviewed catalog that D23 describes, reviewed under the reviewer roles in answer 3. Compositions used only inside a room or workspace, and never published, need no review.
 
 ## What makes this worth building
 
