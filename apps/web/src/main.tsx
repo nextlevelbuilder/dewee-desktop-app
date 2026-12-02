@@ -61,6 +61,9 @@ async function mount(bff: BffParts | null): Promise<void> {
     preferences,
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     pwa,
+    // The dev server serves the view proxy on its own origin (dev/app-view-sandbox.ts);
+    // a deployed build has none until its Worker serves one, so views stay off.
+    appViewOrigin: !bff && import.meta.env.DEV ? import.meta.env.VITE_DEWEE_APP_VIEW_ORIGIN : undefined,
   };
   // The shell's workspace menu switches through the BFF adapter.
   if (bff) connectWorkspaces(bff.adapter);
