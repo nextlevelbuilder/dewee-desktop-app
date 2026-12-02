@@ -3,6 +3,8 @@
  * transport boundary (see parse.ts); UI code never reads raw Gateway frames.
  */
 
+import type { ClientReason } from "@dewee/core";
+
 /** Delivery state of a message the user typed on this device. */
 export type DeliveryState =
   /** Request dispatched, waiting for the server to accept it. */
@@ -37,8 +39,13 @@ export interface ChatMessage {
   at?: number;
   /** Only for messages typed on this device that are not yet confirmed. */
   delivery?: DeliveryState;
-  /** Why a "failed" send was refused, and whether sending again can help. */
-  failure?: { retryable: boolean; reason?: string };
+  /**
+   * Why a "failed" send was refused, and whether sending again can help: the server's
+   * `reason`, or a `clientReason` this client wrote, shown in the person's language.
+   * `retryAt` (epoch ms) is when a rate limit allows sending it again; an "unknown" send
+   * carries a failure only for that wait. Neither Retry nor "Check and retry" runs before then.
+   */
+  failure?: { retryable: boolean; reason?: string; clientReason?: ClientReason; retryAt?: number };
   /** An "unknown" send whose check against history could not be completed. */
   checkFailed?: boolean;
   /** Agent this message was addressed to when it differs from the conversation's own. */

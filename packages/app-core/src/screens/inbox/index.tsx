@@ -12,6 +12,7 @@ import { reviewLinkScope, reviewLinkState } from "../../features/work/return-pat
 import { useSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useRuntime, useT } from "../../runtime";
+import { refetchPressed } from "../../shared/read-retry";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { LOAD_TIMEOUT_MS } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
@@ -93,7 +94,9 @@ export default function InboxScreen() {
       // A restart drops the read under way first: a refetch alone would join it while the list
       // has no data yet. The cancel takes effect at once, so the refetch below sends a new read.
       if (restart) void qc.cancelQueries({ queryKey: key, exact: true });
-      void qc.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+      const refetch = () => qc.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+      // A person's Try again on this review asks for a fresh answer; opening it does not.
+      void (retriedOn === undefined ? refetch() : refetchPressed({ queryKey: key, refetch }));
     },
     [qc, scope],
   );

@@ -228,6 +228,7 @@ export const roomMessages = defineMessages({
     noSessions: "No conversations yet",
     noSessionsBody: "Conversations you start with agents appear here.",
     listError: "Couldn't load conversations.",
+    noAnswer: "Dewee didn't answer. Check your connection, then try again.",
     listDenied: "You don't have access to these conversations. Ask a workspace owner.",
     listUnreadable: "This list can't be shown in this version. Update Dewee.",
     roomNotFound: "This room isn't available",
@@ -264,10 +265,42 @@ export const roomMessages = defineMessages({
     noSessions: "Chưa có cuộc trò chuyện nào",
     noSessionsBody: "Các cuộc trò chuyện bạn bắt đầu với agent sẽ hiện ở đây.",
     listError: "Chưa tải được danh sách trò chuyện.",
+    noAnswer: "Dewee chưa phản hồi. Hãy kiểm tra kết nối rồi thử lại.",
     listDenied: "Bạn chưa có quyền xem các cuộc trò chuyện này. Hãy nhờ chủ workspace.",
     listUnreadable: "Phiên bản này chưa hiển thị được danh sách. Hãy cập nhật Dewee.",
     roomNotFound: "Phòng này không còn khả dụng",
     roomNotFoundBody: "Phòng có thể đã bị xoá, hoặc bạn không còn là thành viên.",
     yourRooms: "Phòng của bạn",
+  },
+});
+
+/**
+ * A failure this client wrote itself (`ClientError`), in the person's language. The
+ * English matches what the transport wrote, so English screens read as before, except
+ * `incomplete-request`: one line for the transport's two messages about a request that
+ * lacks its conversation, or its message and agent.
+ */
+export const clientReasonMessages = defineMessages({
+  en: {
+    "sign-in": "Sign in to continue.",
+    "no-workspace": "No workspace is open.",
+    "account-changed": "This page is signed in as another account. Reload the page.",
+    "unexpected-answer": "The server gave an unexpected answer.",
+    "unreadable-answer": "The answer could not be read.",
+    "closed-early": "The server closed the answer early.",
+    "incomplete-request": "This request is missing its conversation or message.",
+    "new-conversation-unavailable": "Starting a new conversation isn't available in Dewee Chat on the web yet.",
+    "not-on-web": "This is not available in Dewee Chat on the web yet.",
+  },
+  vi: {
+    "sign-in": "Hãy đăng nhập để tiếp tục.",
+    "no-workspace": "Chưa có không gian làm việc nào được mở.",
+    "account-changed": "Trang này đang đăng nhập bằng tài khoản khác. Hãy tải lại trang.",
+    "unexpected-answer": "Máy chủ trả lời theo cách không mong đợi.",
+    "unreadable-answer": "Không đọc được câu trả lời.",
+    "closed-early": "Máy chủ đã ngắt câu trả lời giữa chừng.",
+    "incomplete-request": "Yêu cầu này thiếu cuộc trò chuyện hoặc tin nhắn.",
+    "new-conversation-unavailable": "Dewee Chat trên web chưa hỗ trợ bắt đầu cuộc trò chuyện mới.",
+    "not-on-web": "Tính năng này chưa có trong Dewee Chat trên web.",
   },
 });

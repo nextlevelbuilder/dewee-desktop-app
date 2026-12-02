@@ -1,4 +1,4 @@
-import { type AgentEvent, RpcError } from "@dewee/core";
+import { type AgentEvent, ClientError, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import {
   type ChatAction,
@@ -10,7 +10,7 @@ import {
   ownCount,
   visibleMessages,
 } from "./chat-reducer";
-import { sendFailure } from "./errors";
+import { failureReason, sendFailure } from "./errors";
 import type { ChatMessage } from "./types";
 
 const KEY = "room:a";
@@ -260,25 +260,92 @@ describe("reconciling without clocks", () => {
   });
 });
 
+describe("failureReason", () => {
+  it("quotes a server's reason but never a message this client wrote for a missing answer", () => {
+    expect(failureReason(new RpcError({ code: "PERMISSION_DENIED", message: "Not allowed here" }))).toBe("Not allowed here");
+    expect(failureReason(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee didn't answer in time." }))).toBeUndefined();
+    expect(failureReason(new Error("socket closed"))).toBeUndefined();
+  });
+
+  it("never quotes a reason this client wrote itself, even from a copy of the error", () => {
+    const noWorkspace = new ClientError("no-workspace", { code: "NOT_FOUND", message: "No workspace is open.", retryable: true });
+    expect(failureReason(noWorkspace)).toBeUndefined();
+    expect(failureReason({ ...noWorkspace })).toBeUndefined();
+  });
+});
+
 describe("sendFailure", () => {
+  const rpc = (code: string, extra: { retryable?: boolean; details?: unknown } = {}) =>
+    new RpcError({ code, message: `${code} reason`, ...extra });
+
   it("is failed only for a definitive refusal while connected; anything else is unknown", () => {
     const denied = new RpcError({ code: "PERMISSION_DENIED", message: "Not allowed here" });
-    expect(sendFailure(denied, true)).toEqual({ delivery: "failed", retryable: false, reason: "Not allowed here" });
-    expect(sendFailure(denied, false).delivery).toBe("unknown");
-    expect(sendFailure(new RpcError({ code: "TIMEOUT", message: "t", retryable: true }), true).delivery).toBe("unknown");
-    expect(sendFailure(new Error("socket closed"), true).delivery).toBe("unknown");
-    expect(sendFailure(new RpcError({ code: "BUSY", message: "busy", retryable: true }), true)).toMatchObject({ retryable: true });
+    expect(sendFailure(denied, "connected")).toEqual({ delivery: "failed", retryable: false, reason: "Not allowed here" });
+    expect(sendFailure(denied, "offline").delivery).toBe("unknown");
+    expect(sendFailure(denied, "reconnecting").delivery).toBe("unknown");
+    expect(sendFailure(new RpcError({ code: "TIMEOUT", message: "t", retryable: true }), "connected").delivery).toBe("unknown");
+    expect(sendFailure(new Error("socket closed"), "connected").delivery).toBe("unknown");
+    expect(sendFailure(new RpcError({ code: "BUSY", message: "busy", retryable: true }), "connected")).toMatchObject({ retryable: true });
   });
 
   it("is failed and can be sent again when the client held it while the workspace was unconfirmed", () => {
     const held = new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "", retryable: true });
-    expect(sendFailure(held, true)).toEqual({ delivery: "failed", retryable: true });
-    expect(sendFailure(held, false)).toEqual({ delivery: "failed", retryable: true });
+    expect(sendFailure(held, "connected")).toEqual({ delivery: "failed", retryable: true });
+    expect(sendFailure(held, "offline")).toEqual({ delivery: "failed", retryable: true });
+  });
+
+  it("reads a send with the shared side-effect rules, the same as every other lane", () => {
+    // A server that cannot run chat.send refused it before anything happened: final, and sending again cannot help.
+    expect(sendFailure(rpc("METHOD_NOT_FOUND"), "connected")).toEqual({
+      delivery: "failed",
+      retryable: false,
+      reason: "METHOD_NOT_FOUND reason",
+    });
+    // A signed-out answer took nothing.
+    expect(sendFailure(rpc("IDENTITY_REQUIRED"), "connected")).toMatchObject({ delivery: "failed" });
+    // A rate limit the server flagged retryable did nothing, so it may be sent again after the wait.
+    expect(sendFailure(rpc("RATE_LIMITED", { retryable: true }), "connected")).toEqual({
+      delivery: "failed",
+      retryable: true,
+      reason: "RATE_LIMITED reason",
+    });
+    // Without that flag nothing says the message was not taken: reconcile it before any resend.
+    expect(sendFailure(rpc("RATE_LIMITED"), "connected")).toEqual({ delivery: "unknown", retryable: true });
+    expect(sendFailure(rpc("RESOURCE_EXHAUSTED"), "connected")).toEqual({ delivery: "unknown", retryable: true });
+    expect(sendFailure(rpc("RESOURCE_EXHAUSTED", { retryable: true }), "connected").delivery).toBe("failed");
+    // The wait a flagged rate limit asked for travels with it, so Retry can honour it.
+    const slow = Object.assign(rpc("RATE_LIMITED", { retryable: true }), { retryAfterMs: 9_000 });
+    expect(sendFailure(slow, "connected")).toMatchObject({ delivery: "failed", retryable: true, retryAfterMs: 9_000 });
+    // So does the wait of an unflagged rate limit (all the web relay sends), or one flagged
+    // not retryable: the outcome stays unknown, and neither a check nor a resend comes first.
+    for (const retryable of [undefined, false]) {
+      const waited = Object.assign(rpc("RATE_LIMITED", { retryable }), { retryAfterMs: 9_000 });
+      expect(sendFailure(waited, "connected"), String(retryable)).toEqual({ delivery: "unknown", retryable: true, retryAfterMs: 9_000 });
+    }
+    // A code that cannot say the message was not taken stays unknown, whatever its kind or flag.
+    for (const code of ["IDEMPOTENCY_KEY_REUSED", "AGENT_TIMEOUT", "TENANT_NOT_FOUND"]) {
+      expect(sendFailure(rpc(code, { retryable: false }), "connected"), code).toEqual({ delivery: "unknown", retryable: true });
+    }
+    // A server failure, or a code the client does not know, may have taken it.
+    expect(sendFailure(rpc("INTERNAL"), "connected").delivery).toBe("unknown");
+    expect(sendFailure(rpc("INVALID_PARAMS"), "connected").delivery).toBe("unknown");
+    // A "sign in again" hint on a server failure does not turn it into "not taken".
+    expect(
+      sendFailure(rpc("INTERNAL", { details: { remediation: { action: "reauthenticate", audience: "end_user" } } }), "connected").delivery,
+    ).toBe("unknown");
+  });
+
+  it("names a refusal this client wrote by its reason, never by its English words", () => {
+    const fresh = new ClientError("new-conversation-unavailable", {
+      code: "METHOD_NOT_FOUND",
+      message: "Starting a new conversation isn't available.",
+    });
+    expect(sendFailure(fresh, "connected")).toEqual({ delivery: "failed", retryable: false, clientReason: "new-conversation-unavailable" });
   });
 
   it("is failed, not unknown, when the web BFF refused a page older than itself, with its reason", () => {
     const outdated = new RpcError({ code: "CLIENT_OUTDATED", message: "Dewee Chat was updated. Reload to continue.", retryable: false });
-    expect(sendFailure(outdated, true)).toEqual({
+    expect(sendFailure(outdated, "connected")).toEqual({
       delivery: "failed",
       retryable: false,
       reason: "Dewee Chat was updated. Reload to continue.",

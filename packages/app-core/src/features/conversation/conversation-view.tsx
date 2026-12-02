@@ -1,15 +1,19 @@
-import { Button, Skeleton, StateNotice } from "@dewee/ui";
+import { Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
+import { laneMessages } from "../agents/messages";
 import { isRunActive, type RunState } from "./chat-reducer";
 import { Composer, type ComposerItem } from "./composer";
 import type { DemoPin } from "./demo-store";
-import { failureKind, failureReason } from "./errors";
+import { useFailureReason } from "./errors";
 import type { MessageHandlers } from "./message-item";
 import { MessageList } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
+import { SignInLink } from "./sign-in-link";
 import type { ChatMessage } from "./types";
 import { WidgetActionsContext } from "./ui-helpers";
 import "./conversation.css";
@@ -22,6 +26,8 @@ export interface ConversationModel {
   historyStatus: "pending" | "error" | "success";
   /** Why history failed; decides between access, update and retry guidance. */
   historyError?: unknown;
+  /** A person's Try again of the history is in flight; the failure stays shown meanwhile. */
+  historyBusy?: boolean;
   reloadHistory(): unknown;
   stopError: boolean;
   send(text: string): void;
@@ -59,14 +65,47 @@ export function useLocalConversation(seed: ChatMessage[]): ConversationModel {
   };
 }
 
-/** History failed: no access, unreadable reply, or a failure worth retrying. Retry only when it can help. */
-function HistoryFailure({ error, onRetry }: { error: unknown; onRetry(): void }) {
+/**
+ * History failed, explained by the shared read rule: an expired session, no access, no
+ * membership, an unreadable reply, or a failure worth retrying. Try again only when it can
+ * help, after any wait the server asked for, and in place while it runs (`busy`).
+ */
+function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): void; busy: boolean }) {
   const t = useT(convMessages);
-  const kind = failureKind(error);
-  if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
-  if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
-  if (kind === "refused") return <StateNotice tone="bad" title={t("refusedTitle")} body={failureReason(error)} />;
-  return <StateNotice tone="bad" title={t("historyError")} action={<Button onClick={onRetry}>{t("tryAgain")}</Button>} />;
+  const tr = useT(roomMessages);
+  const tl = useT(laneMessages);
+  const failure = useReadFailure(error);
+  const reasonOf = useFailureReason();
+  switch (failure.kind) {
+    case "signed-out":
+      return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInLink />} />;
+    case "denied":
+      return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
+    case "not-member":
+      return (
+        <StateNotice
+          tone="bad"
+          title={tl("notMemberTitle")}
+          body={tl("notMemberBody")}
+          action={
+            <Link className="btn-p btn-sm" to="/">
+              {tl("backHome")}
+            </Link>
+          }
+        />
+      );
+    case "unreadable":
+      return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
+  }
+  if (!failure.retryable) return <StateNotice tone="bad" title={t("refusedTitle")} body={reasonOf(error)} />;
+  return (
+    <StateNotice
+      tone="bad"
+      title={t("historyError")}
+      body={failure.noAnswer ? tr("noAnswer") : undefined}
+      action={<RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} />}
+    />
+  );
 }
 
 export function PinStrip({ pins, onOpenApp }: { pins: DemoPin[]; onOpenApp?(appId: string): void }) {
@@ -158,7 +197,7 @@ export function ConversationView({
   } else if (model.historyStatus === "error" && model.messages.length === 0) {
     content = (
       <div className="cv-list">
-        <HistoryFailure error={model.historyError} onRetry={() => void model.reloadHistory()} />
+        <HistoryFailure error={model.historyError} onRetry={() => void model.reloadHistory()} busy={!!model.historyBusy} />
       </div>
     );
   } else {

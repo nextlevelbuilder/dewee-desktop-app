@@ -35,6 +35,8 @@ STAY="=Stay"
 DISCARD="=Discard and close"
 CHAT_LINK="=Chat"
 TEXT="unsent draft from the macos runner"
+# With nothing unsent, Cmd+Q must end the process within this many seconds.
+QUIT_LIMIT=1.5
 
 FAILS=0
 RESULTS=()
@@ -282,36 +284,40 @@ stop_app
 # ------------------------------------------- item 4: Cmd+Q with nothing unsent
 if launch nothing-unsent && open_chat "" && composer_empty; then
   shot nothing-unsent
-  t0=$(now)
-  r=$(ax keys "$PID" cmd-q)
-  t_keys=$(since "$t0")
-  # Nothing answers for the user from here on: a prompt would keep the app open for good,
-  # so the app must end unaided. Times are seconds since the keystroke was requested. Once
-  # the app has left the UI, System Events no longer finds it, so no prompt can be open.
-  shot nothing-unsent-after-cmd-q
-  t_shot=$(since "$t0")
-  n=$(prompts)
-  t_prompts=$(since "$t0")
-  [[ "$n" =~ ^[0-9]+$ ]] || n="no app UI"
-  t_ui="still shown 10s later"
-  while perl -e "exit !($(now) - $t0 < 10)"; do
-    w=$(ax windows "$PID")
-    if [ "$w" = 0 ]; then
-      t_ui="$(since "$t0")s (0 windows)"
-      break
-    elif ! [[ "$w" =~ ^[0-9]+$ ]]; then
-      t_ui="$(since "$t0")s (System Events no longer lists the app)"
-      break
-    fi
-    sleep 0.1
-  done
-  d="Cmd+Q ($r) returned at ${t_keys}s; screenshot at ${t_shot}s; prompts=$n read at ${t_prompts}s; window gone by $t_ui"
-  if wait_gone 10 "$t0"; then
+  # The first Cmd+Q of a fresh process: later ones can be faster, so it must be this one.
+  # Nothing answers for the user from here on, so a prompt would keep the app open. The
+  # process is watched alone first, so the time is not delayed by accessibility reads. The
+  # app is brought forward first, and the clock starts inside the helper just before the
+  # keystroke, so neither activation nor osascript start-up is counted.
+  front=$(ax front "$PID")
+  out=""
+  [ "$front" = true ] && out=$(ax keys-timed "$PID" cmd-q)
+  t0=${out%% *}
+  r=${out#* }
+  sent=no
+  if [[ "$t0" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    sent=yes
+    t_keys=$(since "$t0")
+  fi
+  if [ "$front" != true ]; then
+    record 4 FAIL "harness: the app could not be brought forward (front: $front)"
+  elif [ $sent = no ]; then
+    record 4 FAIL "harness: no keystroke was sent (${out:-no output})"
+  elif wait_gone "$QUIT_LIMIT" "$t0"; then
     left=$(leftovers)
-    d="$d; the process ended at ${GONE_AFTER}s with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
-    if { [ "$n" = 0 ] || [ "$n" = "no app UI" ]; } && num_is "$EXIT_STATUS" 0 && [ -z "$left" ]; then record 4 PASS "$d"; else record 4 FAIL "$d"; fi
+    d="Cmd+Q ($r) returned at ${t_keys}s; the process ended at ${GONE_AFTER}s (limit ${QUIT_LIMIT}s) with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
+    if num_is "$EXIT_STATUS" 0 && [ -z "$left" ]; then record 4 PASS "$d"; else record 4 FAIL "$d"; fi
   else
-    record 4 FAIL "$d; still running 10s after Cmd+Q, prompts=$(prompts)"
+    # Too slow or held open: record what is on screen, then how long it took, if it ends.
+    shot nothing-unsent-after-cmd-q
+    n=$(prompts)
+    [[ "$n" =~ ^[0-9]+$ ]] || n="no app UI"
+    d="Cmd+Q ($r) returned at ${t_keys}s; still running at ${QUIT_LIMIT}s; prompts=$n read at $(since "$t0")s"
+    if wait_gone 10 "$t0"; then
+      record 4 FAIL "$d; the process ended at ${GONE_AFTER}s with status $EXIT_STATUS"
+    else
+      record 4 FAIL "$d; still running 10s after Cmd+Q"
+    fi
   fi
 else
   record 4 FAIL "harness: could not open the chat with an empty composer"

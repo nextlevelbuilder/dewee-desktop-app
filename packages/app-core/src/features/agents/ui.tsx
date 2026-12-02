@@ -11,6 +11,8 @@ type LaneKey = keyof (typeof laneMessages)["en"];
 
 /** Title and body for each kind of failed read. */
 function copyFor({ kind, retryable, noAnswer }: ReadFailure): { title: LaneKey; body: LaneKey } {
+  // No answer came, so nothing the server said applies: say that, whatever code the transport gave it.
+  if (noAnswer) return { title: "errorTitle", body: "errorBody" };
   switch (kind) {
     case "signed-out":
       return { title: "signedOutTitle", body: "signedOutBody" };
@@ -34,8 +36,8 @@ function copyFor({ kind, retryable, noAnswer }: ReadFailure): { title: LaneKey; 
     case "unreadable":
       return { title: "errorTitle", body: "unreadableBody" };
     default:
-      // "The server didn't answer" only when it did not; a server that answered and flagged a retry gets neutral words.
-      return { title: "errorTitle", body: noAnswer ? "errorBody" : retryable ? "errorRetryBody" : "errorFinalBody" };
+      // A server that answered and flagged a retry gets neutral words.
+      return { title: "errorTitle", body: retryable ? "errorRetryBody" : "errorFinalBody" };
   }
 }
 
