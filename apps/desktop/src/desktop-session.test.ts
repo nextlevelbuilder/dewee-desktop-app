@@ -328,29 +328,37 @@ describe("desktop session", () => {
 });
 
 describe("app view origin", () => {
+  const APP = "http://tauri.localhost";
+
   it("takes the origin the host serves views from", async () => {
     const host = fakeHost({ app_view_origin: () => "http://dewee-app.localhost" });
-    await expect(loadAppViewOrigin(host.bridge)).resolves.toBe("http://dewee-app.localhost");
+    await expect(loadAppViewOrigin(host.bridge, APP)).resolves.toBe("http://dewee-app.localhost");
     expect(host.calls).toEqual([{ command: "app_view_origin", args: undefined }]);
   });
 
   it("keeps panels off when the host serves no views", async () => {
     const host = fakeHost({ app_view_origin: () => null });
-    await expect(loadAppViewOrigin(host.bridge)).resolves.toBeNull();
+    await expect(loadAppViewOrigin(host.bridge, APP)).resolves.toBeNull();
   });
 
   it("keeps panels off when the host cannot answer", async () => {
     const host = fakeHost({ app_view_origin: reject(new Error("command app_view_origin not allowed")) });
-    await expect(loadAppViewOrigin(host.bridge)).resolves.toBeNull();
+    await expect(loadAppViewOrigin(host.bridge, APP)).resolves.toBeNull();
   });
 
-  it("accepts nothing but an exact http(s) origin", async () => {
+  it("never frames views from the app's own origin", async () => {
+    const host = fakeHost({ app_view_origin: () => APP });
+    await expect(loadAppViewOrigin(host.bridge, APP)).resolves.toBeNull();
+  });
+
+  it("accepts nothing but one exact origin", async () => {
     for (const value of [
       "http://dewee-app.localhost/",
       "http://dewee-app.localhost/view",
       "http://dewee-app.localhost?x=1",
       "http://user@dewee-app.localhost",
-      "dewee-app://localhost",
+      "http://DEWEE-APP.localhost",
+      "http://apps.example.com",
       "javascript:alert(1)",
       "null",
       "",
@@ -358,7 +366,7 @@ describe("app view origin", () => {
       { origin: "http://dewee-app.localhost" },
     ]) {
       const host = fakeHost({ app_view_origin: () => value });
-      await expect(loadAppViewOrigin(host.bridge), String(value)).resolves.toBeNull();
+      await expect(loadAppViewOrigin(host.bridge, APP), String(value)).resolves.toBeNull();
     }
   });
 });

@@ -10,6 +10,7 @@ on:
     paths:
       - "apps/desktop/**"
       - "packages/**"
+      - "contracts/app-view/**"
       - "pnpm-lock.yaml"
       - "tests/e2e/desktop-escape/**"
       - ".github/workflows/desktop-escape.yml"
@@ -18,6 +19,7 @@ on:
     paths:
       - "apps/desktop/**"
       - "packages/**"
+      - "contracts/app-view/**"
       - "pnpm-lock.yaml"
       - "tests/e2e/desktop-escape/**"
       - ".github/workflows/desktop-escape.yml"

@@ -1,10 +1,11 @@
 //! The `dewee-app` scheme: the separate content origin mini-app views run in.
 //!
-//! The main window's page never renders a view itself. It frames the sandbox proxy
-//! served here, from its own origin and under its own header policy, and the proxy
-//! renders the view in an inner sandboxed frame. The view inherits the proxy's policy,
-//! not the host page's, and the host page's `frame-src` names this scheme and nothing
-//! else (Windows only, `tauri.windows.conf.json`).
+//! The main window's page never renders a view itself. It frames the shared sandbox
+//! proxy (`contracts/app-view/proxy.html`) served here, from its own origin and under its
+//! own header policy, and the proxy renders the view in an inner sandboxed frame. The
+//! view inherits the proxy's policy, not the host page's, and the host page's
+//! `frame-src` names this scheme and nothing else (Windows only, `tauri.windows.conf.json`).
+//! What this origin answers follows `contracts/app-view/README.md`.
 //!
 //! Windows is enabled first. On macOS and Linux the host keeps `frame-src 'none'`, every
 //! request here answers 404 and `app_view_origin` reports no origin, so the panel shows
@@ -26,11 +27,39 @@ const MAIN_WEBVIEW: &str = "main";
 /// Where the main window's own page is served from in bundled builds on Windows.
 const WINDOWS_HOST_ORIGIN: &str = "http://tauri.localhost";
 
-/// Stands in for the shared sandbox proxy document until the web lane publishes it as
-/// one embeddable source; then this becomes an `include_str!` of that file. It renders
-/// nothing and runs nothing, so serving it grants a frame nothing. `{{HOST_ORIGIN}}` is
-/// replaced with the origin allowed to frame it.
-const PROXY_DOCUMENT: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Dewee app view</title><meta name=\"dewee-host-origin\" content=\"{{HOST_ORIGIN}}\"></html>";
+/// The shared proxy document, the same bytes every host serves.
+const PROXY_TEMPLATE: &str = include_str!("../../../../contracts/app-view/proxy.html");
+
+/// Stands for the host page's exact origin in the proxy document; it appears there once.
+const HOST_PLACEHOLDER: &str = "__DEWEE_APP_VIEW_HOST_ORIGIN__";
+
+/// The view's content policy, without `frame-ancestors` (`APP_VIEW_CSP` in `@dewee/core`).
+/// Inline script and style and `data:` images, media and fonts only; no network, frames,
+/// workers, plugins, base URL or form targets. `frame-src 'none'` is what keeps the view
+/// from navigating its own frame: that navigation is checked against the proxy's policy,
+/// as the view's parent.
+const VIEW_POLICY: [&str; 14] = [
+    "default-src 'none'",
+    "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'",
+    "img-src data:",
+    "media-src data:",
+    "font-src data:",
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "child-src 'none'",
+    "worker-src 'none'",
+    "object-src 'none'",
+    "manifest-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+];
+
+/// A deny-all permissions policy for the proxy and the view.
+const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=(), display-capture=(), fullscreen=()";
+
+/// The policy of everything but the proxy: nothing loads and nothing may frame it.
+const REFUSED_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// The origin views are served from, on platforms where they are enabled.
 pub fn origin() -> Option<&'static str> {
@@ -48,15 +77,94 @@ pub fn app_view_origin() -> Option<&'static str> {
     origin()
 }
 
-/// The policy the proxy, and the view it renders, run under: inline script and style
-/// only; no network, images, fonts, media, nested navigation, workers, form targets or
-/// base URL; and only `host_origin` may frame it. `frame-src 'none'` is what keeps the
-/// view from navigating its own frame: that navigation is checked against the proxy's
-/// policy, as the view's parent.
+/// Whether `value` is an exact origin the proxy may be framed by, by the shared rules
+/// (`isAppViewOrigin` in `@dewee/core`): `scheme://host[:port]` in lowercase with nothing
+/// after it; `https` on any host, plain `http` on a loopback host only, and a custom
+/// scheme only as `scheme://localhost`.
+pub fn is_app_view_origin(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let mut scheme_chars = scheme.chars();
+    let scheme_ok = scheme_chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && scheme_chars
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-'));
+    if !scheme_ok {
+        return false;
+    }
+    let (host, port) = match rest.strip_prefix('[') {
+        Some(bracketed) => {
+            let Some((inner, after)) = bracketed.split_once(']') else {
+                return false;
+            };
+            let inner_ok = !inner.is_empty()
+                && inner.chars().all(|c| {
+                    c.is_ascii_digit() || ('a'..='f').contains(&c) || matches!(c, ':' | '.')
+                });
+            if !inner_ok {
+                return false;
+            }
+            let host = &rest[..inner.len() + 2];
+            match after {
+                "" => (host, None),
+                _ => match after.strip_prefix(':') {
+                    Some(port) => (host, Some(port)),
+                    None => return false,
+                },
+            }
+        }
+        None => {
+            let (host, port) = match rest.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (rest, None),
+            };
+            let host_ok = !host.is_empty()
+                && host.chars().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-')
+                });
+            if !host_ok {
+                return false;
+            }
+            (host, port)
+        }
+    };
+    if let Some(port) = port {
+        let digits =
+            !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
+        if !digits || !(1..=65535).contains(&port.parse::<u32>().unwrap_or(0)) {
+            return false;
+        }
+    }
+    match scheme {
+        "https" => true,
+        "http" => is_loopback(host),
+        _ => host == "localhost" && port.is_none(),
+    }
+}
+
+fn is_loopback(host: &str) -> bool {
+    let subdomain = |label: &str| {
+        !label.is_empty()
+            && label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+        || host.strip_suffix(".localhost").is_some_and(subdomain)
+}
+
+/// The policy the proxy, and the view it renders, run under, framed only by `host_origin`.
 pub fn policy(host_origin: &str) -> String {
-    format!(
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors {host_origin}"
-    )
+    format!("{}; frame-ancestors {host_origin}", VIEW_POLICY.join("; "))
+}
+
+/// The proxy document for the page at `host_origin`, or `None` if the origin is not one
+/// exact origin or the template does not hold its placeholder exactly once.
+fn proxy_document(host_origin: &str) -> Option<String> {
+    if !is_app_view_origin(host_origin) || PROXY_TEMPLATE.matches(HOST_PLACEHOLDER).count() != 1 {
+        return None;
+    }
+    Some(PROXY_TEMPLATE.replacen(HOST_PLACEHOLDER, host_origin, 1))
 }
 
 /// The origin of the page that frames the proxy: the dev server in development, the
@@ -97,36 +205,65 @@ pub fn serve<R: Runtime>(
 ) -> Response<Vec<u8>> {
     match host_origin(&ctx) {
         Some(host) => respond(ctx.webview_label(), &request, &host),
-        None => not_found(),
+        None => refused(request.method(), StatusCode::NOT_FOUND),
     }
 }
 
-/// `GET /` from the main webview gets the proxy; everything else gets an empty 404.
+/// `GET` or `HEAD` of `/` from the main webview gets the proxy; any other method on `/`
+/// gets 405 and everything else 404, so this origin serves no app code, API or asset.
+/// The query is not part of the path.
 pub fn respond(webview: &str, request: &Request<Vec<u8>>, host_origin: &str) -> Response<Vec<u8>> {
-    let uri = request.uri();
-    let wanted = origin().is_some()
-        && webview == MAIN_WEBVIEW
-        && request.method() == Method::GET
-        && uri.path() == "/"
-        && uri.query().is_none();
-    if !wanted {
-        return not_found();
+    let method = request.method();
+    let document = (origin().is_some() && webview == MAIN_WEBVIEW && request.uri().path() == "/")
+        .then(|| proxy_document(host_origin))
+        .flatten();
+    let Some(document) = document else {
+        return refused(method, StatusCode::NOT_FOUND);
+    };
+    if method != Method::GET && method != Method::HEAD {
+        return refused(method, StatusCode::METHOD_NOT_ALLOWED);
     }
-    let body = PROXY_DOCUMENT.replace("{{HOST_ORIGIN}}", host_origin);
+    let body = if method == Method::HEAD {
+        Vec::new()
+    } else {
+        document.into_bytes()
+    };
     with_headers(Response::builder().status(StatusCode::OK))
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CONTENT_SECURITY_POLICY, policy(host_origin))
-        .body(body.into_bytes())
-        .unwrap_or_else(|_| not_found())
+        .header("permissions-policy", PERMISSIONS_POLICY)
+        .body(body)
+        .unwrap_or_else(|_| refused(method, StatusCode::NOT_FOUND))
 }
 
-fn not_found() -> Response<Vec<u8>> {
-    let mut response = Response::new(Vec::new());
-    *response.status_mut() = StatusCode::NOT_FOUND;
+/// A short plain-text refusal that loads nothing and may not be framed.
+fn refused(method: &Method, status: StatusCode) -> Response<Vec<u8>> {
+    let text = if status == StatusCode::METHOD_NOT_ALLOWED {
+        "Method not allowed"
+    } else {
+        "Not found"
+    };
+    let body = if method == Method::HEAD {
+        Vec::new()
+    } else {
+        text.as_bytes().to_vec()
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
     for (name, value) in BASE_HEADERS {
-        response
-            .headers_mut()
-            .insert(name, header::HeaderValue::from_static(value));
+        headers.insert(name, header::HeaderValue::from_static(value));
+    }
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static(REFUSED_POLICY),
+    );
+    if status == StatusCode::METHOD_NOT_ALLOWED {
+        headers.insert(header::ALLOW, header::HeaderValue::from_static("GET, HEAD"));
     }
     response
 }
@@ -153,8 +290,21 @@ mod tests {
 
     const HOST: &str = "http://tauri.localhost";
 
+    /// The shared test vectors every host that serves the proxy checks itself against.
+    fn vectors() -> Value {
+        serde_json::from_str(include_str!("../../../../contracts/app-view/vectors.json")).unwrap()
+    }
+
+    fn request(method: Method, uri: &str) -> Request<Vec<u8>> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Vec::new())
+            .unwrap()
+    }
+
     fn get(uri: &str) -> Request<Vec<u8>> {
-        Request::builder().uri(uri).body(Vec::new()).unwrap()
+        request(Method::GET, uri)
     }
 
     fn header<'a>(response: &'a Response<Vec<u8>>, name: &str) -> Option<&'a str> {
@@ -162,50 +312,138 @@ mod tests {
     }
 
     #[test]
-    fn pins_the_view_policy() {
+    fn the_view_policy_matches_the_shared_vectors() {
+        let vectors = vectors();
+        assert_eq!(vectors["placeholder"], HOST_PLACEHOLDER);
+        let cases = vectors["csp"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let frame_ancestors = case["frameAncestors"].as_str().unwrap();
+            assert_eq!(policy(frame_ancestors), case["header"].as_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn origins_follow_the_shared_vectors() {
+        let cases = vectors()["origins"].as_array().unwrap().clone();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let value = case["value"].as_str().unwrap();
+            assert_eq!(
+                is_app_view_origin(value),
+                case["valid"].as_bool().unwrap(),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn embeds_the_shared_proxy_with_the_host_origin_filled_in_once() {
+        assert_eq!(PROXY_TEMPLATE.matches(HOST_PLACEHOLDER).count(), 1);
+        let document = proxy_document(HOST).unwrap();
+        assert!(!document.contains(HOST_PLACEHOLDER));
+        assert_eq!(document.matches("\"http://tauri.localhost\"").count(), 1);
+        // Never filled with something that is not one exact origin.
+        for bad in [
+            "",
+            "null",
+            "*",
+            "http://tauri.localhost/",
+            "https://a.example\"; x",
+        ] {
+            assert!(proxy_document(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn serves_the_proxy_with_the_shared_contract_headers() {
+        let tauri_vector = vectors()["csp"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["frameAncestors"] == HOST)
+            .expect("the vectors cover the Windows host origin")
+            .clone();
+        for uri in [
+            "http://dewee-app.localhost/",
+            "http://dewee-app.localhost/?view=x",
+        ] {
+            let response = respond("main", &get(uri), HOST);
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                header(&response, "content-type"),
+                Some("text/html; charset=utf-8")
+            );
+            assert_eq!(
+                header(&response, "content-security-policy"),
+                tauri_vector["header"].as_str()
+            );
+            assert_eq!(header(&response, "cache-control"), Some("no-store"));
+            assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
+            assert_eq!(header(&response, "referrer-policy"), Some("no-referrer"));
+            assert_eq!(
+                header(&response, "permissions-policy"),
+                Some(PERMISSIONS_POLICY)
+            );
+            assert_eq!(header(&response, "x-frame-options"), None);
+            assert_eq!(header(&response, "set-cookie"), None);
+            assert_eq!(
+                String::from_utf8(response.body().clone()).unwrap(),
+                proxy_document(HOST).unwrap()
+            );
+        }
+        let head = respond(
+            "main",
+            &request(Method::HEAD, "http://dewee-app.localhost/"),
+            HOST,
+        );
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(head.body().is_empty());
         assert_eq!(
-            policy(HOST),
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors http://tauri.localhost"
+            header(&head, "content-security-policy"),
+            tauri_vector["header"].as_str()
         );
     }
 
     #[cfg(windows)]
     #[test]
-    fn serves_the_proxy_to_the_main_webview_with_its_own_policy() {
-        let response = respond("main", &get("http://dewee-app.localhost/"), HOST);
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            header(&response, "content-type"),
-            Some("text/html; charset=utf-8")
-        );
-        assert_eq!(
-            header(&response, "content-security-policy"),
-            Some(policy(HOST).as_str())
-        );
-        assert_eq!(header(&response, "cache-control"), Some("no-store"));
-        assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
-        assert_eq!(header(&response, "referrer-policy"), Some("no-referrer"));
-        let body = String::from_utf8(response.body().clone()).unwrap();
-        assert!(
-            body.contains("content=\"http://tauri.localhost\""),
-            "{body}"
-        );
-        assert!(!body.contains("{{HOST_ORIGIN}}"));
+    fn answers_405_to_other_methods_on_the_proxy() {
+        for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+            let response = respond(
+                "main",
+                &request(method.clone(), "http://dewee-app.localhost/"),
+                HOST,
+            );
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method}"
+            );
+            assert_eq!(header(&response, "allow"), Some("GET, HEAD"));
+            assert_eq!(
+                header(&response, "content-security-policy"),
+                Some(REFUSED_POLICY)
+            );
+            assert_eq!(response.body().as_slice(), b"Method not allowed");
+        }
     }
 
     #[test]
     fn answers_404_to_anything_else() {
-        let other_method = Request::builder()
-            .method(Method::POST)
-            .uri("http://dewee-app.localhost/")
-            .body(Vec::new())
-            .unwrap();
         let cases = [
-            ("main", other_method),
             ("main", get("http://dewee-app.localhost/index.html")),
-            ("main", get("http://dewee-app.localhost/?view=x")),
             ("main", get("http://dewee-app.localhost/bff")),
+            ("main", get("http://dewee-app.localhost//")),
+            (
+                "main",
+                request(Method::POST, "http://dewee-app.localhost/x"),
+            ),
             ("other", get("http://dewee-app.localhost/")),
+            (
+                "other",
+                request(Method::POST, "http://dewee-app.localhost/"),
+            ),
             ("", get("http://dewee-app.localhost/")),
         ];
         for (webview, request) in cases {
@@ -215,10 +453,33 @@ mod tests {
                 StatusCode::NOT_FOUND,
                 "{webview} {request:?}"
             );
-            assert!(response.body().is_empty());
+            assert_eq!(response.body().as_slice(), b"Not found");
+            assert_eq!(
+                header(&response, "content-type"),
+                Some("text/plain; charset=utf-8")
+            );
+            assert_eq!(
+                header(&response, "content-security-policy"),
+                Some(REFUSED_POLICY)
+            );
             assert_eq!(header(&response, "cache-control"), Some("no-store"));
-            assert_eq!(header(&response, "content-security-policy"), None);
+            assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
+            assert_eq!(header(&response, "referrer-policy"), Some("no-referrer"));
         }
+        // A host origin that is not one exact origin serves nothing.
+        let response = respond(
+            "main",
+            &get("http://dewee-app.localhost/"),
+            "http://tauri.localhost/",
+        );
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let head = respond(
+            "main",
+            &request(Method::HEAD, "http://dewee-app.localhost/x"),
+            HOST,
+        );
+        assert_eq!(head.status(), StatusCode::NOT_FOUND);
+        assert!(head.body().is_empty());
     }
 
     #[test]

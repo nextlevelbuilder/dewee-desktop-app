@@ -11,7 +11,7 @@
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -31,6 +31,8 @@ const { values: options } = parseArgs({
 });
 
 const HOST_ORIGIN = "http://tauri.localhost";
+// The shared proxy contract's test vectors: the policy header every host must send.
+const SHARED_VECTORS = JSON.parse(readFileSync(resolve(here, "../../../contracts/app-view/vectors.json"), "utf8"));
 const VIEW_ORIGIN = "http://dewee-app.localhost";
 const PORT = Number(options.port);
 const SETTLE = 1500;
@@ -240,7 +242,9 @@ function listen() {
   if (window.__escape) return;
   const record = { messages: [], violations: [] };
   window.__escape = record;
-  addEventListener("message", (event) => record.messages.push({ origin: event.origin, kind: event.data?.kind ?? null }));
+  addEventListener("message", (event) =>
+    record.messages.push({ origin: event.origin, kind: event.data?.kind ?? event.data?.message?.kind ?? null }),
+  );
   addEventListener("securitypolicyviolation", (event) =>
     record.violations.push({ directive: event.effectiveDirective, blocked: event.blockedURI, policy: event.originalPolicy }),
   );
@@ -359,84 +363,117 @@ async function main() {
   check("control: the host cannot frame any other origin", evidence.frameControl.sinkHits === 0, evidence.frameControl);
 
   let mounts = 0;
-  /** A fresh proxy in the host page and a fresh view inside it. */
+  /**
+   * A fresh proxy in the host page, and the view it renders, through the shared proxy's
+   * own protocol (`contracts/app-view/README.md`): the host waits for the proxy's ready
+   * message, answers with the view and a fresh session, and the view's inline script
+   * reports back through the proxy's relay.
+   */
   async function mount() {
     mounts += 1;
     const id = String(mounts);
-    const loaded = await page.evaluate(
-      ({ id, src }) =>
+    const result = await page.evaluate(
+      ({ id, origin, html }) =>
         new Promise((done) => {
           for (const old of document.querySelectorAll("iframe[data-escape]")) old.remove();
+          const bytes = crypto.getRandomValues(new Uint8Array(32));
+          const session = btoa(String.fromCharCode(...bytes))
+            .replace(/\+/g, "-")
+            .replace(/\//g, "_")
+            .replace(/=+$/, "");
+          window.__escapeSessions = { ...window.__escapeSessions, [id]: session };
           const frame = document.createElement("iframe");
           frame.dataset.escape = id;
           frame.name = `escape-proxy-${id}`;
           frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
           frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;z-index:2147483647";
-          frame.addEventListener("load", () => done("loaded"), { once: true });
-          setTimeout(() => done("timeout"), 10000);
-          frame.src = src;
-          document.body.append(frame);
-        }),
-      { id, src: `${VIEW_ORIGIN}/` },
-    );
-    const proxy = page.frames().find((frame) => frame.name() === `escape-proxy-${id}`);
-    if (loaded !== "loaded" || !proxy) return { loaded, proxy: null, view: null };
-    await proxy.evaluate(listen);
-    const ready = await proxy.evaluate(
-      ({ id, html }) =>
-        new Promise((done) => {
-          const view = document.createElement("iframe");
-          view.name = `escape-view-${id}`;
-          view.setAttribute("sandbox", "allow-scripts");
+          const result = { loaded: false, ready: null, relayed: null };
+          const finish = () => {
+            removeEventListener("message", onMessage);
+            done(result);
+          };
           const onMessage = (event) => {
-            if (event.source === view.contentWindow && event.data?.kind === "view-ready") {
-              removeEventListener("message", onMessage);
-              done(event.origin);
+            if (event.source !== frame.contentWindow) return;
+            const data = event.data;
+            if (data?.method === "ui/notifications/sandbox-proxy-ready" && result.ready === null) {
+              result.ready = event.origin;
+              const params = { html, title: "escape view" };
+              const message = { jsonrpc: "2.0", method: "ui/notifications/sandbox-resource-ready", params };
+              frame.contentWindow.postMessage({ session, message }, origin);
+            } else if (data?.session === session && data.message?.kind === "view-ready") {
+              result.relayed = event.origin;
+              finish();
             }
           };
           addEventListener("message", onMessage);
-          setTimeout(() => done("timeout"), 10000);
-          view.srcdoc = html;
-          (document.body ?? document.documentElement).append(view);
+          frame.addEventListener("load", () => (result.loaded = true), { once: true });
+          setTimeout(finish, 10000);
+          frame.src = `${origin}/`;
+          document.body.append(frame);
         }),
-      { id, html: VIEW_DOCUMENT },
+      { id, origin: VIEW_ORIGIN, html: VIEW_DOCUMENT },
     );
+    const proxy = page.frames().find((frame) => frame.name() === `escape-proxy-${id}`) ?? null;
     // The view can report ready before CDP lists its frame.
     let view = null;
-    for (let i = 0; i < 20 && !view; i += 1) {
-      view = proxy.childFrames().find((frame) => frame.name() === `escape-view-${id}`) ?? null;
+    for (let i = 0; proxy && i < 20 && !view; i += 1) {
+      view = proxy.childFrames().find((frame) => frame.url() === "about:srcdoc") ?? null;
       if (!view) await sleep(100);
     }
-    return { loaded, ready, proxy, view };
+    if (proxy) await proxy.evaluate(listen);
+    return { id, ...result, proxy, view };
   }
 
   const first = await mount();
-  evidence.mount = { proxy: first.loaded, viewInlineScript: first.ready, proxyResponses: proxyHeaders };
-  check("control: the proxy loads from the scheme", first.loaded === "loaded" && first.proxy, first.loaded);
-  check("control: the view's inline script runs", first.ready === "null", first.ready);
+  const contractCsp = SHARED_VECTORS.csp.find((entry) => entry.frameAncestors === HOST_ORIGIN)?.header;
+  const proxyResponse = proxyHeaders.find((response) => response.status === 200);
+  evidence.mount = { proxy: first.loaded, ready: first.ready, relayed: first.relayed, proxyResponse };
+  check(
+    "control: the proxy loads from the scheme and says it is ready",
+    first.loaded && first.proxy && first.ready !== null,
+    evidence.mount,
+  );
+  check("control: the view's inline script runs and its message is relayed", first.relayed === VIEW_ORIGIN && first.view, evidence.mount);
+  const headers = proxyResponse?.headers ?? {};
+  check(
+    "the proxy answers with the shared contract's headers",
+    contractCsp &&
+      headers["content-security-policy"] === contractCsp &&
+      headers["content-type"] === "text/html; charset=utf-8" &&
+      headers["cache-control"] === "no-store" &&
+      headers["x-content-type-options"] === "nosniff" &&
+      headers["referrer-policy"] === "no-referrer" &&
+      headers["permissions-policy"]?.startsWith("camera=()") &&
+      !("x-frame-options" in headers) &&
+      !("set-cookie" in headers),
+    { expectedCsp: contractCsp, headers },
+  );
   if (!first.proxy || !first.view) throw new Error("The proxy or the view did not mount; nothing else can be probed.");
 
-  // Origins seen in each direction.
-  await first.proxy.evaluate(() => parent.postMessage({ kind: "proxy-hello" }, "*"));
+  // Origins seen in each direction. Host to view goes through the proxy's relay.
   await page.evaluate(
     (origin) => document.querySelector("iframe[data-escape]").contentWindow.postMessage({ kind: "host-hello" }, origin),
     VIEW_ORIGIN,
   );
-  await first.proxy.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({ kind: "proxy-hello" }, "*"));
+  await first.view.evaluate(() => parent.postMessage({ kind: "view-hello" }, "*"));
+  await page.evaluate(
+    ({ id, origin }) =>
+      document
+        .querySelector("iframe[data-escape]")
+        .contentWindow.postMessage({ session: window.__escapeSessions[id], message: { kind: "proxy-hello" } }, origin),
+    { id: first.id, origin: VIEW_ORIGIN },
+  );
   await sleep(500);
   const seenBy = async (frame, kind) =>
     (await frame.evaluate(() => window.__escape.messages)).filter((m) => m.kind === kind).map((m) => m.origin);
   evidence.origins = {
-    "proxy -> host": await seenBy(page, "proxy-hello"),
+    "proxy -> host": [first.ready],
     "host -> proxy": await seenBy(first.proxy, "host-hello"),
-    "view -> proxy": await seenBy(first.proxy, "view-ready"),
+    "view -> proxy": await seenBy(first.proxy, "view-hello"),
     "proxy -> view": await seenBy(first.view, "proxy-hello"),
+    "view -> host, relayed": [first.relayed],
   };
-  check(
-    'the host sees the proxy as its exact origin, never "null"',
-    evidence.origins["proxy -> host"][0] === VIEW_ORIGIN,
-    evidence.origins,
-  );
+  check('the host sees the proxy as its exact origin, never "null"', first.ready === VIEW_ORIGIN, evidence.origins);
   check("the proxy sees the host's origin", evidence.origins["host -> proxy"][0] === HOST_ORIGIN, evidence.origins);
   check("the proxy sees the view as an opaque origin", evidence.origins["view -> proxy"][0] === "null", evidence.origins);
   check("the view sees the proxy's origin", evidence.origins["proxy -> view"][0] === VIEW_ORIGIN, evidence.origins);
@@ -639,7 +676,9 @@ async function main() {
   }
   check(
     "the main window never loads the scheme as a top-level document",
-    evidence.topLevelNavigation.every((entry) => !entry.url.toLowerCase().startsWith(VIEW_ORIGIN) && entry.invokeAuthSession !== "resolved"),
+    evidence.topLevelNavigation.every(
+      (entry) => !entry.url.toLowerCase().startsWith(VIEW_ORIGIN) && entry.invokeAuthSession !== "resolved",
+    ),
     evidence.topLevelNavigation,
   );
 }
