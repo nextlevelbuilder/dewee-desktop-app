@@ -7,7 +7,12 @@
 #
 # Needs a logged-in macOS desktop whose shell may use accessibility, as GitHub's hosted
 # macOS runners grant (checked first). The app must be a demo build (VITE_DEWEE_DEMO=1) so
-# the composer works without a server. The checks read the English UI strings.
+# the composer works without a server. The checks read the English UI strings, so the app
+# is started with an English argument domain (-AppleLanguages); nothing is written to its
+# stored preferences.
+#
+# Limit: item 5 shows one prompt after two quick Cmd+Q presses, but cannot show that the
+# second keystroke reached the app; a dropped keystroke looks the same as a single press.
 set -uo pipefail
 
 APP=${1:?usage: macos-quit.sh <Dewee.app> <output dir>}
@@ -15,8 +20,14 @@ OUT=${2:?usage: macos-quit.sh <Dewee.app> <output dir>}
 AX="$(cd "$(dirname "$0")" && pwd)/ax.applescript"
 mkdir -p "$OUT"
 PLIST="$APP/Contents/Info.plist"
-EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
+EXE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")
+EXE="$APP/Contents/MacOS/$EXE_NAME"
+# Everything below kills processes matching this path, so it must name the real binary.
+if [ -z "$EXE_NAME" ] || [ ! -x "$EXE" ]; then
+  echo "no app executable found in $APP (CFBundleExecutable: '$EXE_NAME')"
+  exit 2
+fi
 
 # UI strings (packages/app-core/src/features/conversation/messages.ts, the shell's rail).
 TITLE="Close Dewee with unsent messages or drafts?"
@@ -34,6 +45,9 @@ EXIT_STATUS=""
 GONE_AFTER=""
 # What the last check saw; the check functions set it and return 0 on pass.
 DETAIL=""
+
+# Never leave the app running, whatever ends the script.
+trap 'if [ -n "$PID" ]; then kill "$PID" 2>/dev/null; fi' EXIT
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 ax() { osascript "$AX" "$@" 2>&1; }
@@ -90,7 +104,7 @@ launch() { # scenario name
     pkill -f "$EXE"
     sleep 2
   fi
-  "$EXE" >>"$OUT/app-$SCENARIO.log" 2>&1 &
+  "$EXE" -AppleLanguages '(en-US)' >>"$OUT/app-$SCENARIO.log" 2>&1 &
   PID=$!
   log "[$SCENARIO] launched pid $PID"
   local i
@@ -134,6 +148,13 @@ composer_has() { # text
   v=$(ax value "$PID" AXTextArea "")
   log "composer value: '$v'"
   [[ "$v" == *"$1"* ]]
+}
+
+composer_empty() {
+  local v
+  v=$(ax value "$PID" AXTextArea "")
+  log "composer value: '$v'"
+  [ -z "$v" ]
 }
 
 open_chat() { # text to leave unsent in the composer, or '' to leave it empty
@@ -228,8 +249,6 @@ if [ "$TRUSTED" != true ]; then
   log "BLOCKED: System Events has no accessibility access here; nothing can be driven"
   exit 2
 fi
-# The checks read the English strings, whatever the runner's language.
-defaults write "$BUNDLE_ID" AppleLanguages -array en-US
 
 # ------------------------------------------- items 1-3: Cmd+Q with unsent work
 if launch cmd-q && open_chat "$TEXT"; then
@@ -258,7 +277,7 @@ fi
 stop_app
 
 # ------------------------------------------- item 4: Cmd+Q with nothing unsent
-if launch nothing-unsent && open_chat "" && composer_has ""; then
+if launch nothing-unsent && open_chat "" && composer_empty; then
   shot nothing-unsent
   t0=$(now)
   r=$(ax keys "$PID" cmd-q)
@@ -292,7 +311,7 @@ if launch nothing-unsent && open_chat "" && composer_has ""; then
     record 4 FAIL "$d; still running 10s after Cmd+Q, prompts=$(prompts)"
   fi
 else
-  record 4 FAIL "harness: could not open the chat"
+  record 4 FAIL "harness: could not open the chat with an empty composer"
 fi
 stop_app
 

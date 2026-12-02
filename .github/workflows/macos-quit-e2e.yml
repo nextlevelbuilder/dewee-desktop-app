@@ -4,17 +4,20 @@ name: macOS quit guard e2e
 # Cmd+W and the window's close button, with and without unsent work
 # (apps/desktop/e2e/macos-quit.sh). Screenshots, accessibility dumps and app logs are
 # uploaded as an artifact. It runs when the desktop app or the shared packages it is
-# built from change. It is not a required check: macOS runner capacity and UI timing
-# are less predictable than the ci.yml gate.
+# built from change, on pull requests that are ready for review (drafts are skipped).
+# It is not a required check: macOS runner capacity and UI timing are less predictable
+# than the ci.yml gate. workflow_dispatch works once this file is on the default branch.
 on:
   pull_request:
     branches: [dev, main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "apps/desktop/**"
       - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
       - ".github/workflows/macos-quit-e2e.yml"
   push:
     branches: [dev]
@@ -24,6 +27,7 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
       - ".github/workflows/macos-quit-e2e.yml"
   workflow_dispatch:
 
@@ -37,11 +41,14 @@ concurrency:
 
 jobs:
   quit-guard:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # The release's macOS image.
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -54,6 +61,9 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri
           key: macos-quit-e2e
+          # Pull requests restore the dev cache but never save their own: the repository's
+          # cache store is shared with the required ci.yml jobs.
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - run: pnpm install --frozen-lockfile
       - name: Build the app (demo data, debug, app bundle only)
         working-directory: apps/desktop
@@ -62,6 +72,8 @@ jobs:
           VITE_DEWEE_DEMO: "1"
         run: pnpm tauri build --debug --bundles app
       - name: Drive the quit guard
+        # Leaves room for the evidence upload if the driver hangs.
+        timeout-minutes: 30
         run: bash apps/desktop/e2e/macos-quit.sh apps/desktop/src-tauri/target/debug/bundle/macos/Dewee.app "$RUNNER_TEMP/macos-quit"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
