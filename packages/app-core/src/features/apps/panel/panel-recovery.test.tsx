@@ -111,4 +111,28 @@ describe("mini-app panel recovery", () => {
     expect(await frame()).toBeTruthy();
     expect(loadDemoView).toHaveBeenCalledTimes(3);
   });
+
+  it("keeps the panel's Try again in place, busy, until the view loads", async () => {
+    const real = await vi.importActual<typeof import("./demo-view-loader")>("./demo-view-loader");
+    let release: () => void = () => {};
+    vi.mocked(loadDemoView)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve(real.loadDemoView());
+          }),
+      );
+    show();
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+    fireEvent.click(retry);
+    await vi.waitFor(() => expect(loadDemoView).toHaveBeenCalledTimes(3));
+    expect(retry.isConnected).toBe(true);
+    expect(retry.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Couldn't open Lịch")).toBeTruthy();
+    act(() => release());
+    expect(await frame()).toBeTruthy();
+    expect(screen.queryByText("Couldn't open Lịch")).toBeNull();
+  });
 });

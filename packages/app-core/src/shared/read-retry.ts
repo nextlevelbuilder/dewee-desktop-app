@@ -1,5 +1,5 @@
-import { RpcError, type Transport } from "@dewee/core";
-import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { type RequestOptions, RpcError, type Transport } from "@dewee/core";
+import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useRuntime } from "../runtime";
 import { readFailure } from "./read-failure";
 
@@ -52,4 +52,37 @@ export function useReadRetry(queryKey: QueryKey) {
   const { transport } = useRuntime();
   const queryClient = useQueryClient();
   return readRetry({ transport, queryClient, queryKey });
+}
+
+/** Reads whose next fetch follows a person's Try again, by query hash. */
+const pressed = new Set<string>();
+
+/**
+ * Marks the next fetch of `queryKey` as a person's Try again, so it asks for a `fresh`
+ * answer (`RequestOptions.fresh`). Returns the function that drops the mark, for when the
+ * fetch it was meant for did not start.
+ */
+export function markPressed(queryKey: QueryKey): () => void {
+  const key = hashKey(queryKey);
+  pressed.add(key);
+  return () => pressed.delete(key);
+}
+
+/**
+ * Refetches a read because a person pressed Try again or Check again, so its fetch asks
+ * for a `fresh` answer (`markPressed`). The mark is dropped once the refetch settles, in
+ * case the fetch it was meant for never started.
+ */
+export function refetchPressed(query: { queryKey: QueryKey; refetch: () => unknown }): Promise<unknown> {
+  const unmark = markPressed(query.queryKey);
+  return Promise.resolve(query.refetch()).finally(unmark);
+}
+
+/**
+ * The request options for one fetch of a read query: the query's `signal`, so a cancelled
+ * fetch (a newer Try again, or the screen leaving) cancels its request, and `fresh` when
+ * the fetch follows a person's Try again (`markPressed`). The mark is used once.
+ */
+export function readRequest({ signal, queryKey }: { signal: AbortSignal; queryKey: QueryKey }): RequestOptions {
+  return pressed.delete(hashKey(queryKey)) ? { signal, fresh: true } : { signal };
 }

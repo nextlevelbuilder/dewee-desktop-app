@@ -1,4 +1,12 @@
-import { type ClientMethod, PROTOCOL_VERSION, RpcError, type Transport } from "@dewee/core";
+import {
+  type ClientMethod,
+  isAbortError,
+  NoAnswerError,
+  PROTOCOL_VERSION,
+  type RequestOptions,
+  RpcError,
+  type Transport,
+} from "@dewee/core";
 import { create } from "zustand";
 
 /**
@@ -233,11 +241,63 @@ export function isSideEffectHeld(method: ClientMethod): boolean {
   return sideEffectHold && !isReadMethod(method) && !HOLD_EXEMPT.has(method);
 }
 
+/**
+ * PROPOSAL: how long one attempt of a read waits for an answer before the client stops
+ * waiting, cancels it and reports that no answer came (`NoAnswerError`). The same
+ * threshold as a stuck load (`LOAD_TIMEOUT_MS`); not measured against a live server. A
+ * first load that is retried automatically can wait twice this long.
+ */
+export const READ_TIMEOUT_MS = LOAD_TIMEOUT_MS;
+
 export interface StatusOptions {
   dispatch?: (event: AppStatusEvent) => void;
   getStatus?: () => Pick<AppStatus, "unsupported">;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** How long one read attempt waits for an answer; `READ_TIMEOUT_MS` by default. */
+  readTimeoutMs?: number;
+}
+
+const cancelled = () => new DOMException("The request was cancelled.", "AbortError");
+
+/**
+ * Runs `work` until it settles, `signal` aborts (an `AbortError`) or `deadlineMs` passes
+ * (`onDeadline()`). Either way out aborts the signal `work` was given, so the transport
+ * cancels the request instead of leaving it outstanding.
+ */
+function untilSettled<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal | undefined,
+  deadlineMs: number | undefined,
+  onDeadline: () => Error,
+): Promise<T> {
+  const inner = new AbortController();
+  return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const stop = (error: Error) => {
+      settle();
+      inner.abort();
+      reject(error);
+    };
+    const onAbort = () => stop(cancelled());
+    if (signal?.aborted) return stop(cancelled());
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (deadlineMs !== undefined) timer = setTimeout(() => stop(onDeadline()), deadlineMs);
+    work(inner.signal).then(
+      (value) => {
+        settle();
+        resolve(value);
+      },
+      (error: unknown) => {
+        settle();
+        reject(error);
+      },
+    );
+  });
 }
 
 /**
@@ -246,19 +306,27 @@ export interface StatusOptions {
  * while the active workspace is unknown (`setSideEffectHold`); rate-limited reads (and
  * requests the server marks retryable) wait and retry; everything else surfaces the
  * error to the caller unchanged.
+ *
+ * Each attempt of a read waits at most `readTimeoutMs`: then it is cancelled and fails
+ * with a `NoAnswerError`, so a read that never answers does not hold a busy Try again or
+ * pile up behind the next one. A caller's `signal` cancels a read at any point, including
+ * a rate-limit wait, and is never reported as a failure. A side effect gets no deadline:
+ * once sent it cannot be withdrawn, and its caller reconciles an unknown outcome.
  */
 export function withAppStatus(inner: Transport, options: StatusOptions = {}): Transport {
   const dispatch = options.dispatch ?? useAppStatus.getState().dispatch;
   const getStatus = options.getStatus ?? useAppStatus.getState;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
+  const noAnswerInTime = () => new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee didn't answer in time." });
   return {
     kind: inner.kind,
     subscribe: (event, listener) => inner.subscribe(event, listener),
     onState: (listener) => inner.onState(listener),
     state: () => inner.state(),
     dispose: () => inner.dispose(),
-    async request<T>(method: ClientMethod, params?: unknown): Promise<T> {
+    async request<T>(method: ClientMethod, params?: unknown, options: RequestOptions = {}): Promise<T> {
       if (getStatus().unsupported) {
         throw new RpcError({ code: UNSUPPORTED_VERSION, message: "This server needs a different client version" });
       }
@@ -269,13 +337,19 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
       const area = areaForMethod(method);
       const scope = statusScope;
       const current = () => scope === statusScope;
+      const read = isReadMethod(method);
+      const { signal } = options;
       for (let attempt = 0; ; attempt++) {
         try {
-          const result = await inner.request<T>(method, params);
+          const result = read
+            ? await untilSettled((s) => inner.request<T>(method, params, { ...options, signal: s }), signal, readTimeoutMs, noAnswerInTime)
+            : await inner.request<T>(method, params, options);
           if (current()) dispatch({ type: "request-ok", area, now: now() });
           return result;
         } catch (err) {
           const info = errorInfo(err);
+          // The caller stopped wanting the answer: nothing failed.
+          if (signal?.aborted || isAbortError(err)) throw err;
           if (info?.code === UNSUPPORTED_VERSION) {
             dispatch({ type: "server-version", server: null, supported: false });
           } else if (!current()) {
@@ -286,7 +360,7 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
             const wait = clampRetryAfter(info.retryAfterMs);
             dispatch({ type: "rate-limited", now: now(), retryAfterMs: wait, autoRetry: willRetry });
             if (willRetry) {
-              await sleep(wait);
+              await untilSettled(() => sleep(wait), signal, undefined, cancelled);
               if (current()) continue;
             }
           } else {

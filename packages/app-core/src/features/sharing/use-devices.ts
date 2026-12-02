@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAvailability, useRuntime } from "../../runtime";
-import { useReadRetry } from "../../shared/read-retry";
+import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { shouldLoadDevices, toDeviceList } from "./devices";
 
@@ -20,7 +20,7 @@ export function useDevices() {
   const queryKey = ["browser.device.list", transport.kind, workspaceId, principalId];
   const query = useQuery({
     queryKey,
-    queryFn: async () => toDeviceList(await transport.request("browser.device.list")),
+    queryFn: async (ctx) => toDeviceList(await transport.request("browser.device.list", undefined, readRequest(ctx))),
     enabled,
     ...useReadRetry(queryKey),
   });

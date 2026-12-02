@@ -120,7 +120,6 @@ async function tab() {
     fetch: server.fetch,
     nav: { assign: vi.fn(), returnPath: () => "/", reload: vi.fn() },
     timeoutMs: 2_000,
-    explicitAction: () => false,
     notify,
   });
   if (probe.status !== "ready") throw new Error(`BFF probe: ${probe.status}`);

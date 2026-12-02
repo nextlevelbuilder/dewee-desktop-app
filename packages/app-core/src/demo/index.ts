@@ -107,10 +107,10 @@ export function createDemoParts() {
   const transport: Transport = {
     ...fixture,
     // Wait for colocated fixtures so the first query never races module loading.
-    request: async (method, params) => {
+    request: async (method, params, options) => {
       const failure = await ready;
       if (failure) throw failure;
-      return fixture.request(method, params);
+      return fixture.request(method, params, options);
     },
   };
   return {

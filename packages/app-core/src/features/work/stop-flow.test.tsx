@@ -333,7 +333,7 @@ describe("task stop flow", () => {
     expect(within(dialog).getByRole("button", { name: "Cancel task" })).toBeTruthy();
     expect(within(dialog).queryByText("Waiting for Dewee to confirm…")).toBeNull();
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(stop).toHaveBeenCalledWith({ taskId: "task-1", reason: STOP_REASON }, expect.anything());
+    expect(stop).toHaveBeenCalledWith({ taskId: "task-1", reason: STOP_REASON }, expect.anything(), {});
     await act(async () => answer.resolve(null));
   });
 

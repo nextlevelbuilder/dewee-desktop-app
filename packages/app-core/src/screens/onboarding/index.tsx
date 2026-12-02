@@ -8,12 +8,15 @@ import { OFF_STYLE } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInAdapter } from "../../features/start/sign-in-adapter";
 import { useRuntime, useT } from "../../runtime";
+import { ReadRetry, useRetryInPlace } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 import { onboardingMessages } from "./messages";
 import { checkWorkspaceName, type NameCheck } from "./onboarding-logic";
 import { type Mode, WorkspaceStep } from "./workspace-step";
 
 type StepState = "done" | "current" | "pending";
+
+const OPTIONS_KEY = ["start", "onboarding-options"] as const;
 
 function Step({ n, state, children }: { n: number; state: StepState; children: ReactNode }) {
   const t = useT(onboardingMessages);
@@ -46,10 +49,12 @@ export default function OnboardingScreen() {
   const user = useSession((s) => s.user);
   const setSession = useSession((s) => s.setSession);
   const options = useQuery({
-    queryKey: ["start", "onboarding-options"],
+    queryKey: OPTIONS_KEY,
     enabled: demo,
     queryFn: async () => (await startDemo()).workspaceOptions(),
   });
+  // Try again keeps the notice and its button in place while the retry runs.
+  const optionsShown = useRetryInPlace({ ...options, queryKey: OPTIONS_KEY });
   const [mode, setMode] = useState<Mode>("create");
   const [name, setName] = useState("");
   const [region, setRegion] = useState("");
@@ -184,12 +189,10 @@ export default function OnboardingScreen() {
                     nameError={nameError}
                     disabled={busy}
                   />
-                ) : options.isError ? (
+                ) : optionsShown.failed ? (
                   <div className="grow row wrap s13" role="alert">
                     <span className="chip chip-bad">{ts("cardFailed")}</span>
-                    <Button small onClick={() => void options.refetch()}>
-                      {ts("retry")}
-                    </Button>
+                    <ReadRetry error={optionsShown.error} onRetry={optionsShown.retry} busy={optionsShown.busy} className="btn btn-sm" />
                   </div>
                 ) : (
                   <div className="grow">

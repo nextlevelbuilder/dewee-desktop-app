@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
+import { type ClientMethod, type FixtureHandler, type RequestOptions, RpcError } from "@dewee/core";
 import { onlineManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
@@ -102,7 +102,7 @@ describe("approval decision flow", () => {
     expect(screen.queryByText("Add a reason to deny this request.")).toBeNull();
     fireEvent.click(confirm);
     expect(await screen.findByText("Denied")).toBeTruthy();
-    expect(deny).toHaveBeenCalledWith({ id: "apv-1", reason: "Use the other supplier" }, expect.any(Function));
+    expect(deny).toHaveBeenCalledWith({ id: "apv-1", reason: "Use the other supplier" }, expect.any(Function), {});
   });
 
   it("reconciles an unknown outcome by refetching, without resending", async () => {
@@ -141,6 +141,28 @@ describe("approval decision flow", () => {
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
+  it("asks for a fresh answer when a person checks the outcome again", async () => {
+    let listFails = false;
+    const list = vi.fn((_params: unknown, _emit: unknown, _options?: RequestOptions) => {
+      if (listFails) throw new Error("offline");
+      return { pending: [APPROVAL] };
+    });
+    const approve = vi.fn(() => {
+      listFails = true;
+      throw new Error("socket closed");
+    });
+    renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/couldn't re-check yet/, undefined, { timeout: 4000 })).toBeTruthy();
+    const calls = list.mock.calls.length;
+    listFails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(calls));
+    expect(list.mock.calls[calls]?.[2]).toMatchObject({ fresh: true });
+    // The screen's own first read is not a person's press.
+    expect(list.mock.calls[0]?.[2]?.fresh).toBeUndefined();
+  });
   it("offers to review again only after a busy server is re-checked", async () => {
     const approve = vi.fn(() => {
       throw new RpcError({ code: "UNAVAILABLE", message: "busy", retryable: true });
@@ -466,8 +488,9 @@ describe("opening a review from the Inbox", () => {
     await act(async () => router.navigate("/chat"));
     const reads = list.mock.calls.length;
     act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
-    await act(async () => {});
+    // Leaving the Inbox cancelled its waiting read, so nothing is asked once back online.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(list.mock.calls.length).toBe(reads);
     expect(screen.getByText("Chat")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -529,6 +552,26 @@ describe("opening a review from the Inbox", () => {
     }
   });
 
+  it("asks for a fresh answer when a person tries a review again after its read ran out of time", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const hung = deferred<unknown>();
+      const list = vi.fn((_params: unknown, _emit: unknown, _options?: RequestOptions) =>
+        list.mock.calls.length === 1 ? hung.promise : { pending: [APPROVAL] },
+      );
+      renderInbox({ "exec.approval.list": list }, "/inbox?review=apv-1");
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(list.mock.calls[1]?.[2]).toMatchObject({ fresh: true });
+      // Opening the review from its link is not a press.
+      expect(list.mock.calls[0]?.[2]?.fresh).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("keeps the timed-out notice and its focused Try again in place while the new read runs, until it runs out again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
