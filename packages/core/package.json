@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./app-view": "./src/app-view.ts"
+    "./app-view": "./src/app-view.ts",
+    "./core-catalog-test": "./src/core-catalog-test-fixture.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",
