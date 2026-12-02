@@ -41,11 +41,16 @@ calls the client API. The WebView sees display identity and server answers only.
      (`sock_diag`), so a check costs the same however many sockets the computer has. Where the
      kernel does not offer that, the listener reads the socket table instead (`/proc/net/tcp`,
      and `/proc/net/tcp6` for a dual-stack socket), matching only the established connection;
-     each read costs more the more sockets the computer has. Checks running at once share
-     reads: one read runs at a time, and a check uses the first read that started after the
-     check did, so a check waits for the read under way and the next one, not for one read per
-     check. Each sign-in uses the first of the two lookups that passes the self-connection
-     check in step 3.
+     each read costs more the more sockets the computer has, so checks running at once share
+     reads. A check registers its connection before it waits. Only one read of a table runs at
+     a time; it looks, in one pass, for every connection registered before it started and for
+     no other, and when it ends it decides all of them at once. A check that registers while a
+     read runs is decided by the next read, together with every other check that registered by
+     then. So a check waits for at most the read under way and one more, however many checks
+     arrive meanwhile. That bound is per table: a connection the IPv4 table does not list is
+     looked up the same way again in the IPv6 table. A failed read decides nothing; the check
+     that ran it gets the error, and the others wait for the next read. Each sign-in uses the
+     first of the two lookups that passes the self-connection check in step 3.
    - A connection owned by another account is closed without a byte read or sent. It gets no
      redirect from `/start`, never takes a slot, and even with the exact `state` cannot end the
      wait.
@@ -90,9 +95,12 @@ calls the client API. The WebView sees display identity and server answers only.
      account check keeps other accounts from getting the redirect, from taking a slot and from
      completing the sign-in. It cannot keep them from connecting: their connections wait in the
      same queue as the browser's, so another account can still slow a sign-in down. With the
-     socket-table fallback, it can also make one of the browser's requests fail: if another
-     account fills the socket table until the check cannot finish within 2 seconds, that request
-     is closed unanswered, and reloading the page in the browser tries again. The sign-in never
+     socket-table fallback, it can also make one of the browser's requests fail: a check can
+     take up to two table reads, so if another account fills the socket table until two reads
+     take more than 2 seconds, that request is closed unanswered, and reloading the page in the
+     browser tries again. How large a table that takes depends on the computer and its load;
+     the runs below show how close the measured runner came. The exact lookup, the default, is
+     not affected. The sign-in never
      accepts a request whose owner is unknown. Measured runs are listed below; they do not prove
      that no load could ever stop a sign-in. The person's browser must run under the same
      computer account as the app.
@@ -107,23 +115,42 @@ calls the client API. The WebView sees display identity and server answers only.
      slow lookup under a connection flood from another account, for `/start` and the callback;
    - the kernel answer and table parsing against fixed messages and rows;
    - on Linux CI, both real lookups on a self-connection, over IPv4 and dual-stack;
-   - on a Linux runner (Ubuntu 22.04) with two accounts, the real lookup and a stand-in
-     browser: the other account got no byte back from `/start` or the callback, even with the
-     exact `state`, over IPv4 and dual-stack. While it also flooded the listener with
-     connections and held many sockets, the browser's first request to `/start` and to the
-     callback succeeded in every trial. With the socket-table fallback forced and a large
-     socket table, 1 of 20 callbacks was closed unanswered because its check passed the
-     2-second limit, and the slowest success took over 3 seconds. That run used the earlier
-     fallback, in which every check read the table on its own; the shared reads described in
-     step 5 have not been re-run on that two-account setup;
-   - unit tests that checks share table reads and never use a read that began before they
-     asked, that exactly 16 checks run at once while later connections wait their turn, and
-     that a failed accept is retried after a pause instead of ending the sign-in;
-   - for the shared reads, a development-machine measurement only (WSL on Windows, pinned to
-     two cores, about 200,000 table rows), not a CI or release gate: one read took about 0.2 s,
-     and the slowest of 16 reads at once took 1.5 to 1.7 s before any lookup work. A script
-     that shared reads the same way measured the slowest of 16 checks at 0.42 to 0.46 s over 10
-     trials, two reads each; one earlier batch of three trials reached 1.6 s;
+   - on a Linux runner (Ubuntu 22.04, 4 CPUs) with two accounts, the real lookups and a
+     stand-in browser: the other account got no byte back from `/start` or the callback, even
+     with the exact `state`, over IPv4 and dual-stack, with either lookup. While the other
+     account flooded the listener with connections, the browser's first request was answered
+     in every trial with the exact lookup, within milliseconds, at every table size below;
+   - the same two-account setup with the socket-table fallback forced, while the other account
+     held listening sockets to grow the table and flooded the listener with connections. This
+     is a probe run in CI, not a release gate, and it runs the listener as a debug test build,
+     so each lookup is slower than in a release build. "Answered" is the browser's first
+     request, timed from connecting to the answer, which includes waiting in the system's queue
+     behind the other account's connections; the 2-second limit applies to the check alone.
+     Two runs, each with the earlier shared reads and with this hand-over built side by side:
+
+     | Table rows | Request | Earlier shared reads (run 1; run 2) | This hand-over (run 1; run 2) |
+     | --- | --- | --- | --- |
+     | ~20,000 | callback | 20 of 20, slowest 2.7 s; 19 of 20, slowest 3.1 s | 20 of 20, slowest 0.18 s; 20 of 20, slowest 0.31 s |
+     | ~20,000 | `/start` | 20 of 20, slowest 2.8 s; 20 of 20, slowest 2.9 s | 20 of 20, slowest 0.18 s; 20 of 20, slowest 0.30 s |
+     | ~100,000 | callback | 0 of 10 within 5 s, slowest 17 s; 0 of 10, slowest 16.5 s | 10 of 10, slowest 2.1 s; 10 of 10, slowest 1.0 s |
+     | ~100,000 | one lookup, no load | 0.87 s; 0.92 s | 0.23 s; 0.29 s |
+
+     In run 2 the browser connection's own check was also timed: at ~100,000 rows under load
+     it took at most 0.63 s with this hand-over (17 s before, past the limit), and the rest of
+     the answer time was the wait in the queue. Run 1 did not time the check on its own. On
+     the same runner type, `cat` read the ~100,000-row table in 0.23 s, so most of the earlier
+     lookup time was turning the whole table into text and splitting every row. In that table
+     the established connections come after about 100,000 listening sockets, so a read cannot
+     stop early at the connection; it looks for every waiting connection in one pass instead;
+   - fake table reads of 50 ms, with 16 checks back to back for 10 seconds, on the same runner:
+     in both runs, before this hand-over the slowest check waited the whole 10 s while about
+     200 reads started; with it, the slowest waited 0.10 s, that is two reads;
+   - unit tests with held fake reads: a check is decided by the first read that started after
+     it asked, even while a later read runs; checks that ask during a read all share the next
+     one, and only one read runs at a time; a failed read decides nothing and its other checks
+     take the next read; rows split across reads are parsed correctly. Also that exactly 16
+     checks run at once while later connections wait their turn, and that a failed accept is
+     retried after a pause instead of ending the sign-in;
    - on macOS CI, the real `NSWorkspace` hand-off called off the main thread, with addresses
      that open nothing.
 
