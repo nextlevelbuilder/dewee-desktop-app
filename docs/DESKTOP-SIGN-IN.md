@@ -98,12 +98,12 @@ calls the client API. The WebView sees display identity and server answers only.
      socket-table fallback, it can also make one of the browser's requests fail: a check can
      take up to two reads of each table it reads (step 5), more after a failed read, so if
      another account fills the socket table until those reads take more than 2 seconds, that
-     request is closed unanswered, and reloading the page in the browser tries again. How large a table that takes depends on the computer and its load;
-     the runs below show how close the measured runner came. The exact lookup, the default, is
-     not affected. The sign-in never
-     accepts a request whose owner is unknown. Measured runs are listed below; they do not prove
-     that no load could ever stop a sign-in. The person's browser must run under the same
-     computer account as the app.
+     request is closed unanswered, and reloading the page in the browser tries again. How
+     large a table that takes depends on the computer and its load; the runs below show how
+     close the measured runner came. The exact lookup, the default, is not affected. The
+     sign-in never accepts a request whose owner is unknown. Measured runs are listed below;
+     they do not prove that no load could ever stop a sign-in. The person's browser must run
+     under the same computer account as the app.
    - **macOS:** no helper process carries the address on its command line.
    - **Windows:** other standard accounts cannot read another account's process arguments, so
      nothing changes there.
@@ -113,7 +113,8 @@ calls the client API. The WebView sees display identity and server answers only.
    Verified so far:
    - unit tests on every platform with an injected account lookup and start page, including a
      slow lookup under a connection flood from another account, for `/start` and the callback;
-   - the kernel answer and table parsing against fixed messages and rows;
+   - the kernel answer and table parsing against fixed messages and rows, including rows for
+     one connection that disagree or whose owner cannot be read, which are never trusted;
    - on Linux CI, both real lookups on a self-connection, over IPv4 and dual-stack;
    - on a Linux runner (Ubuntu 22.04, 4 CPUs) with two accounts, the real lookups and a
      stand-in browser: the other account got no byte back from `/start` or the callback, even
@@ -126,7 +127,8 @@ calls the client API. The WebView sees display identity and server answers only.
      so each lookup is slower than in a release build. "Answered" is the browser's first
      request, timed from connecting to the answer, which includes waiting in the system's queue
      behind the other account's connections; the 2-second limit applies to the check alone.
-     Two runs, each with the earlier shared reads and with this hand-over built side by side:
+     Two runs, each with the earlier shared reads and with this hand-over built side by side.
+     In both, the stand-in browser connected over IPv4, so only the IPv4 table was read for it:
 
      | Table rows | Request | Earlier shared reads (run 1; run 2) | This hand-over (run 1; run 2) |
      | --- | --- | --- | --- |
@@ -141,16 +143,24 @@ calls the client API. The WebView sees display identity and server answers only.
      the same runner type, `cat` read the ~100,000-row table in 0.23 s, so most of the earlier
      lookup time was turning the whole table into text and splitting every row. In that table
      the established connections come after about 100,000 listening sockets, so a read cannot
-     stop early at the connection; it looks for every waiting connection in one pass instead;
+     stop early at the connection; it looks for every waiting connection in one pass instead.
+     A later run of the same setup, under a flood at least as heavy as in run 1, timed the
+     check alone for an IPv4 and a dual-stack browser connection, 30 trials each; every first
+     request was answered. With ~100,000 rows in the IPv4 table, the slowest check took 0.73 s
+     over IPv4 and 0.76 s over dual-stack. With the IPv6 table, which a dual-stack connection
+     is also looked up in, grown to ~100,000 rows as well, the slowest dual-stack check took
+     1.43 s;
    - fake table reads of 50 ms, with 16 checks back to back for 10 seconds, on the same runner:
      in both runs, before this hand-over the slowest check waited the whole 10 s while about
      200 reads started; with it, the slowest waited 0.10 s, that is two reads;
    - unit tests with held fake reads: a check is decided by the first read that started after
      it asked, even while a later read runs; checks that ask during a read all share the next
-     one, and only one read runs at a time; a failed read decides nothing and its other checks
-     take the next read; rows split across reads are parsed correctly. Also that exactly 16
-     checks run at once while later connections wait their turn, and that a failed accept is
-     retried after a pause instead of ending the sign-in;
+     one, and only one read runs at a time; a read shared by this account's connection and
+     another account's hands each the owner of its own row; a failed read decides nothing and
+     its other checks take the next read; a read that panics holds up no other check; rows
+     split across reads are parsed correctly. Also that exactly 16 checks run at once while
+     later connections wait their turn, and that a failed accept is retried after a pause
+     instead of ending the sign-in;
    - on macOS CI, the real `NSWorkspace` hand-off called off the main thread, with addresses
      that open nothing.
 
