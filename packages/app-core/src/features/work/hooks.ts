@@ -1,12 +1,13 @@
-import type { Availability } from "@dewee/core";
+import type { Availability, Transport } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useRuntime } from "../../runtime";
+import { useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
-import { classifyError, type SideEffectOutcome } from "./outcome";
+import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
 import { isResolved, type NativeState, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
 import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
 
@@ -119,9 +120,12 @@ function isFinal(outcome: unknown): boolean {
  * Send one side effect and record it for its session. The server state is re-read before
  * the answer is recorded, so the answer and the re-check arrive together when online.
  * Nothing here depends on mutation callbacks, which a session reset may strip.
+ * A failure is explained as a side effect (`sideEffectOutcome`): it is never sent again
+ * from here, and an unknown outcome is reconciled by the re-check.
  */
 async function sendAttempt<O>(
   qc: QueryClient,
+  transport: Pick<Transport, "state">,
   scope: WorkScope,
   kind: AttemptKind,
   id: string,
@@ -134,7 +138,7 @@ async function sendAttempt<O>(
   try {
     outcome = await send();
   } catch (err) {
-    outcome = classifyError(err);
+    outcome = sideEffectOutcome(err, transport.state());
   }
   try {
     await recheck();
@@ -295,15 +299,23 @@ function reconcile(qc: QueryClient, ...filters: { queryKey: readonly unknown[]; 
 /** Data is requested only when the server serves the feature or a demo runtime renders fixtures. */
 export const canQuery = (a: Availability) => a === "live" || a === "demo";
 
+// Every work-lane read below retries by the shared read rule (`useReadRetry`); side
+// effects are never retried (`retry: false`) and reconcile an unknown outcome instead.
+// Each read returns its key with the result, so a Try again held in place (`useRetryInPlace`)
+// belongs to this session's read.
+
 export function useApprovals(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
-  return useQuery({
-    queryKey: workKeys.approvals(scope),
+  const queryKey = workKeys.approvals(scope);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
     queryFn: async () => parseApprovalList(await transport.request("exec.approval.list", {})),
   });
+  return { ...query, queryKey };
 }
 
 /**
@@ -324,6 +336,7 @@ export function useDecision() {
     mutationFn: (d: Decision): Promise<SideEffectOutcome> =>
       sendAttempt(
         qc,
+        transport,
         scope,
         "decide",
         d.id,
@@ -344,22 +357,28 @@ export function useNativeTasks(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
-  return useQuery({
-    queryKey: workKeys.native(scope),
+  const queryKey = workKeys.native(scope);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
     queryFn: async () => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 })),
   });
+  return { ...query, queryKey };
 }
 
 export function useNativeTask(taskId: string, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
-  return useQuery({
-    queryKey: workKeys.nativeOne(scope, taskId),
+  const queryKey = workKeys.nativeOne(scope, taskId);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
     enabled: enabled && signedIn && taskId !== "",
     queryFn: async () => parseNativeTaskOne(await transport.request("native_task.get", { taskId })),
   });
+  return { ...query, queryKey };
 }
 
 /**
@@ -385,6 +404,7 @@ export function useStopTask() {
     mutationFn: (request: StopRequest): Promise<StopOutcome> =>
       sendAttempt(
         qc,
+        transport,
         scope,
         "stop",
         request.taskId,
@@ -399,33 +419,42 @@ export function useTeams(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
-  return useQuery({
-    queryKey: workKeys.teams(scope),
+  const queryKey = workKeys.teams(scope);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
     queryFn: async () => parseTeamList(await transport.request("teams.list", {})),
   });
+  return { ...query, queryKey };
 }
 
 export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
-  return useQuery({
-    queryKey: workKeys.teamTasks(scope, teamId ?? ""),
+  const queryKey = workKeys.teamTasks(scope, teamId ?? "");
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!teamId,
     queryFn: async () => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId })),
   });
+  return { ...query, queryKey };
 }
 
 export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
-  return useQuery({
-    queryKey: workKeys.teamTask(scope, teamId, taskId),
+  const queryKey = workKeys.teamTask(scope, teamId, taskId);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
     enabled: enabled && signedIn && teamId !== "" && taskId !== "",
     queryFn: async () => parseTeamTaskOne(await transport.request("teams.tasks.get", { teamId, taskId })),
   });
+  return { ...query, queryKey };
 }
 
 /**
@@ -436,9 +465,12 @@ export function useRunTimeline(runId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
-  return useQuery({
-    queryKey: workKeys.timeline(scope, runId ?? ""),
+  const queryKey = workKeys.timeline(scope, runId ?? "");
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!runId,
     queryFn: async () => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 })),
   });
+  return { ...query, queryKey };
 }

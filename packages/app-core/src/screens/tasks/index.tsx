@@ -1,13 +1,15 @@
-import { Button, Chip, Skeleton, StateNotice } from "@dewee/ui";
+import { Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { type Board, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useTeams, useTeamTasks } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
-import { DisabledAction, LoadError, loadErrorKind, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { DisabledAction, LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
 import { useWorkSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 import { ListView } from "./list-view";
 import { tasksMessages } from "./messages";
@@ -32,6 +34,12 @@ export default function TasksScreen() {
   const teams = useTeams(tasksOn);
   const teamId = params.get("team") ?? teams.data?.[0]?.id;
   const teamTasks = useTeamTasks(teamId, tasksOn);
+  // A person's Try again keeps each notice (and the focused button) in place while it runs,
+  // instead of the loading board replacing it.
+  const approvalsShown = useRetryInPlace(approvals);
+  const nativeShown = useRetryInPlace(native);
+  const teamsShown = useRetryInPlace(teams);
+  const teamTasksShown = useRetryInPlace(teamTasks);
 
   const set = (key: string, value: string | null) =>
     setParams((p) => {
@@ -56,10 +64,13 @@ export default function TasksScreen() {
   const signedOut = useWorkSignedOut();
   if (signedOut && (tasksOn || approvalsOn)) return <WorkSignedOut />;
   // A disabled query reports pending, so each source counts as loading only when it is on.
+  // A source whose failure is held on screen during a retry is failed, not loading.
+  const pending = (q: { isPending: boolean }, shown: { failed: boolean }) => q.isPending && !shown.failed;
   const loading =
-    (tasksOn && (native.isPending || teams.isPending || (!!teamId && teamTasks.isPending))) || (approvalsOn && approvals.isPending);
-  const primaryError = tasksOn && native.isError ? native : approvalsOn && approvals.isError ? approvals : null;
-  const teamError = !tasksOn ? null : teams.isError ? teams : teamTasks.isError ? teamTasks : null;
+    (tasksOn && (pending(native, nativeShown) || pending(teams, teamsShown) || (!!teamId && pending(teamTasks, teamTasksShown)))) ||
+    (approvalsOn && pending(approvals, approvalsShown));
+  const primaryError = tasksOn && nativeShown.failed ? nativeShown : approvalsOn && approvalsShown.failed ? approvalsShown : null;
+  const teamError = !tasksOn ? null : teamsShown.failed ? teamsShown : teamTasksShown.failed ? teamTasksShown : null;
   const empty = tasksOn && !loading && !primaryError && !teamError && boardSize(board) === 0;
 
   return (
@@ -127,7 +138,8 @@ export default function TasksScreen() {
       {primaryError && (
         <LoadError
           error={primaryError.error}
-          onRetry={() => primaryError.refetch()}
+          onRetry={primaryError.retry}
+          busy={primaryError.busy}
           next={
             <Link className="btn" to="/chat">
               {t("emptyAction")}
@@ -140,9 +152,7 @@ export default function TasksScreen() {
           tone="warn"
           title={t("teamsErrorTitle")}
           body={t("teamsError")}
-          action={
-            loadErrorKind(teamError.error) === "retry" ? <Button onClick={() => teamError.refetch()}>{tw("retry")}</Button> : undefined
-          }
+          action={<ReadRetry error={teamError.error} onRetry={teamError.retry} busy={teamError.busy} />}
         />
       )}
       {tasksOn && teams.data?.length === 0 && <p className="small muted">{t("noTeams")}</p>}
@@ -163,6 +173,15 @@ export default function TasksScreen() {
       )}
     </main>
   );
+}
+
+/**
+ * Try again for a failed read, shown only when asking again can help (by the shared read
+ * rule). `busy` keeps it in place, inert, while a retry runs.
+ */
+function ReadRetry({ error, onRetry, busy }: { error: unknown; onRetry: () => void; busy: boolean }) {
+  const failure = useReadFailure(error);
+  return failure.retryable ? <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} /> : null;
 }
 
 function BoardView({ board, loading }: { board: Board; loading: boolean }) {

@@ -7,6 +7,7 @@ import { formatMoney } from "../../features/agents/model";
 import { useDemoSamples } from "../../features/agents/samples";
 import { ActionsOff, LaneDemoBadge, LoadError, OffButton, StatCard } from "../../features/agents/ui";
 import { useLocale, useRuntime, useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
 import { agentsMessages } from "./messages";
 import { CapabilitiesCard, RoomsCard } from "./profile-cards";
 
@@ -44,9 +45,11 @@ export function AgentProfileView({
   const tl = useT(laneMessages);
   const { demo } = useRuntime();
   const query = useAgentProfile(agentId);
+  // Try again keeps its notice and focus in place while it runs, as on the roster.
+  const shown = useRetryInPlace(query);
+  if (shown.failed) return <LoadError error={shown.error} onRetry={shown.retry} busy={shown.busy} notFoundBody={t("notFoundBody")} />;
   if (query.isPending) return <Skeleton lines={5} />;
-  if (query.isError || !query.data)
-    return <LoadError error={query.error ?? NOT_FOUND} onRetry={() => void query.refetch()} notFoundBody={t("notFoundBody")} />;
+  if (!query.data) return <LoadError error={NOT_FOUND} onRetry={shown.retry} notFoundBody={t("notFoundBody")} />;
   const profile = query.data;
   const name = profile.name ?? rosterName;
   return (

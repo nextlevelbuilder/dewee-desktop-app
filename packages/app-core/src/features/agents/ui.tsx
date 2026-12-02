@@ -45,8 +45,20 @@ const BAD_TONE = new Set<ReadFailureKind>(["unknown", "unreadable", "invalid"]);
  * The one notice explaining a failed read on a screen, for every kind the shared
  * classifier knows. Each has a human message and one next action: sign in (and
  * come back here afterwards), try again when retrying can help, or go back Home.
+ * `busy` marks a Try again in flight (see `useRetryInPlace`): the button stays where
+ * it is, inert, with its reason.
  */
-export function LoadError({ error, onRetry, notFoundBody }: { error: unknown; onRetry: () => void; notFoundBody?: string }) {
+export function LoadError({
+  error,
+  onRetry,
+  notFoundBody,
+  busy = false,
+}: {
+  error: unknown;
+  onRetry: () => void;
+  notFoundBody?: string;
+  busy?: boolean;
+}) {
   const t = useT(laneMessages);
   const location = useLocation();
   const failure = useReadFailure(error);
@@ -57,7 +69,7 @@ export function LoadError({ error, onRetry, notFoundBody }: { error: unknown; on
         {t("signIn")}
       </Link>
     ) : failure.retryable ? (
-      <RetryAction failure={failure} error={error} onRetry={onRetry} />
+      <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} />
     ) : (
       <Link className="btn" to="/">
         {t("backHome")}
