@@ -43,6 +43,8 @@ jobs:
               - 'biome.json'
             rust:
               - 'apps/desktop/src-tauri/**'
+              # The Rust tests embed the shared view proxy and its test vectors.
+              - 'contracts/app-view/**'
             workflows:
               - '.github/workflows/**'
 
