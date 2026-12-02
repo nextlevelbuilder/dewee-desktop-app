@@ -183,6 +183,20 @@ describe("useChatSession outbox", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("cancels a history read that is still waiting when the conversation closes", async () => {
+    let signal: AbortSignal | undefined;
+    const { unmount } = harness({
+      "chat.history": (_params, _emit, options) => {
+        signal = options?.signal;
+        return new Promise(() => {});
+      },
+    });
+    await waitFor(() => expect(signal).toBeDefined());
+    expect(signal?.aborted).toBe(false);
+    unmount();
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+  });
+
   it("reports denied history without retrying it", async () => {
     const history = vi.fn(() => {
       throw new RpcError({ code: "PERMISSION_DENIED", message: "no access" });
