@@ -31,7 +31,7 @@ export interface UserIdentity {
 
 /**
  * - rejected: the upstream refused the grant itself; the sign-in is over. Per the proposed
- *   contract (nextlevelbuilder/dewee#3360): a bad or expired code is `invalid_grant` (400); a
+ *   contract (tracked upstream): a bad or expired code is `invalid_grant` (400); a
  *   refresh token that is unknown is `unauthenticated` (401), expired `token_expired` (401),
  *   and revoked or replayed `token_revoked` (401).
  * - client_auth: the upstream refused this Worker as a client (`invalid_client`,

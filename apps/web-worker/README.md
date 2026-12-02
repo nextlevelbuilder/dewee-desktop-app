@@ -2,8 +2,9 @@
 
 One Cloudflare Worker per environment serves the Dewee Chat web/PWA build (`apps/web/dist`) and
 its server-side BFF under `/bff/*`. The BFF is the confidential first-party client
-`dewee-chat-web` of the Dewee first-party client contract (upstream nextlevelbuilder/dewee#3228,
-relay under `/api/client/v1`). The contract is proposed upstream and not enabled anywhere yet.
+`dewee-chat-web` of the Dewee first-party client contract (tracked upstream, relay under
+`/api/client/v1`). The contract is merged upstream; sign-in is switched on for staging
+only, where it works once the upstream serves it there.
 
 | Environment | Worker | Hostname | Deployed by |
 | --- | --- | --- | --- |
@@ -187,12 +188,11 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
     or message; a code outside the known contract codes and `http_<status>` is logged as
     `other`), so a new
     upstream code shows up in the logs instead of passing as an outage.
-  - A lost refresh answer ends the sign-in (upstream nextlevelbuilder/dewee#3377). If the
+  - A lost refresh answer ends the sign-in (tracked upstream). If the
     upstream rotated the pair but the answer never arrived (network loss, the 15 s refresh
     timeout, the Durable Object restarting during a deploy), the next refresh sends the old token,
     the upstream treats it as a replay and revokes the sign-in. The app asks to sign in again and
-    restores the page. A fix needs the upstream grace window or idempotent refresh that #3377
-    proposes.
+    restores the page. A fix needs the grace window or idempotent refresh proposed upstream.
   - Upstream 4xx error envelopes, including `membership_suspended`, `client_unavailable`,
     `rate_limited` and `run_in_progress`, pass through unchanged, and so do 2xx answers and event
     streams. A plain upstream 404 (client API switched off) becomes `client_api_unavailable`.
@@ -224,7 +224,7 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
 | Name | Kind | Value |
 | --- | --- | --- |
 | `APP_ORIGIN` | var (`wrangler.jsonc`) | This app's exact origin. The redirect URI is `APP_ORIGIN` + `/bff/auth/callback`. |
-| `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Exactly `1` offers sign-in. Ships `0` (dark) in every environment. |
+| `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Exactly `1` offers sign-in. `1` on staging; `0` (dark) in production and for local `wrangler dev`. |
 | `DEWEE_ISSUER` | secret | The Dewee issuer origin of the environment. Not committed. |
 | `DEWEE_CHAT_WEB_CLIENT_SECRET` | secret | The confidential client secret (`dcs_` + 43 characters), issued by the Dewee operator. |
 | `DEWEE_CHAT_APP_VIEW_ORIGIN` | var (`wrangler.jsonc`) | Optional. The exact origin (lowercase, no path) that serves the mini-app view proxy; see [Mini-app view sandbox origin](#mini-app-view-sandbox-origin). Unset in every environment. |
@@ -236,20 +236,37 @@ this repository. It is not confidential: `/bff/session` and the sign-in redirect
 every visitor, so nothing may rely on it being hidden. Otherwise `/bff/session` reports `unavailable`, the
 relay answers 503, and the app explains that sign-in is not available.
 
-### Turning sign-in on (staging first, after the upstream contract is enabled there)
+### Turning sign-in on
+
+Staging has it on; production stays off. For an environment, first put both secrets (the release
+workflow does not manage them; each is entered on standard input, never on the command line):
 
 ```sh
 cd apps/web-worker
-pnpm exec wrangler secret put DEWEE_ISSUER --env staging
-pnpm exec wrangler secret put DEWEE_CHAT_WEB_CLIENT_SECRET --env staging
+pnpm exec wrangler secret put DEWEE_ISSUER --env <env>
+pnpm exec wrangler secret put DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>
 ```
 
-Then set `DEWEE_CHAT_SIGN_IN_ENABLED` to `"1"` for `env.staging` in a reviewed pull request. The
-next beta release deploys it. The upstream registers the redirect
-`https://staging.chat.dewee.sh/bff/auth/callback` for this client.
+Then set `DEWEE_CHAT_SIGN_IN_ENABLED` to `"1"` for that environment in a reviewed pull request,
+which the next release of that environment deploys. The upstream registers the redirect
+`APP_ORIGIN` + `/bff/auth/callback` for this client per environment. `src/wrangler-config.test.ts`
+pins production and local development at `"0"` and accepts `"0"` or `"1"` on staging, so turning
+on another environment also changes that test.
+
+**Rollback.** Set the staging variable back to `"0"` in a reviewed pull request; the next release
+deploys it. The test accepts either staging value, so this one-line change passes CI without a
+test change.
 
 **Kill switch.** `pnpm exec wrangler secret delete DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>` takes
 effect at once: no new sign-in, refresh or relay call. The upstream flags stay the authority.
+
+**What neither ends.** With the variable at `"0"` or the client secret removed, the Worker can no
+longer reach the upstream for a session: sign-out still deletes the session here but answers
+`revoked: false`, and the upstream sign-in is not revoked. Sessions nobody signed out of stay
+stored, and valid upstream, until their refresh lifetime ends, and they come back if sign-in is
+turned on again before then. To end sign-ins at once, use the upstream kill switch or revocation,
+which stays the authority. After the kill switch, turning sign-in on again needs the operator to
+release the client secret and put it again; the variable alone is not enough.
 
 ## Deploying
 
@@ -356,8 +373,8 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 
 - Several things wait on upstream follow-ups:
   - starting a brand-new conversation: the relay has no route to create an empty conversation
-    (nextlevelbuilder/dewee#3376). The web app shows it as not available yet;
-  - a lost refresh answer ends the sign-in (nextlevelbuilder/dewee#3377 proposes a grace window or
+    (tracked upstream). The web app shows it as not available yet;
+  - a lost refresh answer ends the sign-in (tracked upstream, with a proposed grace window or
     idempotent refresh);
   - run status;
   - setup-card actions (`ui_action` frames are not shown).
