@@ -9,7 +9,7 @@ import {
   verifiedKey,
 } from "../../../../packages/app-core/src/features/conversation/verified-key";
 import { probeBff } from "./bff-runtime";
-import { type TabEnvironment, watchOtherTabs } from "./other-tabs";
+import { RECHECK_INTERVAL_MS, type TabEnvironment, watchOtherTabs } from "./other-tabs";
 
 const ISSUER = "https://issuer.example";
 type Person = { id: string; email: string; displayName: string; csrf: string };
@@ -52,13 +52,15 @@ function sharedSession() {
   };
 }
 
-/** A window and document whose focus and visibility the test controls. */
+/** A window and document whose focus, visibility and clock the test controls. */
 function tabEnvironment() {
   const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" as DocumentVisibilityState });
   const win = new EventTarget();
-  const env: TabEnvironment = { win, doc };
+  const clock = { now: 1_000_000 };
+  const env: TabEnvironment = { win, doc, now: () => clock.now };
   return {
     env,
+    clock,
     show: () => {
       doc.visibilityState = "visible";
       doc.dispatchEvent(new Event("visibilitychange"));
@@ -153,13 +155,37 @@ describe("an idle page and the tabs around it", () => {
     await waitFor(() => expect(adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
   });
 
-  it("reads once for a focus and a visibility change that arrive together", async () => {
+  it("reads at most once per interval for focus and visibility, so tab switching never spends the session limit", async () => {
     const { server, tabs } = await tab();
     const before = server.sessionReads.length;
     tabs.show();
     tabs.focus();
+    tabs.hide();
+    tabs.show();
     await waitFor(() => expect(server.sessionReads.length).toBe(before + 1));
+    tabs.clock.now += RECHECK_INTERVAL_MS - 1;
+    tabs.focus();
     await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(server.sessionReads.length).toBe(before + 1);
+
+    tabs.clock.now += 1;
+    tabs.focus();
+    await waitFor(() => expect(server.sessionReads.length).toBe(before + 2));
+  });
+
+  it("reads an announced sign-out at once, even right after a focus read", async () => {
+    const { server, adapter, account, tabs } = await tab();
+    tabs.focus();
+    await waitFor(() => expect(server.sessionReads.length).toBe(2));
+    server.signInAs(B);
+    await otherTabSignsOut(account);
+    await waitFor(() => expect(adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
+  });
+
+  it("makes one session read for reasons that arrive while one is under way", async () => {
+    const { server, adapter } = await tab();
+    const before = server.sessionReads.length;
+    await Promise.all([adapter.recheckSession(), adapter.recheckSession()]);
     expect(server.sessionReads.length).toBe(before + 1);
   });
 

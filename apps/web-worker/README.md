@@ -81,13 +81,14 @@ browser's `Origin`, cookies or headers.
     refresh. Every other session read works as before.
   - Refusals are logged as `bff.account_changed` or `bff.client_outdated` with the operation name
     only, never an account id. Both codes are in the log allowlist.
-  - Every relay answer that comes from the upstream's answer carries the session's account in the
+  - Every relay answer that carries what the upstream answered has the session's account in the
     same `x-dewee-account` header, so a page acting for another account can discard it unread:
     the relayed answer itself, errors included; the Worker's replacement for an upstream answer it
     cannot pass on (`502 upstream_invalid`, `404 client_api_unavailable`); and the cached workspace
-    list. Answers the Worker gives without an upstream answer carry no account data and no header:
-    request validation, the refusals above, a session that ended (`401`) and an unreachable
-    upstream (`503`).
+    list. The Worker's own fixed answers carry no account data and no header: request
+    validation, the refusals above, a session that ended (`401 session_ended`, also when the
+    upstream refused a token again after a refresh) and an upstream that could not be reached or
+    refreshed (`503 upstream_unavailable`).
   - The account check reads the stored session (`identity()`) before the access token is loaded,
     so a relay read makes one more Durable Object call than before. The check needs the stored
     account before anything can refresh a token, and keeping it a separate read keeps the
@@ -249,9 +250,10 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 - **Account changed in another tab.** A page is bound to the account of the first session it read
   and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
   for another account. It learns the account changed from any of these:
-  - a session read for another account. An idle page reads the session again when it is shown or
-    focused, and when another tab of the app announces a sign-out; a busy page finds out from its
-    next request;
+  - a session read for another account. An idle page reads the session again when another tab of
+    the app announces a sign-out, and when it is shown or focused (at most once every 5 seconds,
+    because session reads count against the per-address session limit that relay requests share);
+    a busy page finds out from its next request;
   - a `409 account_changed`;
   - a relay answer of any status (success or error) naming another account.
 
