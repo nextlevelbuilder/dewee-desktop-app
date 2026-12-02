@@ -2,10 +2,11 @@ import type { Transport } from "@dewee/core";
 import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
-import { readRequest } from "../../shared/read-retry";
+import { readRequest, useReadRetry } from "../../shared/read-retry";
+import { useRetryInPlace } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
-import { retryOnce, sendFailure } from "./errors";
+import { sendFailure } from "./errors";
 import { parseAgentEvent, parseHistory } from "./parse";
 import { useConversationScope } from "./scope";
 import type { ChatMessage } from "./types";
@@ -125,13 +126,16 @@ export function useChatSession(target: ChatTarget | null) {
   /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
   const current = state.owner === owner;
 
+  const historyOptions = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession });
   const history = useQuery({
-    ...historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession }),
+    ...historyOptions,
     enabled: !!agentId && !!sessionKey,
-    retry: retryOnce,
+    ...useReadRetry(historyOptions.queryKey),
     // The transport, not the browser's online flag, knows whether the Gateway is reachable.
     networkMode: "always",
   });
+
+  const historyShown = useRetryInPlace({ ...history, queryKey: historyOptions.queryKey });
 
   // A new conversation or identity starts clean, apart from its own kept unsettled messages.
   // When only verification changed (the sign-in adapter finished loading, say), the same
@@ -241,7 +245,7 @@ export function useChatSession(target: ChatTarget | null) {
         await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true });
         settleSend(from, id, { delivery: "sent" });
       } catch (err) {
-        const f = sendFailure(err, transport.state() === "connected");
+        const f = sendFailure(err, transport.state());
         settleSend(from, id, {
           delivery: f.delivery,
           failure: f.delivery === "failed" ? { retryable: f.retryable, reason: f.reason } : undefined,
@@ -369,9 +373,15 @@ export function useChatSession(target: ChatTarget | null) {
     messages,
     run: current ? state.run : null,
     connection,
-    historyStatus: history.status,
-    historyError: history.error,
-    reloadHistory: history.refetch,
+    // A failed read stays explained, with its Try again in place, while that retry runs.
+    historyStatus: historyShown.failed ? "error" : history.status,
+    historyError: historyShown.error,
+    historyBusy: historyShown.busy,
+    // After a failure, Try again keeps the notice in place; with history on screen it is a plain reload.
+    reloadHistory: async () => {
+      if (historyShown.failed) historyShown.retry();
+      else await history.refetch();
+    },
     stopError,
     unkept,
     discardUnkept,

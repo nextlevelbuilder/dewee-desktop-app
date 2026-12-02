@@ -14,8 +14,8 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import { readFailure } from "../../shared/read-failure";
 import { useSession } from "../../shell/session";
-import { failureKind } from "./errors";
 import { discardUnsettled } from "./unsettled";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
 
@@ -189,7 +189,7 @@ describe("useChatSession outbox", () => {
     });
     const { result } = harness({ "chat.history": history });
     await waitFor(() => expect(result.current.historyStatus).toBe("error"));
-    expect(failureKind(result.current.historyError)).toBe("denied");
+    expect(readFailure(result.current.historyError, "connected")).toMatchObject({ kind: "denied", retryable: false });
     expect(history).toHaveBeenCalledTimes(1);
   });
 

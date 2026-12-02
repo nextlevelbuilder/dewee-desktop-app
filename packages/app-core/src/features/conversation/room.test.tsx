@@ -253,4 +253,98 @@ describe("live conversations", () => {
     expect(await screen.findByText("You don't have access to this conversation")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
+
+  it("asks a signed-out person to sign in again for history, without a Try again", async () => {
+    setupLive("/chat/s-1", {
+      "sessions.list": liveSessions,
+      "agents.list": agentsList,
+      "chat.history": () => {
+        throw new RpcError({ code: "IDENTITY_REQUIRED", message: "sign in" });
+      },
+    });
+    await flush(50);
+    expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toBe("/login");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("says history is out of reach for someone removed from the workspace, without a Try again", async () => {
+    setupLive("/chat/s-1", {
+      "sessions.list": liveSessions,
+      "agents.list": agentsList,
+      "chat.history": () => {
+        throw new RpcError({ code: "TENANT_ACCESS_REVOKED", message: "removed" });
+      },
+    });
+    await flush(50);
+    expect(await screen.findByText("You're not a member of this workspace")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("keeps the history notice and its Try again in place, busy, until the retry answers", async () => {
+    let answer: ((v: unknown) => void) | null = null;
+    let hang = false;
+    setupLive("/chat/s-1", {
+      "sessions.list": liveSessions,
+      "agents.list": agentsList,
+      "chat.history": () => {
+        if (!hang) throw new Error("socket closed");
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    await flush(3_000);
+    expect(await screen.findByText("Couldn't load messages. Your draft is kept.")).toBeTruthy();
+    hang = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await flush(50);
+    expect(answer).not.toBeNull();
+    expect(screen.getByText("Couldn't load messages. Your draft is kept.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Trying again…")).toBeTruthy();
+    await act(async () => answer?.({ messages: [{ role: "user", content: "Gửi báo giá", timestamp: 1_700_000_000_000 }] }));
+    await flush(50);
+    expect(await screen.findByText("Gửi báo giá")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load messages. Your draft is kept.")).toBeNull();
+  });
+
+  it("keeps the conversation list's Try again in place, busy, until the retry answers", async () => {
+    let answer: ((v: unknown) => void) | null = null;
+    let hang = false;
+    setupLive("/chat", {
+      "sessions.list": () => {
+        if (!hang) throw new Error("socket closed");
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+      "agents.list": agentsList,
+    });
+    await flush(3_000);
+    expect(await screen.findByText("Couldn't load conversations.")).toBeTruthy();
+    hang = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await flush(50);
+    expect(answer).not.toBeNull();
+    expect(screen.getByText("Couldn't load conversations.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" }).getAttribute("aria-disabled")).toBe("true");
+    await act(async () => answer?.({ sessions: [{ key: "s-1", agentId: "quote", label: "Supplier quotes" }] }));
+    await flush(50);
+    expect((await screen.findAllByText("Supplier quotes")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Couldn't load conversations.")).toBeNull();
+  });
+
+  it("asks a signed-out person to sign in again when the conversation list is refused, without a Try again", async () => {
+    setupLive("/chat", {
+      "sessions.list": () => {
+        throw new RpcError({ code: "IDENTITY_REQUIRED", message: "sign in" });
+      },
+      "agents.list": agentsList,
+    });
+    await flush(50);
+    expect(await screen.findByText("This page shows your workspace data after you sign in with Dewee.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sign in" }).getAttribute("href")).toBe("/login");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
 });
