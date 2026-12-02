@@ -51,8 +51,8 @@ export interface ChatMessage {
    */
   landed?: boolean;
   /**
-   * History appeared to hold this message, but its own send ended with an unknown outcome.
-   * Shown as "Couldn't confirm" until the user checks it; never dropped or resent on its own.
+   * Its send ended with an unknown outcome and history appears to hold it: shown as
+   * "Couldn't confirm" until the user checks. See `reconcileLocal` for the full rule.
    */
   unconfirmed?: boolean;
   /** Agent reply scoped to the person who asked ("for {name}"). */

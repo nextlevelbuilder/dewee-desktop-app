@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startDemo } from "../features/start/demo-registry";
 import { createTestRuntime, renderScreen, restoreDemoSession, stubMatchMedia } from "../features/start/test-runtime.test-utils";
@@ -73,7 +73,12 @@ describe("demo shell per account", () => {
       await waitFor(() => expect(router.state.location.pathname).toBe("/login"), SETTLE);
       expect(useSession.getState().inboxCount).toBe(0);
 
-      fireEvent.click(await screen.findByLabelText("Switch to Duy · Nhà Sách Mây", undefined, SETTLE));
+      // A signed-out account is no longer stored, so sign-in does not offer it; the other one stays.
+      await screen.findByLabelText("Switch to Duy · Công ty Minh An", undefined, SETTLE);
+      expect(screen.queryByLabelText("Switch to Duy · Nhà Sách Mây")).toBeNull();
+      // Signing in to it again (the demo's stand-in for the browser step), then home as sign-in does.
+      await act(() => signIn.switchTo("acc-cloud", signal()).then(() => undefined));
+      await act(() => router.navigate("/"));
 
       // The route changes before the shell has rendered the refilled dock, so wait on the dock itself.
       await waitFor(() => {

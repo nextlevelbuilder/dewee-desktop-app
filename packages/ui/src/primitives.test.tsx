@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { OverflowText } from "./overflow-text";
 import { DemoBadge, ReasonButton, UiLocaleContext } from "./primitives";
 import { Tabs } from "./tabs";
 
@@ -59,5 +60,13 @@ describe("Tabs markup", () => {
     expect(html).toContain('id="runs-tab-a" aria-selected="false" aria-controls="runs-panel-a" tabindex="-1"');
     expect(html).toContain('id="runs-tab-b" aria-selected="true" aria-controls="runs-panel-b" tabindex="0"');
     expect(html).toContain('<span class="tab-badge">2</span>');
+  });
+});
+
+describe("OverflowText", () => {
+  it("renders the text once, in a button out of the tab order until it is measured as cut off, with no popover", () => {
+    expect(renderToStaticMarkup(<OverflowText text="# ops-đơn-hàng" className="x" />)).toBe(
+      '<span class="ovt x"><button type="button" class="ovt-text" tabindex="-1"># ops-đơn-hàng</button></span>',
+    );
   });
 });

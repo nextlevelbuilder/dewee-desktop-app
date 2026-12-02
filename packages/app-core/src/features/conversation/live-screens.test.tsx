@@ -2,7 +2,7 @@
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import NewRoomScreen from "../../screens/new-room";
@@ -10,6 +10,7 @@ import SearchScreen from "../../screens/search";
 import ThreadScreen from "../../screens/thread";
 import WidgetsScreen from "../../screens/widgets";
 import { useSession } from "../../shell/session";
+import { discardUnsettled } from "./unsettled";
 
 /** Renders a screen as a live (non-demo) build sees it: no sample data, no fixture methods. */
 function renderLive(path: string, route: string, element: ReactNode) {
@@ -25,17 +26,17 @@ function renderLive(path: string, route: string, element: ReactNode) {
         openExternal: () => {},
       }}
     >
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path={route} element={element} />
-        </Routes>
-      </MemoryRouter>
+      {/* A data router, as the app uses: conversation screens guard leaving with `useBlocker`. */}
+      <RouterProvider router={createMemoryRouter([{ path: route, element }], { initialEntries: [path] })} />
     </RuntimeProvider>,
   );
 }
 
 describe("conversation screens in a live build", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    discardUnsettled();
+  });
 
   it("explains that direct messages need server support", () => {
     renderLive("/dm/p-1", "/dm/:peerId?", <ThreadScreen />);

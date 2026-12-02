@@ -342,6 +342,9 @@ function Opener({ variant, keepOpener = true }: { variant: "panel" | "sheet"; ke
         </button>
       )}
       <section className="cv-main">
+        <div className="cv-head">
+          <h1 tabIndex={-1}>Room</h1>
+        </div>
         <textarea aria-label="Message" />
         <button type="button" onClick={() => setOpen(false)}>
           Hide app
@@ -382,14 +385,24 @@ describe("focus around the mini-app panel", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it.each(["panel", "sheet"] as const)("%s: when the opener is gone, focus goes to the composer", async (variant) => {
-    const opener = showOpener(variant, false);
+  it("panel: when the opener is gone, focus goes to the composer", async () => {
+    const opener = showOpener("panel", false);
     await frame();
     expect(opener.isConnected).toBe(false);
     const close = headerClose();
     act(() => close.focus());
     fireEvent.keyDown(close, { key: "Escape" });
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }));
+  });
+
+  it("sheet: when the opener is gone, focus goes to the room header, never the composer (it would raise a touch keyboard)", async () => {
+    const opener = showOpener("sheet", false);
+    await frame();
+    expect(opener.isConnected).toBe(false);
+    const close = headerClose();
+    act(() => close.focus());
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Room" }));
   });
 
   it("does not move focus the user already put elsewhere when the panel closes", async () => {
