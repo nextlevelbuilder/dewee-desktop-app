@@ -167,7 +167,7 @@ Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox c
 
 **Pre-build gates.** No implementation issue is opened for this direction, and no build lane is assigned, until all of these close. That covers lanes 2 and 3, the lane-4 data-model wiring and the host bridge (#151). Third-party `ui://` apps follow the narrower rule after the list.
 1. The A2UI 1.0 and latest ext-apps specifications are read, and field names are fixed from them.
-2. #158 is resolved: whether WebView2 can disable WebRTC for the mini-app origin is established, and WebRTC and preconnect egress from mini-app views is either closed, or accepted by an explicit owner decision under the bounded policy that #158 describes.
+2. #158 is resolved: whether WebView2 can disable WebRTC for the mini-app origin is established, and WebRTC and preconnect egress from mini-app views is either closed, or accepted by an explicit owner decision with a bounded policy, as #158 requires.
 3. The two upstream facts on dewee#3419 are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
 4. Independent security QA of lane 3.
 5. An independent QA re-read of the host bridge design at `fdb3bc6` (branch `docs/mini-app-host-bridge`, on hold). The bridge stays on hold until this closes.
