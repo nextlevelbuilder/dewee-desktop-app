@@ -9,12 +9,14 @@
 //
 // Build:  node debug-port-config.mjs 9333 > overlay.json, then from apps/desktop:
 //         VITE_DEWEE_DEMO=1 pnpm tauri build --debug --no-bundle --config <absolute path to overlay.json>
-// Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
+// Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>] [--strict-gaps]
 //         --port must match the port the build was given.
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
-// A known gap (an escape the frame policy cannot stop yet, tracked in an issue) prints as
-// GAP and as a CI warning without failing the run; it fails once it stops reproducing, so
-// the check is promoted instead of passing silently.
+// A known gap (an escape the frame policy cannot stop yet, tracked in an issue) never
+// fails the run while it reproduces: it prints as GAP and as a CI warning. When it stops
+// reproducing it prints as CLOSED with a warning to update this test and the issue, and
+// fails the run only with --strict-gaps (the weekly run), so a WebView2 update that
+// changes a gap shows up there rather than on unrelated pull requests.
 
 import { execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
@@ -34,6 +36,8 @@ const { values: options } = parseArgs({
     port: { type: "string", default: "9333" },
     // Opens the system browser once, to prove a command that ran would be seen.
     "with-browser-control": { type: "boolean", default: false },
+    // Fail the run when a known gap stops reproducing, instead of warning.
+    "strict-gaps": { type: "boolean", default: false },
     out: { type: "string", default: resolve(here, "evidence") },
   },
 });
@@ -390,18 +394,20 @@ function check(name, ok, detail) {
   checks.push({ name, ok: Boolean(ok), status: ok ? "pass" : "fail", detail });
 }
 /**
- * A known escape the frame policy cannot stop yet: reported as a gap while it reproduces,
- * and a failure once it does not, so the check is promoted rather than passing quietly.
- * Without the host control (`controlled` false) the result proves nothing either way.
+ * A known escape the frame policy cannot stop yet: reported as a gap while it reproduces.
+ * Once it does not, it is reported as closed, a warning to update this test and the issue,
+ * and fails the run only with --strict-gaps. Without the host control (`controlled`
+ * false) the result proves nothing either way; that control is an ordinary check.
  */
 function gap(name, reproduced, controlled, detail) {
   const note = !controlled
     ? "inconclusive: the host control saw nothing, so this probe proves nothing"
-    : `no longer reproduces: make this an ordinary check and close ${EGRESS_ISSUE}`;
+    : `gap closed: update run.mjs and ${EGRESS_ISSUE}`;
+  const closed = options["strict-gaps"] ? "fail" : "closed";
   checks.push({
     name: `known gap (${EGRESS_ISSUE}): ${name}`,
-    ok: Boolean(reproduced),
-    status: reproduced ? "gap" : "fail",
+    ok: Boolean(reproduced) || closed === "closed",
+    status: reproduced ? "gap" : closed,
     detail: reproduced ? detail : { note, ...detail },
   });
 }
@@ -1017,9 +1023,13 @@ if (failure) evidence.error = String(failure.message ?? failure);
 mkdirSync(options.out, { recursive: true });
 writeFileSync(join(options.out, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
 
-for (const { name, status } of checks) console.log(`${{ pass: "PASS", fail: "FAIL", gap: "GAP " }[status]}  ${name}`);
+const LABELS = { pass: "PASS  ", fail: "FAIL  ", gap: "GAP   ", closed: "CLOSED" };
+for (const { name, status } of checks) console.log(`${LABELS[status]}  ${name}`);
 if (process.env.GITHUB_ACTIONS) {
-  for (const { name, status } of checks) if (status === "gap") console.log(`::warning title=Known gap::${name}`);
+  for (const { name, status } of checks) {
+    if (status === "gap") console.log(`::warning title=Known gap::${name}`);
+    if (status === "closed") console.log(`::warning title=Gap closed, update run.mjs and ${EGRESS_ISSUE}::${name}`);
+  }
 }
 if (evidence.webrtcBlockDirective) console.log(`\nCSP webrtc 'block' on this engine: ${evidence.webrtcBlockDirective}`);
 if (failure) {
@@ -1028,7 +1038,8 @@ if (failure) {
 }
 const failed = checks.filter((c) => c.status === "fail").length;
 const gaps = checks.filter((c) => c.status === "gap").length;
+const closed = checks.filter((c) => c.status === "closed").length;
 console.log(
-  `\n${checks.length - failed - gaps} passed, ${gaps} known gaps (${EGRESS_ISSUE}), ${failed} failed. Evidence: ${join(options.out, "evidence.json")}`,
+  `\n${checks.length - failed - gaps - closed} passed, ${gaps} known gaps and ${closed} closed (${EGRESS_ISSUE}), ${failed} failed. Evidence: ${join(options.out, "evidence.json")}`,
 );
 process.exit(failed ? 1 : 0);

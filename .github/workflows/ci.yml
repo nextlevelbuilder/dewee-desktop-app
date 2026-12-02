@@ -48,15 +48,19 @@ jobs:
               - 'apps/desktop/src-tauri/**'
               # The Rust tests embed the shared view proxy and its test vectors.
               - 'contracts/app-view/**'
-            # What the desktop escape test exercises: the app, the shared packages and
-            # proxy contract it renders, and the test itself.
+            # What the desktop escape test exercises: the app, the view proxy contract and
+            # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
+            # (it pins the Tauri packages), and the test and its workflows.
             escape:
               - 'apps/desktop/**'
-              - 'packages/**'
               - 'contracts/app-view/**'
+              - 'packages/core/src/app-view*'
+              - 'packages/app-core/src/features/apps/panel/app-frame.tsx'
+              - 'packages/app-core/src/features/apps/panel/bridge.ts'
               - 'pnpm-lock.yaml'
               - 'tests/e2e/desktop-escape/**'
               - '.github/workflows/desktop-escape.yml'
+              - '.github/workflows/ci.yml'
             workflows:
               - '.github/workflows/**'
 
@@ -148,7 +152,7 @@ jobs:
       - run: cargo test
 
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
-  # exercises changes. A known gap it reports is a warning, not a failure.
+  # exercises changes. A known gap, open or closed, is a warning here, not a failure.
   escape:
     needs: changes
     if: needs.changes.outputs.escape == 'true'

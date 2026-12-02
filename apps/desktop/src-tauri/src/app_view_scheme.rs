@@ -11,9 +11,12 @@
 //! request here answers 404 and `app_view_origin` reports no origin, so the panel shows
 //! its "off" notice there.
 //!
-//! Tauri counts every registered scheme as a local origin, and on Windows wry injects the
-//! init scripts, invoke key included, into every frame. Neither frame reaches a command
-//! only because of two outside behaviours, and both must keep holding:
+//! Tauri (2.13, `Webview::is_local_url`) counts every registered custom scheme, this one
+//! included, as a local origin for its command ACL, and offers no way to exclude one: a
+//! document served here as a top-level page would hold the window's commands, which is why
+//! `guard` exists. On Windows wry also injects the init scripts, invoke key included, into
+//! every frame. Neither frame reaches a command only because of two outside behaviours,
+//! and both must keep holding:
 //! - The proxy's policy never admits `http://ipc.localhost` (`connect-src 'none'`), so the
 //!   custom-protocol IPC is refused before it is sent.
 //! - A frame's `chrome.webview.postMessage` stays unhandled: wry listens only on the
