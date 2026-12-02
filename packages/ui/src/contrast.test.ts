@@ -90,6 +90,17 @@ describe("selected segment is marked by weight and a 3:1 ring, not colour alone"
     expect(rule).toMatch(/box-shadow:[^;]*inset 0 0 0 1px var\(--ink-3\)/);
   });
 
+  it("no other rule for the selected segment drops the weight or the ring", () => {
+    // Every rule whose selector names .seg-on, including ones nested in @media or scoped to a theme.
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /\.seg-on\b/.test(m[1] as string)).map((m) => m[2] as string);
+    expect(rules.length).toBeGreaterThan(0);
+    for (const body of rules) {
+      for (const weight of body.matchAll(/font-weight:\s*([^;]+);/g)) expect(weight[1]?.trim()).toBe("600");
+      for (const shadow of body.matchAll(/box-shadow:\s*([^;]+);/g)) expect(shadow[1]).toMatch(/inset 0 0 0 1px var\(--ink-3\)/);
+      expect(body).not.toMatch(/font:\s/);
+    }
+  });
+
   // WCAG 1.4.11: the ring is a state indicator, so it needs 3:1 against both its neighbours.
   const pairs: [string, string, string][] = [
     ["light ring on the selected fill", LIGHT, "surface"],
