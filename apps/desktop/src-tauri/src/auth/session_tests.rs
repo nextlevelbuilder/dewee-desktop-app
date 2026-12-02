@@ -17,7 +17,7 @@ use super::api::{Api, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
-use super::peer::{SameUser, Unchecked};
+use super::peer::{self, SameUser, Unchecked};
 use super::secret::Secret;
 use super::session::{
     AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot,
@@ -123,7 +123,7 @@ impl Harness {
             resolve_issuer: Box::new(move |_, _| Ok(Issuer::local_for_tests(port))),
             callback_timeout,
             tombstones: Tombstones::new(Some(tombstones.clone())),
-            same_user,
+            owner_lookups: vec![peer::fixed(same_user)],
             start_page,
         };
         Self {
@@ -157,7 +157,7 @@ impl Harness {
 
     async fn sign_in(&self) -> AccountView {
         self.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_or_else(|e| panic!("sign-in failed: {e:?}"))
     }
@@ -235,7 +235,7 @@ fn redirect_port(url: &str) -> u16 {
 
 async fn get(port: u16, target: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut page = String::new();
     let _ = stream.read_to_string(&mut page).await;
@@ -292,7 +292,7 @@ async fn a_declined_callback_stores_nothing() {
     let h = Harness::new(Browser::Deny).await;
     let outcome = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {})
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
         .await;
     assert_eq!(outcome.unwrap_err(), AuthFailure::Denied);
     assert_eq!(h.stored_tokens(), 0);
@@ -320,7 +320,7 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -331,9 +331,13 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     let (manager, signal) = (h.manager.clone(), waiting.clone());
     let task = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, move |_| {
-                signal.notify_one()
-            })
+            .begin(
+                "",
+                "self-hosted",
+                PageLocale::En,
+                move |_| signal.notify_one(),
+                |_| {},
+            )
             .await
     });
     waiting.notified().await;
@@ -380,7 +384,7 @@ async fn refuses_to_start_without_the_secure_store() {
     h.store.broken.store(true, Ordering::SeqCst);
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::SecureStore
@@ -397,7 +401,7 @@ async fn refuses_to_start_when_the_system_blocks_the_account_check() {
     h.table_unreadable.store(true, Ordering::SeqCst);
     let failure = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {})
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failure, AuthFailure::LocalCheck);
@@ -427,7 +431,7 @@ async fn a_callback_from_another_account_does_not_sign_in() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -474,9 +478,13 @@ async fn opening_the_sign_in_page_again_opens_the_same_start_page() {
     let (manager, signal) = (h.manager.clone(), waiting.clone());
     let task = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, move |_| {
-                signal.notify_one()
-            })
+            .begin(
+                "",
+                "self-hosted",
+                PageLocale::En,
+                move |_| signal.notify_one(),
+                |_| {},
+            )
             .await
     });
     waiting.notified().await;
@@ -1467,7 +1475,7 @@ async fn a_cancel_that_arrives_during_the_exchange_keeps_nothing() {
     let manager = h.manager.clone();
     let attempt = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
     });
     h.server.arrived.notified().await;
@@ -1492,7 +1500,7 @@ async fn a_full_device_is_explained_before_the_browser_opens() {
     }
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::AccountLimit

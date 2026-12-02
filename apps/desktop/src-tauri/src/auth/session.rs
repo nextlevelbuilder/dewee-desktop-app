@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex as SyncMutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -25,8 +25,8 @@ use tokio::sync::{oneshot, Mutex};
 
 use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
-use super::loopback::{CallbackError, Loopback, PageLocale};
-use super::peer::{self, SameUser};
+use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
+use super::peer::{self, Lookup};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tombstones::{LoadError, Mark, Tombstones};
@@ -317,8 +317,9 @@ pub struct Host {
     pub callback_timeout: Duration,
     /// Accounts signed out whose stored copy is not deleted yet, kept across restarts.
     pub tombstones: Tombstones,
-    /// Whether a connection to the sign-in listener is owned by this app's OS account.
-    pub same_user: SameUser,
+    /// Ways to look up whether a connection to the sign-in listener is owned by this
+    /// app's OS account, preferred first; each sign-in uses the first that works.
+    pub owner_lookups: Vec<Lookup>,
     /// Open the browser at the listener's `/start`, which redirects to the authorization
     /// URL, instead of at that URL itself.
     pub start_page: bool,
@@ -708,14 +709,16 @@ impl SessionManager {
     }
 
     /// Sign in through the system browser. `on_waiting` gets the time (ms since the
-    /// epoch) when the pending browser step expires; `locale` is the language of the
-    /// page the browser shows when it returns.
+    /// epoch) when the pending browser step expires; `on_hint` gets what the person
+    /// should know while it is pending; `locale` is the language of the page the
+    /// browser shows when it returns.
     pub async fn begin(
         &self,
         origin: &str,
         kind: &str,
         locale: PageLocale,
         on_waiting: impl FnOnce(u64),
+        on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
         // Refuse before the browser opens: a session we could not keep is no session,
@@ -733,9 +736,8 @@ impl SessionManager {
         }
         // The listener must be able to turn away other accounts' connections, and still
         // know the person's own browser; otherwise the browser does not open.
-        let same_user = self.host.same_user.clone();
-        let check = same_user.clone();
-        tokio::task::spawn_blocking(move || peer::probe(&check))
+        let lookups = self.host.owner_lookups.clone();
+        let same_user = tokio::task::spawn_blocking(move || peer::choose(&lookups))
             .await
             .map_err(|_| AuthFailure::LocalCheck)?
             .map_err(|_| AuthFailure::LocalCheck)?;
@@ -744,6 +746,7 @@ impl SessionManager {
         let mut loopback = Loopback::bind(same_user)
             .await
             .map_err(|_| AuthFailure::Failed)?;
+        loopback.on_hint(Arc::new(on_hint));
         let redirect_uri = loopback.redirect_uri();
         let mut url = issuer.url("/oauth/client/authorize");
         url.query_pairs_mut()
@@ -781,7 +784,7 @@ impl SessionManager {
                     CallbackError::Expired => AuthFailure::Expired,
                     CallbackError::Cancelled => AuthFailure::Cancelled,
                     CallbackError::Unchecked => AuthFailure::LocalCheck,
-                    CallbackError::Refused(_) | CallbackError::Io => AuthFailure::Failed,
+                    CallbackError::Refused(_) => AuthFailure::Failed,
                 })?;
             self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)
                 .await

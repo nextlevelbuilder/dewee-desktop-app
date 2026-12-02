@@ -1,21 +1,24 @@
 //! RFC 8252 loopback redirect: a listener on `127.0.0.1` with an ephemeral port, bound
-//! before the browser opens. Each connection is served on its own task with a short
-//! read deadline, so an idle or speculative connection never holds up the next one.
-//! Before anything is read, a connection must be owned by this app's OS account (see
-//! `peer`); any other is closed without an answer. Only `GET /callback` with the exact
-//! `state` ends the wait. When served, `GET /start` redirects to the authorization URL
-//! and the wait goes on. Any other request gets a 400 and the listener keeps waiting
-//! until that callback, the timeout or a cancel.
+//! before the browser opens. Each accepted connection is first checked: it must be owned
+//! by this app's OS account (see `peer`), and any other is closed without a byte read or
+//! sent. Only a connection that passes takes a slot, and is then served on its own task
+//! with a short read deadline, so an idle or speculative connection never holds up the
+//! next one. Only `GET /callback` with the exact `state` ends the wait. When served,
+//! `GET /start` redirects to the authorization URL and the wait goes on. Any other
+//! request gets a 400 and the listener keeps waiting until that callback, the timeout or
+//! a cancel.
 
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::Instant;
 
 use super::peer::{SameUser, Unchecked};
 use super::secret::{constant_time_eq, Secret};
@@ -27,13 +30,39 @@ const START_PATH: &str = "/start";
 const MAX_HEAD: usize = 8 * 1024;
 /// A connection that has not sent its request head by then is closed.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
-/// Connections served at once. A new connection beyond this closes the oldest idle one
-/// (no complete request line yet), so a flood of idle connections cannot keep the
-/// browser's callback out. Only this sign-in's callback (`GET /callback` with the exact
-/// `state`) marks a connection busy, and a busy connection is never closed for a
-/// newcomer; any other request line is answered with a 400 and closed at once, so it
-/// frees its slot. When every slot is busy, the newcomer is closed instead.
+/// Connections served at once, all of them this account's. A new one beyond this closes
+/// the oldest idle one (no complete request line yet), so a flood of idle connections
+/// cannot keep the browser's callback out. Only this sign-in's callback (`GET /callback`
+/// with the exact `state`) marks a connection busy, and a busy connection is never closed
+/// for a newcomer; any other request line is answered with a 400 and closed at once, so
+/// it frees its slot. When every slot is busy, the newcomer is closed instead.
 const MAX_CONNECTIONS: usize = 16;
+/// Connections whose owner is looked up at once. While all of them are being looked up,
+/// no connection is accepted: new ones wait in the system's queue, in arrival order, and
+/// none is closed to make room.
+const MAX_CHECKS: usize = 16;
+/// A connection whose owner is still unknown by then is closed; the wait goes on.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Connections the system may queue while every check is busy (it may allow fewer).
+const BACKLOG: u32 = 4096;
+/// A failed accept (the process is short of file handles, say) is retried after this.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
+/// How long connections from other accounts may keep arriving, with none from this one,
+/// before the person is told why the sign-in may not come back (see `WaitHint`).
+const OTHER_ACCOUNT_HINT: Duration = Duration::from_secs(5);
+
+/// What the person should know while the browser step is pending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitHint {
+    /// Only another computer account has connected so far, a while after the browser was
+    /// opened: the browser may run under another account, whose return is turned away.
+    OtherAccount,
+    /// This account connected after all; the earlier hint no longer applies.
+    Cleared,
+}
+
+/// Receives each `WaitHint` change.
+pub type OnHint = Arc<dyn Fn(WaitHint) + Send + Sync>;
 
 /// A connection's progress, shared by its task and the eviction in `wait`.
 const IDLE: u8 = 0;
@@ -57,7 +86,6 @@ pub enum CallbackError {
     Cancelled,
     /// The owner of a connection could not be looked up, so no callback can be trusted.
     Unchecked,
-    Io,
 }
 
 /// The language of the page the browser shows when it returns to the app.
@@ -120,19 +148,33 @@ pub struct Loopback {
     same_user: SameUser,
     /// Where `GET /start` redirects, when it is served.
     start: Option<Arc<str>>,
+    on_hint: Option<OnHint>,
+    /// `OTHER_ACCOUNT_HINT`, shorter in tests.
+    hint_after: Duration,
 }
 
 impl Loopback {
     /// Bind the listener; it answers only connections `same_user` accepts.
     pub async fn bind(same_user: SameUser) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let listener = socket.listen(BACKLOG)?;
         let port = listener.local_addr()?.port();
         Ok(Self {
             listener,
             port,
             same_user,
             start: None,
+            on_hint: None,
+            hint_after: OTHER_ACCOUNT_HINT,
         })
+    }
+
+    /// Report `WaitHint`s to `on_hint` while `GET /start` is served. The browser then
+    /// connects as soon as it opens, so a long silence from this account while others
+    /// connect means something; without a start page it connects only at the end.
+    pub fn on_hint(&mut self, on_hint: OnHint) {
+        self.on_hint = Some(on_hint);
     }
 
     /// The exact redirect URI the issuer must match: `http://127.0.0.1:<port>/callback`.
@@ -143,8 +185,8 @@ impl Loopback {
     /// Serve `GET /start` as a redirect to `authorize_url`, and return that start address
     /// (`http://127.0.0.1:<port>/start`). It carries no secret, so the browser can be
     /// opened at it instead of the authorization URL. Like every request, it is answered
-    /// only on connections `same_user` accepts, as often as asked, and it never holds a
-    /// slot or ends the wait.
+    /// only on connections `same_user` accepts, only for the `Host` of this address, as
+    /// often as asked, and it never marks a slot busy or ends the wait.
     pub fn serve_start(&mut self, authorize_url: &str) -> String {
         self.start = Some(Arc::from(authorize_url));
         format!("http://127.0.0.1:{}{START_PATH}", self.port)
@@ -162,23 +204,52 @@ impl Loopback {
         let expect = Arc::new(Expect {
             state: Arc::from(state),
             start: self.start.clone(),
+            port: self.port,
             locale,
-            same_user: self.same_user.clone(),
         });
         let (outcome_tx, mut outcomes) = mpsc::channel(1);
+        let checks_free = Arc::new(Semaphore::new(MAX_CHECKS));
+        let mut checks = JoinSet::new();
         let mut connections = JoinSet::new();
         // Running connections, oldest first.
         let mut open = VecDeque::new();
+        let mut hint = HintState::new(
+            self.on_hint.clone().filter(|_| self.start.is_some()),
+            self.hint_after,
+        );
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);
         loop {
+            let hint_due = hint.due();
             tokio::select! {
                 _ = &mut deadline => return Err(CallbackError::Expired),
                 _ = &mut cancel => return Err(CallbackError::Cancelled),
                 Some(outcome) = outcomes.recv() => return outcome,
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
-                accepted = self.listener.accept() => {
-                    let (stream, _) = accepted.map_err(|_| CallbackError::Io)?;
+                _ = tokio::time::sleep_until(hint_due.unwrap_or_else(Instant::now)), if hint_due.is_some() => {
+                    hint.show();
+                }
+                accepted = accept_one(&self.listener, &checks_free) => match accepted {
+                    Ok((stream, permit)) => {
+                        checks.spawn(check(stream, self.same_user.clone(), permit));
+                    }
+                    // Nothing about this wait is wrong: try again in a moment.
+                    Err(_) => tokio::time::sleep(ACCEPT_PAUSE).await,
+                },
+                Some(checked) = checks.join_next(), if !checks.is_empty() => {
+                    let stream = match checked {
+                        Ok(Checked::Ours(stream, permit)) => {
+                            drop(permit);
+                            hint.heard_from_this_account();
+                            stream
+                        }
+                        Ok(Checked::TurnedAway(_permit)) => {
+                            hint.turned_away();
+                            continue;
+                        }
+                        Ok(Checked::Late) => continue,
+                        Ok(Checked::Failed) | Err(_) => return Err(CallbackError::Unchecked),
+                    };
                     open.retain(|c: &Connection| !c.task.is_finished());
                     if open.len() >= MAX_CONNECTIONS {
                         // Claim the oldest idle connection; one whose request line proves
@@ -209,13 +280,108 @@ impl Loopback {
     }
 }
 
+/// Accept the next connection once a check is free to look up its owner. Dropping this
+/// future loses nothing: accepting is cancel-safe and the permit goes back.
+async fn accept_one(
+    listener: &TcpListener,
+    checks_free: &Arc<Semaphore>,
+) -> std::io::Result<(TcpStream, OwnedSemaphorePermit)> {
+    let permit = checks_free
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(std::io::Error::other)?;
+    let (stream, _) = listener.accept().await?;
+    Ok((stream, permit))
+}
+
+/// The owner check of one accepted connection.
+enum Checked {
+    /// This account's connection, and the permit its check held.
+    Ours(TcpStream, OwnedSemaphorePermit),
+    /// Another account's connection, or one already gone. It is closed without a byte read
+    /// or sent.
+    TurnedAway(OwnedSemaphorePermit),
+    /// The owner was not known in time; the connection is closed. Its permit goes back
+    /// when the lookup returns, so lookups that hang cannot pile up.
+    Late,
+    /// The lookup no longer works, so no callback can be trusted.
+    Failed,
+}
+
+/// Look up who owns `stream`, off the async workers: the lookup is a blocking call. The
+/// permit stays with the lookup until it returns, and then with the result until the
+/// wait handles it.
+async fn check(stream: TcpStream, same_user: SameUser, permit: OwnedSemaphorePermit) -> Checked {
+    let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) else {
+        return Checked::TurnedAway(permit);
+    };
+    let lookup = tokio::task::spawn_blocking(move || (same_user(peer, local), permit));
+    match tokio::time::timeout(CHECK_TIMEOUT, lookup).await {
+        Ok(Ok((Ok(true), permit))) => Checked::Ours(stream, permit),
+        Ok(Ok((Ok(false), permit))) => Checked::TurnedAway(permit),
+        Ok(Ok((Err(Unchecked), _))) | Ok(Err(_)) => Checked::Failed,
+        Err(_) => Checked::Late,
+    }
+}
+
+/// When to tell the person that only other accounts have connected.
+struct HintState {
+    on_hint: Option<OnHint>,
+    after: Duration,
+    /// When the hint is due: `after` past the first connection turned away.
+    due: Option<Instant>,
+    shown: bool,
+    heard: bool,
+}
+
+impl HintState {
+    fn new(on_hint: Option<OnHint>, after: Duration) -> Self {
+        Self {
+            on_hint,
+            after,
+            due: None,
+            shown: false,
+            heard: false,
+        }
+    }
+
+    fn due(&self) -> Option<Instant> {
+        self.due
+            .filter(|_| self.on_hint.is_some() && !self.shown && !self.heard)
+    }
+
+    fn turned_away(&mut self) {
+        if self.due.is_none() {
+            self.due = Some(Instant::now() + self.after);
+        }
+    }
+
+    fn show(&mut self) {
+        self.shown = true;
+        if let Some(on_hint) = &self.on_hint {
+            on_hint(WaitHint::OtherAccount);
+        }
+    }
+
+    fn heard_from_this_account(&mut self) {
+        self.heard = true;
+        if std::mem::take(&mut self.shown) {
+            if let Some(on_hint) = &self.on_hint {
+                on_hint(WaitHint::Cleared);
+            }
+        }
+    }
+}
+
 /// What every connection of one wait is checked against.
 struct Expect {
     state: Arc<str>,
     /// Where `GET /start` redirects, when it is served.
     start: Option<Arc<str>>,
+    /// The listener's port: `GET /start` must name `127.0.0.1:<port>` as its `Host`.
+    port: u16,
     locale: PageLocale,
-    same_user: SameUser,
 }
 
 /// What a connection's request line turned out to be.
@@ -228,19 +394,13 @@ enum Request {
     Other,
 }
 
-/// `None` when the request was not the callback for this sign-in, so the wait goes on.
+/// Serve one connection of this account. `None` when the request was not the callback
+/// for this sign-in, so the wait goes on.
 async fn handle(
     mut stream: TcpStream,
     expect: &Expect,
     progress: &AtomicU8,
 ) -> Option<Result<Secret, CallbackError>> {
-    // Another account's connection is closed before a byte is read or sent: it gets
-    // neither the start redirect nor a slot, and not even the exact `state` ends the wait.
-    match owned_here(&stream, expect.same_user.clone()).await {
-        Ok(true) => {}
-        Ok(false) => return None,
-        Err(Unchecked) => return Some(Err(CallbackError::Unchecked)),
-    }
     let locale = expect.locale;
     let request = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, expect, progress));
     let outcome = match request.await {
@@ -266,23 +426,12 @@ async fn handle(
     Some(outcome)
 }
 
-/// Whether `stream` is owned by this app's OS account. The lookup reads a file, so it
-/// runs off the async workers. A connection that is already gone is not ours.
-async fn owned_here(stream: &TcpStream, same_user: SameUser) -> Result<bool, Unchecked> {
-    let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) else {
-        return Ok(false);
-    };
-    tokio::task::spawn_blocking(move || same_user(peer, local))
-        .await
-        .map_err(|_| Unchecked)?
-}
-
 /// Read the request line and decide on it alone: anything but this sign-in's callback or
 /// a served `GET /start` is `Other` straight away, without waiting for the rest of the
 /// head. The callback marks the connection busy, which keeps it from being evicted;
 /// `/start` does not. Either has its head read in full before the answer, so closing
-/// after it leaves nothing unread. `None` if the connection closed, sent too much, or
-/// was evicted.
+/// after it leaves nothing unread; `/start` is `Other` unless its `Host` is this
+/// listener's. `None` if the connection closed, sent too much, or was evicted.
 async fn read_request(
     stream: &mut TcpStream,
     expect: &Expect,
@@ -292,8 +441,18 @@ async fn read_request(
     let line_end = read_until(stream, &mut buf, b"\r\n").await?;
     let line = std::str::from_utf8(&buf[..line_end]).ok();
     if expect.start.is_some() && line.is_some_and(is_start) {
-        read_until(stream, &mut buf, b"\r\n\r\n").await?;
-        return Some(Request::Start);
+        let head_end = read_until(stream, &mut buf, b"\r\n\r\n").await?;
+        // With no header at all, the head ends where the request line does.
+        let headers = buf
+            .get(line_end + 2..head_end)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        return Some(
+            if headers.is_some_and(|h| names_this_listener(h, expect.port)) {
+                Request::Start
+            } else {
+                Request::Other
+            },
+        );
     }
     let outcome = line
         .and_then(callback_target)
@@ -334,6 +493,19 @@ fn is_start(line: &str) -> bool {
         (parts.next(), parts.next(), parts.next(), parts.next()),
         (Some("GET"), Some(START_PATH), Some(version), None) if version.starts_with("HTTP/1.")
     )
+}
+
+/// Whether `headers` (the head after the request line, one header per line) has exactly
+/// one `Host`, and it is this listener's `127.0.0.1:<port>`: a page that reached the
+/// listener under another name (DNS rebinding) is not given the authorization URL.
+fn names_this_listener(headers: &str, port: u16) -> bool {
+    let expected = format!("127.0.0.1:{port}");
+    let mut hosts = headers.split("\r\n").filter_map(|header| {
+        let (name, value) = header.split_once(':')?;
+        name.eq_ignore_ascii_case("host")
+            .then(|| value.trim_matches(|c| c == ' ' || c == '\t'))
+    });
+    matches!((hosts.next(), hosts.next()), (Some(host), None) if host == expected)
 }
 
 /// The request target when the request line is `GET /callback?...`, else `None`.
@@ -408,11 +580,10 @@ async fn respond(stream: &mut TcpStream, status: &str, locale: PageLocale, page:
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::Mutex;
     use std::time::Instant;
     use tokio::io::AsyncReadExt;
-    use tokio::net::TcpSocket;
 
     /// Every connection is this account's.
     fn anyone() -> SameUser {
@@ -923,6 +1094,262 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_start_page_answers_only_its_own_host() {
+        let mut loopback = Loopback::bind(anyone()).await.unwrap();
+        loopback.serve_start(AUTHORIZE);
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        for host in [
+            "Host: evil.example:{port}\r\n".to_string(),
+            "Host: localhost:{port}\r\n".to_string(),
+            "Host: 127.0.0.1\r\n".to_string(),
+            "Host: 127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}\r\n".to_string(),
+            "X-Host: 127.0.0.1:{port}\r\n".to_string(),
+            String::new(),
+        ] {
+            let request = format!(
+                "GET /start HTTP/1.1\r\n{}\r\n",
+                host.replace("{port}", &port.to_string())
+            );
+            let answer = send(port, &request).await;
+            assert!(answer.starts_with("HTTP/1.1 400"), "{request:?}: {answer}");
+        }
+        // Header names are case-insensitive, and space around the value is not part of it.
+        let request =
+            format!("GET /start HTTP/1.1\r\nhOST:  127.0.0.1:{port}\t\r\nAccept: */*\r\n\r\n");
+        assert!(send(port, &request).await.starts_with("HTTP/1.1 302"));
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    /// A listener whose owner lookup takes `slow` and calls only ports in `ours` this
+    /// account's, recording how many lookups ran at once at most.
+    async fn bind_slow(
+        ours: &Arc<Mutex<HashSet<u16>>>,
+        slow: Duration,
+        most_at_once: &Arc<AtomicUsize>,
+    ) -> Loopback {
+        let (ours, most) = (ours.clone(), most_at_once.clone());
+        let running = Arc::new(AtomicUsize::new(0));
+        Loopback::bind(Arc::new(move |peer: SocketAddr, _| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(slow);
+            running.fetch_sub(1, Ordering::SeqCst);
+            Ok(ours.lock().unwrap().contains(&peer.port()))
+        }))
+        .await
+        .unwrap()
+    }
+
+    /// A connection from this account, made the way `get` makes it.
+    async fn get_as_this_account(port: u16, ours: &Mutex<HashSet<u16>>, target: &str) -> String {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        ours.lock()
+            .unwrap()
+            .insert(socket.local_addr().unwrap().port());
+        let mut stream = socket
+            .connect(SocketAddr::from(([127, 0, 0, 1], port)))
+            .await
+            .unwrap();
+        let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        let _ = stream.read_to_string(&mut out).await;
+        out
+    }
+
+    /// Another account connecting over and over from `tasks` connections at once, each
+    /// reconnecting as soon as the listener closes it, until `stop`. Returns the bytes
+    /// they were sent, in all.
+    fn flood(port: u16, tasks: usize, stop: &Arc<AtomicBool>) -> tokio::task::JoinSet<usize> {
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..tasks {
+            let stop = stop.clone();
+            set.spawn(async move {
+                let mut received = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+                        continue;
+                    };
+                    let mut answer = Vec::new();
+                    let read = stream.read_to_end(&mut answer);
+                    let _ = tokio::time::timeout(Duration::from_secs(1), read).await;
+                    received += answer.len();
+                }
+                received
+            });
+        }
+        set
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_owner_lookup_under_a_flood_from_another_account_keeps_this_account_in() {
+        let (ours, most) = (Arc::default(), Arc::new(AtomicUsize::new(0)));
+        let mut loopback = bind_slow(&ours, Duration::from_millis(20), &most).await;
+        loopback.serve_start(AUTHORIZE);
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        // Twice as many connections at once as there are slots, each looked up slowly.
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut flooding = flood(port, 2 * MAX_CONNECTIONS, &stop);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // The browser's one attempt at each request gets through.
+        let started = Instant::now();
+        let start = get_as_this_account(port, &ours, "/start").await;
+        assert!(start.starts_with("HTTP/1.1 302"), "{start}");
+        let page =
+            get_as_this_account(port, &ours, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let mut sent_to_other = 0;
+        while let Some(received) = flooding.join_next().await {
+            sent_to_other += received.unwrap();
+        }
+        assert_eq!(sent_to_other, 0, "another account got bytes back");
+        assert!(most.load(Ordering::SeqCst) <= MAX_CHECKS, "{most:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lookup_that_never_answers_closes_only_that_connection() {
+        let ours = Arc::new(Mutex::new(HashSet::new()));
+        let stuck = Arc::new(AtomicBool::new(true));
+        let (known, hold) = (ours.clone(), stuck.clone());
+        let loopback = Loopback::bind(Arc::new(move |peer: SocketAddr, _| {
+            let mine = known.lock().unwrap().contains(&peer.port());
+            if !mine {
+                // Another account's lookup hangs well past the check's time limit.
+                while hold.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Ok(mine)
+        }))
+        .await
+        .unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        let mut other = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let started = Instant::now();
+        let mut answer = Vec::new();
+        let _ = other.read_to_end(&mut answer).await;
+        assert!(answer.is_empty());
+        assert!(started.elapsed() < CHECK_TIMEOUT + Duration::from_secs(1));
+        stuck.store(false, Ordering::SeqCst);
+        // The wait went on, and this account still signs in.
+        let page =
+            get_as_this_account(port, &ours, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    /// A waiting listener with a start page whose hints are recorded, shown after 100 ms.
+    async fn wait_with_hints(
+        start_page: bool,
+    ) -> (
+        u16,
+        Arc<Mutex<HashSet<u16>>>,
+        Arc<Mutex<Vec<WaitHint>>>,
+        tokio::task::JoinHandle<Result<Secret, CallbackError>>,
+    ) {
+        let (foreign, asked) = Default::default();
+        let mut loopback = bind_with_others(&foreign, &asked).await;
+        if start_page {
+            loopback.serve_start(AUTHORIZE);
+        }
+        let hints = Arc::new(Mutex::new(Vec::new()));
+        let record = hints.clone();
+        loopback.on_hint(Arc::new(move |hint| record.lock().unwrap().push(hint)));
+        loopback.hint_after = Duration::from_millis(100);
+        let port = loopback.port;
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            let _cancel = cancel_tx;
+            loopback
+                .wait(
+                    "expected-state",
+                    Duration::from_secs(30),
+                    cancel_rx,
+                    PageLocale::En,
+                )
+                .await
+        });
+        (port, foreign, hints, waiter)
+    }
+
+    async fn hints_after(hints: &Mutex<Vec<WaitHint>>, pause: Duration) -> Vec<WaitHint> {
+        tokio::time::sleep(pause).await;
+        hints.lock().unwrap().clone()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tells_when_only_another_account_connects_and_clears_it_when_this_one_does() {
+        let (port, foreign, hints, waiter) = wait_with_hints(true).await;
+        let mut other = connect_as_other(port, &foreign).await;
+        let _ = other.read_to_end(&mut Vec::new()).await;
+        // Not at once: a browser may still be starting.
+        assert_eq!(hints_after(&hints, Duration::from_millis(20)).await, []);
+        assert_eq!(
+            hints_after(&hints, Duration::from_millis(300)).await,
+            [WaitHint::OtherAccount]
+        );
+        // More of the same does not repeat it.
+        let mut other = connect_as_other(port, &foreign).await;
+        let _ = other.read_to_end(&mut Vec::new()).await;
+        assert!(get(port, "/start").await.starts_with("HTTP/1.1 302"));
+        assert_eq!(
+            hints_after(&hints, Duration::from_millis(300)).await,
+            [WaitHint::OtherAccount, WaitHint::Cleared]
+        );
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_hint_once_this_account_connected_or_without_a_start_page() {
+        let (port, foreign, hints, _waiter) = wait_with_hints(true).await;
+        assert!(get(port, "/start").await.starts_with("HTTP/1.1 302"));
+        let mut other = connect_as_other(port, &foreign).await;
+        let _ = other.read_to_end(&mut Vec::new()).await;
+        assert_eq!(hints_after(&hints, Duration::from_millis(300)).await, []);
+
+        // Without a start page the browser connects only at the very end.
+        let (port, foreign, hints, _waiter) = wait_with_hints(false).await;
+        let mut other = connect_as_other(port, &foreign).await;
+        let _ = other.read_to_end(&mut Vec::new()).await;
+        assert_eq!(hints_after(&hints, Duration::from_millis(300)).await, []);
     }
 
     #[tokio::test]

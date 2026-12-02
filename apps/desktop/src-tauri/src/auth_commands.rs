@@ -11,7 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, StreamFrame};
 use crate::auth::issuer::Issuer;
-use crate::auth::loopback::PageLocale;
+use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
@@ -83,7 +83,7 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
                 .ok()
                 .map(|dir| dir.join(tombstones::FILE_NAME)),
         ),
-        same_user: peer::for_this_platform(),
+        owner_lookups: peer::for_this_platform(),
         start_page: browser::START_PAGE,
     }));
     tauri::async_runtime::block_on(manager.restore());
@@ -110,7 +110,9 @@ pub async fn auth_discover(
 }
 
 /// Sign in through the system browser; `on_waiting` receives when the browser step
-/// expires, and `locale` picks the language of the page the browser shows at the end.
+/// expires, `on_hint` what the person should know while it is pending
+/// (`"other-account"`, then `"cleared"` if it no longer applies), and `locale` picks the
+/// language of the page the browser shows at the end.
 #[tauri::command]
 pub async fn auth_begin(
     session: State<'_, Session>,
@@ -118,14 +120,21 @@ pub async fn auth_begin(
     kind: String,
     locale: Option<String>,
     on_waiting: Channel<u64>,
+    on_hint: Channel<&'static str>,
 ) -> Result<AccountView, AuthError> {
     let notify = move |expires_at: u64| {
         let _ = on_waiting.send(expires_at);
     };
+    let hint = move |hint: WaitHint| {
+        let _ = on_hint.send(match hint {
+            WaitHint::OtherAccount => "other-account",
+            WaitHint::Cleared => "cleared",
+        });
+    };
     let locale = PageLocale::parse(locale.as_deref());
     Ok(session
         .auth()?
-        .begin(&origin, &kind, locale, notify)
+        .begin(&origin, &kind, locale, notify, hint)
         .await?)
 }
 
