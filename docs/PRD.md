@@ -138,9 +138,9 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 - **Ship dark and switches.** Lanes 2 and 3 ship dark behind their own capability flags. Their client capability ids, and one for third-party `ui://` apps, are still to be proposed; none exists today (the current Apps ids are `apps`, `apps-isolated`, `apps-community`, `apps-business` and `apps-host`). A workspace admin has switches for lane 3, lane 4, third-party `ui://` apps per MCP server, publish rights, and revoke per package.
 - **Kill switch.** The package review flow (X28) gains a revoked state and a denylist of package digests, and the kill switch wins over every other setting.
 - **Output to chat is data.** App or composition output posted to chat, including through `agent.message`, triggers no mention, no agent run and no fan-out, and loads no remote image or link.
-- **Server rechecks.** Authority is rechecked on the server at ack, result and resume, and idempotency keys are scoped to the caller.
+- **Server rechecks.** Authority is rechecked on the server at ack, result and resume, and idempotency keys are scoped.
 - **Media.** All media, including small inline media, goes through the attachment pipeline. The server checks authority for any attachment an agent supplies.
-- **Network.** Lane-4 frames have no network. Egress origins are declared in the manifest and checked on the server. WebRTC is a known leak path, tracked in #158.
+- **Network.** Lane-4 frames have no network, except egress declared in the manifest and checked by the server (not built yet); see the declared-domain policy in [MCP host](MCP.md). WebRTC and preconnect are known leak paths, tracked in #158.
 - **Shared rooms.** The agent never reads an app's private data in a shared room on its own. The owner chose option (a) on 2026-12-02 ([#151 comment](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/151#issuecomment-7333805580)): the requester consents before each agent read of app data. The extended consents in the D23 amendment keep the same server-checked, single-use binding.
 - **No server code.** Community packages run no code on the server in v1.
 
@@ -159,18 +159,20 @@ Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox c
 **Further decided details** (one line each; the field-level design waits on the gates):
 - **Data sources:** `snapshot` (the default), `query` (re-run with the viewer's own permissions) and `live` (Dewee resources only).
 - **State scopes:** each key is shared, personal (the default) or ephemeral. The Gateway orders shared writes by revision; there is no CRDT in v1.
-- **Ownership and editing:** a composition belongs to its room; the requester and room admins edit the shared copy, and others save their own copy. A saved mini-app belongs to the person who saved it, and to workspace admins once published to the workspace.
+- **Ownership and editing:** a composition belongs to its room; the requester and room admins edit the shared copy, and others save their own copy. A saved mini-app belongs to the person who saved it; once published to the workspace, it is managed by workspace admins.
 - **Retention:** stored compositions and data follow the room's retention, deletion and cell.
 - **Rendering:** React only, for web and desktop WebViews. No official A2UI renderer is used, only its shape. Mini-apps do not run in external hosts in v1.
 - **Catalog quality:** the catalog stays small, with bounded validate-and-repair attempts and evaluations in CI.
-- **Media:** the first media slice is images only, and every media post shows a preview (host bridge, #151; provisional, pending owner confirmation).
+- **Media:** the first media slice is images only, and every media post shows a preview (host bridge, #151; decided on 2026-12-02 under the owner's authorization, and reversible by the owner).
 
-**Pre-build gates.** No implementation issue is opened for this direction, and no build lane is assigned, until all of these close. That covers lanes 2 and 3, the lane-4 data-model wiring, the host bridge (#151) and enabling third-party `ui://` apps.
+**Pre-build gates.** No implementation issue is opened for this direction, and no build lane is assigned, until all of these close. That covers lanes 2 and 3, the lane-4 data-model wiring and the host bridge (#151). Third-party `ui://` apps follow the narrower rule after the list.
 1. The A2UI 1.0 and latest ext-apps specifications are read, and field names are fixed from them.
-2. Whether WebView2 can disable WebRTC for the mini-app origin is established (#158). Third-party `ui://` apps stay off until this closes.
+2. Whether WebView2 can disable WebRTC for the mini-app origin is established, and WebRTC and preconnect egress from mini-app views is closed (#158).
 3. The two upstream facts on dewee#3419 are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
 4. Independent security QA of lane 3.
 5. An independent QA re-read of the host bridge design at `fdb3bc6` (branch `docs/mini-app-host-bridge`, on hold). The bridge stays on hold until this closes.
+
+Third-party `ui://` apps, including official MCP App samples, wait only on the gates that apply to them: gate 1 (the ext-apps specification read), gate 2 (#158, WebRTC and preconnect egress) and gate 5 (the bridge re-read). They do not wait on the lane-3 security QA or the other gates. R44's official sample and the MVP alpha MCP gate (G5a in the [MVP roadmap](../plans/MVP.md)) therefore wait on those three gates, because `apps-isolated` and `apps-community` stay dark until #158 is fixed.
 
 ## Proposed acceptance targets
 
