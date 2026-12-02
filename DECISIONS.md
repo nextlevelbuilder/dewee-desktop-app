@@ -1,6 +1,6 @@
 # Dewee client decision brief
 
-Version 0.11 | 2026-12-02 | Design baseline, not release approval.
+Version 0.10 | 2026-12-02 | Design baseline, not release approval.
 
 ## Executive decision
 
@@ -19,7 +19,7 @@ Status: **Baseline** means use for planning; **Spike** means preferred, not lock
 | D01 | Baseline | Greenfield Apache-2.0 client, public repo | No source copy from noncommercial/copy-left systems without separate clearance. Permissive license with patent grant; owner may review license before external contributions. |
 | D02 | Baseline | Dewee authoritative backend; native collaboration is a Dewee module with adapter to existing Team Room coordinator | No duplicate backend, auth, or agent runtime; avoid breaking external group/mailbox semantics. |
 | D03 | Baseline / Spike | Shared React/TS/Vite/pnpm application core with web/PWA and desktop platform adapters; Tauri 2/Rust/Cargo preferred desktop shell pending F01 | Electron fallback if native spike fails; platform-independent TS logic/contracts, not a second backend. |
-| D04 | Baseline | Plugin-first with non-replaceable trusted kernel; built-ins consume versioned extension contracts | Do not run arbitrary npm/Rust third-party code in privileged host. Declarative first-party UI and isolated standard MCP Apps in alpha; arbitrary executable UI plugins later. |
+| D04 | Baseline | Plugin-first with non-replaceable trusted kernel; built-ins consume versioned extension contracts | Do not run arbitrary npm/Rust third-party code in privileged host. Declarative first-party UI and isolated standard MCP Apps in alpha; arbitrary executable UI plugins later. Superseded in part by D23 (isolated publisher apps from signed, reviewed packages). |
 | D05 | Baseline | Home-cell routing, PostgreSQL authoritative, scoped desktop SQLite / web memory or IndexedDB cache | No cross-cell shared DB; no global chat DB or active-active writes. Browser persistence policy-gated; no sensitive service-worker cache by default. |
 | D06 | Spike | Centrifugo + Valkey for realtime; scoped connection/subscription authorization; REST durable writes, WS event delivery | Self-built Go WS fallback if revocation/recovery gates fail. Keep durable event cursor independent of transport history. |
 | D07 | Baseline | Transactional PostgreSQL outbox and bounded workers initially | NATS JetStream later only when measurable lag/contention requires it; no duplicate broker just for fashion. |
@@ -53,14 +53,14 @@ What it supersedes:
 
 - The "public marketplace" and "arbitrary sandboxed UI plugins" parts of D13.
 - The "arbitrary executable UI plugins later" clause of D04, for isolated publisher apps only.
-- The custom-UI part of PRD R32.
-- The PRD non-goals named in [PRD scope](docs/PRD.md#scope-and-non-goals): the marketplace backend, and business mini-app content.
+- PRD R32, for isolated publisher apps from signed, reviewed packages only. Other custom UI outside MCP Apps stays under R32 (Later).
+- The PRD non-goals named in [PRD scope](docs/PRD.md#scope-and-non-goals): the marketplace backend, and the CRM and Notion docs non-goal, for official business mini-apps only.
 
 What it does not change:
 
 - The security, authority, workspace-isolation, ship-dark and owner-approval rules in [AGENTS.md](AGENTS.md) still apply. So do the evidence rules in D21. The owner kept the features; the boundaries stay as they are.
-- Every kept feature ships dark behind its own capability flag, and each issue states the invariant that keeps it safe. The highest-risk invariants:
-  - Per-server certificate trust is fingerprint-pinned, explicitly confirmed in trusted UI, revocable and never global. Trust provisioned by MDM or an admin is preferred.
+- Every kept feature ships dark behind its own capability flag or local build switch, and each issue states the invariant that keeps it safe. The highest-risk invariants:
+  - Per-server certificate trust is pinned to the server's CA certificate or SPKI, never the leaf certificate. It is explicitly confirmed in trusted native UI, revocable and never global. Trust provisioned by MDM or an admin is preferred.
   - A refund from a widget is a typed approval bound to the action and rechecked at the side effect.
   - Isolated publisher apps run only from signed, reviewed packages in an isolated origin, and hot reload is development-only behind a flag.
   - Editing an approval draft creates a new action, with a new hash and a new approval.
@@ -69,7 +69,7 @@ What it does not change:
   - The community store is a signed, reviewed catalog that Dewee serves. This repository does not host a second marketplace.
 - "Keep" changes scope and ownership. It does not make a feature available. Availability still comes from server capability negotiation.
 
-Owner answers to the two questions D23 left open (2026-12-02, Asia/Saigon). The owner's chosen options, verbatim:
+Owner answers to two questions raised while planning D23 (2026-12-02, Asia/Saigon). The owner's chosen options, verbatim:
 
 1. **Usage page headline (board 28):** "Dùng câu trung tính (Recommended)".
    - The page uses a neutral line that matches current pricing: one license per workspace, with AI model costs paid through the customer's own provider.
@@ -93,7 +93,14 @@ Two further owner answers (2026-12-02, Asia/Saigon), verbatim:
    - The Drive and Sheets scopes on Dewee's app wait for Google's verification. Until then, a hosted workspace may bring its own OAuth client for Drive and Sheets.
    - Self-hosted deployments and workspaces may bring their own OAuth client. It is stored server-side in the vault, set up only by an owner or admin through the console's trusted credential flow, and never reaches the WebView.
    - The owner added: "Mở connector theo đúng phạm vi này, không để chúng tắt tối." The connectors are implemented for real and enabled within this scope, not left dark indefinitely. Enablement uses the normal flags: staging first, then production with the owner's go.
-   - Production on Dewee's Google app needs a registered Google Cloud OAuth app (client id and secret, consent screen). This is an owner prerequisite; the upstream source configures none for these scopes today.
+   - Production on Dewee's Google app needs a registered Google Cloud OAuth app (client id and secret, consent screen). This is an owner prerequisite, tracked on dewee#3395.
+
+Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
+
+5. **Crash reports (M23, #141).** Reports go only to the server's own Gateway (dewee#3415). They are opt-in only and scrubbed on the device before sending. When the server has no intake, the fallback is a local export the person shares by hand. No third-party processor is used.
+6. **Notes and kanban apps (#118).** Notes use Dewee knowledge documents, and the kanban app uses workspace tasks. They are not a Notion or CRM rebuild.
+7. **Google OAuth app (dewee#3395).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending the owner's choice of billing account and Google account. Its secret lives only in the server-side secret store.
+8. **Google connection confirm step (dewee#3395).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded.
 
 ## What makes this worth building
 
