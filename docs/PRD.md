@@ -126,7 +126,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
     - Any change to the control, including an agent's patch, changes the digest, and the user is prompted again.
     - A grant covers a click only when every source value is a literal or the clicker's own input. If any source value was written by the agent or by another member, or is marked `viewer_read`, the click prompts and shows the values.
     - A grant applies only after the version check: an agent write between render and click returns `stale`, never a silent run.
-  - **Lane 4 (host bridge).** A grant, if one exists, is keyed on `(principal, install, version digest, tool, schema digest)`, the same key as the reviewed approval, so a package update invalidates it. It can skip only a personal-room write approval. A lane-3 grant never covers a lane-4 app tool.
+  - **Lane 4 (host bridge).** A grant, if one exists, is keyed on `(principal, install, version digest, tool, schema digest)` (#169 §4.B). The reviewed approval has a different key, `(package, version digest, tool, class, schema digest)`. Because the grant includes the version digest, a package update invalidates it. It can skip only a personal-room write approval. A lane-3 grant never covers a lane-4 app tool.
 - Each confirmation is minted by the server, bound to the tool, its definition digest and the exact arguments or content, and is single-use.
 - Lane-3 controls are designed in #165, pending its gate-4 re-QA. Lane-4 controls are in the host bridge design (#169).
 - The effect engine audits every effect, including refusals, with bounded, redacted metadata and the same trace correlation as other agent activity.
@@ -144,6 +144,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 **Security rules for every lane.**
 - **Ship dark and switches.** Lanes 2 and 3 ship dark behind their own capability flags. Their client capability ids, and one for third-party `ui://` apps, are still to be proposed; none exists today (the current Apps ids are `apps`, `apps-isolated`, `apps-community`, `apps-business` and `apps-host`). A workspace admin has switches for lane 3, lane 4, third-party `ui://` apps per MCP server, publish rights, and revoke per package.
 - **Kill switch.** The package review flow (X28) gains a revoked state and a denylist of package digests, and the kill switch wins over every other setting.
+  - **Self-hosted deployments with no route to Dewee (R28; deferred to the #165 docs follow-up).** Lane-3 effects stay off while a host's denylist is expired. On a deployment that cannot reach Dewee, the denylist therefore expires and lane-3 effects stay off, unless an operator imports a signed denylist. The import path is not described yet. The list would be verified with the catalog key under purpose `denylist`, with the same sequence and expiry rules.
 - **Output to chat is data.** App or composition output posted to chat, including through `agent.message`, triggers no mention, no agent run and no fan-out, and loads no remote image or link.
 - **Server rechecks.** Authority is rechecked on the server at ack, result and resume, and idempotency keys are scoped.
 - **Media.** All media, including small inline media, goes through the attachment pipeline. The server checks authority for any attachment an agent supplies.
@@ -169,7 +170,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
   - the core catalog is verified with Dewee's catalog key;
   - a self-hosted Gateway signs the compositions it publishes with its own deployment key; that signature never verifies on another deployment, and a deployment key can never sign catalog content;
   - on Dewee's hosted deployment, community compositions are signed with a separate Dewee composition-publishing key;
-  - every signature carries a `purpose` field (`catalog` or `composition`), and a key is accepted only for its own purpose, so a composition signature never verifies as a catalog.
+  - every signature carries a `purpose` field (`catalog`, `composition` or `denylist`), and a key is accepted only for its own purpose, so a composition signature never verifies as a catalog. The denylist is signed with the catalog key under purpose `denylist`.
 
   The mechanism is a proposal in #165, pending its gate-4 re-QA.
 
@@ -202,7 +203,7 @@ Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox c
 
 Third-party `ui://` apps, including official MCP App samples, wait only on the gates that apply to them: the ext-apps part of gate 1 (the ext-apps specification read), gate 2 (#158, every egress channel listed in gate 2) and gate 5 (the bridge re-read). They do not wait on the lane-3 security QA or the other gates. R44's official sample and the MVP alpha MCP gate (G5a in the [MVP roadmap](../plans/MVP.md)) therefore wait on those three gates, because #158 allows no third-party or untrusted view to render until it is resolved.
 
-**G5a evidence on web/PWA** (decided 2026-12-02 under the owner's authorization, reversible by the owner; point 7 of the D23 amendment). In beta, the evidence for G5a's official MCP App is desktop-only. Web/PWA evidence for that sample is N/A, because third-party `ui://` views, which include official MCP App samples, stay off on web/PWA until #158 closes the egress channels there. The rest of G5a keeps its web/PWA evidence.
+**G5a evidence on web/PWA** (decided by the coordinator on 2026-12-02 under the owner's mini-app delegation, reversible by the owner; point 7 of the D23 amendment). In beta, the evidence for G5a's official MCP App is desktop-only. Web/PWA evidence for that sample is N/A, because third-party `ui://` views, which include official MCP App samples, stay off on web/PWA until #158 closes the egress channels there. The rest of G5a keeps its web/PWA evidence.
 
 ## Proposed acceptance targets
 

@@ -104,7 +104,7 @@ Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 
 ### Amendment to D23 (2026-12-02): mini-app direction
 
-Date: 2026-12-02 (Asia/Saigon). Decided by the advisor under the owner's authorization, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). The original D23 text above is unchanged. The direction is recorded in [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui).
+Date: 2026-12-02 (Asia/Saigon). Decided under the owner's mini-app delegation, by the advisor unless a point names another decider. The delegation, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). The original D23 text above is unchanged. The direction is recorded in [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui).
 
 These seven points change or narrow earlier decisions, by the owner or under the owner's authorization. The owner can reverse each of them:
 
@@ -121,7 +121,7 @@ These seven points change or narrow earlier decisions, by the owner or under the
 6. **Bridge data is desktop-only in beta** (host bridge design §1.1, #169; recorded on #158 and dewee#3419). This narrows D23's shared web/PWA and desktop scope for lane 4.
    - Bridge data reaches lane-4 views only on desktop engines where #158 has closed the egress channels, WebView2 first.
    - On web/PWA, a reviewed package gets only the #133 baseline and no app data, or does not render at all, and untrusted lane-4 views stay off.
-7. **G5a's official MCP App is evidenced on desktop only in beta.** This narrows the PRD rule that G0–G5b and G7 need shared web/PWA and desktop evidence. Web/PWA evidence for that sample is N/A, because third-party `ui://` views, including official MCP App samples, stay off there until #158 closes the egress channels. The rest of G5a keeps its web/PWA evidence.
+7. **G5a's official MCP App is evidenced on desktop only in beta.** Decided by the coordinator on 2026-12-02 under the owner's mini-app delegation; reversible by the owner. This narrows the PRD rule that G0–G5b and G7 need shared web/PWA and desktop evidence. Web/PWA evidence for that sample is N/A, because third-party `ui://` views, including official MCP App samples, stay off there until #158 closes the egress channels. The rest of G5a keeps its web/PWA evidence.
 
 Published compositions are a package type listed in the same reviewed catalog that D23 describes, reviewed under the reviewer roles in answer 3. Each is signed with a composition-purpose key, never the catalog key (PRD mini-app direction, signing keys). Compositions used only inside a room or workspace, and never published, need no review.
 
