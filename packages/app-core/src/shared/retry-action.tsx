@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../runtime";
 import { readMessages } from "./messages";
 import type { ReadFailure } from "./read-failure";
+import { markPressed } from "./read-retry";
 
 /** When each failed read may be retried, so a re-render never restarts the server's requested wait. */
 const readyAtByError = new WeakMap<object, number>();
@@ -204,20 +205,28 @@ export interface RetryableRead {
  * dropped when the query it was started on is gone: the key changed (a workspace or
  * account switch) or the query was removed and created again, which restarts its count.
  * Otherwise the new query's failures could never pass the old count, and the notice
- * would stay busy with the previous workspace's error.
+ * would stay busy with the previous workspace's error. It also settles when its fetch
+ * stops without an answer, cancelled back to the failure it started from: nothing is in
+ * flight any more, so the button is ready again.
+ *
+ * The retry's fetch is a person's press, so it asks for a fresh answer (`markPressed`).
  */
 export function useRetryInPlace(query: RetryableRead): { failed: boolean; error: unknown; busy: boolean; retry: () => void } {
-  const [held, setHeld] = useState<{ error: unknown; count: number; key: string } | null>(null);
+  const [held, setHeld] = useState<{ error: unknown; count: number; key: string; fetched: boolean } | null>(null);
   const key = hashKey(query.queryKey);
-  const settled = held !== null && (held.key !== key || query.errorUpdateCount !== held.count || (!query.isFetching && !query.isError));
+  const settled =
+    held !== null && (held.key !== key || query.errorUpdateCount !== held.count || (!query.isFetching && (!query.isError || held.fetched)));
   if (settled) setHeld(null);
+  // Seen in flight: from now on, a stop without a new failure (a cancel) settles the retry.
+  else if (held !== null && !held.fetched && query.isFetching) setHeld({ ...held, fetched: true });
   const inFlight = held !== null && !settled ? held : null;
   const busy = inFlight !== null;
   const retry = () => {
     // A caller may offer Try again while a retry is still held (one that never answered, say):
     // the notice keeps explaining the failure it showed, not the pending query's empty error.
-    setHeld({ error: inFlight ? inFlight.error : query.error, count: query.errorUpdateCount, key });
-    void query.refetch();
+    setHeld({ error: inFlight ? inFlight.error : query.error, count: query.errorUpdateCount, key, fetched: false });
+    const unmark = markPressed(query.queryKey);
+    void Promise.resolve(query.refetch()).finally(unmark);
   };
   return { failed: busy || query.isError, error: inFlight ? inFlight.error : query.error, busy, retry };
 }

@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
-import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage, RpcError } from "@dewee/core";
+import {
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  DEMO_CAPABILITIES,
+  memoryStorage,
+  type RequestOptions,
+  RpcError,
+} from "@dewee/core";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../runtime";
+import { readRequest } from "./read-retry";
 import { RetryAction, useRetryInPlace } from "./retry-action";
 
 afterEach(() => {
@@ -158,7 +167,7 @@ describe("useRetryInPlace", () => {
       </QueryClientProvider>
     );
     const { rerender } = render(view(ws));
-    return { switchTo: (w: string) => rerender(view(w)) };
+    return { client, switchTo: (w: string) => rerender(view(w)) };
   }
 
   const shown = () => screen.getByTestId("shown").textContent;
@@ -245,5 +254,80 @@ describe("useRetryInPlace", () => {
     await expectShown("failed=false busy=false error=");
     await answer(calls, 3, (c) => c.resolve("ok"));
     await expectShown("failed=false busy=false error=");
+  });
+});
+
+/** A read that hands its request options over, as every read hook does (`readRequest`). */
+function OptionsProbe({ read }: { read: (options: RequestOptions) => Promise<string> }) {
+  const queryKey = ["options", "list"];
+  const q = useQuery({ queryKey, queryFn: (ctx) => read(readRequest(ctx)), retry: false });
+  const shown = useRetryInPlace({ ...q, queryKey });
+  return (
+    <>
+      <output data-testid="shown">{`failed=${shown.failed} busy=${shown.busy}`}</output>
+      <button type="button" onClick={shown.retry}>
+        retry
+      </button>
+    </>
+  );
+}
+
+describe("a Try again's request", () => {
+  function renderOptions() {
+    const asked: { options: RequestOptions; settle: { resolve: (v: string) => void; reject: (e: Error) => void } }[] = [];
+    const read = (options: RequestOptions) =>
+      new Promise<string>((resolve, reject) => {
+        asked.push({ options, settle: { resolve, reject } });
+      });
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <OptionsProbe read={read} />
+      </QueryClientProvider>,
+    );
+    return { asked, client };
+  }
+  const shown = () => screen.getByTestId("shown").textContent;
+
+  it("asks for a fresh answer when a person presses it, and never on an automatic refetch", async () => {
+    const { asked, client } = renderOptions();
+    await waitFor(() => expect(asked).toHaveLength(1));
+    await act(async () => asked[0]?.settle.reject(new Error("failed")));
+    await waitFor(() => expect(shown()).toBe("failed=true busy=false"));
+    expect(asked[0]?.options.fresh).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]?.options.fresh).toBe(true);
+    await act(async () => asked[1]?.settle.reject(new Error("failed again")));
+    // A refetch nobody pressed for (a remount, a focus or reconnect refetch) uses the cache as before.
+    void client.refetchQueries();
+    await waitFor(() => expect(asked).toHaveLength(3));
+    expect(asked[2]?.options.fresh).toBeUndefined();
+  });
+
+  it("cancels the request of a fetch that a newer one replaces, so requests never pile up", async () => {
+    const { asked, client } = renderOptions();
+    await waitFor(() => expect(asked).toHaveLength(1));
+    await act(async () => asked[0]?.settle.resolve("loaded"));
+    // A refresh that never answers, replaced by the next one.
+    void client.refetchQueries();
+    await waitFor(() => expect(asked).toHaveLength(2));
+    void client.refetchQueries();
+    await waitFor(() => expect(asked).toHaveLength(3));
+    expect(asked[1]?.options.signal?.aborted).toBe(true);
+    expect(asked[2]?.options.signal?.aborted).toBe(false);
+  });
+
+  it("is ready again when its fetch is cancelled back to the failure it started from", async () => {
+    const { asked, client } = renderOptions();
+    await waitFor(() => expect(asked).toHaveLength(1));
+    await act(async () => asked[0]?.settle.reject(new Error("failed")));
+    await waitFor(() => expect(shown()).toBe("failed=true busy=false"));
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await waitFor(() => expect(shown()).toBe("failed=true busy=true"));
+    // Nothing answers; the fetch is cancelled (a sign-out or workspace switch cancels every query).
+    await act(async () => client.cancelQueries());
+    await waitFor(() => expect(shown()).toBe("failed=true busy=false"));
+    expect(asked[1]?.options.signal?.aborted).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { RpcError } from "@dewee/core";
+import { NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { PayloadShapeError } from "../features/agents/payload";
 import { DeviceListError } from "../features/sharing/devices";
@@ -47,6 +47,11 @@ describe("readFailure", () => {
   it("retries a read only when it can help", () => {
     // No server answer at all: asking again is harmless for a read.
     expect(live(new TypeError("Failed to fetch"))).toEqual({ kind: "unknown", retryable: true, noAnswer: true });
+    // A transport's no-answer mark keeps its code, and still says no answer came.
+    expect(live(new NoAnswerError())).toEqual({ kind: "unavailable", retryable: true, noAnswer: true });
+    expect(live(new NoAnswerError({ code: "", message: "host gone" }))).toEqual({ kind: "unknown", retryable: true, noAnswer: true });
+    // The same code as a server's own answer is not one.
+    expect(live(rpc("UNAVAILABLE"))).toEqual({ kind: "unavailable", retryable: true });
     // A server answer with no known meaning is retried only when the server says so, and it did answer.
     expect(live(rpc("INTERNAL", true))).toEqual({ kind: "unknown", retryable: true });
     expect(live(rpc("CHALLENGE_REQUIRED", true)).retryable).toBe(false);

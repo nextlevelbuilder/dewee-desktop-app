@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { useRuntime, useT } from "../../runtime";
+import { readRequest } from "../../shared/read-retry";
 import { retryOnce } from "./errors";
 import { convMessages } from "./messages";
 import { parseAgents, parseSessions, type WireAgent, type WireSession } from "./parse";
@@ -20,7 +21,7 @@ export function useAgents() {
   const select = useCallback((list: WireAgent[]): AgentSummary[] => list.map((a) => ({ id: a.id, name: a.name ?? fallback })), [fallback]);
   return useQuery({
     queryKey: ["conversation", scope, "agents.list"],
-    queryFn: async () => parseAgents(await transport.request("agents.list")),
+    queryFn: async (ctx) => parseAgents(await transport.request("agents.list", undefined, readRequest(ctx))),
     select,
     staleTime: 60_000,
     retry: retryOnce,
@@ -40,7 +41,7 @@ export function useSessions(enabled = true) {
   );
   return useQuery({
     queryKey: ["conversation", scope, "sessions.list"],
-    queryFn: async () => parseSessions(await transport.request("sessions.list")),
+    queryFn: async (ctx) => parseSessions(await transport.request("sessions.list", undefined, readRequest(ctx))),
     select,
     enabled,
     retry: retryOnce,

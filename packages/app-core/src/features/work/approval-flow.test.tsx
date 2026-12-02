@@ -102,7 +102,7 @@ describe("approval decision flow", () => {
     expect(screen.queryByText("Add a reason to deny this request.")).toBeNull();
     fireEvent.click(confirm);
     expect(await screen.findByText("Denied")).toBeTruthy();
-    expect(deny).toHaveBeenCalledWith({ id: "apv-1", reason: "Use the other supplier" }, expect.any(Function));
+    expect(deny).toHaveBeenCalledWith({ id: "apv-1", reason: "Use the other supplier" }, expect.any(Function), {});
   });
 
   it("reconciles an unknown outcome by refetching, without resending", async () => {
@@ -466,8 +466,9 @@ describe("opening a review from the Inbox", () => {
     await act(async () => router.navigate("/chat"));
     const reads = list.mock.calls.length;
     act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
-    await act(async () => {});
+    // Leaving the Inbox cancelled its waiting read, so nothing is asked once back online.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(list.mock.calls.length).toBe(reads);
     expect(screen.getByText("Chat")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });

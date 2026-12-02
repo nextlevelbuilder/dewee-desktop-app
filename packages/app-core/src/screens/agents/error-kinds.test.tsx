@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { RpcError } from "@dewee/core";
+import { RpcError, type Transport } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
+import { withAppStatus } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import AgentsScreen from ".";
 
@@ -32,7 +33,8 @@ function ShellMain() {
     </div>
   );
 }
-const show = (handlers: Handlers, path = "/agents?view=list#top") => renderScreen(<AgentsOrLogin />, { handlers, path, route: "*" });
+const show = (handlers: Handlers, path = "/agents?view=list#top", wrap?: (t: Transport) => Transport) =>
+  renderScreen(<AgentsOrLogin />, { handlers, path, route: "*", wrap });
 
 const home = () => screen.queryByRole("link", { name: "Back to Home" });
 const retry = () => screen.queryByRole("button", { name: "Try again" });
@@ -345,6 +347,33 @@ describe("the agents screen explains every kind of failed read", () => {
     } finally {
       act(() => useSession.getState().setSession(null, null));
     }
+  }, 10_000);
+
+  it("a Try again whose read never answers is ready again once the app stops waiting, and says no answer came", async () => {
+    let calls = 0;
+    let signal: AbortSignal | undefined;
+    show(
+      {
+        "agents.list": (_params, _emit, options) => {
+          calls += 1;
+          if (calls <= 2) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
+          signal = options?.signal;
+          return new Promise(() => {});
+        },
+      },
+      undefined,
+      (t) => withAppStatus(t, { dispatch: () => {}, getStatus: () => ({ unsupported: null }), readTimeoutMs: 300 }),
+    );
+    const button = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    // The app gives up, cancels the request and explains it; the same button is ready again.
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull(), { timeout: 2000 });
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText("The server didn't answer. Your data is safe; try again in a moment.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(button);
+    expect(document.activeElement).toBe(button);
   }, 10_000);
 
   it("unknown: a read that got no server answer can be tried again", async () => {
