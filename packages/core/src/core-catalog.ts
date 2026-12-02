@@ -13,6 +13,7 @@
  * Nothing renders from this module: it is contract, validator and guard only.
  */
 import { type KeySlot, type SignatureDenial, verifySignedEnvelope } from "./core-catalog-signature";
+import { parseStrictJson, type StrictJsonError } from "./strict-json";
 
 export const CATALOG_MANIFEST_VERSION = 1;
 export const A2UI_PROTOCOL_VERSION = "1.0";
@@ -139,8 +140,47 @@ export const EFFECT_FUNCTION_RULES: Readonly<Record<EffectFunctionName, EffectFu
   mediaPlay: EFFECT_RULE,
 });
 
+type ArgumentSignature = Readonly<Record<string, ArgumentDefinition>>;
+const literalArg = (required: boolean): ArgumentDefinition => Object.freeze({ type: "literalString", required });
+const valueArg = (required: boolean): ArgumentDefinition => Object.freeze({ type: "value", required });
+const dynamicArg = (required: boolean): ArgumentDefinition => Object.freeze({ type: "dynamicString", required });
+
+/**
+ * The argument signatures of the functions this build implements in code. A catalog
+ * definition of one of them must match exactly, so a signed catalog can never loosen a
+ * literal-only argument (the `formatString` template, the `regex` pattern, the `toolCall`
+ * name and digest, the `dataSet` target path) into a binding or an expression.
+ */
+export const HOST_FUNCTION_SIGNATURES: Readonly<Record<string, ArgumentSignature>> = Object.freeze({
+  toolCall: Object.freeze({
+    name: literalArg(true),
+    digest: literalArg(true),
+    arguments: Object.freeze({ type: "valueMap", required: false }),
+  }),
+  dataSet: Object.freeze({ path: literalArg(true), value: valueArg(true) }),
+  navOpen: Object.freeze({ ref: valueArg(false), url: valueArg(false) }),
+  mediaPlay: Object.freeze({ mediaRef: valueArg(true) }),
+  formatString: Object.freeze({ value: literalArg(true) }),
+  regex: Object.freeze({ value: dynamicArg(true), pattern: literalArg(true) }),
+  equals: Object.freeze({ left: dynamicArg(true), right: dynamicArg(true) }),
+});
+
 /** The pure functions this build implements. A declared function outside this set is refused at compile, never routed to the agent. */
-export const HOST_PURE_FUNCTIONS: ReadonlySet<string> = new Set(["formatString", "regex", "equals"]);
+export const HOST_PURE_FUNCTIONS: ReadonlySet<string> = new Set(
+  Object.keys(HOST_FUNCTION_SIGNATURES).filter((name) => !Object.hasOwn(EFFECT_FUNCTION_RULES, name)),
+);
+
+/** The only components whose controls can trigger an action. A catalog may mark no other component actionable. */
+export const ACTIONABLE_COMPONENTS: ReadonlySet<string> = new Set(["Button"]);
+
+/**
+ * Component properties that must be literal option lists, so a picked value is never
+ * data-derived (literal-only picker options). A catalog may not give them another type.
+ */
+export const LITERAL_OPTION_PROPERTIES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  ChoicePicker: Object.freeze(["options"]),
+  Table: Object.freeze(["columns"]),
+});
 
 /**
  * Media stays refused until the attachment pipeline (dewee#3234) is deployed: the compiler
@@ -237,6 +277,9 @@ function parseComponent(name: string, raw: unknown, path: string): ComponentDefi
   const component = record(raw, path);
   onlyKeys(component, ["actionable", "properties"], path);
   if (typeof component.actionable !== "boolean") throw new ManifestError("manifest_malformed", `${path}/actionable`);
+  // Which components are actionable is compiled into the build (B6).
+  if (component.actionable !== ACTIONABLE_COMPONENTS.has(name)) throw new ManifestError("rule_mismatch", `${path}/actionable`);
+  const literalOptions = Object.hasOwn(LITERAL_OPTION_PROPERTIES, name) ? LITERAL_OPTION_PROPERTIES[name] : undefined;
   const properties = new Map<string, PropertyDefinition>();
   for (const [key, value] of Object.entries(record(component.properties, `${path}/properties`))) {
     const at = `${path}/properties/${token(key)}`;
@@ -244,6 +287,7 @@ function parseComponent(name: string, raw: unknown, path: string): ComponentDefi
     const property = parseProperty(value, at);
     // An action on a passive component would let an effect run from a control the rules do not treat as actionable.
     if (property.type === "action" && !component.actionable) throw new ManifestError("rule_mismatch", `${at}/type`);
+    if (literalOptions?.includes(key) && property.type !== "options") throw new ManifestError("rule_mismatch", `${at}/type`);
     properties.set(key, Object.freeze(property));
   }
   if (name === "Surface") throw new ManifestError("manifest_malformed", path);
@@ -282,10 +326,9 @@ function parseFunction(name: string, raw: unknown, path: string): FunctionDefini
     const type = arg.type;
     if (typeof type !== "string" || !(ARGUMENT_TYPES as readonly string[]).includes(type))
       throw new ManifestError("manifest_malformed", `${at}/type`);
-    // Effect arguments are literals or direct bindings only, so the host and the Gateway never evaluate them differently.
-    if (kind === "effect" && type === "dynamicString") throw new ManifestError("rule_mismatch", `${at}/type`);
     args.set(key, Object.freeze({ type: type as ArgumentType, required: optionalBoolean(arg.required, `${at}/required`) }));
   }
+  if (Object.hasOwn(HOST_FUNCTION_SIGNATURES, name)) checkSignature(HOST_FUNCTION_SIGNATURES[name]!, args, `${path}/args`);
   return Object.freeze({
     kind,
     returnType: returnType as FunctionReturnType,
@@ -293,6 +336,18 @@ function parseFunction(name: string, raw: unknown, path: string): FunctionDefini
     requiresUserActivation,
     args,
   });
+}
+
+/** A definition of a function this build implements must declare exactly its compiled arguments. */
+function checkSignature(signature: ArgumentSignature, args: ReadonlyMap<string, ArgumentDefinition>, path: string): void {
+  for (const [key, expected] of Object.entries(signature)) {
+    const declared = args.get(key);
+    const at = `${path}/${token(key)}`;
+    if (!declared) throw new ManifestError("rule_mismatch", at);
+    if (declared.type !== expected.type) throw new ManifestError("rule_mismatch", `${at}/type`);
+    if (declared.required !== expected.required) throw new ManifestError("rule_mismatch", `${at}/required`);
+  }
+  for (const key of args.keys()) if (!Object.hasOwn(signature, key)) throw new ManifestError("rule_mismatch", `${path}/${token(key)}`);
 }
 
 /** Validates a parsed catalog manifest against the v1 schema and the rules compiled into this build. */
@@ -311,7 +366,8 @@ export function validateCatalogManifest(raw: unknown): ManifestResult {
     if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1)
       throw new ManifestError("manifest_malformed", "/version");
     if (protocolVersion !== A2UI_PROTOCOL_VERSION) throw new ManifestError("manifest_version_unsupported", "/protocolVersion");
-    if (title !== undefined && (typeof title !== "string" || title.length > 200)) throw new ManifestError("manifest_malformed", "/title");
+    if (title !== undefined && (typeof title !== "string" || [...title].length > 200))
+      throw new ManifestError("manifest_malformed", "/title");
     const test = optionalBoolean(manifest.test, "/test");
 
     const components = new Map<string, ComponentDefinition>();
@@ -337,7 +393,13 @@ export function validateCatalogManifest(raw: unknown): ManifestResult {
 // Catalog acceptance
 // ---------------------------------------------------------------------------------------
 
-export type CatalogDenial = SignatureDenial | ManifestDenial | { code: "test_catalog_refused" };
+/** A signed payload that is not strict I-JSON (see `strict-json.ts`). */
+export interface PayloadDenial {
+  code: "payload_malformed";
+  reason: StrictJsonError;
+}
+
+export type CatalogDenial = SignatureDenial | PayloadDenial | ManifestDenial | { code: "test_catalog_refused" };
 
 export type CatalogAcceptance = { ok: true; catalog: CoreCatalog; pin: CatalogPin } | { ok: false; denial: CatalogDenial };
 
@@ -354,17 +416,15 @@ export interface CatalogAcceptOptions {
  * checks are not part of this function yet. Never throws.
  */
 export async function acceptCatalog(envelope: unknown, options: CatalogAcceptOptions): Promise<CatalogAcceptance> {
-  const verified = await verifySignedEnvelope(envelope, "catalog", { catalog: options.catalogKey });
+  const given: Partial<CatalogAcceptOptions> = isRecord(options) ? options : {};
+  // A missing key is an unpinned key, never an exception (`verifySignedEnvelope` reads it fail-closed).
+  const verified = await verifySignedEnvelope(envelope, "catalog", { catalog: given.catalogKey as KeySlot });
   if (!verified.ok) return verified;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(verified.payload));
-  } catch {
-    return { ok: false, denial: { code: "manifest_malformed", path: "" } };
-  }
-  const result = validateCatalogManifest(parsed);
+  const parsed = parseStrictJson(verified.payload);
+  if (!parsed.ok) return { ok: false, denial: { code: "payload_malformed", reason: parsed.error } };
+  const result = validateCatalogManifest(parsed.value);
   if (!result.ok) return result;
-  if (result.catalog.test && !options.allowTestCatalog) return { ok: false, denial: { code: "test_catalog_refused" } };
+  if (result.catalog.test && given.allowTestCatalog !== true) return { ok: false, denial: { code: "test_catalog_refused" } };
   return { ok: true, catalog: result.catalog, pin: { catalogId: result.catalog.catalogId, digest: verified.digest } };
 }
 
@@ -472,7 +532,7 @@ class CompositionCompiler {
         onlyMessageKeys(body, ["surfaceId", "catalogId", "components", "dataModel", "metadata"], at);
         if (body.catalogId !== undefined && body.catalogId !== this.catalog.catalogId) refuse("catalog_mismatch", `${at}/catalogId`);
         if (body.dataModel !== undefined && !isRecord(body.dataModel)) refuse("malformed", `${at}/dataModel`);
-        if (body.metadata !== undefined && !isRecord(body.metadata)) refuse("malformed", `${at}/metadata`);
+        if (body.metadata !== undefined) this.metadata(body.metadata, `${at}/metadata`);
         if (body.components !== undefined) this.components(body.components, `${at}/components`);
         return;
       case "updateComponents":
@@ -510,10 +570,7 @@ class CompositionCompiler {
       if (!COMMON_COMPONENT_KEYS.has(key) && !definition.properties.has(key)) refuse("unknown_property", `${path}/${token(key)}`);
     }
     if (node["@accessibility"] !== undefined) this.accessibility(node["@accessibility"], `${path}/@accessibility`);
-    if (node["@metadata"] !== undefined) {
-      const metadata = isRecord(node["@metadata"]) ? node["@metadata"] : refuse("malformed", `${path}/@metadata`);
-      onlyMessageKeys(metadata, ["extensions"], `${path}/@metadata`);
-    }
+    if (node["@metadata"] !== undefined) this.metadata(node["@metadata"], `${path}/@metadata`);
     for (const [name, property] of definition.properties) {
       const at = `${path}/${token(name)}`;
       if (!Object.hasOwn(node, name)) {
@@ -524,12 +581,23 @@ class CompositionCompiler {
     }
   }
 
+  /** A2UI metadata: only `extensions`, an object. */
+  private metadata(raw: unknown, path: string): void {
+    const metadata = isRecord(raw) ? raw : refuse("malformed", path);
+    onlyMessageKeys(metadata, ["extensions"], path);
+    if (metadata.extensions !== undefined && !isRecord(metadata.extensions)) refuse("malformed", `${path}/extensions`);
+  }
+
   private accessibility(raw: unknown, path: string): void {
     const attributes = isRecord(raw) ? raw : refuse("malformed", path);
     onlyMessageKeys(attributes, ["label", "description", "live", "hidden"], path);
     if (attributes.label !== undefined) this.dynamic(attributes.label, `${path}/label`, 0);
     if (attributes.description !== undefined) this.dynamic(attributes.description, `${path}/description`, 0);
-    if (attributes.hidden !== undefined && typeof attributes.hidden !== "boolean") this.dynamic(attributes.hidden, `${path}/hidden`, 0);
+    // A2UI types `hidden` as a DynamicBoolean: a boolean, a binding or a call, never a string.
+    if (attributes.hidden !== undefined && typeof attributes.hidden !== "boolean") {
+      if (typeof attributes.hidden === "string") refuse("malformed", `${path}/hidden`);
+      this.dynamic(attributes.hidden, `${path}/hidden`, 0);
+    }
     if (attributes.live !== undefined && (typeof attributes.live !== "string" || !ACCESSIBILITY_LIVE.has(attributes.live))) {
       refuse("malformed", `${path}/live`);
     }

@@ -1,8 +1,8 @@
 /**
  * Signed payloads for Dewee's core catalog, its denylist and published compositions
  * (lane-3 security controls, U2 and B6). The envelope, its encoding and the algorithm are
- * proposals; `contracts/core-catalog/README.md` is the contract and
- * `contracts/core-catalog/signature-vectors.json` holds the shared test vectors.
+ * proposals; `contracts/core-catalog/README.md` is the contract, and the same folder holds the
+ * shared signature test vectors.
  *
  * - Every signature carries a `purpose`. The purpose is part of the signed bytes (DSSE
  *   pre-authentication encoding with a purpose-derived payload type), so relabelling an
@@ -37,9 +37,11 @@ export interface SignedEnvelope {
 
 /** Which configured key a slot holds. `test` is the throwaway key of the test catalog fixture. */
 export type KeySlotName = "staging" | "production" | "composition" | "test";
+const KEY_SLOT_NAMES: readonly KeySlotName[] = ["staging", "production", "composition", "test"];
 
+/** A pinned key names its algorithm, so a key is never used under another one. */
 export type KeySlot =
-  | { state: "pinned"; slot: KeySlotName; keyId: string; publicKey: string }
+  | { state: "pinned"; slot: KeySlotName; keyId: string; alg: typeof SIGNATURE_ALGORITHM; publicKey: string }
   | { state: "unpinned"; slot: KeySlotName }
   | { state: "invalid"; slot: KeySlotName };
 
@@ -122,18 +124,30 @@ export function signedBytes(purpose: SignaturePurpose, payload: Uint8Array): Uin
   return out;
 }
 
-/** Reads one configured key: `null` is unpinned, `{keyId, publicKey}` with a 32-byte key is pinned, anything else is invalid. */
+/**
+ * Reads one configured key: `null` is unpinned; exactly `{keyId, alg: "Ed25519", publicKey}`
+ * with a 32-byte public key is pinned; anything else is invalid.
+ */
 export function parseKeySlot(slot: KeySlotName, raw: unknown): KeySlot {
   if (raw === null || raw === undefined) return { state: "unpinned", slot };
-  if (typeof raw !== "object" || Array.isArray(raw)) return { state: "invalid", slot };
-  const entries = Object.entries(raw);
-  const keyId = (raw as Record<string, unknown>).keyId;
-  const publicKey = (raw as Record<string, unknown>).publicKey;
-  if (entries.length !== 2 || typeof keyId !== "string" || typeof publicKey !== "string" || !KEY_ID.test(keyId)) {
+  if (!isRecord(raw)) return { state: "invalid", slot };
+  const { keyId, alg, publicKey } = raw;
+  if (Object.keys(raw).length !== 3 || typeof keyId !== "string" || !KEY_ID.test(keyId) || alg !== SIGNATURE_ALGORITHM) {
     return { state: "invalid", slot };
   }
-  if (decodeBase64url(publicKey)?.length !== ED25519_PUBLIC_KEY_BYTES) return { state: "invalid", slot };
-  return { state: "pinned", slot, keyId, publicKey };
+  if (typeof publicKey !== "string" || decodeBase64url(publicKey)?.length !== ED25519_PUBLIC_KEY_BYTES) return { state: "invalid", slot };
+  return { state: "pinned", slot, keyId, alg, publicKey };
+}
+
+/** Re-reads a slot handed in at runtime, so a missing or malformed slot fails closed instead of throwing. */
+function slotFrom(raw: unknown, fallback: KeySlotName): KeySlot {
+  if (!isRecord(raw)) return { state: "unpinned", slot: fallback };
+  const slot = KEY_SLOT_NAMES.find((name) => name === raw.slot) ?? fallback;
+  if (raw.state === "pinned") {
+    const parsed = parseKeySlot(slot, { keyId: raw.keyId, alg: raw.alg, publicKey: raw.publicKey });
+    return parsed.state === "pinned" ? parsed : { state: "invalid", slot };
+  }
+  return raw.state === "unpinned" ? { state: "unpinned", slot } : { state: "invalid", slot };
 }
 
 /**
@@ -162,9 +176,30 @@ function deny(code: SignatureDenialCode, slot?: KeySlotName): VerifyResult {
   return { ok: false, denial: slot ? { code, slot } : { code } };
 }
 
-/** The key a purpose may verify against: catalog and denylist use the catalog key, compositions a composition key. */
-function keyForPurpose(purpose: SignaturePurpose, anchors: TrustAnchors): KeySlot {
-  return purpose === "composition" ? (anchors.composition ?? { state: "unpinned", slot: "composition" }) : anchors.catalog;
+function isPurpose(value: unknown): value is SignaturePurpose {
+  return SIGNATURE_PURPOSES.some((purpose) => purpose === value);
+}
+
+/**
+ * The key a purpose may verify against: catalog and denylist use the catalog key, compositions
+ * a composition key. A composition key equal to the catalog key is refused, so the catalog
+ * key never verifies a composition, whatever the configuration.
+ */
+function keyForPurpose(purpose: SignaturePurpose, anchors: unknown): KeySlot {
+  const given = isRecord(anchors) ? anchors : {};
+  const catalog = slotFrom(given.catalog, "production");
+  switch (purpose) {
+    case "catalog":
+    case "denylist":
+      return catalog;
+    case "composition": {
+      const composition = slotFrom(given.composition, "composition");
+      if (composition.state === "pinned" && catalog.state === "pinned" && composition.publicKey === catalog.publicKey) {
+        return { state: "invalid", slot: composition.slot };
+      }
+      return composition;
+    }
+  }
 }
 
 /**
@@ -172,6 +207,7 @@ function keyForPurpose(purpose: SignaturePurpose, anchors: TrustAnchors): KeySlo
  * the envelope's label, selects the key and builds the signed bytes. Never throws.
  */
 export async function verifySignedEnvelope(envelope: unknown, expected: SignaturePurpose, anchors: TrustAnchors): Promise<VerifyResult> {
+  if (!isPurpose(expected)) return deny("purpose_mismatch");
   if (!isRecord(envelope)) return deny("envelope_malformed");
   const known = new Set(["format", "purpose", "alg", "keyId", "payload", "signature"]);
   if (Object.keys(envelope).some((key) => !known.has(key)) || envelope.format !== SIGNED_ENVELOPE_FORMAT) {
@@ -192,6 +228,7 @@ export async function verifySignedEnvelope(envelope: unknown, expected: Signatur
   if (key.state === "unpinned") return deny("key_unpinned", key.slot);
   if (key.state === "invalid") return deny("key_invalid", key.slot);
   if (keyId !== key.keyId) return deny("key_unknown", key.slot);
+  if (envelope.alg !== key.alg) return deny("algorithm_unsupported");
   const rawKey = decodeBase64url(key.publicKey);
   if (rawKey?.length !== ED25519_PUBLIC_KEY_BYTES) return deny("key_invalid", key.slot);
 

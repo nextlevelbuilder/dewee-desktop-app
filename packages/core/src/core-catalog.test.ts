@@ -225,8 +225,11 @@ describe("catalog acceptance", () => {
   it("refuses a validly signed payload that is not UTF-8 JSON", async () => {
     const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"])) as CryptoKeyPair;
     const publicKey = encodeBase64url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
-    const catalogKey = parseKeySlot("test", { keyId: "ephemeral-TEST-ONLY", publicKey });
-    for (const bytes of [new Uint8Array([0xff, 0xfe, 0x7b]), new TextEncoder().encode("{not json")]) {
+    const catalogKey = parseKeySlot("test", { keyId: "ephemeral-TEST-ONLY", alg: "Ed25519", publicKey });
+    for (const [bytes, reason] of [
+      [new Uint8Array([0xff, 0xfe, 0x7b]), "invalid_utf8"],
+      [new TextEncoder().encode("{not json"), "invalid_json"],
+    ] as const) {
       const signature = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, signedBytes("catalog", bytes)));
       const envelope = {
         format: "dewee-signed/v1",
@@ -238,8 +241,21 @@ describe("catalog acceptance", () => {
       };
       expect(acceptanceSummary(await acceptCatalog(envelope, { catalogKey, allowTestCatalog: true }))).toEqual({
         ok: false,
-        denial: { code: "manifest_malformed", path: "" },
+        denial: { code: "payload_malformed", reason },
       });
+    }
+  });
+
+  it("never throws on missing options: no key reads as unpinned, and the test catalog stays off", async () => {
+    const catalogKey = parseKeySlot("staging", signatureVectors.keys.catalog);
+    for (const options of [undefined, null, {}, { catalogKey: undefined, allowTestCatalog: true }]) {
+      const result = await acceptCatalog(TEST_CATALOG_ENVELOPE, options as never);
+      expect(acceptanceSummary(result)).toEqual({ ok: false, denial: { code: "key_unpinned", slot: "production" } });
+    }
+    const testSigned = catalogVectors.find((v) => v.name === "a validly signed test catalog where the test catalog is enabled")!.envelope;
+    for (const allowTestCatalog of [undefined, "true", 1]) {
+      const result = await acceptCatalog(testSigned, { catalogKey, allowTestCatalog } as never);
+      expect(acceptanceSummary(result)).toEqual({ ok: false, denial: { code: "test_catalog_refused" } });
     }
   });
 

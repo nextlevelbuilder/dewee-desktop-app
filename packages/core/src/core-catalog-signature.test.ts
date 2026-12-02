@@ -45,7 +45,7 @@ async function ephemeralKey(keyId: string) {
       new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, signedBytes(purpose, payload))),
     ),
   });
-  return { slot: parseKeySlot("test", { keyId, publicKey }), sign };
+  return { slot: parseKeySlot("test", { keyId, alg: "Ed25519", publicKey }), sign };
 }
 
 afterEach(() => {
@@ -117,12 +117,14 @@ describe("signing a fresh test-only key end to end", () => {
   it("verifies its own signature and refuses it under another purpose", async () => {
     const key = await ephemeralKey("ephemeral-TEST-ONLY");
     const payload = new TextEncoder().encode('{"catalogId":"x"}');
-    const trust: TrustAnchors = { catalog: key.slot, composition: key.slot };
+    // One key stands in for each anchor in turn; a composition anchor never shares the catalog key.
+    const trustFor = (purpose: SignaturePurpose): TrustAnchors =>
+      purpose === "composition" ? { catalog: CATALOG_SIGNING_KEYS.production, composition: key.slot } : { catalog: key.slot };
     for (const purpose of SIGNATURE_PURPOSES) {
       const envelope = await key.sign(purpose, payload);
-      expect((await verifySignedEnvelope(envelope, purpose, trust)).ok).toBe(true);
+      expect((await verifySignedEnvelope(envelope, purpose, trustFor(purpose))).ok).toBe(true);
       for (const other of SIGNATURE_PURPOSES.filter((p) => p !== purpose)) {
-        const result = await verifySignedEnvelope({ ...envelope, purpose: other }, other, trust);
+        const result = await verifySignedEnvelope({ ...envelope, purpose: other }, other, trustFor(other));
         expect(result).toEqual({ ok: false, denial: { code: "signature_invalid" } });
       }
     }
@@ -180,6 +182,8 @@ describe("pinned catalog keys", () => {
       "key",
       [],
       { keyId: good.keyId },
+      { keyId: good.keyId, publicKey: good.publicKey },
+      { ...good, alg: "ES256" },
       { ...good, extra: 1 },
       { keyId: "bad id", publicKey: good.publicKey },
       { keyId: good.keyId, publicKey: good.publicKey.slice(0, 40) },
@@ -191,6 +195,52 @@ describe("pinned catalog keys", () => {
       ok: false,
       denial: { code: "key_invalid", slot: "staging" },
     });
+  });
+});
+
+describe("fail-closed inputs", () => {
+  it("never throws on missing or malformed anchors and slots: they read as unpinned or invalid", async () => {
+    const cases: [unknown, { code: string; slot?: string }][] = [
+      [undefined, { code: "key_unpinned", slot: "production" }],
+      [null, { code: "key_unpinned", slot: "production" }],
+      [{}, { code: "key_unpinned", slot: "production" }],
+      [{ catalog: undefined }, { code: "key_unpinned", slot: "production" }],
+      [{ catalog: "key" }, { code: "key_unpinned", slot: "production" }],
+      [{ catalog: { state: "pinned", slot: "staging" } }, { code: "key_invalid", slot: "staging" }],
+      [{ catalog: { state: "pinned", slot: "staging", ...vectors.keys.catalog, alg: "ES256" } }, { code: "key_invalid", slot: "staging" }],
+      [{ catalog: { state: "other", slot: "nowhere" } }, { code: "key_invalid", slot: "production" }],
+    ];
+    for (const [given, denial] of cases) {
+      expect(await verifySignedEnvelope(catalogSigned, "catalog", given as TrustAnchors)).toEqual({ ok: false, denial });
+    }
+  });
+
+  it("refuses an expected purpose outside the known set, even for a signature over that payload type", async () => {
+    const key = await ephemeralKey("ephemeral-TEST-ONLY");
+    const payload = new TextEncoder().encode("{}");
+    const envelope = { ...(await key.sign("catalog", payload)), purpose: "deployment" };
+    for (const expected of ["deployment", "bogus", "", undefined]) {
+      const result = await verifySignedEnvelope(envelope, expected as SignaturePurpose, { catalog: key.slot });
+      expect(result).toEqual({ ok: false, denial: { code: "purpose_mismatch" } });
+    }
+  });
+
+  it("refuses a composition anchor that holds the catalog key", async () => {
+    const key = await ephemeralKey("ephemeral-TEST-ONLY");
+    const envelope = await key.sign("composition", new TextEncoder().encode("{}"));
+    const shared = parseKeySlot("composition", {
+      keyId: "ephemeral-TEST-ONLY",
+      alg: "Ed25519",
+      publicKey: key.slot.state === "pinned" ? key.slot.publicKey : "",
+    });
+    expect(await verifySignedEnvelope(envelope, "composition", { catalog: key.slot, composition: shared })).toEqual({
+      ok: false,
+      denial: { code: "key_invalid", slot: "composition" },
+    });
+    // With the catalog anchor unpinned, the same composition key verifies.
+    expect(
+      (await verifySignedEnvelope(envelope, "composition", { catalog: CATALOG_SIGNING_KEYS.production, composition: shared })).ok,
+    ).toBe(true);
   });
 });
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "Pinned public keys that verify Dewee's core catalog and its denylist. Public halves only, never a private key. null means no key is pinned, and verification with that slot fails closed (key_unpinned). Beta builds use the staging slot; stable builds use the production slot. The production key is a pre-stable blocker: it needs the owner's approval and custody decision. See README.md.",
+  "$comment": "Pinned public keys that verify Dewee's core catalog and its denylist. Public halves only, never a private key. A pinned slot is exactly {\"keyId\", \"alg\": \"Ed25519\", \"publicKey\"} (base64url, 32 bytes); null means no key is pinned, and verification with that slot fails closed (key_unpinned). Beta builds use the staging slot; stable builds use the production slot. The production key is a pre-stable blocker: it needs the owner's approval and custody decision. See README.md.",
   "staging": null,
   "production": null
 }

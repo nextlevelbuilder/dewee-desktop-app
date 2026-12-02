@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared vectors for the core catalog v1 manifest validator and the composition refusals. `manifests` apply an RFC 6902 JSON Patch to test-catalog.manifest.json. `compositions` compile one A2UI 1.0 message against test-catalog.manifest.json, after its optional `catalogPatch`. Every host and the Gateway must reach the same result. Denial codes and refusal reasons are proposals.",
+  "$comment": "TEST-ONLY. Shared vectors for the core catalog v1 manifest validator and the composition refusals. `manifests` apply an RFC 6902 JSON Patch to test-catalog.manifest.json. `compositions` compile one A2UI 1.0 message against test-catalog.manifest.json, after its optional `catalogPatch`. Every host and the Gateway must reach the same result. Denial codes and refusal reasons are proposals.",
   "manifests": [
     { "name": "the test catalog manifest", "patch": [], "result": { "ok": true } },
     {
@@ -65,9 +65,90 @@
       "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Text/properties/onPress/type" } }
     },
     {
-      "name": "data-bound picker options",
+      "name": "an unknown property type",
       "patch": [{ "op": "replace", "path": "/components/ChoicePicker/properties/options/type", "value": "dynamicOptions" }],
       "result": { "ok": false, "denial": { "code": "manifest_malformed", "path": "/components/ChoicePicker/properties/options/type" } }
+    },
+    {
+      "name": "picker options typed as a binding",
+      "patch": [{ "op": "replace", "path": "/components/ChoicePicker/properties/options/type", "value": "binding" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/ChoicePicker/properties/options/type" } }
+    },
+    {
+      "name": "picker options typed as a dynamic string",
+      "patch": [{ "op": "replace", "path": "/components/ChoicePicker/properties/options/type", "value": "dynamicString" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/ChoicePicker/properties/options/type" } }
+    },
+    {
+      "name": "table columns typed as a binding",
+      "patch": [{ "op": "replace", "path": "/components/Table/properties/columns/type", "value": "binding" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Table/properties/columns/type" } }
+    },
+    {
+      "name": "a passive component marked actionable",
+      "patch": [
+        { "op": "replace", "path": "/components/Text/actionable", "value": true },
+        { "op": "add", "path": "/components/Text/properties/onPress", "value": { "type": "action" } }
+      ],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Text/actionable" } }
+    },
+    {
+      "name": "the button marked passive",
+      "patch": [
+        { "op": "replace", "path": "/components/Button/actionable", "value": false },
+        { "op": "remove", "path": "/components/Button/properties/action" }
+      ],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Button/actionable" } }
+    },
+    {
+      "name": "a new component marked actionable",
+      "patch": [{ "op": "add", "path": "/components/Link", "value": { "actionable": true, "properties": { "action": { "type": "action" } } } }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Link/actionable" } }
+    },
+    {
+      "name": "a formatString template typed as a dynamic string",
+      "patch": [{ "op": "replace", "path": "/functions/formatString/args/value/type", "value": "dynamicString" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/formatString/args/value/type" } }
+    },
+    {
+      "name": "a regex pattern typed as a dynamic string",
+      "patch": [{ "op": "replace", "path": "/functions/regex/args/pattern/type", "value": "dynamicString" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/regex/args/pattern/type" } }
+    },
+    {
+      "name": "a toolCall name typed as a value",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/args/name/type", "value": "value" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/name/type" } }
+    },
+    {
+      "name": "a toolCall without a digest",
+      "patch": [{ "op": "remove", "path": "/functions/toolCall/args/digest" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/digest" } }
+    },
+    {
+      "name": "a toolCall with no arguments",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/args", "value": {} }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/name" } }
+    },
+    {
+      "name": "an optional toolCall digest",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/args/digest/required", "value": false }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/digest/required" } }
+    },
+    {
+      "name": "an extra toolCall argument",
+      "patch": [{ "op": "add", "path": "/functions/toolCall/args/target", "value": { "type": "value" } }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/target" } }
+    },
+    {
+      "name": "a dataSet target path typed as a value",
+      "patch": [{ "op": "replace", "path": "/functions/dataSet/args/path/type", "value": "value" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/dataSet/args/path/type" } }
+    },
+    {
+      "name": "a title of 200 code points that are 400 UTF-16 units",
+      "patch": [{ "op": "replace", "path": "/title", "value": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀" }],
+      "result": { "ok": true }
     },
     {
       "name": "a variant with no values",
@@ -546,6 +627,21 @@
         "ok": false,
         "error": { "code": "VALIDATION_FAILED", "reason": "limit_exceeded", "path": "/updateComponents/components/0/text/args/value/args/value/args/value/args/value" }
       }
+    },
+    {
+      "name": "hidden written as a string",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": "x", "@accessibility": { "hidden": "yes" } }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "malformed", "path": "/updateComponents/components/0/@accessibility/hidden" } }
+    },
+    {
+      "name": "surface metadata with a field other than extensions",
+      "message": { "version": "1.0", "createSurface": { "surfaceId": "s1", "metadata": { "theme": "dark" } } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_property", "path": "/createSurface/metadata/theme" } }
+    },
+    {
+      "name": "surface metadata extensions that are not an object",
+      "message": { "version": "1.0", "createSurface": { "surfaceId": "s1", "metadata": { "extensions": "x" } } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "malformed", "path": "/createSurface/metadata/extensions" } }
     },
     {
       "name": "another protocol version",
