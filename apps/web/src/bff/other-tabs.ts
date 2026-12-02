@@ -33,7 +33,6 @@ const browser = (): TabEnvironment => ({ win: window, doc: document });
 /** Starts watching; the returned function stops it (the page stops it once its account ended). */
 export function watchOtherTabs(adapter: Source, env: TabEnvironment = browser()): () => void {
   const now = env.now ?? Date.now;
-  let watching = true;
   let lastRead = Number.NEGATIVE_INFINITY;
   /** The read under way, which a reason to read joins. */
   let reading: Promise<void> | null = null;
@@ -43,7 +42,7 @@ export function watchOtherTabs(adapter: Source, env: TabEnvironment = browser())
     if (reading) return;
     reading = adapter.recheckSession().finally(() => {
       reading = null;
-      if (readAgain && watching) {
+      if (readAgain) {
         readAgain = false;
         read();
       }
@@ -77,7 +76,7 @@ export function watchOtherTabs(adapter: Source, env: TabEnvironment = browser())
   env.win.addEventListener("focus", readIfDue);
 
   return () => {
-    watching = false;
+    // Nothing can be announced from here on, and the read queued for an announcement is dropped.
     readAgain = false;
     channel?.close();
     channel = null;
