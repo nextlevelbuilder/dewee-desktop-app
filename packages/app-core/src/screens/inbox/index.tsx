@@ -12,6 +12,7 @@ import { reviewLinkScope, reviewLinkState } from "../../features/work/return-pat
 import { useSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useRuntime, useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
 import { LOAD_TIMEOUT_MS } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
@@ -71,14 +72,15 @@ export default function InboxScreen() {
   const qc = useQueryClient();
   const canRead = approvalsOn && signedIn;
   const reads = qc.getQueryState(workKeys.approvals(scope))?.dataUpdateCount ?? 0;
-  const [asked, setAsked] = useState<{ id: string; reads: number; timedOut: boolean } | null>(null);
+  // `retried`: asked again by a person's Try again after a wait that ran out.
+  const [asked, setAsked] = useState<{ id: string; reads: number; timedOut: boolean; retried: boolean } | null>(null);
   // A Review click that found a list read already under way: that read was sent before the
   // click, so it cannot answer it and is restarted instead of joined.
   const restartFor = useRef<string | null>(null);
   const ask = useCallback(
-    (id: string, restart: boolean) => {
+    (id: string, restart: boolean, retried = false) => {
       const key = workKeys.approvals(scope);
-      setAsked({ id, reads: qc.getQueryState(key)?.dataUpdateCount ?? 0, timedOut: false });
+      setAsked({ id, reads: qc.getQueryState(key)?.dataUpdateCount ?? 0, timedOut: false, retried });
       // A restart drops the read under way first: a refetch alone would join it while the list
       // has no data yet. The cancel takes effect at once, so the refetch below sends a new read.
       if (restart) void qc.cancelQueries({ queryKey: key, exact: true });
@@ -116,8 +118,16 @@ export default function InboxScreen() {
   }, [reviewRead, reviewId]);
   // Trying again sends a new read rather than joining the one that never answered.
   const retryReview = useCallback(() => {
-    if (reviewId && canRead) ask(reviewId, true);
+    if (reviewId && canRead) ask(reviewId, true, true);
   }, [reviewId, canRead, ask]);
+  // While that new read runs, the notice that offered it stays in place with its button busy,
+  // so focus stays on it; the wait running out again makes it ready again.
+  const reviewRetrying = reviewRead === "fetching" && asked?.id === reviewId && asked.retried;
+  // A person's Try again keeps each list's notice (and the focused button) in place while it
+  // runs, instead of a skeleton replacing it. After a review wait ran out, the approvals
+  // list's Try again also starts a new read for that review.
+  const approvalsShown = useRetryInPlace({ ...approvals, refetch: timedOut ? retryReview : approvals.refetch });
+  const tasksShown = useRetryInPlace(tasks);
 
   // Deep link and Back: `?review=<id>` reopens the trusted detail once the list is read.
   // The selected approval is a snapshot, so the dialog keeps its outcome after a refetch drops it.
@@ -189,12 +199,14 @@ export default function InboxScreen() {
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
   const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
-  const approvalsLoading = approvalsOn && approvals.isPending;
-  const listFailed = approvalsOn && approvals.isError;
-  const tasksLoading = tasksOn && tasks.isPending;
+  // A source whose failure is held on screen during a retry is failed, not loading.
+  const approvalsLoading = approvalsOn && approvals.isPending && !approvalsShown.failed;
+  const listFailed = approvalsOn && approvalsShown.failed;
+  const tasksLoading = tasksOn && tasks.isPending && !tasksShown.failed;
+  const tasksFailed = tasksOn && tasksShown.failed;
   const anyOn = approvalsOn || tasksOn;
   // The count is a claim about every enabled source; make it only when all of them answered.
-  const known = anyOn && !approvalsLoading && !tasksLoading && !(approvalsOn && approvals.isError) && !(tasksOn && tasks.isError);
+  const known = anyOn && !approvalsLoading && !tasksLoading && !listFailed && !tasksFailed;
   const [headKey, emKey] = !known
     ? (["headUnknown", "emUnknown"] as const)
     : needsCount === 0
@@ -245,12 +257,18 @@ export default function InboxScreen() {
         <p className="sub" style={{ margin: "-4px 0 0" }}>
           {t("note")}
         </p>
-        {/* Always mounted, so screen readers announce the line when it appears; out of the flow while empty. */}
-        <p role="status" aria-live="polite" className={reviewRead === "idle" ? "sr" : "small muted"} style={{ margin: 0 }}>
-          {reviewRead === "idle" ? "" : tw(reviewRead === "paused" ? "recheckOffline" : "checking")}
+        {/* Always mounted, so screen readers announce the line when it appears; out of the flow while empty.
+            While a person's Try again runs, its busy button says so instead. */}
+        <p
+          role="status"
+          aria-live="polite"
+          className={reviewRead === "idle" || reviewRetrying ? "sr" : "small muted"}
+          style={{ margin: 0 }}
+        >
+          {reviewRead === "idle" || reviewRetrying ? "" : tw(reviewRead === "paused" ? "recheckOffline" : "checking")}
         </p>
         {/* One notice: once the read itself fails, the list's own error says so on this tab. */}
-        {timedOut && !(tab === "needs-me" && listFailed) && <LoadError onRetry={retryReview} />}
+        {(timedOut || reviewRetrying) && !(tab === "needs-me" && listFailed) && <LoadError onRetry={retryReview} busy={reviewRetrying} />}
         <div role="tabpanel" aria-label={tabLabel[tab]} className="col" style={{ gap: 12 }}>
           {tab === "needs-me" && (
             <>
@@ -267,17 +285,23 @@ export default function InboxScreen() {
               )}
               {anyOn && !approvalsOn && <p className="small muted">{t("approvalsOff")}</p>}
               {anyOn && !tasksOn && <p className="small muted">{t("tasksOff")}</p>}
-              {approvalsLoading && !timedOut ? (
+              {approvalsLoading && !timedOut && !reviewRetrying ? (
                 <Skeleton lines={3} />
               ) : listFailed ? (
-                <LoadError error={approvals.error} onRetry={timedOut ? retryReview : () => approvals.refetch()} next={<ChatLink />} />
+                <LoadError
+                  error={approvalsShown.error}
+                  onRetry={approvalsShown.retry}
+                  // A retry for a review that never answers ends when the wait runs out again.
+                  busy={approvalsShown.busy && !timedOut}
+                  next={<ChatLink />}
+                />
               ) : (
                 approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
               {tasksLoading ? (
                 <Skeleton lines={2} />
-              ) : tasksOn && tasks.isError ? (
-                <LoadError error={tasks.error} onRetry={() => tasks.refetch()} next={<ChatLink />} />
+              ) : tasksFailed ? (
+                <LoadError error={tasksShown.error} onRetry={tasksShown.retry} busy={tasksShown.busy} next={<ChatLink />} />
               ) : (
                 split.needsMe.map((task) => <TaskItem key={task.id} task={task} />)
               )}
@@ -298,7 +322,14 @@ export default function InboxScreen() {
             </>
           )}
           {tab !== "needs-me" && (
-            <TaskTab tab={tab} tasks={tab === "waiting" ? split.waiting : split.done} query={tasks} on={tasksOn} samples={samples} />
+            <TaskTab
+              tab={tab}
+              tasks={tab === "waiting" ? split.waiting : split.done}
+              query={tasks}
+              shown={tasksShown}
+              on={tasksOn}
+              samples={samples}
+            />
           )}
         </div>
       </section>
@@ -331,19 +362,22 @@ function TaskTab({
   tab,
   tasks,
   query,
+  shown,
   on,
   samples,
 }: {
   tab: "waiting" | "done";
   tasks: ReturnType<typeof splitInboxTasks>["done"];
   query: ReturnType<typeof useNativeTasks>;
+  /** The tasks read's failure, held in place while a person's Try again runs. */
+  shown: ReturnType<typeof useRetryInPlace>;
   on: boolean;
   samples: InboxSamples | null;
 }) {
   const t = useT(inboxMessages);
   if (!on) return <p className="small muted">{t("tasksOff")}</p>;
+  if (shown.failed) return <LoadError error={shown.error} onRetry={shown.retry} busy={shown.busy} next={<ChatLink />} />;
   if (query.isPending) return <Skeleton lines={3} />;
-  if (query.isError) return <LoadError error={query.error} onRetry={() => query.refetch()} next={<ChatLink />} />;
   return (
     <>
       {tasks.length === 0 && <p className="s13 muted">{tab === "waiting" ? t("waitingEmpty") : t("doneEmpty")}</p>}

@@ -301,18 +301,21 @@ export const canQuery = (a: Availability) => a === "live" || a === "demo";
 
 // Every work-lane read below retries by the shared read rule (`useReadRetry`); side
 // effects are never retried (`retry: false`) and reconcile an unknown outcome instead.
+// Each read returns its key with the result, so a Try again held in place (`useRetryInPlace`)
+// belongs to this session's read.
 
 export function useApprovals(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
   const queryKey = workKeys.approvals(scope);
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
     queryFn: async () => parseApprovalList(await transport.request("exec.approval.list", {})),
   });
+  return { ...query, queryKey };
 }
 
 /**
@@ -355,12 +358,13 @@ export function useNativeTasks(enabled: boolean) {
   const scope = useWorkScope();
   const signedIn = useSignedIn();
   const queryKey = workKeys.native(scope);
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
     queryFn: async () => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 })),
   });
+  return { ...query, queryKey };
 }
 
 export function useNativeTask(taskId: string, enabled: boolean) {
@@ -368,12 +372,13 @@ export function useNativeTask(taskId: string, enabled: boolean) {
   const scope = useWorkScope();
   const signedIn = useSignedIn();
   const queryKey = workKeys.nativeOne(scope, taskId);
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && taskId !== "",
     queryFn: async () => parseNativeTaskOne(await transport.request("native_task.get", { taskId })),
   });
+  return { ...query, queryKey };
 }
 
 /**
@@ -415,12 +420,13 @@ export function useTeams(enabled: boolean) {
   const scope = useWorkScope();
   const signedIn = useSignedIn();
   const queryKey = workKeys.teams(scope);
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
     queryFn: async () => parseTeamList(await transport.request("teams.list", {})),
   });
+  return { ...query, queryKey };
 }
 
 export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
@@ -428,12 +434,13 @@ export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
   const scope = useWorkScope();
   const signedIn = useSignedIn();
   const queryKey = workKeys.teamTasks(scope, teamId ?? "");
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!teamId,
     queryFn: async () => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId })),
   });
+  return { ...query, queryKey };
 }
 
 export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
@@ -441,12 +448,13 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
   const scope = useWorkScope();
   const signedIn = useSignedIn();
   const queryKey = workKeys.teamTask(scope, teamId, taskId);
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && teamId !== "" && taskId !== "",
     queryFn: async () => parseTeamTaskOne(await transport.request("teams.tasks.get", { teamId, taskId })),
   });
+  return { ...query, queryKey };
 }
 
 /**
@@ -458,10 +466,11 @@ export function useRunTimeline(runId: string | undefined, enabled: boolean) {
   const scope = useWorkScope();
   const signedIn = useSignedIn();
   const queryKey = workKeys.timeline(scope, runId ?? "");
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!runId,
     queryFn: async () => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 })),
   });
+  return { ...query, queryKey };
 }

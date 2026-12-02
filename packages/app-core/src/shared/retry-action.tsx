@@ -111,7 +111,9 @@ export function useRetryInPlace(query: RetryableRead): { failed: boolean; error:
   const inFlight = held !== null && !settled ? held : null;
   const busy = inFlight !== null;
   const retry = () => {
-    setHeld({ error: query.error, count: query.errorUpdateCount, key });
+    // A caller may offer Try again while a retry is still held (one that never answered, say):
+    // the notice keeps explaining the failure it showed, not the pending query's empty error.
+    setHeld({ error: inFlight ? inFlight.error : query.error, count: query.errorUpdateCount, key });
     void query.refetch();
   };
   return { failed: busy || query.isError, error: inFlight ? inFlight.error : query.error, busy, retry };

@@ -118,17 +118,21 @@ export function SignInAgain() {
  *   `next`, the action offered when retrying cannot help;
  * - `notFound`, when given, replaces the notice for a read of something that is not there.
  * Called with no `error` (a read that never answered in time), it offers Try again.
+ * `busy` marks a Try again in flight (see `useRetryInPlace`): the notice and the button stay
+ * where they are, the button inert with its reason, so focus stays on it.
  */
 export function LoadError({
   error,
   onRetry,
   next,
   notFound,
+  busy = false,
 }: {
   error?: unknown;
   onRetry: () => void;
   next?: ReactNode;
   notFound?: ReactNode;
+  busy?: boolean;
 }) {
   const t = useT(workMessages);
   const failure = useReadFailure(error);
@@ -151,7 +155,7 @@ export function LoadError({
       tone="bad"
       title={t("loadError")}
       body={t(failure.noAnswer ? "loadErrorBody" : "loadErrorRetryBody")}
-      action={<RetryAction failure={failure} error={error} onRetry={onRetry} />}
+      action={<RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} />}
     />
   );
 }

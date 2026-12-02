@@ -9,6 +9,7 @@ import { useSamples, useWorkSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { buildRunView } from "../../features/work/timeline";
 import { useAvailability, useRuntime, useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
 import { McpForm } from "./mcp-form";
 import { mcpTaskMessages } from "./messages";
 import { AuthorityPanel, McpAppFrame, NextStep } from "./panels";
@@ -28,6 +29,10 @@ export default function McpTaskScreen() {
   const team = useTeamTask(teamId, taskId, on && teamId !== "");
   const query = teamId ? team : native;
   const timeline = useRunTimeline(native.data?.runId, on && !!native.data);
+  // A person's Try again keeps each notice (and the focused button) in place while it runs,
+  // instead of a skeleton replacing it.
+  const shown = useRetryInPlace(query);
+  const timelineShown = useRetryInPlace(timeline);
   const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
   const scope = useWorkScope();
   // The stop confirmation belongs to the session and the task it was opened for. It never
@@ -51,7 +56,7 @@ export default function McpTaskScreen() {
   const signedOut = useWorkSignedOut();
 
   if (signedOut && on) return <WorkSignedOut />;
-  if (query.isPending && on) {
+  if (query.isPending && on && !shown.failed) {
     return (
       <main className="main" style={{ padding: 28 }}>
         <Skeleton lines={5} />
@@ -82,8 +87,8 @@ export default function McpTaskScreen() {
     const notFound = <StateNotice title={t("notFound")} body={t("notFoundBody")} action={backToTasks} />;
     return (
       <main className="main" style={{ padding: 28 }}>
-        {query.isError ? (
-          <LoadError error={query.error} onRetry={() => query.refetch()} next={backToTasks} notFound={notFound} />
+        {shown.failed ? (
+          <LoadError error={shown.error} onRetry={shown.retry} busy={shown.busy} next={backToTasks} notFound={notFound} />
         ) : (
           notFound
         )}
@@ -143,9 +148,11 @@ export default function McpTaskScreen() {
         <RunTimeline
           steps={view.steps}
           planned={sample?.DEMO_PLANNED_STEPS ?? []}
-          loading={!!native.data?.runId && timeline.isPending}
-          error={timeline.error}
-          onRetry={() => timeline.refetch()}
+          loading={!!native.data?.runId && timeline.isPending && !timelineShown.failed}
+          failed={timelineShown.failed}
+          error={timelineShown.error}
+          onRetry={timelineShown.retry}
+          busy={timelineShown.busy}
           next={backToTasks}
           note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
           empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}

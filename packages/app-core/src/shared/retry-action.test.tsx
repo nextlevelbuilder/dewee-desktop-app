@@ -194,6 +194,46 @@ describe("useRetryInPlace", () => {
     await expectShown("failed=false busy=false error=");
   });
 
+  it("keeps explaining the held failure when Try again is asked again while a retry is in flight", async () => {
+    const { calls, read } = controlledReads();
+    renderProbe("ws-a", read);
+    await answer(calls, 1, (c) => c.reject(new Error("a failed")));
+    await expectShown("failed=true busy=false error=a failed");
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await expectShown("failed=true busy=true error=a failed");
+    // The pending query has no error of its own; the notice still explains the one it showed.
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await expectShown("failed=true busy=true error=a failed");
+    await answer(calls, 2, (c) => c.resolve("ok"));
+    await expectShown("failed=false busy=false error=");
+  });
+
+  it("drops a retry when switching back to a workspace whose failure count equals the held one", async () => {
+    const { calls, read } = controlledReads();
+    // ws-b fails once, then the person switches to ws-a, which also fails once.
+    const { switchTo } = renderProbe("ws-b", read);
+    await answer(calls, 1, (c) => c.reject(new Error("b failed")));
+    await expectShown("failed=true busy=false error=b failed");
+    switchTo("ws-a");
+    await answer(calls, 2, (c) => c.reject(new Error("a failed")));
+    expect(calls[1]?.ws).toBe("ws-a");
+    await expectShown("failed=true busy=false error=a failed");
+
+    // Try again in ws-a holds its failure (count 1) while the retry is in flight.
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+    await expectShown("failed=true busy=true error=a failed");
+    await waitFor(() => expect(calls).toHaveLength(3));
+
+    // Back to ws-b, whose cached failure count is also 1. Its read is asked again and held
+    // unanswered: only the key tells the held retry apart, so ws-a's error must not stay.
+    switchTo("ws-b");
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(calls[3]?.ws).toBe("ws-b");
+    await expectShown("failed=false busy=false error=");
+    await answer(calls, 4, (c) => c.reject(new Error("b failed again")));
+    await expectShown("failed=true busy=false error=b failed again");
+  });
+
   it("drops a retry in flight when the workspace changes and the new workspace loads", async () => {
     const { calls, read } = controlledReads();
     const { switchTo } = renderProbe("ws-a", read);

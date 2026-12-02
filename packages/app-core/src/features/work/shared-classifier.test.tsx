@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { type ClientMethod, type FixtureHandler, RpcError } from "@dewee/core";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
@@ -65,6 +65,62 @@ function renderInbox(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
 async function openApproval() {
   fireEvent.click(await screen.findByRole("button", { name: "Review" }));
   return screen.findByRole("dialog", { name: "Dewee approval" });
+}
+
+/** Approve the request shown in `dialog`, through its confirmation. */
+function approveIn(dialog: HTMLElement) {
+  fireEvent.click(within(dialog).getByRole("button", { name: "Approve once…" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Approve and run once" }));
+}
+
+/** Open the stop confirmation on the task detail screen and confirm it. */
+async function stopTask() {
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+  const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+  return dialog;
+}
+
+function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
+  return renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", capabilities: { tasks: "live" }, handlers });
+}
+
+/**
+ * A read that fails twice with an unflagged UNAVAILABLE (the read rule asks again once),
+ * then holds the person's Try again until `fail` is called.
+ */
+function failsThenHolds() {
+  let n = 0;
+  const held: { fail?: () => void } = {};
+  const handler = vi.fn(() => {
+    n += 1;
+    if (n <= 2) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
+    return new Promise((_, reject) => {
+      held.fail = () => reject(new RpcError({ code: "UNAVAILABLE", message: "busy" }));
+    });
+  });
+  return { handler, held };
+}
+
+/**
+ * The person's Try again in `scope` keeps the notice and the same focused button in place
+ * while it runs (inert, "Trying again…", no skeleton) and after it fails again.
+ */
+async function expectRetryInPlace(held: { fail?: () => void }, scope: () => HTMLElement = () => document.body) {
+  const button = await within(scope()).findByRole("button", { name: "Try again" }, AFTER_RETRY);
+  const notice = button.closest('[role="alert"], [role="status"]') ?? button.parentElement;
+  button.focus();
+  fireEvent.click(button);
+  await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+  expect(button.isConnected).toBe(true);
+  expect(notice?.isConnected).toBe(true);
+  expect(document.activeElement).toBe(button);
+  expect(reasonOf(button)).toBe("Trying again…");
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  await act(async () => held.fail?.());
+  await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+  expect(button.isConnected).toBe(true);
+  expect(document.activeElement).toBe(button);
 }
 
 afterEach(cleanup);
@@ -245,4 +301,133 @@ describe("work side effects never retry and reconcile an unknown outcome", () =>
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
     expect(await within(dialog).findByText(/Reason: your access to this workspace was removed\./)).toBeTruthy();
   });
+});
+
+describe("side-effect answers that cannot say the change did not run", () => {
+  it("approve: a reused idempotency key is an unknown outcome to re-check, not a refusal", async () => {
+    const approve = vi.fn(rpc("IDEMPOTENCY_KEY_REUSED"));
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    const dialog = await openApproval();
+    approveIn(dialog);
+    expect(await within(dialog).findByText(/Dewee didn't confirm the outcome\. We checked again:/)).toBeTruthy();
+    expect(within(dialog).getByText("Outcome unknown")).toBeTruthy();
+    expect(within(dialog).queryByText(/Dewee refused this decision/)).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("approve: an agent timeout the server flags retryable is not reported as not applied", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.approve": rpc("AGENT_TIMEOUT", { retryable: true }),
+    });
+    const dialog = await openApproval();
+    approveIn(dialog);
+    expect(await within(dialog).findByText(/Dewee didn't confirm the outcome\. We checked again:/)).toBeTruthy();
+    expect(within(dialog).queryByText(/didn't apply it/)).toBeNull();
+  });
+
+  it("stop: a reused idempotency key is re-checked, never 'keeps its current state'", async () => {
+    const stop = vi.fn(rpc("IDEMPOTENCY_KEY_REUSED"));
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    const dialog = await stopTask();
+    expect(await within(dialog).findByText(/Dewee didn't confirm\. We checked again; the task now shows as: Running\./)).toBeTruthy();
+    expect(within(dialog).queryByText(/keeps its current state/)).toBeNull();
+    expect(within(dialog).queryByText("Blocked")).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("side-effect refusals and expired sessions", () => {
+  it.each([
+    ["UNAUTHORIZED", "Reason: you may not be the person who can decide it, or a workspace policy doesn't allow it."],
+    ["TENANT_ACCESS_REVOKED", "Reason: your access to this workspace was removed."],
+    ["REQUEST_TOO_LARGE", "Reason: Dewee couldn't take the decision as sent. The request may have changed."],
+    ["NOT_IMPLEMENTED", "Reason: this Dewee server doesn't offer deciding requests from this app."],
+  ])("a decision refused with %s gives its own reason", async (code, reason) => {
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": rpc(code) });
+    const dialog = await openApproval();
+    approveIn(dialog);
+    expect(await within(dialog).findByText(new RegExp(`Dewee refused this decision\\. ${reason.replace(/[.?]/g, "\\$&")}`))).toBeTruthy();
+    expect(within(dialog).getByText("Blocked")).toBeTruthy();
+  });
+
+  it("labels an expired session 'Session expired', not 'Blocked', on a decision and on a stop", async () => {
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": rpc("UNAUTHENTICATED") });
+    const dialog = await openApproval();
+    approveIn(dialog);
+    expect(await within(dialog).findByText("Session expired")).toBeTruthy();
+    expect(within(dialog).queryByText("Blocked")).toBeNull();
+    cleanup();
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": rpc("UNAUTHENTICATED") });
+    const stopDialog = await stopTask();
+    expect(await within(stopDialog).findByText("Session expired")).toBeTruthy();
+    expect(within(stopDialog).queryByText("Blocked")).toBeNull();
+  });
+
+  it("explains a refusal as an expired session when the transport reports it is signed out", async () => {
+    const approve = vi.fn(rpc("UNAUTHORIZED"));
+    const { transport } = renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    const dialog = await openApproval();
+    // The session drops while the decision is sent: the same code now means "sign in again".
+    vi.spyOn(transport, "state").mockReturnValue("signed-out");
+    approveIn(dialog);
+    expect(await within(dialog).findByText(/Dewee didn't take this decision because your session has expired/)).toBeTruthy();
+    expect(within(dialog).queryByText(/Dewee refused this decision/)).toBeNull();
+    expect(within(dialog).getByRole("link", { name: "Sign in again" })).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("work screens keep Try again in place while it runs", () => {
+  it("inbox: the approvals list", async () => {
+    const { handler, held } = failsThenHolds();
+    renderInbox({ "exec.approval.list": handler });
+    await expectRetryInPlace(held);
+    expect(handler).toHaveBeenCalledTimes(3);
+  }, 10_000);
+
+  it("inbox: the tasks list", async () => {
+    const { handler, held } = failsThenHolds();
+    renderInbox({ "exec.approval.list": () => ({ pending: [] }), "native_task.list": handler });
+    await expectRetryInPlace(held);
+  }, 10_000);
+
+  it("inbox: the tasks list on the Waiting tab", async () => {
+    const { handler, held } = failsThenHolds();
+    renderScreen(InboxScreen, {
+      path: "/inbox?tab=waiting",
+      handlers: { "exec.approval.list": () => ({ pending: [] }), "native_task.list": handler },
+    });
+    await expectRetryInPlace(held);
+  }, 10_000);
+
+  it("tasks board: the task list", async () => {
+    const { handler, held } = failsThenHolds();
+    renderScreen(TasksScreen, {
+      path: "/tasks",
+      handlers: { "exec.approval.list": () => ({ pending: [] }), "native_task.list": handler, "teams.list": () => ({ teams: [] }) },
+    });
+    await expectRetryInPlace(held);
+  }, 10_000);
+
+  it("tasks board: the teams notice", async () => {
+    const { handler, held } = failsThenHolds();
+    renderScreen(TasksScreen, {
+      path: "/tasks",
+      handlers: { "exec.approval.list": () => ({ pending: [] }), "native_task.list": NO_TASKS, "teams.list": handler },
+    });
+    await expectRetryInPlace(held);
+  }, 10_000);
+
+  it("task detail: the task", async () => {
+    const { handler, held } = failsThenHolds();
+    renderTask({ "native_task.get": handler });
+    await expectRetryInPlace(held);
+  }, 10_000);
+
+  it("task detail: the run timeline", async () => {
+    const { handler, held } = failsThenHolds();
+    renderTask({ "native_task.get": () => ({ ...TASK, run_id: "run-1" }), "run.timeline.get": handler });
+    await expectRetryInPlace(held);
+  }, 10_000);
 });
