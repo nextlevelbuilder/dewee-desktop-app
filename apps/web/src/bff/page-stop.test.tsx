@@ -157,9 +157,6 @@ describe("page stop gate", () => {
   });
 
   it("focuses its heading without keyboard focus indication, and leaves keyboard focus to the shared outline", () => {
-    const sheet = document.createElement("style");
-    sheet.textContent = pageStopCss;
-    document.head.append(sheet);
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     try {
       const s = source();
@@ -174,15 +171,19 @@ describe("page stop gate", () => {
       // The page moved focus, so the browser is asked not to show it as keyboard focus.
       expect(focus.mock.contexts.at(-1)).toBe(heading);
       expect(focus).toHaveBeenLastCalledWith({ focusVisible: false });
-      // Browsers that ignore that still draw no box for focus they do not show as keyboard focus.
-      const rules = [...(sheet.sheet?.cssRules ?? [])].filter((r): r is CSSStyleRule => r instanceof CSSStyleRule);
+      // Browsers that ignore that still draw no box for focus they do not show as keyboard
+      // focus: the gate loads that rule into the page itself (the stylesheet it imports).
+      const rules = [...document.styleSheets]
+        .flatMap((sheet) => [...sheet.cssRules])
+        .filter((r): r is CSSStyleRule => r instanceof CSSStyleRule);
       const quiet = rules.filter((r) => r.style.getPropertyValue("outline") === "none" || r.style.outlineStyle === "none");
       // Only focus the browser does not show as keyboard focus loses the outline.
       expect(quiet.map((r) => r.selectorText)).toEqual([".page-stop-heading:focus:not(:focus-visible)"]);
       expect(heading.matches(".page-stop-heading:focus")).toBe(true);
+      // The rule loaded is the one in the gate's stylesheet.
+      expect(pageStopCss).toContain(".page-stop-heading:focus:not(:focus-visible)");
     } finally {
       focus.mockRestore();
-      sheet.remove();
     }
   });
 

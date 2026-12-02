@@ -169,6 +169,25 @@ describe("the web app as the entry point mounts it", () => {
     expect(recheck).not.toHaveBeenCalled();
   }, 15_000);
 
+  it("never starts watching when the account ended before the app mounted", async () => {
+    const { server, bff } = await signedIn();
+    // Another tab replaced the account between the start-up read and the first render.
+    server.current = BINH;
+    await bff.adapter.recheckSession();
+    expect(bff.adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" });
+    const tabs = tabEnvironment();
+    const recheck = vi.spyOn(bff.adapter, "recheckSession");
+    const endAccount = vi.fn();
+    render(<StrictMode>{bffApp(bff, <p>the app</p>, { useLocale: () => "en", endAccount, tabs: tabs.env })}</StrictMode>);
+
+    expect(screen.getByRole("heading", { level: 1, name: "You're now signed in as Bình in another tab" })).toBeTruthy();
+    expect(endAccount).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "u_1" }));
+    // The account ended in the first effects, before the watch's; it is not started after that.
+    expect(tabs.live.size).toBe(0);
+    await tabs.everyReason();
+    expect(recheck).not.toHaveBeenCalled();
+  });
+
   it("stops watching other tabs when the app is unmounted", async () => {
     const { bff } = await signedIn();
     const tabs = tabEnvironment();
