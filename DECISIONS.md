@@ -99,8 +99,8 @@ Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 
 5. **Crash reports (M23, #141).** Reports go only to the server's own Gateway (dewee#3415). They are opt-in only and scrubbed on the device before sending. When the server has no intake, the fallback is a local export the person shares by hand. No third-party processor is used.
 6. **Notes and kanban apps (#118).** Notes use Dewee knowledge documents, and the kanban app uses workspace tasks. They are not a Notion or CRM rebuild.
-7. **Google OAuth app (dewee#3395).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending the owner's choice of billing account and Google account. Its secret lives only in the server-side secret store.
-8. **Google connection confirm step (dewee#3395).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded.
+7. **Google OAuth app (dewee#3395).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup. Its secret lives only in the server-side secret store.
+8. **Google connection confirm step (dewee#3395).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded. The client renders the pending state and the same-user confirm (#118, #128).
 
 ## What makes this worth building
 
