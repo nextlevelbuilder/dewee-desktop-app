@@ -1,12 +1,13 @@
 # Mini-app ↔ host bridge: agent control, chat output, tools and media
 
-> **ON HOLD.** The mini-app direction is decided (docs/PRD.md "Mini-app direction", and the D23 amendment in DECISIONS.md, whose item 2 records the bridge's shared-room consents). The bridge stays on hold until all the PRD's pre-build gates close, including gate 5 (the independent QA re-read of this note) and gate 2 (#158, which closes the frame's network egress). This note is a design only: do not merge it, do not open a PR to dev for it, and do not open implementation issues from it. Nothing here is implemented, and every upstream route, event, field and author-kind name is a **proposal**, not an existing contract.
+> **ON HOLD.** The mini-app direction is decided (docs/PRD.md "Mini-app direction", and the D23 amendment in DECISIONS.md, whose item 2 records the bridge's shared-room consents). Gate 5, the independent QA re-read of this note, **closed on 2026-12-02** with the approval of revision `b71cd7c`. The round-3 follow-ups (§13) land in this note. The bridge stays on hold until all the PRD's other pre-build gates close, including gate 2 (#158, which closes the frame's network egress) and gate 4 (the lane-3 security QA). This note is a design only: it may sit in a draft PR for review, but do not merge it without the coordinator's approval, and do not open implementation issues from it. Nothing here is implemented, and every upstream route, event, field and author-kind name is a **proposal**, not an existing contract.
 
-Date: 2026-12-02 (Asia/Saigon). It was revised four times that day:
+Date: 2026-12-02 (Asia/Saigon). It was revised five times that day:
 - after the first security QA of this design (8 BLOCKER, 11 SHOULD, 6 NIT; §13);
 - after the owner's decision on shared rooms (§12);
 - after the gate-5 re-read of revision `fdb3bc6` (3 BLOCKER, 7 SHOULD, 6 NIT; summary on dewee#3419; §13), together with the gate (a), (b) and (c) results recorded on dewee#3419 and #158;
-- after the gate-5 round-2 re-QA of `c4f0445` and `6fba0ed` (1 BLOCKER, 1 SHOULD, 10 NIT; §13).
+- after the gate-5 round-2 re-QA of `c4f0445` and `6fba0ed` (1 BLOCKER, 1 SHOULD, 10 NIT; §13);
+- after the gate-5 round-3 re-QA, which approved `b71cd7c` with no blockers and closed gate 5 (0 BLOCKER, 2 SHOULD, 1 NIT; follow-ups in §13).
 
 Client issue #151, Gateway issue dewee#3419. Builds on the #93 nonce bridge (`packages/app-core/src/features/apps/panel/bridge.ts` on `feat/apps-content-origin`, #133) and `contracts/app-view/`. §13 maps every review finding to its resolution.
 
@@ -338,7 +339,13 @@ The same applies to a run that completes while calls are still open. In the same
 - claiming an `interaction_id` at resume;
 - recording an agent-driven flow-D call.
 
-The Stop sweep writes the run's state in its own transaction. Whichever commits second fails, so no call can be created or advanced after the sweep has committed. A side effect that has already started when Stop lands is reported, never undone: as `outcome_unknown` for a `write`, and in the audit for a flow-D server tool call that was already executing.
+The Stop sweep writes the run's state in its own transaction. Whichever commits second fails, so no call can be created or advanced after the sweep has committed.
+
+**How the rule is made true.** Both sides touch the same run row, so neither can commit against a stale view of it.
+- **The check side.** Each check-side transition either takes a share lock on the run row (`SELECT … FOR SHARE`) or conditionally bumps a run version, in the same transaction as the call-state CAS.
+- **The Stop sweep** takes the exclusive lock on the run row, or bumps the version, before it moves the open calls.
+- **Why this is needed.** PostgreSQL's default read-committed isolation needs this. Without it, a check-side insert of a new call record after reading the run as live, together with a sweep that updates only the calls it can see, is a write skew. SQLite's single writer gives the ordering by construction.
+- **Concurrency tests on both editions:** Stop racing a personal-room dispatch, and Stop racing the recording of an agent-driven flow-D call. In each, either the call is refused or the sweep cancels it, and never neither. A side effect that has already started when Stop lands is reported, never undone: as `outcome_unknown` for a `write`, and in the audit for a flow-D server tool call that was already executing.
 
 **Signals (requester-addressed, §4.1).**
 - `app_tool.consent_withdrawn {call_id}` goes to every connection of the requester, and the host dismisses the prompt or chip on each device.
@@ -416,8 +423,8 @@ All checks are on the Gateway unless the row says otherwise. "Membership" means 
 | Instance register and renew | Flags; a desktop session audience, never a web/PWA session, and the `apps-lane4-isolated` client capability (§3, proposal); the install is a reviewed package, never a third-party `ui://` app; membership; install active and bound; room not external; lease current (renew from a superseded instance → `instance_superseded`) |
 | Tool consent mint (`POST …/consent`) | `app_bridge_shared_rooms` on, otherwise `shared_room_unavailable`; caller is the verified requester of the call; call still `consent_pending` and unexpired; run live (§4.2); membership, flag, install binding and digest still hold; room still shared, not external; the consent is bound to the argument digest and `call_id`, single-use |
 | Agent → app dispatch | Flag; run live; verified requester (§4.B propagation rules); agent delegation; install active and bound; room not external; tool in the reviewed manifest at the approved digest; instance owned by the requester and current; shared room → `app_bridge_shared_rooms` on (otherwise `shared_room_unavailable`, before any consent prompt), then a valid, unused requester consent for this call and argument digest (an "always allow" grant never counts); `write` → approval policy |
-| Agent → app ack | Caller is the requester; `instance_id` is the dispatched, current instance; run live and call not `cancelled`; state CAS `dispatched → acked`; membership, binding, flag and digest; room kind re-evaluated (shared without consent → `consent_required`; external → `external_room`) |
-| Agent → app result | Caller is the requester; same instance, still current; run live and call not `cancelled` (otherwise refused with `run_not_live` and audited as a late result); CAS `acked → done`; before the deadline and not `outcome_unknown`; membership, binding, flag and digest; room kind re-evaluated (shared without consent → result withheld, `consent_required`); idempotency key scoped to `(principal, route, key)`, a different body hash → 409, keys kept at least 120 s |
+| Agent → app ack | Caller is the requester; `instance_id` is the dispatched, current instance; run live and call not `cancelled`; state CAS `dispatched → acked`; membership, binding, flag and digest; shared room → `app_bridge_shared_rooms` still on, otherwise `shared_room_unavailable` and the call is not delivered; room kind re-evaluated (shared without consent → `consent_required`; external → `external_room`) |
+| Agent → app result | Caller is the requester; same instance, still current; run live and call not `cancelled` (otherwise refused with `run_not_live` and audited as a late result); CAS `acked → done`; before the deadline and not `outcome_unknown`; membership, binding, flag and digest; shared room → `app_bridge_shared_rooms` still on, otherwise the result is withheld from the run (`shared_room_unavailable`), and a `write` ends `outcome_unknown`, reported only to the requester; room kind re-evaluated (shared without consent → result withheld, `consent_required`); idempotency key scoped to `(principal, route, key)`, a different body hash → 409, keys kept at least 120 s |
 | Reconcile read (`GET …/app-tool-calls/{call_id}`) | Caller is the call's verified requester, or the run's own agent; nobody else, including admins, through this route; returns the state and outcome; app data in the detail follows §4.1 |
 | App tool event delivery | Every app-data event is requester-addressed and dropped when `recipient` is missing; generic run events and timeline items for app tools carry metadata only; no app tool name in shared-room channel progress (§4.1) |
 | Run stop, failure or timeout | CAS of every open call of the run to `cancelled`, or `outcome_unknown` for an acked `write`; withdraw context consents, agent-driven `interaction_id` approvals and "Open {app}" chips; emit `app_tool.consent_withdrawn` and `app_tool.cancel` (§4.2) |
@@ -462,9 +469,15 @@ All checks are on the Gateway unless the row says otherwise. "Membership" means 
   - **Default and kill switch.** It is off by default and has its own kill switch, which wins as at every other level.
   - **Prerequisite, checked by the Gateway.** The fixes for dewee#3435 (timeline read scope) and dewee#3439 (transcript read scope) each register a capability marker in the Gateway build that contains them.
     - The flag service refuses to turn the switch on at operator or tenant level (`prerequisite_missing`) unless both markers are present.
-    - If the switch is on but a marker is missing, for example after a rollback to an older build, the switch evaluates as off.
+    - If the switch is on but a marker is missing, for example after a rollback to an older build, the switch evaluates as off. That protects **only new calls**. It does not protect shared-room records already stored, which a pre-fix node would serve without the read limit.
     - Whether the switch can be enabled is therefore decided by the running code, not by a note.
-  - **Personal rooms never imply shared rooms.** Enabling a bridge child for personal rooms never turns on shared rooms. With the switch off, a shared-room dispatch and both consent mints return `shared_room_unavailable` before any prompt is shown, and shared-room context is withheld (§6).
+  - **What a marker proves.** A marker proves only that a build contains the code that registered it, so the markers carry three rules (proposed for dewee#3419, dewee#3435 and dewee#3439):
+    1. **Only enforcing code registers one.** The code path that enforces the read limit registers the marker, and only while that enforcement is unconditionally on. Code that is merely present behind a flag registers none. If dewee#3435 resolves by verification alone, with no code change, its marker is still added, next to a test that asserts the scope.
+    2. **A test for each marker.** Each marker has a CI test, run on both the PostgreSQL and SQLite editions, that fails if the read limit is removed while the marker stays.
+    3. **Fleet and rollback.**
+       - The switch is enabled only once every serving node reports both markers. That is checked as a fleet-minimum version, or per node at the read path, not only on the node that evaluates the switch.
+       - Once the switch has ever been on in a deployment, the rollout policy forbids rolling back past the markers.
+  - **Personal rooms never imply shared rooms.** Enabling a bridge child for personal rooms never turns on shared rooms. With the switch off, a shared-room dispatch and both consent mints return `shared_room_unavailable` before any prompt is shown, and shared-room context is withheld. Ack and result check the switch too, so throwing its kill switch also stops an in-flight shared-room call (§6).
   - **The group-run fence is not relied on.** Shared rooms also need a verified sender for group runs (§4.B), and until that exists they already fail as `requester_unverified`. The switch does not rely on that fence.
 - **Parent chain and precedence.** `first_party_clients` → the Apps host (#7, dewee#3232) → each bridge child. A parent that is off disables every child below it; the kill switch at any level wins; a tenant may only narrow what the operator enabled. Throwing the Apps-host kill switch stops B to E.
 - **Every bridge id depends on #158.** Each of the four ids stays `dark` until #158 closes the §1.1 channels on desktop WebView2. After that, the Gateway registers instances only for desktop sessions that report `apps-lane4-isolated` (§3). The web/PWA host advertises none of the four ids in beta (§1.1).
@@ -535,7 +548,9 @@ Acceptable under these conditions, and not approved for shipping until each has 
   - Instance registration from a web/PWA session is refused, and so is registration for a third-party `ui://` install.
   - Shared-room switch:
     - with `app_bridge_shared_rooms` off and the bridge on for personal rooms, a shared-room call is refused with `shared_room_unavailable` before any consent prompt; a direct consent mint is refused; shared-room context is withheld with `app_context_withheld`, and no prompt is shown;
-    - turning the switch on is refused while either prerequisite marker is missing;
+    - turning the switch on is refused while either prerequisite marker is missing, or while any serving node lacks one;
+    - throwing the switch's kill switch between consent and result withholds the result from the run, and a call not yet acked is not delivered;
+    - each marker's CI test fails on both editions when its read limit is removed and the marker stays;
     - a build without the markers evaluates the switch as off.
   - A requester signed in to two workspaces: the consent prompt for workspace A reaches only that requester's connections in workspace A.
   - After a cancel, a flow-D call from the same instance within 5 s is refused with `run_not_live`.
@@ -746,6 +761,17 @@ Each blocker names where it is enforced, the check, and when it is rechecked.
 - **R2-N8:** fixed. The requester-only rule covers app tool events and records, not the agent's reply text (§4.1 rule 8).
 - **R2-N9:** fixed. The B6 resolution routes inline `image` only and refuses inline `audio`. §1.1 no longer lists top or parent `location` as a confirmed channel, per the #158 correction, and the spike still tests it.
 - **R2-N10:** fixed. A bridge "always allow" grant, if any, is keyed on `(principal, install, version_digest, tool, schema digest)`. A lane-3 per-control grant never applies to a bridge tool (§4.B, §9).
+
+### Gate-5 round 3 (approved `b71cd7c`, gate 5 closed: 0 BLOCKER, 2 SHOULD, 1 NIT)
+
+These follow-ups land in this note before any implementation issue opens. They do not reopen gate 5.
+- **R3-S1 (what a marker proves):** done in §8.
+  - A marker is registered only by code that enforces the read limit, and only while that enforcement is unconditionally on. A dewee#3435 resolved by verification alone still adds a marker next to a test that asserts the scope.
+  - Each marker has a CI test on PostgreSQL and SQLite that fails if the limit is removed while the marker stays.
+  - The switch is enabled only once every serving node has both markers. Once it has been on, rolling back past the markers is forbidden.
+  - "Off after a rollback" protects only new calls, not stored records.
+- **R3-S2 (switch at ack and result):** done in §6 and §9. A call not yet acked is not delivered, and a result is withheld; a `write` ends `outcome_unknown`, reported only to the requester.
+- **R3-N1 (how fencing is made true):** done in §4.2. A share lock on the run row, or a version bump, on the check side; the exclusive lock or bump in the Stop sweep. It is needed under PostgreSQL read-committed. Concurrency tests run on both editions.
 
 ## 14. Surface parity
 
