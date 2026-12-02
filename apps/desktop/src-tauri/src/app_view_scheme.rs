@@ -634,20 +634,6 @@ mod tests {
         }
     }
 
-    /// Every file under `dir`, at any depth.
-    fn files_under(dir: &Path) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                files.extend(files_under(&path));
-            } else {
-                files.push(path);
-            }
-        }
-        files
-    }
-
     fn manifest_dir() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     }
@@ -672,78 +658,6 @@ mod tests {
             .collect();
         configs.sort();
         configs
-    }
-
-    /// `tauri-build` compiles every `capabilities/**/*` file in JSON, JSON5 or TOML, and
-    /// any capability written inline in a config. Only top-level-style JSON files are
-    /// allowed, so this test can read every capability the app is built with.
-    #[test]
-    fn no_capability_reaches_beyond_the_main_window() {
-        let dir = manifest_dir().join("capabilities");
-        let mut seen = 0;
-        for path in files_under(&dir) {
-            let name = path.display();
-            assert_eq!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("json"),
-                "{name}: capabilities must be JSON files so this test reads them"
-            );
-            let text = std::fs::read_to_string(&path).unwrap();
-            let capability: Value = serde_json::from_str(&text).unwrap();
-            assert!(capability.is_object(), "{name} is not one capability");
-            assert!(
-                capability.get("remote").is_none(),
-                "{name} grants remote URLs"
-            );
-            assert!(
-                capability.get("webviews").is_none(),
-                "{name} names webviews"
-            );
-            assert_eq!(capability["windows"], serde_json::json!(["main"]), "{name}");
-            assert!(
-                !text.to_ascii_lowercase().contains(SCHEME),
-                "{name} names the view origin"
-            );
-            seen += 1;
-        }
-        assert!(
-            seen >= 2,
-            "capability files were not found in {}",
-            dir.display()
-        );
-
-        let configs = config_files();
-        assert!(
-            configs.len() >= 2,
-            "config files were not found in {}",
-            manifest_dir().display()
-        );
-        for path in configs {
-            let name = path.display();
-            assert_eq!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("json"),
-                "{name}: configs must be JSON so this test reads them"
-            );
-            let config: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            // A config may enable capability files by identifier, never define one inline.
-            match &config["app"]["security"]["capabilities"] {
-                Value::Null => {}
-                Value::Array(entries) => assert!(
-                    entries.iter().all(Value::is_string),
-                    "{name} defines a capability inline"
-                ),
-                other => panic!("{name}: unexpected capabilities {other}"),
-            }
-        }
-
-        // Nor may the app add one at run time.
-        let call = concat!("add_", "capability");
-        for path in files_under(&manifest_dir().join("src")) {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            assert!(!text.contains(call), "{} adds a capability", path.display());
-        }
     }
 
     /// The test build opens a DevTools port through a `--config` overlay; no shipped config

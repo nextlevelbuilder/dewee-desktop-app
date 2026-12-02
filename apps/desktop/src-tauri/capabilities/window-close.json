@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "window-close",
-  "description": "Main window: close itself once the app has confirmed that nothing unsent would be lost (see src/window-close.ts). Grants window destroy only.",
-  "windows": ["main"],
+  "description": "Main webview: close its window once the app has confirmed that nothing unsent would be lost (see src/window-close.ts). Grants window destroy only.",
+  "webviews": ["main"],
   "permissions": ["core:window:allow-destroy"]
 }

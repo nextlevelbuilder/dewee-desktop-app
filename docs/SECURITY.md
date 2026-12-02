@@ -10,7 +10,7 @@ Trusted: Dewee identity and authorization, authoritative storage, verified nativ
 | --- | --- |
 | Cross-tenant reads/writes | Scoped keys/FKs/queries, verified routing, negative tests; deny inaccessible IDs |
 | Prompt injection / malicious plugin | Treat content as data; typed allowlisted actions, permission checks, declarative first, no generic proxy |
-| Renderer compromise | Local bundled assets, strict CSP, minimal per-window Tauri capabilities; no remote IPC; no token in JS |
+| Renderer compromise | Local bundled assets, strict CSP, minimal Tauri capabilities scoped to the main webview; no remote IPC; no token in JS |
 | Token theft/replay | PKCE, system browser, secure OS key storage, short-lived audience-bound tickets, rotate/revoke, no plaintext fallback |
 | Realtime ACL leak | Authorize subscribe, dispatch and replay, policy epochs and disconnect/refresh on revoke, no unrestricted history |
 | Offline cache leak | Per-server/tenant/principal namespace; policy-controlled encryption/disable, purge on revoke/sign-out/switch; cannot recall copied bytes |

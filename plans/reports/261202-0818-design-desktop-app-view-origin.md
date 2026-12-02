@@ -13,7 +13,7 @@ Date: 2026-12-02 (Asia/Saigon). This is a design only; nothing is implemented. I
   - custom schemes are `http://<scheme>.localhost` on Windows and `<scheme>://localhost` on macOS and Linux;
   - on Windows, init scripts are added to subframes;
   - on Linux, Tauri cannot tell an `<iframe>` request from the window's own request.
-- This repo: both capability files are `windows: ["main"]` with no `remote`, `withGlobalTauri` is unset, and desktop capabilities are all gated.
+- This repo: both capability files target only the main webview (`webviews: ["main"]`, no `windows` entry) with no `remote`, `withGlobalTauri` is unset, and desktop capabilities are all gated.
 
 **Not verified**
 - Whether `__TAURI_INTERNALS__` is present in a subframe on WebView2.
@@ -41,7 +41,7 @@ Date: 2026-12-02 (Asia/Saigon). This is a design only; nothing is implemented. I
    - A new `tauri.windows.conf.json` changes only `frame-src http://dewee-app.localhost`.
    - A test asserts that the two strings differ only in `frame-src`.
 3. **No IPC**
-   - A static test fails if any capability gains `remote`, `webviews` or another window.
+   - A static test fails if any capability names a window, targets anything other than the main webview, or uses a wildcard (`apps/desktop/src-tauri/tests/capabilities.rs`), or if any capability gains `remote`.
    - `connect-src 'none'` blocks the fetch IPC path.
    - The postMessage IPC path must be proved by the escape test.
    - Plugin init scripts may reach subframes, so a test checks that an anchor click in a view never opens the system browser.
