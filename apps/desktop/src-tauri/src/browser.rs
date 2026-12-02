@@ -124,10 +124,9 @@ mod tests {
         })
         .join()
         .expect("the hand-off works off the main thread");
-        assert_eq!(
-            empty,
-            Err("the sign-in address is not a valid URL".to_string())
-        );
+        // Whether `NSURL` or `NSWorkspace` turns the empty address down depends on the
+        // macOS version; either way it is a typed error, not a panic or a silent success.
+        assert!(empty.is_err(), "{empty:?}");
         assert_eq!(
             unhandled,
             Err("the system could not open the browser".to_string())
