@@ -36,6 +36,18 @@ describe("session store refresh", () => {
     expect(t.upstream.calls).toHaveLength(0);
   });
 
+  it("reads the session's account and CSRF token without a refresh, even when one is due", async () => {
+    const t = setup(30_000);
+    expect(await t.store.identity()).toBeNull();
+    await t.create();
+    expect(await t.store.identity()).toEqual({ user: USER, csrf: "c".repeat(43), expiresAt: t.clock.now + 30 * 86_400_000 });
+    expect(t.upstream.calls).toHaveLength(0);
+    // Past the refresh lifetime the session is over, still without asking the upstream.
+    t.clock.now += 31 * 86_400_000;
+    expect(await t.store.identity()).toBeNull();
+    expect(t.upstream.calls).toHaveLength(0);
+  });
+
   it("refreshes concurrent callers with a single upstream call (no refresh-token reuse)", async () => {
     const t = setup(30_000); // inside the refresh skew: already due
     await t.create();

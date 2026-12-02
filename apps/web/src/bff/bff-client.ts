@@ -3,8 +3,16 @@
  * HttpOnly session cookie travels with each request, and state-changing requests add
  * the CSRF token the BFF handed out in `/bff/session`. Errors become `RpcError`s with
  * the client's error codes, so `classifyError` explains them like any other failure.
+ *
+ * Every tab of a browser shares the one session cookie, so another tab can sign this
+ * page's account out and another one in. The page is bound to the account of the first
+ * session it read and names it on every request (`x-dewee-account`); the BFF refuses a
+ * state-changing request for any other account. Once the page learns the account changed
+ * (a refusal, an answer for another account, or a session read), it sends nothing more,
+ * never adopts the other account's CSRF token, and discards answers for that account.
  */
 import { isAbortError, NoAnswerError, RpcError } from "@dewee/core";
+import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
 export interface BffUser {
   id: string;
@@ -40,6 +48,25 @@ export function parseSessionInfo(v: unknown): BffSessionInfo {
   return { signIn: "available", issuer, session, csrfToken: session ? (csrf ?? null) : null };
 }
 
+/**
+ * The client's error code when the request was not made because this browser's session
+ * belongs to another account than the page's. Shared with the desktop host, which fails a
+ * request with it when the active account changed while it ran.
+ */
+export const ACCOUNT_CHANGED = "ACCOUNT_CHANGED";
+
+/** The refusal raised in this page once it knows the account changed: nothing was sent. */
+export const accountChangedError = () =>
+  new RpcError({
+    code: ACCOUNT_CHANGED,
+    message: "This page is signed in as another account. Reload the page.",
+    retryable: false,
+    details: { relayCode: ACCOUNT_CHANGED_CODE },
+  });
+
+/** The client's error code when the BFF refused a request because this page is older than it. */
+export const CLIENT_OUTDATED = "CLIENT_OUTDATED";
+
 /** Relay and BFF error codes, mapped to the client's RPC error codes. */
 const CODE_MAP: Record<string, string> = {
   unauthenticated: "UNAUTHENTICATED",
@@ -61,10 +88,13 @@ const CODE_MAP: Record<string, string> = {
   method_not_allowed: "METHOD_NOT_FOUND",
   rate_limited: "RATE_LIMITED",
   run_in_progress: "SESSION_CONFLICT",
+  // The desktop host's code for the same outcome: the request was not made for this account.
+  [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
+  [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
 };
 
-/** Feature switched off for this server or workspace: retrying will not help until an admin turns it on. */
-const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable"]);
+/** Retrying will not help: a feature switched off until an admin turns it on, or a page that must reload. */
+const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable", CLIENT_OUTDATED_CODE]);
 
 /** Bounds for a server-requested wait, so a bad value never leaves Retry idle for long. */
 export const MIN_RETRY_AFTER_MS = 1_000;
@@ -111,23 +141,60 @@ export interface BffClientOptions {
   fetch?: typeof fetch;
   /** Called once a request finds the session gone (any 401). */
   onSessionEnded?: () => void;
+  /**
+   * Called once when this browser's session is found to belong to another account than the
+   * one this page acts for, with that account's display identity (null when it could not be
+   * read). From then on the client sends nothing until `forget`.
+   */
+  onAccountChanged?: (to: BffUser | null) => void;
+  /** Called when the BFF refused a request because this page is older than it (`client_outdated`). */
+  onClientOutdated?: () => void;
 }
 
 export class BffClient {
   private readonly fetchFn: typeof fetch;
   private csrf: string | null = null;
+  /** The account this page acts for: bound by the first session read that reports one, until `forget`. */
+  private account: string | null = null;
+  /** Set once the session is known to belong to another account; every call is then refused here. */
+  private changed = false;
   onSessionEnded: () => void;
+  onAccountChanged: (to: BffUser | null) => void;
+  onClientOutdated: () => void;
 
   constructor(opts: BffClientOptions = {}) {
     this.fetchFn = opts.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.onSessionEnded = opts.onSessionEnded ?? (() => {});
+    this.onAccountChanged = opts.onAccountChanged ?? (() => {});
+    this.onClientOutdated = opts.onClientOutdated ?? (() => {});
   }
 
-  async session(signal?: AbortSignal): Promise<BffSessionInfo> {
-    const res = await this.fetchFn("/bff/session", { credentials: "same-origin", cache: "no-store", signal });
+  /**
+   * Names the bound account, so a session read for another account is answered from what the
+   * BFF has stored and never makes that account's token refresh.
+   */
+  private async readSession(signal?: AbortSignal): Promise<BffSessionInfo> {
+    const headers: Record<string, string> = {};
+    if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
+    const res = await this.fetchFn("/bff/session", { headers, credentials: "same-origin", cache: "no-store", signal });
     if (!res.ok) throw toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
-    const info = parseSessionInfo(await res.json().catch(() => null));
+    return parseSessionInfo(await res.json().catch(() => null));
+  }
+
+  /**
+   * Reads who is signed in. A session for another account than the bound one is reported
+   * (`onAccountChanged`) and its CSRF token is never kept, so this page cannot act for it.
+   */
+  async session(signal?: AbortSignal): Promise<BffSessionInfo> {
+    const info = await this.readSession(signal);
+    const user = info.session?.user ?? null;
+    if (this.changed) return info;
+    if (user && this.account !== null && user.id !== this.account) {
+      this.latch(user);
+      return info;
+    }
     this.csrf = info.csrfToken;
+    if (user) this.account = user.id;
     return info;
   }
 
@@ -136,8 +203,65 @@ export class BffClient {
     return this.csrf !== null;
   }
 
+  /** True once this browser's session is known to belong to another account than this page's. */
+  get accountChanged(): boolean {
+    return this.changed;
+  }
+
+  /** Drops the session and the account binding (signed out, or the session ended). */
   forget(): void {
     this.csrf = null;
+    this.account = null;
+    this.changed = false;
+  }
+
+  /** Stops every further call and reports who is signed in now. Only the first report counts. */
+  private latch(to: BffUser | null): void {
+    if (this.changed) return;
+    this.changed = true;
+    this.onAccountChanged(to);
+  }
+
+  /**
+   * A request was refused, or answered, for another account. Calls stop at once; then the
+   * session is read to learn who is signed in now, without keeping its token. A session that
+   * is gone altogether ends this one like any other ended session. A session that belongs to
+   * this page's account again (the other account signed out and this one back in, between
+   * the refusal and the read) is this page's to go on with: its token is taken, as any
+   * session read for this account does, and calls resume.
+   */
+  private accountMismatch(): void {
+    if (this.changed) return;
+    this.changed = true;
+    this.readSession()
+      .then((info) => {
+        if (!info.session) {
+          this.csrf = null;
+          this.onSessionEnded();
+          return;
+        }
+        if (this.account !== null && info.session.user.id === this.account) {
+          this.csrf = info.csrfToken;
+          this.changed = false;
+          return;
+        }
+        this.onAccountChanged(info.session.user);
+      })
+      .catch(() => this.onAccountChanged(null));
+  }
+
+  /**
+   * Reads the session again to learn whether it still belongs to this page's account, which
+   * another tab may have signed out (and another account in) while this page sat idle.
+   * Another account is reported as a change (`session`); no session at all ends this one, as
+   * a 401 would. Does nothing before the page is bound or once the change is known.
+   */
+  async recheck(signal?: AbortSignal): Promise<void> {
+    if (this.changed || this.account === null) return;
+    const info = await this.session(signal);
+    if (info.session || this.changed || this.account === null) return;
+    this.csrf = null;
+    this.onSessionEnded();
   }
 
   /**
@@ -145,7 +269,9 @@ export class BffClient {
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
   async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+    if (this.changed) throw accountChangedError();
     const headers: Record<string, string> = { accept: "application/json" };
+    if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
     if (method === "POST") {
       headers["content-type"] = "application/json";
       if (this.csrf) headers["x-dewee-csrf"] = this.csrf;
@@ -166,8 +292,29 @@ export class BffClient {
       if (isAbortError(error)) throw error;
       throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
     }
+    // Learned meanwhile that the account changed: whatever came back is not this page's to use.
+    if (this.changed) {
+      void res.body?.cancel().catch(() => undefined);
+      throw accountChangedError();
+    }
+    // An answer for another account, whatever its status (an error says something about that
+    // account too), is discarded unread.
+    const owner = res.headers.get(ACCOUNT_HEADER);
+    if (owner !== null && this.account !== null && owner !== accountHeaderValue(this.account)) {
+      void res.body?.cancel().catch(() => undefined);
+      this.accountMismatch();
+      throw accountChangedError();
+    }
     if (res.ok) return res;
     const err = toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
+    if (err.code === ACCOUNT_CHANGED) {
+      this.accountMismatch();
+      throw err;
+    }
+    if (err.code === CLIENT_OUTDATED) {
+      this.onClientOutdated();
+      throw err;
+    }
     if (res.status === 401) {
       this.csrf = null;
       this.onSessionEnded();

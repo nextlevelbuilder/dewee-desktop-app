@@ -25,6 +25,7 @@ function sessionFor(env: Env, id: string): SessionApi {
     supersedeLogin: () => stub.supersedeLogin(),
     create: (input) => stub.create(input),
     view: () => stub.view(),
+    identity: () => stub.identity(),
     accessToken: () => stub.accessToken(),
     refreshAfterReject: (rejected) => stub.refreshAfterReject(rejected),
     signOut: () => stub.signOut(),

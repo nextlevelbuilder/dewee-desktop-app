@@ -27,7 +27,9 @@ export function failureReason(error: unknown): string | undefined {
  * Kinds that are a definitive refusal of `chat.send`: the server (or this client, before
  * sending) did not accept the message. A rate limit is one only when the server flagged it
  * retryable, which says nothing was done (`classifyEffect` reads an unflagged one as
- * `mayHaveRun`); sending the message again after the wait is then safe.
+ * `mayHaveRun`); sending the message again after the wait is then safe. CLIENT_OUTDATED
+ * ("unsupported") is the web BFF refusing a page older than itself before anything
+ * reached the server.
  */
 const NOT_ACCEPTED: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
   "signed-out",

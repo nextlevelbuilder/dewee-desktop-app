@@ -319,4 +319,13 @@ describe("sendFailure", () => {
       sendFailure(rpc("INTERNAL", { details: { remediation: { action: "reauthenticate", audience: "end_user" } } }), "connected").delivery,
     ).toBe("unknown");
   });
+
+  it("is failed, not unknown, when the web BFF refused a page older than itself, with its reason", () => {
+    const outdated = new RpcError({ code: "CLIENT_OUTDATED", message: "Dewee Chat was updated. Reload to continue.", retryable: false });
+    expect(sendFailure(outdated, "connected")).toEqual({
+      delivery: "failed",
+      retryable: false,
+      reason: "Dewee Chat was updated. Reload to continue.",
+    });
+  });
 });
