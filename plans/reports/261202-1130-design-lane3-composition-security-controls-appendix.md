@@ -4,9 +4,13 @@
 
 Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419.
 
-## A. Round-2 re-QA resolutions
+## A. Re-QA resolutions
 
-The round-2 re-QA reviewed the note at `e54ce8b` and found 2 BLOCKER, 9 SHOULD and 3 NIT findings. Each row says where the control now lives, how it fails, and the test that proves it.
+Each row says where the control now lives, how it fails, and the test that proves it.
+
+### A.1 Round 2
+
+The round-2 re-QA reviewed the note at `e54ce8b` and found 2 BLOCKER, 9 SHOULD and 3 NIT findings.
 
 | Finding | Resolution | Enforced at | Denial | Test |
 | --- | --- | --- | --- | --- |
@@ -14,31 +18,54 @@ The round-2 re-QA reviewed the note at `e54ce8b` and found 2 BLOCKER, 9 SHOULD a
 | R2-B2 containers and lane 4 | The strictest descendant label applies to `/` and parent bindings. Lane-3 surfaces accept no lane-4 reader or writer (decided for beta; recorded on dewee#3419) (note §2, rules 2 and 4) | Gateway contract | Context denied; attach refused `lane4_not_allowed` | Parent of a `viewer_read` leaf denied; lane-4 attach refused (B2) |
 | R2-S1 gating | Wired in §B: dewee#3434 is a flag prerequisite, and dewee#3234 is a compile-time refusal | Gateway (capability, compile) | The capability cannot be enabled; `mediaPlay` refused | §B tests |
 | R2-S2 labels and expressions | Unknown labels and other principals' `user_input` are denied; every accumulated ref must be covered; effect arguments are literals or direct `@path` only (note §2, rule 3) | Gateway contract | Denied or compile error | B2 tests |
-| R2-S3 occlusion | Surface-wide dwell after any render-affecting update; dwell after entering the viewport; pointer-down box compared with the box 500 ms earlier; lane-4 views in a separate window (#158 default), never over or next to a lane-3 surface (B8) | Host | Click dropped and counted | B8 tests |
+| R2-S3 occlusion | Dwell after an update the control reads (narrowed from surface-wide in round 3, R3-S4); dwell after entering the viewport; pointer-down box compared with the box 500 ms earlier, which catches a sibling inserted above; lane-4 views in a separate window (#158 default), never over or next to a lane-3 surface (B8) | Host | Click dropped and counted | B8 tests |
 | R2-S4 `navOpen` exfiltration | A URL whose data-bound part carries `viewer_read` or `shared_by` is refused (S3) | Gateway; host | `nav_refused` | S3 test |
 | R2-S5 key retention | Keys are kept for the reconcile window; an expired key reconciles first and never re-executes (S1) | Gateway | Reconcile result, no second run | S1 test |
 | R2-S6 denylist freshness | Signed with the catalog key under purpose `denylist`, with a monotonic sequence and an expiry; rollback refused; effects disabled while expired; the Gateway checks at each effect (S6) | Signed catalog; host; Gateway | Older list refused; effects off | S6 test |
 | R2-S7 review scope | A workspace `reviewScope` must equal the current workspace (S6) | Host; Gateway | Treated as unsigned | S6 test |
 | R2-S8 frozen surfaces | `textFallback` reaches a new member only if the history policy grants that history (S10) | Gateway | Nothing served | S10 test |
-| R2-S9 run visibility | dewee#3435, or proof of owner-only DM timelines, is a flag prerequisite (§B) | Gateway (capability) | The capability cannot be enabled | §B tests |
+| R2-S9 run visibility | dewee#3435, or proof of owner-only DM timelines, gates enabling the flag (§B; a release gate since R3-N1). dewee#3439 is wired in round 3 (R3-S5) | Gateway (capability); release gate | The capability cannot be enabled | §B tests |
 | R2-N1 decisions on #3419 | Recorded on dewee#3419 on 2026-12-02 (composition-publishing key, `navOpen` list, lane-4 isolation, dependencies) | — | — | — |
 | R2-N2 `sendDataModel` | The U1 record on dewee#3419 is corrected: `sendDataModel` is rejected outright and is never consentable (note B1) | — | — | — |
 | R2-N3 paste | Documented as accepted residual risk (note §2) | — | — | — |
 
+### A.2 Round 3
+
+The round-3 re-QA reviewed the note and this appendix at `0c3a333` and found no BLOCKER, 8 SHOULD and 3 NIT findings. Gate 4 closed for the personal-DM beta scope only. R3-S2, S3, S5, S6 and S8 fail open if skipped, so they are conditions of closure and are recorded in the dewee#3419 Gateway contract with this revision. R3-S1 and S4 affect availability only, and R3-S7 is a #158 spike check.
+
+| Finding | Resolution | Enforced at | Denial | Test |
+| --- | --- | --- | --- | --- |
+| R3-S1 self-stale typed input | Versions and base versions are checked before the pending writes are applied; the version changes those writes cause are not checked again; `stale` rolls back the whole transaction; the host keeps the typed text and rebases it (note §2, steps 2–3) | Gateway; host | `stale`, typed text kept | Type into a source field and click: runs; text survives an agent-caused `stale` (B8) |
+| R3-S2 atomicity | One surface sequence lock held across check, apply and capture, taken by every model write too, or one compare-and-set; the effect runs after commit on the captured record (note §2, steps 1, 4, 5) | Gateway | `stale` | Agent write races the action: `stale` or the pre-write value, never a mix (B8) |
+| R3-S3 confirm and resume | The captured record is stored with a single-use confirmation bound to its value digest; at resume the Gateway rechecks revision, digest, row and source versions under the lock, then runs exactly the captured values or returns `stale`; it never re-reads (note §2; S1) | Gateway | `stale`; second Allow refused | Agent writes a source between prompt and Allow, for B5, `navOpen` and share (B5; S1) |
+| R3-S4 starvation | Dwell scoped to the control, its ancestor chain and the values it reads; box check kept; renders coalesced to 2 per second; a deep-equal item with the same catalog item key keeps its row id and row-relative versions; "This content keeps changing" after 3 consecutive `stale` results (note §2; B8) | Host; Gateway | `stale` only when a read value changed | `live` ticker; append to a 50-row keyed list; 3 consecutive `stale` (B8) |
+| R3-S5 transcript | Lane-3 `toolCall` runs outside any agent run; its result is labelled `viewer_read:{tool ref}`, lands only in the clicker's personal scope, never enters a transcript or agent context, and its tool events are metadata only; dewee#3439 is wired in §B (note B4) | Gateway | Context denied on delegation | Result absent from transcript, context and tool-event content (B4); release check `lane3-toolcall-outside-run` (§B) |
+| R3-S6 version reuse | One monotonic sequence per surface for the revision, every data version and every row id; a delete takes a new value (note §2) | Gateway | `stale` | Delete `/x`, rewrite, click with the old version (B8) |
+| R3-S7 lane-4 windows | Never transparent, never always-on-top; lane-3 input ignored while the main window is inactive or a lane-4 window intersects the surface; transparent-pixel click-through is a #158 spike check (note B8; §B) | Host; #158 spike | Input ignored | Inactive main window; intersecting lane-4 view (B8) |
+| R3-S8 fixtures and nesting | Fixtures for an unknown label, another principal's `user_input`, an expression in an effect argument and an intersecting lane-4 view; actionable controls refused inside nested templates until a row key path is specified (note §2; B1; B2; B8) | Gateway; host | Denied or compile error | B1, B2 and B8 tests |
+| R3-N1 release gate | The owner-only proof is release check `lane3-dm-run-visibility`, a gate on the owner's flag-enable approval, not a runtime flag prerequisite (§B) | Release gate | Flag not enabled | Release check recorded in `plans/EVIDENCE.md` |
+| R3-N2 air-gapped denylist | Recorded for the gate-6 docs PR (§E) | — | — | — |
+| R3-N3 reconcile window | 24 hours, proposed (note S1) | Gateway | — | S1 retry after 24 hours |
+
 ## B. Dependencies, wired
 
-Each dependency is enforced by the Gateway, not left as a note. The capability prerequisite check is a proposal for dewee#3419.
+Each dependency is enforced, not left as a note. A **flag prerequisite** is checked by the Gateway: it refuses to enable the lane-3 capability in any tenant until the dependency is deployed (the check is a proposal for dewee#3419). A **release check** is a test the Gateway cannot observe at runtime. It must pass on staging and be recorded in `plans/EVIDENCE.md`, with an independent reviewer, before the owner approves enabling the flag anywhere. Release-check names are proposals.
 
-- **dewee#3434** (a non-user author kind) gates B3 and S5. It is a **flag prerequisite**: the Gateway refuses to enable the lane-3 capability in any tenant until the kind is deployed.
-- **dewee#3234** (the attachment pipeline) gates S4. Until it is deployed, the **compiler refuses** `mediaPlay` and the media widget with reason `media_unavailable`. Lane 3 can ship without media.
-- **dewee#3435** (run timeline read scope and tool-event visibility) gates the run-visibility rule. It is a **flag prerequisite**, satisfied either when dewee#3435 is resolved, or when a Gateway test proves that lane-3 DM run timelines and tool events are visible only to the run's owner, with metadata only on the tenant-admin bypass. Lane-3 context and `toolCall` results enter runs, so this must hold first.
-- **#158** (lane-4 egress isolation) gates any lane-4 participation. Lane-3 surfaces refuse every lane-4 reader and writer in beta (note §2, rule 4), so lane 3 does not wait on #158.
-- **dewee#3419** owns the Gateway contract work. No implementation issue is opened until gate 4 closes.
+| Dependency | Gates | Wiring |
+| --- | --- | --- |
+| dewee#3434, a non-user author kind | B3, S5 | Flag prerequisite. |
+| dewee#3234, the attachment pipeline | S4 | Compile-time refusal: until it is deployed, the compiler refuses `mediaPlay` and the media widget with reason `media_unavailable`. Lane 3 can ship without media. |
+| dewee#3435, run timeline read scope and tool-event visibility | Run visibility of B2-compiled action context, which enters runs | Release gate, satisfied by either path: dewee#3435 deployed, or release check `lane3-dm-run-visibility` recorded, proving that lane-3 DM run timelines and tool events are visible only to the run's owner, with metadata only on the tenant-admin bypass. The Gateway cannot observe the second path, so this gates the owner's approval to enable the flag, not a runtime check. |
+| dewee#3439, run transcript read scope | Shared rooms | Flag prerequisite for shared-room lane 3. It is not a beta prerequisite, because lane-3 `toolCall` results never enter a run transcript or agent context (note B4), so a personal-DM transcript holds only B2-compiled context. That statement is proved by release check `lane3-toolcall-outside-run`. If it cannot be proved, or the Gateway cannot run a lane-3 `toolCall` outside a run, dewee#3439 becomes a beta flag prerequisite too. |
+| #158, lane-4 egress isolation | Any lane-4 participation | Lane-3 surfaces refuse every lane-4 reader and writer in beta (note §2, rule 4), so lane 3 does not wait on #158. The #158 spike must check that lane-4 windows are never transparent or always-on-top, and whether fully transparent pixels of a layered window pass clicks through on Windows (note B8). |
+| dewee#3419, the Gateway contract | Everything on the Gateway side | Owns the contract work. The round-3 conditions are recorded there with this revision; no implementation issue is opened before that. |
 
 *Tests:*
-- Enabling the capability with dewee#3434 or the dewee#3435 condition missing fails, with a named prerequisite.
+- Enabling the capability with dewee#3434 missing fails with a named prerequisite.
+- `lane3-dm-run-visibility` and `lane3-toolcall-outside-run` each have a staging run recorded in `plans/EVIDENCE.md` before the owner approves enabling the flag.
+- Enabling shared-room lane 3 with dewee#3439 unresolved fails with a named prerequisite.
 - A composition with `mediaPlay` or a media widget fails compile before dewee#3234.
-- An admin, or another member, cannot read a DM run's lane-3 context or results.
+- An admin, or another member, cannot read a DM run's lane-3 context, and no run transcript, timeline or tool event holds a lane-3 `toolCall` result.
 
 ## C. NITs
 
@@ -46,7 +73,8 @@ Each dependency is enforced by the Gateway, not left as a note. The capability p
 - **N2.** The contract and fixtures pin A2UI `9319ced`.
 - **N3.** The tool digest is its own argument: `toolCall{name, digest, arguments}`, with proposed argument names.
 - **N4.** The landing table is in note B4.
-- **R2-N1 to R2-N3.** See §A.
+- **R2-N1 to R2-N3.** See §A.1.
+- **R3-N1 to R3-N3.** See §A.2: the release check is named in §B, the air-gapped denylist goes to §E, and the reconcile window is proposed in note S1.
 
 ## D. Flags, rollback, order and test layers
 
@@ -55,11 +83,11 @@ Each dependency is enforced by the Gateway, not left as a note. The capability p
 - **Order and ownership.**
   - The Gateway half (compile, envelope, versions, effect engine, scopes, grants, publish) belongs to dewee#3419, or to issues opened there after gate 4 closes.
   - The host half belongs to a future core-catalog renderer lane in app-core.
-  - Both wait for the re-QA of this revision.
+  - Gate 4 closed for personal-DM beta on 2026-12-02. Neither half opens an implementation issue until the round-3 conditions (§A.2) are recorded in the dewee#3419 contract. Shared rooms wait for a separate independent re-QA.
 - **Test layers.**
   - Unit: compiler fixtures and the host renderer.
   - Integration: both hosts against clearly marked Gateway fakes.
-  - Gateway: denial, revocation, version and concurrency paths.
+  - Gateway: denial, revocation, version and concurrency paths, including an agent write racing an action and a write between prompt and Allow.
   - End to end: a personal DM on web/PWA and on desktop WebView2, WKWebView and WebKitGTK.
 
   None of these tests has been run; they are specified only.
@@ -71,5 +99,6 @@ Each dependency is enforced by the Gateway, not left as a note. The capability p
 - **PRD "always allow this tool in this app".** It becomes "always allow this control", keyed on the binding digest (B5).
 - **Signing keys.** The PRD names the split (U2), including the separate Dewee composition-publishing key.
 - **Lane-4 data model.** PRD l.113-115 (lane-4 widgets joining the model) gains "not for lane-3 surfaces in beta" (note §2, rule 4).
-- **Limits and delays.** Final values for every limit and delay (S2, B8, B10, S4) come from staging measurements. Until then, each stays a proposal.
+- **Limits and delays.** Final values for every limit and delay (S2, B8, B10, S4, the S1 reconcile window and the §2 "keeps changing" threshold) come from staging measurements. Until then, each stays a proposal.
+- **Air-gapped self-hosted deployments (R28).** Effects stay off while the host's denylist is expired (note S6). On a deployment with no route to Dewee, that disables lane-3 effects unless an operator can import a signed denylist. The docs must say so and describe the import path: the list is verified with the catalog key under purpose `denylist`, and the same monotonic-sequence and expiry rules apply.
 - **N1.** "Snapshot or patch" becomes `updateDataModel` path and value, and the dotted effect names become the dewee#3419 names.
