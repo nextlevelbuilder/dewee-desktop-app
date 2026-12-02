@@ -28,3 +28,19 @@ export async function offlineAppShell(): Promise<Response | undefined> {
   headers.set("content-security-policy", [...kept, "frame-src 'none'"].join("; "));
   return new Response(shell.body, { status: shell.status, statusText: shell.statusText, headers });
 }
+
+/**
+ * The service worker's navigation handling, spread into the workbox options in
+ * `vite.config.ts`: no navigation is answered from the precache, and the one runtime route
+ * sends every app navigation to the network, with the frames-off shell when that fails.
+ */
+export const navigationCaching = {
+  navigateFallback: null,
+  runtimeCaching: [
+    {
+      urlPattern: isAppNavigation,
+      handler: "NetworkOnly" as const,
+      options: { plugins: [{ handlerDidError: offlineAppShell }] },
+    },
+  ],
+};

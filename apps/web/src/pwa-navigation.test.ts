@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import config from "../vite.config.ts?raw";
-import { isAppNavigation, offlineAppShell } from "./pwa-navigation";
+import { isAppNavigation, navigationCaching, offlineAppShell } from "./pwa-navigation";
 
 const APP_POLICY =
   "default-src 'self'; script-src 'self'; connect-src 'self'; frame-src https://old-sandbox.example; frame-ancestors 'none'; base-uri 'none'";
@@ -17,10 +16,12 @@ afterEach(() => {
 
 describe("service worker page navigations", () => {
   it("always reach the network: no navigation is answered from the precache while online", () => {
-    // Asserted on the config text, since the generated service worker exists only after a build.
-    expect(config).toContain("navigateFallback: null");
-    expect(config).toMatch(/urlPattern: isAppNavigation,\s*handler: "NetworkOnly"/);
-    expect(config).toContain("handlerDidError: offlineAppShell");
+    // The built service worker is checked too, after the build (dev/check-service-worker.mjs).
+    expect(navigationCaching.navigateFallback).toBeNull();
+    const navigation = { request: { mode: "navigate" } as Request, url: new URL("https://chat.example/chat/ops?app=lich") };
+    const routes = navigationCaching.runtimeCaching.filter((route) => route.urlPattern(navigation));
+    expect(routes.map((route) => route.handler)).toEqual(["NetworkOnly"]);
+    expect(routes[0]?.options.plugins).toEqual([{ handlerDidError: offlineAppShell }]);
   });
 
   it("are the app's page loads only, never the server's own paths", () => {
