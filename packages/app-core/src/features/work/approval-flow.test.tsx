@@ -597,6 +597,46 @@ describe("opening a review from the Inbox", () => {
     }
   });
 
+  it("keeps explaining the failure the timed-out notice showed while its next Try again runs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const first = deferred<unknown>();
+      const last = deferred<unknown>();
+      let calls = 0;
+      const list = vi.fn(() => {
+        calls += 1;
+        if (calls === 1) return first.promise;
+        // The server answers, but can't list them just now: not "Dewee didn't answer".
+        if (calls <= 3) throw new RpcError({ code: "UNAVAILABLE", message: "busy" });
+        return last.promise;
+      });
+      renderInbox({ "exec.approval.list": list }, "/inbox?review=apv-1");
+      expect(await screen.findByText("Checking with Dewee…")).toBeTruthy();
+      act(() => vi.advanceTimersByTime(LOAD_TIMEOUT_MS));
+      const button = screen.getByRole("button", { name: "Try again" });
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      // The read rule's one more try waits out its backoff.
+      await act(async () => vi.advanceTimersByTime(2_500));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      const answered = "This didn't load. Your data is safe; try again in a moment.";
+      expect(await screen.findByText(answered)).toBeTruthy();
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      // The next Try again: while its read runs, the notice still explains the failure it showed.
+      fireEvent.click(button);
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+      expect(screen.getByText(answered)).toBeTruthy();
+      expect(screen.queryByText(/Dewee didn't answer/)).toBeNull();
+      expect(document.activeElement).toBe(button);
+      await act(async () => last.resolve({ pending: [APPROVAL] }));
+      expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows one notice when a read that ran out of time then fails, and its Try again opens the review", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
