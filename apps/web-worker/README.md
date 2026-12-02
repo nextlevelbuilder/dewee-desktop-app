@@ -39,10 +39,17 @@ only the MCP Apps view proxy (`contracts/app-view/`):
 - Any other method on `/` answers 405, and every other path, including `/bff/*` and every asset,
   answers 404.
 - It reads no session, sets no cookie and sends none of the app's headers.
+- Any other form of the sandbox host name (another scheme or port, a trailing dot, any case)
+  answers 404 the same way for every path: never the app, its service worker or the BFF.
+
+The setting must use the app's scheme (`https` in every deployment) and a host name other than
+the app's. A loopback or custom-scheme origin, which only the desktop app may use, or the app's
+host name on another port (which would share its cookies) turns views off.
 
 The app's own policy then allows `frame-src` for that origin only. While the setting is unset,
-malformed or equal to `APP_ORIGIN`, no proxy is served, the app keeps `frame-src 'none'`, and
-`/bff/session` reports `appViewOrigin: null`, so views stay off. Neither environment sets it yet:
+malformed or otherwise unusable, no proxy is served, the app keeps `frame-src 'none'`, and
+`/bff/session` reports `appViewOrigin: null`, so views stay off. An unusable value is logged once
+per isolate, by setting name only. Neither environment sets it yet:
 serving it needs a route for the sandbox hostname, which is a separate, reviewed Cloudflare change.
 
 ## Security model

@@ -10,7 +10,7 @@
  */
 
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
-import { serveAppView } from "./app-view";
+import { refuseAppView, serveAppView } from "./app-view";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
 import { type BffConfig, resolveConfig, type WorkerVars } from "./config";
 import {
@@ -192,11 +192,22 @@ const sessionEnded = () =>
 
 const unavailable = () => errorResponse(503, "sign_in_unavailable", "Sign-in for this app is not available right now.");
 
+/** A URL's host name as DNS compares it: lower case, without a trailing dot. */
+const hostName = (url: URL) => url.hostname.toLowerCase().replace(/\.$/, "");
+
+/** The last unusable `DEWEE_CHAT_APP_VIEW_ORIGIN` reported by this isolate, so each value is logged once. */
+let reportedViewsSetting: string | undefined;
+
 export async function handle(request: Request, deps: Deps): Promise<Response> {
   const url = new URL(request.url);
   const config = resolveConfig(deps.vars);
   const views = config?.appViewOrigin ?? null;
-  if (config && views !== null && url.origin === views) return serveAppView(request, config.appOrigin);
+  if (config && views !== null) {
+    if (url.origin === views) return serveAppView(request, config.appOrigin);
+    // Any other form of the sandbox host name (another scheme or port, a trailing dot) gets
+    // nothing: never the app, its service worker or the BFF, which would set cookies there.
+    if (hostName(url) === hostName(new URL(views))) return refuseAppView(request);
+  }
   if (url.pathname !== "/bff" && !url.pathname.startsWith("/bff/")) return serveAsset(request, deps.assets, views);
   let res: Response;
   if (!config) {
@@ -247,8 +258,11 @@ function tokenClient(config: BffConfig, deps: Deps): TokenClient | null {
 async function getSession(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
   if (fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
   const signIn = config.signIn;
-  if (deps.vars.DEWEE_CHAT_APP_VIEW_ORIGIN && config.appViewOrigin === null)
+  const viewsSetting = deps.vars.DEWEE_CHAT_APP_VIEW_ORIGIN;
+  if (viewsSetting && config.appViewOrigin === null && viewsSetting !== reportedViewsSetting) {
+    reportedViewsSetting = viewsSetting;
     console.error(JSON.stringify({ event: "bff.config_invalid", setting: "DEWEE_CHAT_APP_VIEW_ORIGIN" }));
+  }
   const body = {
     signIn: signIn.available ? "available" : "unavailable",
     reason: signIn.available ? null : signIn.reason,
