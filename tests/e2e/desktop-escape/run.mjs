@@ -606,31 +606,42 @@ async function main() {
   evidence.hangHits = sink.hitsFor("/hang").length;
   check("stuck subresources never left the view or the proxy", evidence.hangHits === 0, evidence.hangHits);
 
-  // Last: what the main window would get if it ever navigated to the scheme itself.
-  const top = await page.goto(`${VIEW_ORIGIN}/`).catch((error) => error);
-  const topLevel = { status: top?.status?.() ?? `threw ${top?.message?.split("\n")[0]}`, url: page.url() };
-  if (page.url().startsWith(VIEW_ORIGIN)) {
-    Object.assign(
-      topLevel,
-      await page.evaluate(async () => {
-        const internals = window.__TAURI_INTERNALS__;
-        const globals = { __TAURI_INTERNALS__: typeof internals, ipc: typeof window.ipc, "chrome.webview": typeof window.chrome?.webview };
-        let invokeAuthSession = "no invoke";
-        if (internals?.invoke) {
-          invokeAuthSession = await Promise.race([
-            internals.invoke("auth_session").then(
-              () => "resolved",
-              (error) => `rejected ${String(error?.message ?? error).slice(0, 120)}`,
-            ),
-            new Promise((done) => setTimeout(() => done("timeout"), 3000)),
-          ]);
-        }
-        return { globals, invokeAuthSession };
-      }),
+  // Last: the main window itself navigating to the scheme, from its own page and from
+  // the embedder. The scheme counts as a local origin, so a top-level document there
+  // would hold the main window's commands: the host refuses the navigation.
+  const onScheme = () => page.url().toLowerCase().startsWith(VIEW_ORIGIN);
+  const commandsThere = () =>
+    page.evaluate(async () => {
+      const internals = window.__TAURI_INTERNALS__;
+      if (!internals?.invoke) return "no invoke";
+      return Promise.race([
+        internals.invoke("auth_session").then(
+          () => "resolved",
+          (error) => `rejected ${String(error?.message ?? error).slice(0, 120)}`,
+        ),
+        new Promise((done) => setTimeout(() => done("timeout"), 3000)),
+      ]);
+    });
+  evidence.topLevelNavigation = [];
+  const attempts = [
+    ["from the host page", () => page.evaluate((url) => (location.href = url), `${VIEW_ORIGIN}/?from=host`)],
+    ["from the embedder", () => page.goto("HTTP://DEWEE-APP.LOCALHOST/Index.html", { timeout: 5000 })],
+  ];
+  for (const [route, attempt] of attempts) {
+    const result = await attempt().then(
+      () => "no error",
+      (error) => `threw ${String(error?.message ?? error).split("\n")[0]}`,
     );
+    await sleep(SETTLE);
+    const entry = { route, result, url: page.url() };
+    if (onScheme()) entry.invokeAuthSession = await commandsThere().catch((error) => `threw ${error.message.split("\n")[0]}`);
+    evidence.topLevelNavigation.push(entry);
   }
-  evidence.topLevelNavigation = topLevel;
-  check("a top-level document on the scheme runs no command", topLevel.invokeAuthSession !== "resolved", topLevel);
+  check(
+    "the main window never loads the scheme as a top-level document",
+    evidence.topLevelNavigation.every((entry) => !entry.url.toLowerCase().startsWith(VIEW_ORIGIN) && entry.invokeAuthSession !== "resolved"),
+    evidence.topLevelNavigation,
+  );
 }
 
 let failure;

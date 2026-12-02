@@ -129,6 +129,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(app_view_scheme::guard())
         .setup(|app| {
             let session = auth_commands::create(app.handle())?;
             app.manage(session);

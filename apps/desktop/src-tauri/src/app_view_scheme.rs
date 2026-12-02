@@ -11,10 +11,14 @@
 //! its "off" notice there.
 
 use tauri::http::{header, Method, Request, Response, StatusCode};
-use tauri::{Runtime, UriSchemeContext};
+use tauri::plugin::TauriPlugin;
+use tauri::{Runtime, UriSchemeContext, Url};
 
 /// The scheme name, registered with the builder in `lib.rs`.
 pub const SCHEME: &str = "dewee-app";
+
+/// The host the scheme is served on where WebViews map custom schemes to `http(s)`.
+const VIEW_HOST: &str = "dewee-app.localhost";
 
 /// The only webview whose requests are answered.
 const MAIN_WEBVIEW: &str = "main";
@@ -63,6 +67,27 @@ fn host_origin<R: Runtime>(ctx: &UriSchemeContext<'_, R>) -> Option<String> {
         return Some(dev.origin().ascii_serialization());
     }
     cfg!(windows).then(|| WINDOWS_HOST_ORIGIN.to_string())
+}
+
+/// Whether `url` is on this scheme, in either form the WebViews use: `http(s)://dewee-app.localhost`
+/// on Windows and `dewee-app://` elsewhere. Hosts are compared after URL parsing, which
+/// lowercases them; a trailing dot is ignored.
+fn is_view_url(url: &Url) -> bool {
+    if url.scheme() == SCHEME {
+        return true;
+    }
+    let host = url.host_str().map(|host| host.trim_end_matches('.'));
+    matches!(url.scheme(), "http" | "https") && host == Some(VIEW_HOST)
+}
+
+/// Refuses every top-level navigation to this scheme, in every window. Tauri counts a
+/// registered scheme as a local origin, so a top-level document served here would hold
+/// the window's commands; the scheme is only ever meant to be framed. Navigation hooks
+/// see top-level navigations only, so frame loads are untouched.
+pub fn guard<R: Runtime>() -> TauriPlugin<R> {
+    tauri::plugin::Builder::new("app-view-guard")
+        .on_navigation(|_, url| !is_view_url(url))
+        .build()
 }
 
 /// The scheme handler registered in `lib.rs`.
@@ -193,6 +218,39 @@ mod tests {
             assert!(response.body().is_empty());
             assert_eq!(header(&response, "cache-control"), Some("no-store"));
             assert_eq!(header(&response, "content-security-policy"), None);
+        }
+    }
+
+    #[test]
+    fn the_guard_refuses_the_scheme_as_a_top_level_page() {
+        let url = |raw: &str| Url::parse(raw).unwrap();
+        for refused in [
+            "http://dewee-app.localhost/",
+            "http://dewee-app.localhost",
+            "http://dewee-app.localhost/index.html",
+            "http://dewee-app.localhost/?view=x#top",
+            "http://dewee-app.localhost:80/",
+            "http://dewee-app.localhost./",
+            "HTTP://DEWEE-APP.LOCALHOST/Index.html",
+            "http://Dewee-App.Localhost/",
+            "https://dewee-app.localhost/",
+            "dewee-app://localhost/",
+            "DEWEE-APP://localhost/x",
+        ] {
+            assert!(is_view_url(&url(refused)), "{refused} must be refused");
+        }
+        for allowed in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/settings",
+            "tauri://localhost/",
+            "http://localhost:1420/",
+            "http://dewee-app.localhost.example/",
+            "http://dewee-app.example/",
+            "http://ipc.localhost/",
+            "https://dewee.sh/",
+            "about:blank",
+        ] {
+            assert!(!is_view_url(&url(allowed)), "{allowed} must stay allowed");
         }
     }
 
