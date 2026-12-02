@@ -77,4 +77,24 @@ describe("delivery states", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check and retry" }));
     expect(retried).toEqual(["x"]);
   });
+
+  it("keeps Retry inert, with the time left, until a rate limit's wait is over", () => {
+    const retried: string[] = [];
+    const failed = (retryAt: number): ChatMessage => ({
+      id: "x",
+      author: { kind: "me", name: "Duy" },
+      text: "báo giá",
+      delivery: "failed",
+      failure: { retryable: true, retryAt },
+    });
+    const { rerender } = render(list([failed(Date.now() + 5_000)], { onRetry: (id) => retried.push(id) }));
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("You can try again in 5 s.")).toBeTruthy();
+    fireEvent.click(retry);
+    expect(retried).toEqual([]);
+    rerender(list([failed(Date.now() - 1)], { onRetry: (id) => retried.push(id) }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retried).toEqual(["x"]);
+  });
 });

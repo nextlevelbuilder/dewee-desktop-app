@@ -197,6 +197,29 @@ describe("useChatSession outbox", () => {
     await waitFor(() => expect(signal?.aborted).toBe(true));
   });
 
+  it("does not send a rate-limited message again before the wait the server asked for", async () => {
+    const send = vi.fn(() => {
+      if (send.mock.calls.length === 1)
+        throw new RpcError({ code: "RATE_LIMITED", message: "slow down", retryable: true, retryAfterMs: 5_000 });
+      return { runId: "r2" };
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    const id = result.current.messages.at(-1)!.id;
+    await act(() => result.current.retry(id));
+    expect(send).toHaveBeenCalledTimes(1);
+    const later = Date.now() + 6_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      await act(() => result.current.retry(id));
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("reports denied history without retrying it", async () => {
     const history = vi.fn(() => {
       throw new RpcError({ code: "PERMISSION_DENIED", message: "no access" });
