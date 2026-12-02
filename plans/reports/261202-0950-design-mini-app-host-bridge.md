@@ -1,6 +1,6 @@
 # Mini-app ↔ host bridge: agent control, chat output, tools and media
 
-> **ON HOLD.** The mini-app direction is decided (docs/PRD.md "Mini-app direction", and the D23 amendment in DECISIONS.md, whose item 2 records the bridge's shared-room consents). Gate 5, the independent QA re-read of this note, **closed on 2026-12-02** with the approval of revision `b71cd7c`. The round-3 follow-ups (§13) land in this note. The bridge stays on hold until all the PRD's other pre-build gates close, including gate 2 (#158, which closes the frame's network egress) and gate 4 (the lane-3 security QA). This note is a design only: it may sit in a draft PR for review, but do not merge it without the coordinator's approval, and do not open implementation issues from it. Nothing here is implemented, and every upstream route, event, field and author-kind name is a **proposal**, not an existing contract.
+> **ON HOLD.** The mini-app direction is decided (docs/PRD.md "Mini-app direction", and the D23 amendment in DECISIONS.md, whose item 2 records the bridge's shared-room consents). Gate 5, the independent QA re-read of this note, **closed on 2026-12-02** with the approval of revision `b71cd7c`. The round-3 follow-ups (§13) land in this note. Gate 4, the lane-3 security QA, is closed for personal-DM beta (#165). The bridge stays on hold until gate 2 (#158) closes. This note is a design only: it is merged into dev as `29dd3d9` (#169), and no implementation issue opens from it while the bridge is on hold. Nothing here is implemented, and every upstream route, event, field and author-kind name is a **proposal**, not an existing contract.
 
 Date: 2026-12-02 (Asia/Saigon). It was revised five times that day:
 - after the first security QA of this design (8 BLOCKER, 11 SHOULD, 6 NIT; §13);
@@ -55,6 +55,7 @@ None of these can be blocked per origin or per frame in WebView2, and no engine 
 - The environment runs with `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
 - The host window keeps its own environment, unchanged.
 - This depends on #158 and its escape-test spike. The spike covers every channel above with loopback and non-loopback sinks and a DNS sink, and checks that the view and the bridge still work with the proxy on.
+- **Spike result.** The #158 spike (#173) chose the separate-window shape. It corrected the WebView2 configuration given above, and those corrections and the open platform items are recorded on #158 (issuecomment-7336009530). That record supersedes the configuration details in this section. No third-party lane-4 view renders until #173 passes independent QA and merges.
 - WKWebView and WebKitGTK get bridge data only once an equivalent control passes the same checks there.
 - **The broker in the separate-window layout is settled with the #158 spike.** This note assumes the host page parents the proxy frame and renders prompts next to it, but a separate window moves the view into a different WebView2 environment, where `postMessage` from the host window cannot reach it. The spike and #158 decide three things:
   - which page parents the proxy frame: a trusted host page in the lane-4 window that the app cannot script;
@@ -591,11 +592,11 @@ Acceptable under these conditions, and not approved for shipping until each has 
   - (a) field names: closed; lane 4 keeps the ext-apps `2026-01-26` `ui/*` names (§1);
   - (b) WebView2 egress: answered, and the fix is #158 and its spike (§1.1);
   - (c) upstream facts: closed (§11);
-  - gate 4 (lane-3 security QA): open;
-  - gate 5 (re-read of this note): open until a re-QA of this revision.
+  - gate 4 (lane-3 security QA): closed for personal-DM beta (#165); shared rooms need a separate re-QA;
+  - gate 5 (re-read of this note): closed at `b71cd7c`.
 
-  Per the PRD, no bridge implementation issue opens and no build lane starts until **all five** gates close, including gate 4, and #158 is resolved. Passing gate 5 closes only the design re-read.
-- **Client dependency:** #158, a dedicated lane-4 WebView2 environment, a separate window by default, its own data folder, a deny-by-default egress proxy and `disable_non_proxied_udp`. It is required before any bridge id leaves `dark`.
+  Per the PRD, no bridge implementation issue opens and no build lane starts until **all five** gates close and #158 is resolved. Passing gate 5 closes only the design re-read.
+- **Client dependency:** #158 (spike in #173, which chose the separate-window shape; configuration record on #158, issuecomment-7336009530), a dedicated lane-4 WebView2 environment, a separate window, its own data folder, a deny-by-default egress proxy and `disable_non_proxied_udp`. It is required before any bridge id leaves `dark`.
 - **Server dependencies:**
   - dewee#3232 for flow A;
   - dewee#3419 for B–E, including consent, grants, reconcile, run-liveness cancellation, requester-addressed delivery, metadata-only projection of app tool events, and the inert `app_output` kind;
