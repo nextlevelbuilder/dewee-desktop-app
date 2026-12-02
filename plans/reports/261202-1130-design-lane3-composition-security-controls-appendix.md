@@ -59,6 +59,16 @@ The round-4 delta reviewed `0c3a333..e144c02` and found 2 BLOCKER, 1 SHOULD and 
 | R4-N1 evidence rows | `lane3-dm-run-visibility` and `lane3-toolcall-outside-run` added to `plans/EVIDENCE.md` as NOT TESTED | Release gate | Flag not approved | — |
 | R4-N2 dewee#3419 item 3 | A correcting comment on dewee#3419 states the U3 beta rule; the release-check names are in §B | — | — | — |
 
+### A.4 Round 5
+
+The round-5 delta reviewed `e144c02..7ca627b` and found 1 BLOCKER, 1 SHOULD and 1 NIT. It approved no SHA.
+
+| Finding | Resolution | Enforced at | Denial | Test |
+| --- | --- | --- | --- | --- |
+| R5-B1 action-line label | The action line includes the visible label only when every source of it is a literal, `agent` or the clicker's own `user_input`; otherwise it says "pressed a control" (note B3). `lane3-toolcall-outside-run` covers the action line (`plans/EVIDENCE.md`) | Gateway | Label omitted | Row buttons titled from `toolCall` results: the line holds no title (B3) |
+| R5-S1 data-bound options and defaults | A value picked from data-bound options, or a default prefilled from data, keeps its sources' joined labels and is never `user_input`; core catalog v1 has no data-bound picker options, and the compiler refuses an `@path` there (note §2, rule 1) | Gateway (compile; labels) | Compile error, or context denied | Picker bound to a `toolCall` result fails compile; a prefilled `viewer_only` input sends nothing to the agent (B2) |
+| R5-N1 paste in U3 | U3 names clipboard paste as the one accepted exception (note U3, §2) | — | — | — |
+
 ## B. Dependencies, wired
 
 Each dependency is enforced, not left as a note. A **flag prerequisite** is checked by the Gateway: it refuses to enable the lane-3 capability in any tenant until the dependency is deployed (the check is a proposal for dewee#3419). A **release check** is a test the Gateway cannot observe at runtime. It must pass on staging and be recorded in `plans/EVIDENCE.md`, with an independent reviewer, before the owner approves enabling the flag anywhere. Both lane-3 release checks have rows there, marked NOT TESTED. Release-check names are proposals.
@@ -95,7 +105,7 @@ Each dependency is enforced, not left as a note. A **flag prerequisite** is chec
 - **Order and ownership.**
   - The Gateway half (compile, envelope, versions, effect engine, scopes, grants, publish) belongs to dewee#3419, or to issues opened there after gate 4 closes.
   - The host half belongs to a future core-catalog renderer lane in app-core.
-  - Gate 4 is scoped to personal-DM beta and waits on a delta check of the round-4 fixes (§A.3). Neither half opens an implementation issue until that check passes and the round-3 and round-4 conditions are recorded in the dewee#3419 contract. Shared rooms wait for a separate independent re-QA.
+  - Gate 4 is scoped to personal-DM beta and waits on a delta check of the round-4 and round-5 fixes (§A.3, §A.4). Neither half opens an implementation issue until that check passes and the round-3 to round-5 conditions are recorded in the dewee#3419 contract. Shared rooms wait for a separate independent re-QA.
 - **Test layers.**
   - Unit: compiler fixtures and the host renderer.
   - Integration: both hosts against clearly marked Gateway fakes.

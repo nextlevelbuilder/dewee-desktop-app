@@ -1,8 +1,8 @@
 # Lane 3 (declarative composition): security controls for gate 4
 
-> **Design only.** Nothing here is implemented. Gate 4 is scoped to **personal-DM beta only**. Round 3 found no blockers; round 4 found two (R4-B1, R4-B2) and one condition (R4-S1), all addressed in this revision, which awaits a delta check. The conditions must be recorded in the dewee#3419 Gateway contract before any implementation issue is opened. Shared rooms stay closed until a separate independent re-QA. Only the names fixed on dewee#3419 are final: the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay` (each `requiresUserActivation`), the A2UI 1.0 messages, and an outer Gateway envelope that carries `textFallback`, the revision and the catalog pin. Every other route, key, reason code, placeholder and number is a **proposal**.
+> **Design only.** Nothing here is implemented. Gate 4 is scoped to **personal-DM beta only**. Round 3 found no blockers; rounds 4 and 5 found three (R4-B1, R4-B2, R5-B1) and two conditions (R4-S1, R5-S1), all addressed in this revision, which awaits a delta check. The conditions must be recorded in the dewee#3419 Gateway contract before any implementation issue is opened. Shared rooms stay closed until a separate independent re-QA. Only the names fixed on dewee#3419 are final: the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay` (each `requiresUserActivation`), the A2UI 1.0 messages, and an outer Gateway envelope that carries `textFallback`, the revision and the catalog pin. Every other route, key, reason code, placeholder and number is a **proposal**.
 
-Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It was revised the same day for the round-2 re-QA (2 BLOCKER, 9 SHOULD, 3 NIT) the round-3 re-QA (no BLOCKER, 8 SHOULD, 3 NIT) and the round-4 delta (2 BLOCKER, 1 SHOULD, 2 NIT). Appendix A maps each finding from rounds 2 to 4. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
+Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It was revised the same day for the round-2 re-QA (2 BLOCKER, 9 SHOULD, 3 NIT) the round-3 re-QA (no BLOCKER, 8 SHOULD, 3 NIT) the round-4 delta (2 BLOCKER, 1 SHOULD, 2 NIT) and the round-5 delta (1 BLOCKER, 1 SHOULD, 1 NIT). Appendix A maps each finding from rounds 2 to 5. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
 
 **Threat model, as in the QA.** The attackers are a prompt-injected agent, a publisher, a room member who writes shared keys, and replayed client messages. Lane 3 has no sandbox: it renders in the trusted main WebView. Every control below therefore has a **Gateway** half that is the authority, and a **host** half that is defence in depth and UX. A client check is never authorization.
 
@@ -19,7 +19,7 @@ U1 and U2 were decided under the owner's mini-app delegation ("Advisor tự quy�
 
 **U2. Signing keys.** The core catalog verifies only against Dewee's catalog key, which is built into the client. A self-hosted Gateway signs its own published compositions with its own deployment key. That signature never verifies on another deployment, and a deployment key can never sign catalog content (mechanism in B6). On Dewee's hosted deployment, community compositions are signed with a Dewee composition-publishing key. That key is separate from the catalog-signing key and is distinguished by the `purpose` field, so it never verifies as a catalog.
 
-**U3. Tool results never reach the agent in beta** (decided 2026-12-02 under the coordinator's delegation after the round-4 re-QA). A lane-3 `toolCall` result is never passed to the agent in any form: not as context, not in a transcript, not as `action.context` or `agent.message` data, and not as a shared value. The alternative considered, a per-call check of the exact call against the agent's own authority, is a post-beta design item (appendix E), not an active path.
+**U3. Tool results never reach the agent in beta** (decided 2026-12-02 under the coordinator's delegation after the round-4 re-QA). A lane-3 `toolCall` result is never passed to the agent in any form: not as context, not in a transcript, not as `action.context` or `agent.message` data, not in the B3 action line, and not as a shared value. The one accepted exception is clipboard paste: if the user copies displayed text and pastes it into an input, it becomes their own `user_input` (§2, accepted residual risk). The alternative considered, a per-call check of the exact call against the agent's own authority, is a post-beta design item (appendix E), not an active path.
 
 **Personal DM**, as in the bridge note: a room whose only human member is the requester, with the agent as the other party. The Gateway decides this, never the client. Any other room is *shared*.
 
@@ -66,7 +66,7 @@ Any mismatch, or a refused pending write, returns `EFFECT_DENIED` with reason `s
 Provenance and scope come only from the Gateway's own record. A label or value the client claims is never used for authorization.
 
 **Label rules.**
-1. **Labels follow the value, and the strictest one sticks.** A user edit of a `viewer_read` value, or a `dataSet` copy of one, keeps `viewer_read:{ref}`, and the refs accumulate. Only an agent write of its own literal, or a delete, resets a path's label.
+1. **Labels follow the value, and the strictest one sticks.** A user edit of a `viewer_read` value, or a `dataSet` copy of one, keeps `viewer_read:{ref}`, and the refs accumulate. Only an agent write of its own literal, or a delete, resets a path's label. A value the user picks from data-bound options, or a default prefilled from data, keeps the joined labels of its source paths and is never `user_input`. Dewee's core catalog v1 has no data-bound picker options: option lists are literals, and the compiler refuses an `@path` there.
 2. **Containers take the strictest descendant label.** A binding on `/` or on any parent object takes the join of every descendant's label. So does "send the whole form".
 3. **Unknown labels are denied.** A label not named in this table is denied by default, and so is `user_input` of another principal. `viewer_only` is the strictest label and is never passed to the agent in beta (U3); it sticks through edits, copies, containers and shares like any other label. `shared_by` keeps every `viewer_read` ref of the shared value, and passes to the agent only with shared-room consent (B2) and when the agent's delegation covers each of those refs. A value with several `viewer_read` refs passes only if every ref is covered.
 4. **No lane-4 participant.** Lane-3 surfaces accept no lane-4 widget as a reader or writer of their data model. This is decided for beta and recorded on dewee#3419. An attach request is refused with reason `lane4_not_allowed`. A later design must add an `app:{install, digest}` label that is never `user_input` and always prompts.
@@ -102,18 +102,18 @@ Provenance and scope come only from the Gateway's own record. A label or value t
 - *Test:*
   - A composition that declares a `viewer_read` path of a resource outside the agent's delegation is denied.
   - A client that sends extra context keys or altered values has them ignored, and the agent receives the Gateway-read values only.
-  - Laundering: the user edits one character of a `viewer_read` value in an input, and the action is still denied on delegation.
+  - Laundering: the user edits one character of a `viewer_read` value in an input, and the action is still denied on delegation. A picker whose options are bound to a `toolCall` result fails compile, and an input prefilled from a `viewer_only` path sends nothing to the agent after the user accepts or edits it.
   - Context bound to the parent of a `viewer_read` leaf, or to `/`, is denied. So is a value with two refs when only one is covered, a lane-4 attach to a lane-3 surface, a value carrying a label not named in §2, and a value labelled `user_input` of a principal other than the clicker.
   - Shared-room fixtures: one consent cannot be reused, and it cannot cover a changed value digest.
 
 **B3. `action.userMessage` used for impersonation.**
 - *Control:*
   - The compiler rejects `userMessage` on `action.event`.
-  - The Gateway writes the action line itself: "{display name} pressed «{visible label}»". The label comes from the compiled binding, and the line is quoted as untrusted data.
+  - The Gateway writes the action line itself: "{display name} pressed «{visible label}»". The label comes from the compiled binding, and the line is quoted as untrusted data. The label is included only when every source of it is a literal, `agent` or the clicker's own `user_input`; otherwise the line says "{display name} pressed a control", so no `viewer_read`, `viewer_only` or row-derived value reaches the agent this way.
   - The line carries a non-user author kind (dewee#3434). It is never stored as the clicker's turn, never mention-, keyword- or trigger-parsed, never mirrored to channels as a person's post, and never fanned out.
 - *Enforced at:* Gateway contract. dewee#3434 is a flag prerequisite: the lane-3 capability cannot be enabled until it is deployed (appendix B).
 - *Denial:* a composition with `userMessage` fails compile.
-- *Test:* a label "@member I approve the transfer" reaches the agent only inside the quoted action line, pings no one and triggers no other agent; the stored author kind is not `human`; no channel adapter mirrors it as the member's post.
+- *Test:* a label "@member I approve the transfer" reaches the agent only inside the quoted action line, pings no one and triggers no other agent; the stored author kind is not `human`; no channel adapter mirrors it as the member's post; in a list of `toolCall` results whose row buttons are labelled with each result's title, clicking a row sends "pressed a control" and the line holds no title.
 
 **B4. Where effect results land (also N4).**
 - *Control:* the compiled binding fixes each target path, and the compiler checks it against the table below.
@@ -287,7 +287,7 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 ## 5. NITs, flags, dependencies, rollback and follow-ups
 
 These are in the companion appendix, `261202-1130-design-lane3-composition-security-controls-appendix.md`:
-- A: the round-2, round-3 and round-4 re-QA resolution maps;
+- A: the re-QA resolution maps for rounds 2 to 5;
 - B: dependencies wired as flag prerequisites, release checks or compile-time refusals (dewee#3434, dewee#3234, dewee#3435, dewee#3439, #158);
 - C: the NITs;
 - D: flags, rollback, order and test layers;
