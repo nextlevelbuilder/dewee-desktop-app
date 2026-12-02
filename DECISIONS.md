@@ -106,12 +106,13 @@ Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 
 Date: 2026-12-02 (Asia/Saigon). Decided by the advisor under the owner's authorization, verbatim: "Advisor tự quyết những phần còn lại của thiết kế mini-app rồi chốt luôn" ("The advisor decides the remaining parts of the mini-app design and finalises them"). The original D23 text above is unchanged. The direction is recorded in [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui).
 
-These four points change earlier owner decisions. The owner can reverse each of them:
+These five points change earlier owner decisions. The owner can reverse each of them:
 
 1. **D23 applies to packages, not to third-party MCP `ui://` apps.** The signed, reviewed-package rule covers packages. Third-party `ui://` apps from MCP servers follow PRD R44 instead: lane 4 only, off by default and enabled per MCP server by a workspace admin, labelled "Unverified", limited to that server's own tools through the Gateway, and reviewed as a package before they can be pinned or published.
 2. **Shared-room consent is wider than the owner's choice (a).** Choice (a), made by the owner on 2026-12-02 and recorded on [#151](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/151#issuecomment-7333805580): in a shared room, the requester consents before each agent read of app data, and the consent is server-checked, single-use and bound to the requester, app, tool and argument digest. The requester now also consents when an app pushes context to the agent and when the agent writes to an app (host bridge, #151). These consents keep the same server-checked, single-use binding.
 3. **No review SLA for community packages in beta.** The reviewer roles in answer 3 are unchanged.
 4. **PRD R32 is widened.** The original D23 text above keeps "Other custom UI outside MCP Apps stays under R32 (Later)". This amendment brings generative-UI lanes 2 (core catalog) and 3 (declarative composition) into scope for beta, with option A as beta DONE; see the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui). The advisor decided it under the owner's authorization, and the coordinator instructed this change to record it.
+5. **Lane 3 runs only in personal DMs in beta** (U1, recorded on [dewee#3419](https://github.com/nextlevelbuilder/dewee/issues/3419), 2026-12-02). This narrows point 4 and PRD R32: shared rooms open for lane 3 only after its security controls (#165) pass an independent re-QA. When the agent writes paths on its own surface, that is agent output and needs no consent. Consent still applies to every effect, and to everything that sends data to the agent.
 
 Published compositions are a package type in the same signed, reviewed catalog that D23 describes, reviewed under the reviewer roles in answer 3. Compositions used only inside a room or workspace, and never published, need no review.
 

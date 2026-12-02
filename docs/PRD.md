@@ -57,7 +57,7 @@ P0 = foundation, P1 = collaboration alpha, P2 = agent/workbench beta, P3 = devic
 | R29 | P4 | Plugin distribution | Signed allowlisted registry and private catalog, version pin, review on scope widening, revoke/disable, no mandatory public marketplace. A signed, reviewed community catalog served by Dewee is in scope (D23, owner, 2026-12-02); using it stays optional per workspace. Published compositions use this catalog, so it is on the beta path for option A of the [mini-app direction](#mini-app-direction-generative-ui). |
 | R30 | P4 | Accessibility and i18n | English/Vietnamese, keyboard-only flows, screen reader labels, reduced motion, light/dark/system, zoom and responsive layout. |
 | R31 | P4 | Operability | Contract, load, fault, security and real OS tests with evidence, trace parity, supportable error codes and diagnostics. |
-| R32 | Later; lanes 2 and 3 P2 (beta) | External runtimes, voice/video, arbitrary custom UI outside MCP Apps | Only ship after explicit demand, interoperability/security tests; no parity claim for unsupported capability. Exception (D23, owner, 2026-12-02): isolated publisher apps from signed, reviewed packages, with development-only hot reload behind a flag, are in scope. Exception (advisor under the owner's authorization, 2026-12-02): generative-UI mini-app lanes 2 and 3 are in scope for beta. Lane 2 is a core catalog of Dewee-owned widgets, and lane 3 is declarative composition JSON that uses only lane-2 widgets and no code. Beta DONE is option A, which pairs them with the lane-4 code widgets already covered by D23 and R44. See [mini-app direction](#mini-app-direction-generative-ui). |
+| R32 | Later; lanes 2 and 3 P2 (beta) | External runtimes, voice/video, arbitrary custom UI outside MCP Apps | Only ship after explicit demand, interoperability/security tests; no parity claim for unsupported capability. Exception (D23, owner, 2026-12-02): isolated publisher apps from signed, reviewed packages, with development-only hot reload behind a flag, are in scope. Exception (advisor under the owner's authorization, 2026-12-02): generative-UI mini-app lanes 2 and 3 are in scope for beta. Lane 2 is a core catalog of Dewee-owned widgets, and lane 3 is declarative composition JSON that uses only lane-2 widgets and no code. Beta DONE is option A, which pairs them with the lane-4 code widgets already covered by D23 and R44. In beta, lane 3 runs only in personal DMs, and shared rooms open after its security controls pass an independent re-QA (D23 amendment point 5, reversible by the owner). See [mini-app direction](#mini-app-direction-generative-ui). |
 | R33 | P1 | First-time shared onboarding | First-party Dewee SSO returns to initiating web/PWA or desktop client; distinct web and desktop session credentials, same authoritative account and setup plan, no dashboard detour, duplicate accounts or generic SSO bearer. |
 | R34 | P1 | Workspace create/join | Explicit entitlement/region/confirmation, verified invite, idempotent provisioning, resume and switch; no redundant workspace. |
 | R35 | P1 | Guided Dewee setup in Dewee client | Reuse server-owned Concierge/structured cards, provider verification, Super Agent handoff; owner/member/managed role split; secret-free recovery. |
@@ -120,8 +120,13 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 - An effect runs only on a user gesture; the agent cannot fire one by itself.
 - Bindings are compiled and checked on the server.
 - Each action is checked against the acting user's permissions, intersected with the agent delegation where an agent is involved, the resource ACL, workspace policy and the mini-app's granted tools, as defined for effective authority in [extensions](EXTENSIONS.md). It is rechecked at the side effect and never gains authority.
-- Writes are confirmed by the user in trusted UI. Reads do not prompt; writes prompt per tool for each mini-app, with an optional "always allow this tool in this app"; destructive or external actions prompt every time.
-- The "always allow" grant is held and enforced by the Gateway, never by the client. Each confirmation is minted by the server, bound to the tool, its definition digest and the exact arguments or content, and is single-use.
+- Writes are confirmed by the user in trusted UI. Reads do not prompt; writes prompt each time, unless the user chose an optional "always allow this control" for that exact control; destructive or external actions prompt every time.
+- The "always allow" grant is held and enforced by the Gateway, never by the client.
+  - It is keyed on `(principal, composition id, binding digest)`. The binding digest covers the tool and its definition digest, the literal arguments, the source paths and scopes, the target path and the visible label.
+  - Any change to the control, including an agent's patch, changes the digest, and the user is prompted again.
+  - The grant never satisfies a shared-room consent.
+  - Each confirmation is minted by the server, bound to the tool, its definition digest and the exact arguments or content, and is single-use.
+  - Lane-3 controls are designed in #165.
 - The effect engine audits every effect, including refusals, with bounded, redacted metadata and the same trace correlation as other agent activity.
 
 **The contract is owned by the Gateway**, not only by the client UI package, because agents run on the Gateway and Dewee has several clients and chat channels.
@@ -140,7 +145,9 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 - **Output to chat is data.** App or composition output posted to chat, including through `agent.message`, triggers no mention, no agent run and no fan-out, and loads no remote image or link.
 - **Server rechecks.** Authority is rechecked on the server at ack, result and resume, and idempotency keys are scoped.
 - **Media.** All media, including small inline media, goes through the attachment pipeline. The server checks authority for any attachment an agent supplies.
-- **Network.** Lane-4 frames have no network, except egress declared in the manifest and checked by the server (not built yet); see the declared-domain policy in [MCP host](MCP.md). WebRTC and preconnect are known leak paths, tracked in #158.
+- **Network.** A lane-4 frame's content policy blocks fetches, but it does not guarantee that the frame has no network. WebRTC, preconnect and DNS prefetch, navigations the policy blocks, and DNS lookups still reach hosts the view chooses until #158 closes them.
+  - The planned desktop fix (#158) is a dedicated lane-4 WebView2 environment with a deny-by-default egress proxy that allows only the origins the manifest declares and the server checks (not built yet; see the declared-domain policy in [MCP host](MCP.md)).
+  - No engine control exists on web/PWA. In beta, bridge data reaches lane-4 views only on desktop. On web/PWA, a reviewed package renders without bridge data tools, or not at all, and untrusted lane-4 views stay off (decided 2026-12-02 under the owner's authorization, reversible by the owner).
 - **Shared rooms.** The agent never reads an app's private data in a shared room on its own. The owner chose option (a) on 2026-12-02 ([#151 comment](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/151#issuecomment-7333805580)): the requester consents before each agent read of app data. The extended consents in the D23 amendment keep the same server-checked, single-use binding.
 - **No server code.** Community packages run no code on the server in v1.
 
@@ -148,9 +155,13 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 - A **published** composition is a package type in the same signed, reviewed catalog that D23 describes, reviewed under the existing reviewer roles (D23 answer 3). Review focuses on effects, tool permissions, declared egress and data paths. Complaints go through issues, and there is no review SLA in beta.
 - A composition used only inside a room or workspace, and never published, needs no review: it has no code, and every effect passes policy and the user's own checks.
 - The community gallery (#117) lists published compositions alongside packages. This puts the R29 catalog on the beta path for option A.
+- **Signing keys** (U2 on dewee#3419; decided 2026-12-02 under the owner's authorization, reversible by the owner):
+  - the core catalog is verified with Dewee's catalog key;
+  - a self-hosted Gateway signs the compositions it publishes with its own key, and that signature never verifies on another deployment;
+  - on Dewee's hosted deployment, community compositions are signed with a separate Dewee composition-publishing key, which never verifies as a catalog (#165).
 
 **Beta DONE (option A, P2):**
-- lane 3 with a minimal core catalog: text, table, chart, form, list, media and button;
+- lane 3 with a minimal core catalog (text, table, chart, form, list, media and button), in personal DMs only (point 5 of the D23 amendment);
 - lane 4, the sandboxed code widgets of #133 and #134;
 - a community gallery of published compositions.
 
