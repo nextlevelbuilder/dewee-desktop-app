@@ -66,6 +66,14 @@ jobs:
         run: |
           $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
           if (Test-Path $key) { "WebView2 Runtime $((Get-ItemProperty $key).pv)" } else { 'No machine-wide WebView2 Runtime registration' }
+          # Browser policies that can turn off remote debugging or argument overrides.
+          foreach ($root in 'HKLM:\SOFTWARE\Policies\Microsoft', 'HKCU:\SOFTWARE\Policies\Microsoft') {
+            Get-ChildItem $root -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Edge*' } | ForEach-Object {
+              "$($_.Name)"; Get-ChildItem $_.PSPath -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name)" }
+              (Get-ItemProperty $_.PSPath | Out-String).Trim()
+            }
+          }
+          Get-ChildItem env: | Where-Object Name -like 'WEBVIEW2*' | ForEach-Object { "env $($_.Name)" }
       - name: Run the escape test
         working-directory: tests/e2e/desktop-escape
         run: node run.mjs --out "$RUNNER_TEMP/desktop-escape"

@@ -96,7 +96,13 @@ function startupDiagnostics() {
       .split(/\r?\n/)
       .filter((line) => line.includes(profile));
     out.webviewProcesses = lines.length;
-    out.browserProcessHasDebugPort = lines.some((line) => !line.includes("--type=") && line.includes("--remote-debugging-port"));
+    const browser = lines.find((line) => !line.includes("--type="));
+    out.browserProcessHasDebugPort = Boolean(browser?.includes("--remote-debugging-port"));
+    // The browser process's switches, without values that hold paths.
+    out.browserSwitches = (browser ?? "")
+      .split(/\s+/)
+      .filter((token) => token.startsWith("--"))
+      .map((token) => (/[\\/:]/.test(token.split("=").slice(1).join("=")) ? `${token.split("=")[0]}=<path>` : token));
   } catch (error) {
     out.processes = `unavailable: ${error.message.split("\n")[0]}`;
   }
