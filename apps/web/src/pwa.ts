@@ -43,12 +43,25 @@ function entryScript(): string | null {
   return src?.startsWith("/assets/") ? src.slice(1) : null;
 }
 
+/** The registration's waiting worker now, or null (none, or no service worker access). */
+async function waitingWorker(): Promise<ServiceWorker | null> {
+  try {
+    return (await navigator.serviceWorker?.getRegistration())?.waiting ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * True when the deployed service worker, the one now waiting, precaches `entry`: this page
- * already runs the version it brings, because page loads reach the network
- * (`pwa-navigation.ts`). Any doubt (offline, an error) reads as false, so the user is asked.
+ * True when the waiting worker brings the version this page already runs, because page
+ * loads reach the network (`pwa-navigation.ts`). The waiting worker must have installed
+ * after this page loaded, so it is the deployed `/sw.js`; a worker already waiting at load
+ * (an update postponed with Later) may be older than this page. Any doubt (an older waiting
+ * worker, offline, an error) reads as false, so the user is asked.
  */
-async function runsDeployedVersion(entry: string): Promise<boolean> {
+async function runsWaitingVersion(entry: string, waitingAtLoad: Promise<ServiceWorker | null>): Promise<boolean> {
+  const [before, now] = await Promise.all([waitingAtLoad, waitingWorker()]);
+  if (now === null || now === before) return false;
   try {
     const res = await fetch("/sw.js", { cache: "no-store" });
     return res.ok && (await res.text()).includes(`"${entry}"`);
@@ -81,11 +94,17 @@ function isIos(): boolean {
  * Page loads reach the network, so a reload while online already runs the new version
  * under the old worker. Such a page is not asked to update: the waiting worker is activated
  * at once, without a reload, so the offline shell matches the version it runs. Other tabs
- * still on the old version are told as when an update is accepted elsewhere.
+ * still on the old version are told as when an update is accepted elsewhere. A worker that
+ * was already waiting when the page loaded is never activated this way: it may be older.
+ *
+ * The plugin adds one takeover listener per prompt and never removes them, so one takeover
+ * can call `onNeedReload` several times; only the first call for a new controller counts.
  */
 export function createWebPwaHost(): PwaHost {
   const listeners = new Set<() => void>();
   let deferred: BeforeInstallPromptEvent | null = null;
+  // Read before the service worker registers, so a worker installed by this page is not counted.
+  const waitingAtLoad = waitingWorker();
   let registration: ServiceWorkerRegistration | undefined;
   let snapshot: PwaSnapshot = {
     install: isStandalone() ? "installed" : isIos() ? "ios-manual" : "unsupported",
@@ -97,6 +116,8 @@ export function createWebPwaHost(): PwaHost {
   let accepted = false;
   /** Set while the worker for the version this page already runs takes control; that takeover clears it. */
   let current = false;
+  /** The controller whose takeover was last handled. */
+  let handledController: ServiceWorker | null = null;
   const update = (patch: Partial<PwaSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
     for (const l of listeners) l();
@@ -137,7 +158,7 @@ export function createWebPwaHost(): PwaHost {
         update({ updateReady: true });
         return;
       }
-      void runsDeployedVersion(entry).then((deployed) => {
+      void runsWaitingVersion(entry, waitingAtLoad).then((deployed) => {
         if (!deployed) {
           update({ updateReady: true });
           return;
@@ -153,8 +174,15 @@ export function createWebPwaHost(): PwaHost {
     // not ask for it. Only the tab that accepted reloads; the others keep their drafts. A
     // tab that already runs the new version has nothing to reload.
     onNeedReload: () => {
+      const controller = navigator.serviceWorker?.controller ?? null;
+      if (controller !== null) {
+        if (controller === handledController) return;
+        handledController = controller;
+      }
       if (current) {
         current = false;
+        // An update postponed earlier is replaced by the version this page runs.
+        update({ updateReady: false });
         return;
       }
       if (accepted) window.location.reload();
