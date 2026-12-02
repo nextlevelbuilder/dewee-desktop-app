@@ -175,7 +175,10 @@ mod diag {
 /// The kernel's TCP socket tables (`/proc/net/tcp` and `tcp6`), as text.
 #[cfg(any(target_os = "linux", test))]
 mod table {
+    use std::io;
     use std::net::SocketAddrV4;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
     /// The state column of an established connection.
     const ESTABLISHED: &str = "01";
@@ -225,6 +228,75 @@ mod table {
             owner = Some(uid);
         }
         owner
+    }
+
+    /// One table file, read by one lookup at a time, each read shared by every lookup that
+    /// asked before it started. Generating the text costs the kernel time in proportion to
+    /// the sockets on the computer; when every check read it on its own, a crowd of checks
+    /// running at once slowed one another down past the check's time limit. Here a lookup
+    /// waits for the read under way and the one after it, not for one read per check.
+    pub struct Shared<R> {
+        read: R,
+        /// Reads started so far; the number of a read is this count once it has started.
+        started: AtomicU64,
+        /// The latest read that succeeded, and its number. Kept until a newer read
+        /// replaces it or the sign-in ends.
+        latest: Mutex<Option<(u64, Arc<str>)>>,
+    }
+
+    impl<R: Fn() -> io::Result<String>> Shared<R> {
+        pub fn new(read: R) -> Self {
+            Self {
+                read,
+                started: AtomicU64::new(0),
+                latest: Mutex::new(None),
+            }
+        }
+
+        /// The table as written by a read that started after this call did, so it lists
+        /// every connection already accepted when the call was made. Reads only start while
+        /// the lock is held, so a read numbered above the count seen on entry began after
+        /// the entry.
+        pub fn fresh(&self) -> io::Result<Arc<str>> {
+            let asked = self.started.load(Ordering::SeqCst);
+            let mut latest = self
+                .latest
+                .lock()
+                .map_err(|_| io::Error::other("socket table lock poisoned"))?;
+            if let Some((number, text)) = latest.as_ref() {
+                if *number > asked {
+                    return Ok(text.clone());
+                }
+            }
+            let number = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+            let text: Arc<str> = (self.read)()?.into();
+            *latest = Some((number, text.clone()));
+            Ok(text)
+        }
+    }
+
+    /// The uid that owns the established socket at `peer` connected to `local`, from
+    /// `tcp`, or from `tcp6` for a dual-stack socket. `None` when neither lists it.
+    pub fn owner_in<T, U>(
+        tcp: &Shared<T>,
+        tcp6: &Shared<U>,
+        peer: SocketAddrV4,
+        local: SocketAddrV4,
+    ) -> io::Result<Option<u32>>
+    where
+        T: Fn() -> io::Result<String>,
+        U: Fn() -> io::Result<String>,
+    {
+        if let Some(owner) = owner(&tcp.fresh()?, &v4(peer), &v4(local)) {
+            return Ok(Some(owner));
+        }
+        // A dual-stack socket is listed with the IPv6 sockets. Only a kernel without IPv6
+        // has no such table, and then no such socket either.
+        match tcp6.fresh() {
+            Ok(text) => Ok(owner(&text, &v4_mapped(peer), &v4_mapped(local))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -400,37 +472,22 @@ mod linux {
         }
     }
 
-    /// The socket-table lookup, for a system without `sock_diag`. Its cost grows with the
-    /// number of sockets on the computer.
+    /// The socket-table lookup, for a system without `sock_diag`. Each read of a table
+    /// costs more the more sockets the computer has, so checks running at once share
+    /// reads (see `table::Shared`).
     pub fn proc_table() -> Result<SameUser, Unchecked> {
-        Ok(Arc::new(|peer, local| {
+        let tcp = table::Shared::new(|| std::fs::read_to_string("/proc/net/tcp"));
+        let tcp6 = table::Shared::new(|| std::fs::read_to_string("/proc/net/tcp6"));
+        Ok(Arc::new(move |peer, local| {
             let Some((peer, local)) = v4(peer, local) else {
                 return Ok(false);
             };
-            match proc_owner(peer, local) {
+            match table::owner_in(&tcp, &tcp6, peer, local) {
                 Ok(owner) => Ok(owner == Some(me())),
                 Err(error) if passing(&error) => Ok(false),
                 Err(_) => Err(Unchecked),
             }
         }))
-    }
-
-    fn proc_owner(peer: SocketAddrV4, local: SocketAddrV4) -> io::Result<Option<u32>> {
-        let tcp = std::fs::read_to_string("/proc/net/tcp")?;
-        if let Some(owner) = table::owner(&tcp, &table::v4(peer), &table::v4(local)) {
-            return Ok(Some(owner));
-        }
-        // A dual-stack socket is listed with the IPv6 sockets. Only a kernel without
-        // IPv6 has no such table, and then no such socket either.
-        match std::fs::read_to_string("/proc/net/tcp6") {
-            Ok(tcp6) => Ok(table::owner(
-                &tcp6,
-                &table::v4_mapped(peer),
-                &table::v4_mapped(local),
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
     }
 }
 
@@ -438,7 +495,9 @@ mod linux {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::time::Duration;
 
     const HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
 
@@ -524,6 +583,144 @@ mod tests {
         let (peer, listener) = (table::v4_mapped(addr(40000)), table::v4_mapped(addr(5555)));
         let text = [HEADER.to_string(), row(0, &peer, &listener, "01", 1001)].join("\n");
         assert_eq!(table::owner(&text, &peer, &listener), Some(1001));
+    }
+
+    /// A table read that answers `read <n>` for its n-th read, and blocks while `held`.
+    fn counted_read(
+        held: &Arc<AtomicBool>,
+    ) -> (
+        Arc<AtomicUsize>,
+        impl Fn() -> std::io::Result<String> + Send + Sync + 'static,
+    ) {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (count, hold) = (reads.clone(), held.clone());
+        let read = move || {
+            let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+            while hold.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(format!("read {n}"))
+        };
+        (reads, read)
+    }
+
+    /// Opens `held` when dropped, so no blocked read outlives a failed assertion.
+    struct Release(Arc<AtomicBool>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn checks_at_once_share_table_reads_that_started_after_they_asked() {
+        let held = Arc::new(AtomicBool::new(true));
+        let _release = Release(held.clone());
+        let (reads, read) = counted_read(&held);
+        let shared = Arc::new(table::Shared::new(read));
+        // One check's read is under way...
+        let first = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.fresh().unwrap())
+        };
+        while reads.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        // ...when fifteen more ask.
+        let later: Vec<_> = (0..15)
+            .map(|_| {
+                let shared = shared.clone();
+                std::thread::spawn(move || shared.fresh().unwrap())
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        held.store(false, Ordering::SeqCst);
+        assert_eq!(&*first.join().unwrap(), "read 1");
+        for check in later {
+            // The read under way began before they asked, so none of them uses it.
+            assert_ne!(&*check.join().unwrap(), "read 1");
+        }
+        // One read after it serves them all, not one read each.
+        let total = reads.load(Ordering::SeqCst);
+        assert!(total <= 3, "{total} reads for 16 checks");
+    }
+
+    #[test]
+    fn a_later_check_never_uses_an_earlier_read() {
+        let held = Arc::new(AtomicBool::new(false));
+        let (reads, read) = counted_read(&held);
+        let shared = table::Shared::new(read);
+        assert_eq!(&*shared.fresh().unwrap(), "read 1");
+        // A connection accepted since then is only in a new read.
+        assert_eq!(&*shared.fresh().unwrap(), "read 2");
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_failed_table_read_is_not_kept() {
+        let failed = AtomicBool::new(false);
+        let shared = table::Shared::new(|| {
+            if failed.swap(true, Ordering::SeqCst) {
+                Ok("read".to_string())
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            }
+        });
+        assert!(shared.fresh().is_err());
+        assert_eq!(&*shared.fresh().unwrap(), "read");
+    }
+
+    #[test]
+    fn looks_in_the_ipv6_table_only_for_a_connection_the_ipv4_table_lacks() {
+        let (peer, listener) = (addr(40000), addr(5555));
+        let tcp_text = [
+            HEADER.to_string(),
+            row(0, &table::v4(peer), &table::v4(listener), "01", 1001),
+        ]
+        .join("\n");
+        let tcp6_text = [
+            HEADER.to_string(),
+            row(
+                0,
+                &table::v4_mapped(addr(40001)),
+                &table::v4_mapped(listener),
+                "01",
+                1002,
+            ),
+        ]
+        .join("\n");
+        let tcp6_reads = AtomicUsize::new(0);
+        let tcp = table::Shared::new(|| Ok(tcp_text.clone()));
+        let tcp6 = table::Shared::new(|| {
+            tcp6_reads.fetch_add(1, Ordering::SeqCst);
+            Ok(tcp6_text.clone())
+        });
+        assert_eq!(
+            table::owner_in(&tcp, &tcp6, peer, listener).unwrap(),
+            Some(1001)
+        );
+        assert_eq!(tcp6_reads.load(Ordering::SeqCst), 0);
+        // A dual-stack socket.
+        let dual = table::owner_in(&tcp, &tcp6, addr(40001), listener).unwrap();
+        assert_eq!(dual, Some(1002));
+        // In neither table: gone, not this account's.
+        assert_eq!(
+            table::owner_in(&tcp, &tcp6, addr(40002), listener).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_missing_ipv6_table_means_no_such_socket_but_other_failures_do_not() {
+        let tcp = table::Shared::new(|| Ok(HEADER.to_string()));
+        let missing = table::Shared::new(|| Err(std::io::ErrorKind::NotFound.into()));
+        assert_eq!(
+            table::owner_in(&tcp, &missing, addr(40000), addr(5555)).unwrap(),
+            None
+        );
+        let denied = table::Shared::new(|| Err(std::io::ErrorKind::PermissionDenied.into()));
+        assert!(table::owner_in(&tcp, &denied, addr(40000), addr(5555)).is_err());
     }
 
     /// A `sock_diag` answer about `peer` connected to `local`, as the kernel writes it.
