@@ -289,7 +289,6 @@ export const clientReasonMessages = defineMessages({
     "incomplete-request": "This request is missing its conversation or message.",
     "new-conversation-unavailable": "Starting a new conversation isn't available in Dewee Chat on the web yet.",
     "not-on-web": "This is not available in Dewee Chat on the web yet.",
-    "not-in-app": "This is not available in this app yet.",
   },
   vi: {
     "sign-in": "Hãy đăng nhập để tiếp tục.",
@@ -301,6 +300,5 @@ export const clientReasonMessages = defineMessages({
     "incomplete-request": "Yêu cầu này thiếu cuộc trò chuyện hoặc tin nhắn.",
     "new-conversation-unavailable": "Dewee Chat trên web chưa hỗ trợ bắt đầu cuộc trò chuyện mới.",
     "not-on-web": "Tính năng này chưa có trong Dewee Chat trên web.",
-    "not-in-app": "Tính năng này chưa có trong ứng dụng này.",
   },
 });
