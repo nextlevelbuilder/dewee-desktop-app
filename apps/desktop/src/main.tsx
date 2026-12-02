@@ -2,7 +2,7 @@ import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterPro
 import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { createDesktopSession, type DesktopSession } from "./desktop-session";
+import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
 import { hostBridge, openUrl } from "./native";
 import { onCloseRequested } from "./window-close";
 
@@ -28,6 +28,8 @@ async function boot(): Promise<void> {
   const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
   const preferences = createPreferences(storage, detectLocale(navigator.languages));
   const session = demo ? null : await loadSession(() => preferences.getState().locale);
+  // Mini-app views open only where the host serves their sandbox origin (Windows today).
+  const appViewOrigin = await loadAppViewOrigin(hostBridge, window.location.origin);
   const parts = demo
     ? (await import("@dewee/app-core/demo")).createDemoParts()
     : session
@@ -40,6 +42,7 @@ async function boot(): Promise<void> {
     preferences,
     openExternal: (url) => void openUrl(url),
     onCloseRequested,
+    ...(appViewOrigin ? { appViewOrigin } : {}),
     // No `pwa`: the desktop app is installed and updated natively, so install and
     // service-worker prompts stay hidden.
   };

@@ -10,6 +10,7 @@ import {
   type SignInSession,
 } from "@dewee/app-core";
 import {
+  appViewOrigin,
   type Capabilities,
   type ConnectionState,
   createCapabilities,
@@ -36,6 +37,22 @@ export interface HostBridge {
 
 /** The event the host sends on every session change, including expiry and revocation. */
 export const SESSION_EVENT = "dewee://session";
+
+/**
+ * The origin mini-app views are served from (the host's `dewee-app` scheme), or null on
+ * platforms where the host serves none. Panels open only with an origin; without one
+ * they show their "off" notice. Anything the shared origin rules refuse, the app's own
+ * origin, or a host that cannot answer counts as none, so a fault keeps panels off
+ * rather than opening them.
+ */
+export async function loadAppViewOrigin(bridge: HostBridge, appOrigin: string): Promise<string | null> {
+  try {
+    const value = await bridge.invoke<unknown>("app_view_origin");
+    return typeof value === "string" ? appViewOrigin(value, appOrigin) : null;
+  } catch {
+    return null;
+  }
+}
 
 interface Snapshot {
   generation: number;

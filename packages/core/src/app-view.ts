@@ -5,9 +5,9 @@
  * of a separate origin, with `appViewProxyHeaders` as its response headers. Every host
  * serves the same bytes: the web dev server (`apps/web/dev/app-view-sandbox.ts`), the
  * chat web Worker (on `DEWEE_CHAT_APP_VIEW_ORIGIN`, when an environment sets it) and, on
- * Windows, the desktop app (`apps/desktop/src-tauri/src/app_view_scheme.rs`, landing with
- * #134). A host that does not serve it supplies no sandbox origin and its views stay off. See `contracts/app-view/README.md` for
- * the wire protocol between the host page and the proxy.
+ * Windows, the desktop app (`apps/desktop/src-tauri/src/app_view_scheme.rs`). A host
+ * that does not serve it supplies no sandbox origin and its views stay off. See
+ * `contracts/app-view/README.md` for the wire protocol between the host page and the proxy.
  */
 
 /** The proxy sends this once it is listening: `{ jsonrpc: "2.0", method, params: {} }`. */
