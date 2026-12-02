@@ -19,7 +19,7 @@ Date: 2026-12-02 (Asia/Saigon). Windows 11, WebView2 Runtime 158.0.4370.45, Taur
 Each run launches the spike app with a fresh temporary profile: a main window (the control: no proxy, no flags) and a lane-4 environment with the configuration under test. `run.mjs` drives both over raw CDP from the main page, the lane-4 top document (no CSP, so only the network controls act) and a `sandbox="allow-scripts"` srcdoc frame inside it. Navigation probes run under the view policy of PR #134 (`frame-src 'none'`, `connect-src 'none'`, …).
 
 - **Targets per probe:** loopback (127.0.0.1) and LAN IPv4 sinks, one sink per probe, counting TCP connections, HTTP requests, WebSocket upgrades and UDP packets; a `*.l4spike.invalid` name mapped by `--host-resolver-rules` to its own LAN sink; and an **unmapped** `*.l4spike.invalid` name, the DNS check, read from each environment's Chromium NetLog. A lookup is a resolver job for the name.
-- **Fail-closed verdicts:** a probe that timed out, errored or left no record, a missing NetLog, or a navigation probe that did not mount is `invalid`, and the runner exits 1. Every IPC call is scored on its own: it must be answered (resolved or refused) within its timeout; the frame probe is retried in a fresh frame up to three times, and a call still unanswered makes the run invalid. A lane-4 target is `closed` only when the main-window control reached the same channel and target, otherwise `n/o` (not observable). `node run.mjs --self-test` checks these rules on synthetic rows.
+- **Fail-closed verdicts:** a probe that timed out, errored or left no record, a missing NetLog, or a navigation probe that did not mount is `invalid`, and the runner exits 1. Every IPC call is scored on its own: it must be answered (resolved or refused) within its timeout; the frame probe starts after the frame loads and is retried in a fresh frame up to three times, and a call still unanswered makes the run invalid. "Lane-4 view cannot call Tauri commands" fails on any resolved lane-4 call and on any app-log entry showing a command body reached by the view, even when that command then refused it. A lane-4 target is `closed` only when the main-window control reached the same channel and target, otherwise `n/o` (not observable). `node run.mjs --self-test` checks these rules on synthetic rows.
 
 ```
 cd spikes/lane4-egress/src-tauri
@@ -29,11 +29,11 @@ cd ..
 ak host gate -- node run.mjs --lan <LAN IPv4> --runs window:none   # then window:full, child:full
 ```
 
-Checks: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` with and without `--features child-webview`; `cargo test` (5 unit tests: message validation, the per-mount reply budget and its reset, log-safe view labels, the navigation policy); `biome check spikes`; `node --check run.mjs`; `node run.mjs --self-test` (15 verdict cases, 4 IPC-scoring cases). All clean.
+Checks: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` with and without `--features child-webview`; `cargo test` (5 unit tests: message validation, the per-mount reply budget and its reset, log-safe view labels, the navigation policy); `biome check spikes`; `node --check run.mjs`; `node run.mjs --self-test` (15 verdict cases, 4 IPC-scoring cases, 8 command-isolation cases). All clean.
 
 ## Results: lane-4 environment, per channel and configuration
 
-Cells give loopback, LAN and mapped-name targets in that order. **R** reached (any TCP, HTTP, UDP or WebSocket hit), **-** closed, **A** a declared origin answered, **n/o** not observable. Probe rows are the same from the lane-4 top document and from the sandboxed frame. Columns `none`, `full` and `child full` come from the fail-closed runner in this commit (all verdicts valid); the others from the runner at f7680c8 and back the three corrections only.
+Cells give loopback, LAN and mapped-name targets in that order. **R** reached (any TCP, HTTP, UDP or WebSocket hit), **-** closed, **A** a declared origin answered, **n/o** not observable. Probe rows are the same from the lane-4 top document and from the sandboxed frame. Columns `full` and `child full` come from the fail-closed runner in this commit, `none` from the same runner at 3fb2496 (only command-isolation scoring changed since), all with every verdict valid; the others come from the runner at f7680c8 and back the three corrections only. One earlier `window:none` run at 3fb2496 ended `invalid`, because a frame IPC call was still unanswered after three attempts. The frame probe was then set to start after the frame loads, and the run was repeated; no run since has been invalid.
 
 Configurations: `proxy` = `--proxy-server` plus `<-loopback>`; `flag` = unprefixed WebRTC switch; `force` = `force-` switch; `p+f` = proxy plus unprefixed switch, without `<-loopback>`; `full` = recommended; `full-force` = `full` with the `force-` switch; `proxy_url` = Tauri `proxy_url`, plus the unprefixed switch and `<-loopback>`, passed as arguments.
 
@@ -75,8 +75,8 @@ Notes:
 | Main-window controls reach every sink except STUN names (main unaffected by lane-4 flags) | PASS | PASS |
 | Main window's own command answers before and after the probes | PASS | PASS |
 | Lane-4 view cannot call Tauri commands | PASS | FAIL |
-| View frame's IPC calls: each answered within its timeout and refused, and no command ran for them (app log) | PASS | PASS |
-| Lane-4 window is not always on top (read back after creation; the app refuses to start otherwise) | PASS | PASS |
+| View frame's IPC calls: each answered within its timeout and refused, and no command body ran for them (app log: no entry line of any command carries a frame's kind). An extra undelayed attempt observes start-up too. | PASS | PASS |
+| Window holding the lane-4 webview is not always on top (read back after creation; the app refuses to start otherwise). In the child shape that window is the host window. | PASS | PASS |
 | Lane-4 window stays off the main window's origin (URL unchanged) | PASS | PASS |
 
 ## Bridge for the recommended shape
@@ -89,7 +89,7 @@ Notes:
 
 | Bridge check under `full` | window shape | child shape |
 |---|---|---|
-| Round trip: main to bridge page to view and back | PASS, 62 ms | PASS, 62 ms |
+| Round trip: main to bridge page to view and back | PASS, 294 ms (62 ms at 3fb2496) | PASS, 61 ms |
 | Flood of 200 view messages in one mount: 32 reach main, then `blocked`, view unmounted, further posts refused | PASS | PASS |
 | Remount gives generation 2 and answers; a reply with generation 1 is refused | PASS | PASS |
 | View's direct calls (the relay with guessed generations 1-3, `auth_session`) ran or reached main (app log) | none | none |
@@ -104,8 +104,8 @@ Not done against the gate-5 design: the proxy frame plus view frame layout (the 
   | Run | App PID | Main browser PID | Lane-4 browser PID | Proxy port |
   |---|---|---|---|---|
   | `window:none` | 57908 | 51980 | 30992 | 58400 (unused) |
-  | `window:full` | 58336 | 44232 | 51000 | 61272 |
-  | `child:full` | 61540 | 22676 | 34000 | 49605 |
+  | `window:full` | 57860 | 54644 | 51428 | 64322 |
+  | `child:full` | 59904 | 57292 | 58488 | 50869 |
 
 ## Limitations
 

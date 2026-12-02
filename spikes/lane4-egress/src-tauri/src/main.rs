@@ -101,6 +101,18 @@ fn log_token(raw: &str) -> String {
         .collect()
 }
 
+/// The `kind` of a bridge message as a log token, or `?` when there is none.
+fn message_kind(value: &Result<Value, String>) -> String {
+    log_token(
+        value
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("?"),
+    )
+}
+
 /// The view mounted in one lane-4 webview, and its reply budget. `limited` counts the
 /// replies refused since the budget was last full again, so only sustained overflow ends a
 /// mount.
@@ -179,10 +191,18 @@ fn lane4_post(
     window: String,
     message: String,
 ) -> Result<u64, String> {
+    let value = bridge_message(&message);
+    // Logged on entry, before any check, so every call that reached this command is seen.
+    eprintln!(
+        "lane4-egress-spike: lane4_post ran for webview {} (window {}, kind {})",
+        webview.label(),
+        log_token(&window),
+        message_kind(&value)
+    );
     if webview.label() != MAIN {
         return Err("only the main window posts to a lane-4 view".into());
     }
-    let value = bridge_message(&message)?;
+    let value = value?;
     let view = locked(&bridge.views)?
         .get(&window)
         .cloned()
@@ -232,14 +252,7 @@ fn lane4_reply(
     let label = webview.label().to_string();
     let on_bridge = on_bridge_page(&webview);
     let value = bridge_message(&message);
-    let kind = log_token(
-        value
-            .as_ref()
-            .ok()
-            .and_then(|v| v.get("kind"))
-            .and_then(Value::as_str)
-            .unwrap_or("?"),
-    );
+    let kind = message_kind(&value);
     eprintln!(
         "lane4-egress-spike: lane4_reply ran for webview {label} (bridge page {on_bridge}, generation {generation}, kind {kind})"
     );

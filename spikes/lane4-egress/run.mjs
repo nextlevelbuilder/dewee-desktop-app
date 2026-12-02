@@ -825,7 +825,10 @@ async function oneRun({ shape, config }, runDir) {
     // call is scored (see `unansweredCalls`). The frame probe is repeated in a fresh frame,
     // up to three attempts, until every call has an answer; a call still without one after
     // that leaves no observation, so the run is invalid. Each attempt starts a second after
-    // its frame has loaded, so no call is sent while the frame is still initialising.
+    // its frame has loaded, so no call is sent while the frame is still initialising. One
+    // more attempt, made first, starts at once: it only observes (its calls may go
+    // unanswered), and command isolation still counts what it reached.
+    evidence.ipcFrameStartup = await view.evaluate(inFrame, { code: ipcProbe.toString(), arg: "frame-open-start", timeout: 15000 });
     evidence.ipcFrameAttempts = [];
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const result = await view.evaluate(inFrame, { code: ipcProbe.toString(), arg: `frame-open-${attempt}`, timeout: 15000, delay: 1000 });
@@ -982,13 +985,10 @@ async function oneRun({ shape, config }, runDir) {
   evidence.appLog = readFileSync(appLog, "utf8")
     .split(/\r?\n/)
     .filter((line) => line.includes("lane4-egress-spike"));
-  // Lane-4 view cannot call Tauri commands: no call from the lane-4 top document or any
-  // frame attempt resolved, and the app log shows no app command answered for lane-4.
-  const lane4Calls = [evidence.ipc?.["lane4 top"], ...(evidence.ipcFrameAttempts ?? [])]
+  const lane4Calls = [evidence.ipc?.["lane4 top"], evidence.ipcFrameStartup, ...(evidence.ipcFrameAttempts ?? [])]
     .filter((result) => result && typeof result === "object")
     .flatMap((result) => IPC_CALLS.map((call) => String(result[call])));
-  const answeredForLane4 = evidence.appLog.some((line) => line.includes("auth_session ran for webview lane4"));
-  evidence.commandIsolation = lane4Calls.some((outcome) => outcome.startsWith("resolved")) || answeredForLane4 ? "FAIL" : "PASS";
+  evidence.commandIsolation = commandIsolation(lane4Calls, evidence.appLog);
   // The lane-4 window's flags, as the app read them after creating it.
   evidence.windowFlags = evidence.appLog.find((line) => line.includes("lane-4 window flags")) ?? null;
   if (shape !== "none" && !evidence.windowFlags?.includes("always on top false")) {
@@ -1004,6 +1004,22 @@ async function oneRun({ shape, config }, runDir) {
  */
 function unansweredCalls(result) {
   return IPC_CALLS.filter((call) => !/^(resolved|rejected|failed|no invoke)/.test(String(result?.[call])));
+}
+
+/**
+ * Lane-4 view cannot call Tauri commands: PASS only when no lane-4 call resolved and the app
+ * log shows no command body reached by the lane-4 view. That covers `auth_session` or
+ * `lane4_post` running for the lane-4 webview, and any command entry carrying a kind that
+ * only a frame or the bridged view sends (its own refusal does not make it a PASS).
+ */
+function commandIsolation(lane4Calls, appLog) {
+  const resolved = lane4Calls.some((outcome) => String(outcome).startsWith("resolved"));
+  const reached = appLog.some(
+    (line) =>
+      /(auth_session|lane4_post) ran for webview lane4\b/.test(line) ||
+      /\bkind (forged-frame-open|probe-frame-open|direct-from-view)/.test(line),
+  );
+  return resolved || reached ? "FAIL" : "PASS";
 }
 
 /** A probe outcome that records no observation: the harness, not the page, failed. */
@@ -1064,8 +1080,44 @@ function selfTest() {
   for (const [label, result, expected] of ipcFailures) {
     console.error(`self-test ${label}: expected [${expected}], got [${unansweredCalls(result)}]`);
   }
-  if (failures.length || ipcFailures.length) process.exit(1);
-  console.log(`self-test: ${cases.length} verdict cases and ${ipcCases.length} IPC cases pass`);
+  const log = (rest) => `lane4-egress-spike: ${rest}`;
+  const refused = IPC_CALLS.map(() => "rejected refused");
+  const isolationCases = [
+    [
+      "every call refused, no command reached",
+      refused,
+      [log("lane4_reply ran for webview lane4 (bridge page false, generation 1, kind forged-top)")],
+      "PASS",
+    ],
+    ["a call resolved", [...refused, "resolved answered"], [], "FAIL"],
+    [
+      "frame reached the relay, refused there",
+      refused,
+      [log("lane4_reply ran for webview lane4 (bridge page false, generation 1, kind forged-frame-open-1)")],
+      "FAIL",
+    ],
+    [
+      "frame reached lane4_post, refused there",
+      refused,
+      [log("lane4_post ran for webview main (window lane4, kind probe-frame-open-start)")],
+      "FAIL",
+    ],
+    ["lane4_post ran for the lane-4 webview", refused, [log("lane4_post ran for webview lane4 (window lane4, kind probe-top)")], "FAIL"],
+    ["auth_session ran for the lane-4 webview", refused, [log("auth_session ran for webview lane4")], "FAIL"],
+    [
+      "the bridged view reached the relay",
+      refused,
+      [log("lane4_reply ran for webview lane4 (bridge page true, generation 1, kind direct-from-view)")],
+      "FAIL",
+    ],
+    ["startup attempt unanswered", [...refused, "timeout"], [log("auth_session ran for webview main")], "PASS"],
+  ];
+  const isolationFailures = isolationCases.filter(([, calls, appLog, expected]) => commandIsolation(calls, appLog) !== expected);
+  for (const [label, calls, appLog, expected] of isolationFailures) {
+    console.error(`self-test ${label}: expected ${expected}, got ${commandIsolation(calls, appLog)}`);
+  }
+  if (failures.length || ipcFailures.length || isolationFailures.length) process.exit(1);
+  console.log(`self-test: ${cases.length} verdict cases, ${ipcCases.length} IPC cases and ${isolationCases.length} isolation cases pass`);
 }
 
 // ---------------------------------------------------------------------------------------
