@@ -122,8 +122,8 @@ calls the client API. The WebView sees display identity and server answers only.
    - for the shared reads, a development-machine measurement only (WSL on Windows, pinned to
      two cores, about 200,000 table rows), not a CI or release gate: one read took about 0.2 s,
      and the slowest of 16 reads at once took 1.5 to 1.7 s before any lookup work. A script
-     that shared reads the same way measured the slowest of 16 checks at about 0.4 s, with one
-     noisy trial at 1.6 s;
+     that shared reads the same way measured the slowest of 16 checks at 0.42 to 0.46 s over 10
+     trials, two reads each; one earlier batch of three trials reached 1.6 s;
    - on macOS CI, the real `NSWorkspace` hand-off called off the main thread, with addresses
      that open nothing.
 
