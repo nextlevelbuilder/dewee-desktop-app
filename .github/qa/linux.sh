@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Two accounts on one Linux computer: the app's account runs the sign-in listener, a
+# second account tries it. Values are dummies; nothing secret is used or printed.
+set -uo pipefail
+cd apps/desktop/src-tauri
+fail=0
+check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
+
+sudo useradd -m qaother
+ME=$(id -u); OTHER=$(id -u qaother)
+check "two distinct accounts, the app's not root ($ME vs $OTHER)" '[ "$ME" != "$OTHER" ] && [ "$ME" != 0 ]'
+
+export QA_DIR=/tmp/qa
+rm -rf "$QA_DIR"; mkdir -p "$QA_DIR/bin"; chmod 755 "$QA_DIR"
+STATE=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+(umask 077; echo "$STATE" > "$QA_DIR/state")
+OD=/tmp/qa-other
+sudo rm -rf "$OD"; sudo mkdir -p "$OD"
+# Worst case: the second account is handed the state through its own file.
+echo "$STATE" | sudo tee "$OD/state" >/dev/null
+echo "qa-control-marker" | sudo tee "$OD/control" >/dev/null
+sudo cp ../../../.github/qa/*.py "$OD/"
+sudo chown -R qaother "$OD"; sudo chmod 700 "$OD"
+asother() { sudo -n -u qaother "$@"; }
+# Processes whose arguments contain the pattern in file $1, as the second account sees them.
+scan() { asother sh -c 'grep -l -a -F -f "$1" /proc/[0-9]*/cmdline 2>/dev/null | wc -l' sh "$1"; }
+
+sleep 30 qa-control-marker & CTRL=$!
+sleep 0.5
+check "control: the second account can read this account's process arguments" '[ "$(scan "$OD/control")" -ge 1 ]'
+kill "$CTRL"
+
+# The opener the app calls finds this one first; it records what it was given and then
+# acts as the browser.
+cat > "$QA_DIR/bin/xdg-open" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$QA_DIR/opener-argv"
+i=0
+while [ ! -f "$QA_DIR/go" ] && [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done
+curl -sS -i --max-time 5 "$1" > "$QA_DIR/runner-start.txt" 2>&1
+EOF
+chmod 755 "$QA_DIR/bin/xdg-open"
+
+listen() {
+  rm -f "$QA_DIR"/{port,outcome,go,opener-argv,start-url,opener,runner-start.txt}
+  QA_MODE=$1 PATH="$QA_DIR/bin:$PATH" cargo test --lib qa_linux_listener -- --ignored > "$QA_DIR/listener-$1.log" 2>&1 &
+  LPID=$!
+  for _ in $(seq 1 600); do [ -f "$QA_DIR/port" ] && break; sleep 0.1; done
+  PORT=$(cat "$QA_DIR/port")
+  for _ in $(seq 1 100); do [ -f "$QA_DIR/opener-argv" ] && break; sleep 0.1; done
+}
+nothing() { # curl exit code and output: no byte came back
+  [ "$1" = 52 ] || [ "$1" = 56 ]; }
+
+echo "== real check"
+listen real
+check "the opener got only the start address" '[ "$(cat "$QA_DIR/opener-argv")" = "http://127.0.0.1:$PORT/start" ]'
+check "no process argument carries the state while the opener runs" '[ "$(scan "$OD/state")" -eq 0 ]'
+out=$(asother curl -sS -i --max-time 5 "http://127.0.0.1:$PORT/start" 2>/dev/null); rc=$?
+check "second account, /start: no answer (curl $rc)" 'nothing $rc && [ -z "$out" ]'
+out=$(asother curl -g -sS -i --max-time 5 "http://[::ffff:127.0.0.1]:$PORT/start" 2>/dev/null); rc=$?
+check "second account, /start over a dual-stack socket: no answer (curl $rc)" 'nothing $rc && [ -z "$out" ]'
+out=$(asother sh -c 'curl -sS -i --max-time 5 "http://127.0.0.1:$1/callback?code=dfc_other&state=$(cat /tmp/qa-other/state)"' sh "$PORT" 2>/dev/null); rc=$?
+check "second account, callback with the exact state: no answer (curl $rc)" 'nothing $rc && [ -z "$out" ]'
+n4=$(asother python3 "$OD/raw.py" 4 "$PORT" "$OD/state" "/callback?code=dfc_other&state=STATE")
+n6=$(asother python3 "$OD/raw.py" 6 "$PORT" "$OD/state" "/callback?code=dfc_other&state=STATE")
+check "second account, raw sockets (IPv4 $n4 bytes, dual-stack $n6 bytes)" '[ "$n4" = 0 ] && [ "$n6" = 0 ]'
+check "the wait goes on" '[ ! -f "$QA_DIR/outcome" ] && kill -0 $LPID'
+out=$(curl -g -sS -i --max-time 5 "http://[::ffff:127.0.0.1]:$PORT/start" 2>&1)
+check "this account, /start over a dual-stack socket: 302" '[[ "$out" == "HTTP/1.1 302 Found"* ]]'
+touch "$QA_DIR/go"
+for _ in $(seq 1 100); do [ -s "$QA_DIR/runner-start.txt" ] && break; sleep 0.1; done
+R="$QA_DIR/runner-start.txt"
+check "this account's browser, /start: 302 to the sign-in address" 'head -1 "$R" | grep -q "^HTTP/1.1 302 Found" && grep -qF "Location: https://issuer.example/oauth/client/authorize?code_challenge=qa&state=$STATE" "$R"'
+check "302 headers: no-store, no-referrer, no cookie" 'grep -q "^Cache-Control: no-store" "$R" && grep -q "^Referrer-Policy: no-referrer" "$R" && ! grep -qi "^Set-Cookie" "$R"'
+out=$(curl -sS -i --max-time 5 "http://127.0.0.1:$PORT/callback?code=dfc_ok&state=$STATE" 2>&1)
+check "this account, callback: 200" '[[ "$out" == "HTTP/1.1 200"* ]]'
+wait $LPID
+check "the sign-in ended with this account's code" '[ "$(cat "$QA_DIR/outcome")" = "ok:dfc_ok" ]'
+echo "opener call: $(cat "$QA_DIR/opener")"
+
+echo "== control: a check that accepts everyone"
+listen control
+out=$(asother curl -sS -i --max-time 5 "http://127.0.0.1:$PORT/start" 2>&1)
+check "control: second account reaches /start (302)" '[[ "$out" == "HTTP/1.1 302 Found"* ]]'
+out=$(asother sh -c 'curl -sS -i --max-time 5 "http://127.0.0.1:$1/callback?code=dfc_other&state=$(cat /tmp/qa-other/state)"' sh "$PORT" 2>&1)
+check "control: second account's callback is answered" '[[ "$out" == "HTTP/1.1 200"* ]]'
+touch "$QA_DIR/go"
+wait $LPID
+check "control: that ended the wait" '[ "$(cat "$QA_DIR/outcome")" = "ok:dfc_other" ]'
+
+flood() { # $1 mode, $2 label, $3 flooding (yes/no)
+  rm -f "$QA_DIR"/{port,flood-result,stop}
+  local FPID=""
+  if [ "$3" = yes ]; then
+    asother python3 "$OD/flood.py" "$QA_DIR/port" "$QA_DIR/stop" > "$QA_DIR/flood-$2.log" 2>&1 & FPID=$!
+  fi
+  QA_MODE=$1 cargo test --lib qa_linux_flood -- --ignored > "$QA_DIR/flood-test-$2.log" 2>&1
+  touch "$QA_DIR/stop"
+  [ -n "$FPID" ] && wait "$FPID"
+  echo "flood [$2]: $(cat "$QA_DIR/flood-result" 2>/dev/null || echo missing); $(cat "$QA_DIR/flood-$2.log" 2>/dev/null)"
+}
+echo "== flood from the second account while this account's browser calls back once"
+flood real "real check, no flood" no
+flood real "real check, flood" yes
+flood control "accept-all check, flood" yes
+asother python3 "$OD/inflate.py" 20000 "$OD/stop-inflate" "$OD/inflated" & IPID=$!
+for _ in $(seq 1 600); do asother test -f "$OD/inflated" && break; sleep 0.1; done
+echo "second account holds $(asother cat "$OD/inflated") extra sockets; table rows: $(wc -l < /proc/net/tcp)"
+flood real "real check, no flood, large table" no
+flood real "real check, flood, large table" yes
+asother touch "$OD/stop-inflate"; wait $IPID
+
+exit $fail

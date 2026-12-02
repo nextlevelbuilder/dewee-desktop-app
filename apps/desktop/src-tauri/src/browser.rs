@@ -122,3 +122,54 @@ mod tests {
         assert_eq!((SIGN_IN, START_PAGE), (Handoff::Opener, false));
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod qa_macos_probe {
+    use super::*;
+
+    fn processes_with(marker: &str) -> Vec<String> {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-axww", "-o", "pid=,args="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.contains(marker))
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn qa_macos_handoff() {
+        let marker = format!("qa{}", std::process::id());
+        let url = format!("https://example.invalid/qa?state={marker}");
+        // Off the main thread, as the async sign-in command calls it.
+        let worker = std::thread::spawn(move || open_with_system(&url));
+        let mut seen = Vec::new();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(6) {
+            seen.extend(processes_with(&marker));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let result = worker.join().expect("no panic");
+        // The route the opener plugin takes, for comparison.
+        let control = format!("qc{}", std::process::id());
+        let curl = format!("https://example.invalid/qa?state={control}");
+        let _ = tauri_plugin_opener::open_url(&curl, None::<&str>);
+        let mut control_seen = Vec::new();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(3) {
+            control_seen.extend(processes_with(&control));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let bad = open_with_system("");
+        println!(
+            "QA-MAC handoff={result:?} processes_with_marker={} opener_route_processes={} empty_url={bad:?}",
+            seen.len(),
+            control_seen.len()
+        );
+        assert_eq!(result, Ok(()));
+        assert!(seen.is_empty());
+    }
+}
