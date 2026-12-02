@@ -86,10 +86,6 @@
   cursor: pointer;
   position: relative;
 }
-.st-seg .st-seg-on {
-  border: 0;
-  box-shadow: var(--shadow-2);
-}
 .st-seg label:has(input:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

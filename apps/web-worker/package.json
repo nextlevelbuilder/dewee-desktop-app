@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./account-header": "./src/account-header.ts",
     "./return-path": "./src/return-path.ts",
     "./sign-in-reasons": "./src/sign-in-reasons.ts"
   },
@@ -12,6 +13,9 @@
     "typecheck": "tsc -p .",
     "test": "vitest run",
     "deploy:staging": "wrangler deploy --env staging"
+  },
+  "dependencies": {
+    "@dewee/core": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261117.1",

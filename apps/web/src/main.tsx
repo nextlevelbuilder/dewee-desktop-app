@@ -2,12 +2,12 @@ import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterPro
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { bffApp } from "./bff/bff-app";
 import { type BffParts, browserNavigator, probeBff } from "./bff/bff-runtime";
 import type { ChoiceStorage } from "./bff/bff-sign-in-adapter";
 import { type BootView, startBoot } from "./bff/boot";
 import { BootScreen, SignInNoticeBanner } from "./bff/boot-screen";
 import { NoticeStore, takeSignInReason } from "./bff/sign-in-notice";
-import { connectWorkspaces } from "./bff/workspace-bridge";
 import { createWebPwaHost } from "./pwa";
 
 const storage: PreferenceStorage & ChoiceStorage = {
@@ -24,6 +24,8 @@ if (reason) notices.show(reason);
 function Notice() {
   return <SignInNoticeBanner store={notices} locale={preferences((s) => s.locale)} />;
 }
+
+const useLocale = () => preferences((s) => s.locale);
 
 function Boot({ view }: { view: Exclude<BootView, { kind: "ready" }> }) {
   return <BootScreen view={view} locale={preferences((s) => s.locale)} />;
@@ -48,7 +50,7 @@ let pwa: Runtime["pwa"];
 const demoBuild = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
 
 /** Mounts the app once, with the parts the BFF probe settled on. */
-async function mount(bff: BffParts | null): Promise<void> {
+async function mount(bff: BffParts | null, appViewOrigin: string | null): Promise<void> {
   const parts = bff
     ? bff.parts
     : demoBuild
@@ -61,16 +63,19 @@ async function mount(bff: BffParts | null): Promise<void> {
     preferences,
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     pwa,
+    // Where views are served from: the Worker reports it in `/bff/session`, signed in or not
+    // (`DEWEE_CHAT_APP_VIEW_ORIGIN`); the dev server serves its own. Null keeps views off.
+    appViewOrigin: appViewOrigin ?? undefined,
   };
-  // The shell's workspace menu switches through the BFF adapter.
-  if (bff) connectWorkspaces(bff.adapter);
   const app = <App runtime={runtime} router={createRouter("browser")} />;
-  root.render(
-    <StrictMode>
+  const content = (
+    <>
       {bff ? <SignInAdapterProvider adapter={bff.adapter}>{app}</SignInAdapterProvider> : app}
       <Notice />
-    </StrictMode>,
+    </>
   );
+  // Signed in through the BFF: the workspace menu, the watch on other tabs and the page stop.
+  root.render(<StrictMode>{bff ? bffApp(bff, content, { useLocale }) : content}</StrictMode>);
 }
 
 function startFailed(error: unknown): void {
@@ -87,12 +92,12 @@ function start(): void {
   pwa = createWebPwaHost();
   showBoot({ kind: "loading" });
   if (import.meta.env.DEV) {
-    mount(null).catch(startFailed);
+    mount(null, import.meta.env.VITE_DEWEE_APP_VIEW_ORIGIN ?? null).catch(startFailed);
     return;
   }
   startBoot({
-    probe: (timeoutMs) => probeBff({ nav: browserNavigator(), timeoutMs, storage, notify: (r) => notices.show(r) }),
-    show: (view) => (view.kind === "ready" ? void mount(view.bff).catch(startFailed) : showBoot(view)),
+    probe: (timeoutMs) => probeBff({ nav: browserNavigator(pwa), timeoutMs, storage, notify: (r) => notices.show(r) }),
+    show: (view) => (view.kind === "ready" ? void mount(view.bff, view.appViewOrigin).catch(startFailed) : showBoot(view)),
     onOnline(listener) {
       window.addEventListener("online", listener);
       return () => window.removeEventListener("online", listener);

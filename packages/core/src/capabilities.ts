@@ -55,7 +55,9 @@ export type FeatureId =
   | "agent-admin"
   | "audit-export"
   | "approval-policy"
-  | "crash-reports";
+  | "crash-reports"
+  | "member-roles"
+  | "spend-caps";
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
@@ -87,6 +89,8 @@ export const KEPT_FEATURE_IDS: readonly FeatureId[] = [
   "approval-policy",
   "search",
   "crash-reports",
+  "member-roles",
+  "spend-caps",
 ];
 
 export type CapabilityMap = Partial<Record<FeatureId, Availability>>;
@@ -103,7 +107,10 @@ export function createCapabilities(map: CapabilityMap, fallback: Availability = 
  * Every feature on in demo mode, but privileged ones stay dark. Kept features without a
  * server route are never on: privileged ones (trust, install and extension execution,
  * connectors, federation, money movement, admin and policy writes, audit export) are
- * `dark`; the rest are `gated`.
+ * `dark`; the rest are `gated`. Write controls inside a page that is itself on in demo
+ * builds (changing a member's role, editing spend caps) have their own ids, `gated`, so the
+ * features that own those controls can hide them while the Members and Usage pages still
+ * render. Nothing reads these ids yet.
  */
 export const DEMO_CAPABILITIES: CapabilityMap = {
   chat: "demo",
@@ -152,4 +159,6 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "approval-policy": "dark",
   search: "gated",
   "crash-reports": "gated",
+  "member-roles": "gated",
+  "spend-caps": "gated",
 };

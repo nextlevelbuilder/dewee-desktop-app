@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, memoryStorage } from "@dewee/core";
+import {
+  APP_VIEW_CSP,
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  DEMO_CAPABILITIES,
+  memoryStorage,
+  SANDBOX_PROXY_READY,
+  SANDBOX_RESOURCE_READY,
+} from "@dewee/core";
 import { Dialog } from "@dewee/ui";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
@@ -8,16 +17,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../../runtime";
 import { type DockApp, useDock } from "../../../shell/mini-app-dock";
 import { MiniAppPanel } from "../../conversation/mini-app-panel";
-import { FRAME_SANDBOX, HOST_CSP, withHostPolicy } from "./app-frame";
+import { PROXY_FRAME_SANDBOX, withHostPolicy } from "./app-frame";
+
+/** Where the host serves the view proxy in these tests. */
+const VIEW_ORIGIN = "http://127.0.0.1:5174";
 
 const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
 const WIKI: DockApp = { id: "agentwiki", name: "AgentWiki", mono: "AW", trust: "community", href: "/apps/agentwiki/install" };
 
-function runtimeFor(demo: boolean, platform: Platform = "web") {
+/** `appViewOrigin` null leaves it unset, as a host that serves no view proxy does. */
+function runtimeFor(demo: boolean, platform: Platform = "web", appViewOrigin: string | null = VIEW_ORIGIN) {
   const transport = createFixtureTransport({});
   const runtime: Runtime = {
     platform,
     demo,
+    appViewOrigin: appViewOrigin ?? undefined,
     transport,
     capabilities: createCapabilities(demo ? DEMO_CAPABILITIES : {}),
     preferences: createPreferences(memoryStorage(), "en"),
@@ -31,14 +45,16 @@ function show({
   platform = "web",
   app = LICH,
   variant = "panel",
+  appViewOrigin = VIEW_ORIGIN,
 }: {
   demo?: boolean;
   platform?: Platform;
   app?: DockApp;
   variant?: "panel" | "sheet";
+  appViewOrigin?: string | null;
 } = {}) {
   useDock.getState().setApps([app]);
-  const { runtime, request } = runtimeFor(demo, platform);
+  const { runtime, request } = runtimeFor(demo, platform, appViewOrigin);
   const onClose = vi.fn();
   const view = render(
     <RuntimeProvider runtime={runtime}>
@@ -54,11 +70,24 @@ async function frame() {
   return (await screen.findByTitle("Lịch mini-app")) as HTMLIFrameElement;
 }
 
-/** A message from the view's own window, as an opaque-origin sandboxed frame sends it. */
-function fromView(el: HTMLIFrameElement, data: unknown) {
+/** A message from the proxy frame's window, as the sandbox origin sends it. */
+function fromProxy(el: HTMLIFrameElement, data: unknown, origin = VIEW_ORIGIN) {
   act(() => {
-    window.dispatchEvent(new MessageEvent("message", { data, source: el.contentWindow, origin: "null" }));
+    window.dispatchEvent(new MessageEvent("message", { data, source: el.contentWindow, origin }));
   });
+}
+
+/**
+ * Plays the proxy: reports ready, takes the session the host sends with the view, and
+ * relays view messages in it. `sent` records everything the host posts to the frame.
+ */
+function proxy(el: HTMLIFrameElement) {
+  const sent = vi.spyOn(el.contentWindow as Window, "postMessage").mockImplementation(() => {});
+  fromProxy(el, { jsonrpc: "2.0", method: SANDBOX_PROXY_READY, params: {} });
+  const [resource, target] = (sent.mock.calls[0] ?? []) as [{ session: string; message: Record<string, unknown> }, string];
+  const fromView = (message: unknown) => fromProxy(el, { session: resource.session, message });
+  const toView = () => sent.mock.calls.slice(1).map(([m]) => (m as { message: Record<string, unknown> }).message);
+  return { sent, resource, target, fromView, toView };
 }
 
 afterEach(() => {
@@ -74,10 +103,22 @@ describe("mini-app panel host", () => {
     expect(screen.queryByText("DEMO DATA")).toBeNull();
   });
 
-  it("keeps the desktop app frameless until its isolation passes review", async () => {
-    show({ platform: "desktop" });
-    expect(await screen.findByText("Mini-app panels are off in the desktop app")).toBeTruthy();
+  it.each([
+    ["web, no sandbox origin", "web", null],
+    ["desktop, no sandbox origin", "desktop", null],
+    ["the app's own origin as the sandbox", "web", window.location.origin],
+    ["an origin that is not exact", "web", `${VIEW_ORIGIN}/view`],
+  ] as const)("keeps views off, with a frameless notice, for %s", async (_, platform, appViewOrigin) => {
+    const { request } = show({ platform, appViewOrigin });
+    expect(await screen.findByText("Mini-app panels are off here")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "About this app" }).getAttribute("href")).toBe("/apps/lich");
     expect(document.querySelector("iframe")).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("opens views on any platform whose host supplies a sandbox origin", async () => {
+    show({ platform: "desktop", appViewOrigin: "http://dewee-app.localhost" });
+    expect((await frame()).getAttribute("src")).toBe("http://dewee-app.localhost/");
   });
 
   it("does not open a catalog app that is not installed, and says why", async () => {
@@ -89,18 +130,23 @@ describe("mini-app panel host", () => {
     expect(document.querySelector("iframe")).toBeNull();
   });
 
-  it("renders a demo app in a scripts-only sandbox under DEMO DATA, with a trusted link after the frame", async () => {
+  it("renders a demo app through the sandbox proxy under DEMO DATA, with a trusted link after the frame", async () => {
     show();
     const el = await frame();
-    expect(el.getAttribute("sandbox")).toBe(FRAME_SANDBOX);
-    // Exactly one token: in particular no allow-same-origin, forms, popups or navigation.
-    expect(el.getAttribute("sandbox")?.trim().split(/\s+/)).toEqual(["allow-scripts"]);
+    expect(el.getAttribute("sandbox")).toBe(PROXY_FRAME_SANDBOX);
+    // The proxy keeps its own (sandbox) origin, and gets no forms, popups or navigation.
+    expect(el.getAttribute("sandbox")?.trim().split(/\s+/).sort()).toEqual(["allow-same-origin", "allow-scripts"]);
     expect(el.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(el.getAttribute("src")).toBeNull();
-    // The host's policy is the document's first element, ahead of anything the view wrote.
-    expect(el.getAttribute("srcdoc")?.startsWith(`<!doctype html><meta http-equiv="Content-Security-Policy" content="${HOST_CSP}">`)).toBe(
-      true,
-    );
+    expect(el.getAttribute("src")).toBe(`${VIEW_ORIGIN}/`);
+    expect(el.getAttribute("srcdoc")).toBeNull();
+    // The view goes to the proxy, by exact origin, with the view policy as its first element.
+    const { resource, target } = proxy(el);
+    expect(target).toBe(VIEW_ORIGIN);
+    expect(resource.message.method).toBe(SANDBOX_RESOURCE_READY);
+    const params = resource.message.params as { html: string; title: string };
+    expect(params.title).toBe("Lịch mini-app");
+    expect(params.html.startsWith(`<!doctype html><meta http-equiv="Content-Security-Policy" content="${APP_VIEW_CSP}">`)).toBe(true);
+    expect(resource.session).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(screen.getByText("DEMO DATA")).toBeTruthy();
     const about = screen.getByRole("link", { name: "About this app" });
     expect(about.getAttribute("href")).toBe("/apps/lich");
@@ -110,11 +156,11 @@ describe("mini-app panel host", () => {
   it("sends the sample data only after the view's handshake, and keeps it out of the markup", async () => {
     show();
     const el = await frame();
-    const sent = vi.spyOn(el.contentWindow as Window, "postMessage").mockImplementation(() => {});
-    fromView(el, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
-    expect(sent.mock.calls.map(([m]) => (m as { id?: unknown }).id)).toEqual([1]);
-    fromView(el, { jsonrpc: "2.0", method: "ui/notifications/initialized" });
-    const result = sent.mock.calls.at(-1)?.[0] as {
+    const { fromView, toView, resource } = proxy(el);
+    fromView({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
+    expect(toView().map((m) => m.id)).toEqual([1]);
+    fromView({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    const result = toView().at(-1) as unknown as {
       method: string;
       params: { content: { type: string }[]; structuredContent: { title: string; marker: string } };
     };
@@ -122,46 +168,48 @@ describe("mini-app panel host", () => {
     // A CallToolResult: a text fallback plus the structured sample.
     expect(result.params.content.map((c) => c.type)).toEqual(["text"]);
     expect(result.params.structuredContent).toMatchObject({ title: "Lịch", marker: "DEMO DATA" });
-    expect(el.getAttribute("srcdoc")).not.toContain("Lịch");
+    expect(JSON.stringify(resource)).not.toContain("DEMO DATA");
   });
 
   it("gives the view no route to the server, the runtime or native code", async () => {
     const { request, runtime } = show();
     const el = await frame();
-    const sent = vi.spyOn(el.contentWindow as Window, "postMessage").mockImplementation(() => {});
-    fromView(el, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
-    fromView(el, { jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    const { fromView, toView } = proxy(el);
+    fromView({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
+    fromView({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
     const calls = [
       ["tools/call", { name: "orders.refund" }],
       ["resources/read", { uri: "ui://x" }],
       ["ui/open-link", { url: "https://example.com" }],
       ["invoke", { cmd: "plugin:shell|execute" }],
     ] as const;
-    for (const [i, [method, params]] of calls.entries()) fromView(el, { jsonrpc: "2.0", id: 50 + i, method, params });
-    const errors = sent.mock.calls.map(([m]) => m as { id?: unknown; error?: { code: number } }).filter((m) => m.error);
+    for (const [i, [method, params]] of calls.entries()) fromView({ jsonrpc: "2.0", id: 50 + i, method, params });
+    const errors = toView()
+      .map((m) => m as { id?: unknown; error?: { code: number } })
+      .filter((m) => m.error);
     expect(errors.map((m) => m.id)).toEqual([50, 51, 52, 53]);
     expect(errors.every((m) => m.error?.code === -32601)).toBe(true);
     expect(request).not.toHaveBeenCalled();
     expect(runtime.openExternal).not.toHaveBeenCalled();
   });
 
-  it("ignores a message that claims to be the view from another window or origin", async () => {
+  it("ignores a message that claims to be the proxy from another window or origin, or the view without its session", async () => {
     show();
     const el = await frame();
     const sent = vi.spyOn(el.contentWindow as Window, "postMessage").mockImplementation(() => {});
+    const ready = { jsonrpc: "2.0", method: SANDBOX_PROXY_READY, params: {} };
     act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", { data: { jsonrpc: "2.0", id: 1, method: "ui/initialize" }, source: window, origin: "null" }),
-      );
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          data: { jsonrpc: "2.0", id: 1, method: "ui/initialize" },
-          source: el.contentWindow,
-          origin: window.location.origin,
-        }),
-      );
+      window.dispatchEvent(new MessageEvent("message", { data: ready, source: window, origin: VIEW_ORIGIN }));
     });
+    // The view's own opaque origin, and the app's, are not the sandbox origin.
+    fromProxy(el, ready, "null");
+    fromProxy(el, ready, window.location.origin);
     expect(sent).not.toHaveBeenCalled();
+    fromProxy(el, ready);
+    expect(sent).toHaveBeenCalledTimes(1);
+    fromProxy(el, { jsonrpc: "2.0", id: 1, method: "ui/initialize" });
+    fromProxy(el, { session: "x".repeat(43), message: { jsonrpc: "2.0", id: 1, method: "ui/initialize" } });
+    expect(sent).toHaveBeenCalledTimes(1);
   });
 
   it("closing the panel ends the session: teardown, no listener, no late replies", async () => {
@@ -170,36 +218,55 @@ describe("mini-app panel host", () => {
     const { unmount } = show();
     const el = await frame();
     const view = el.contentWindow as Window;
-    const sent = vi.spyOn(view, "postMessage").mockImplementation(() => {});
-    fromView(el, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
-    fromView(el, { jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    const { sent, fromView, toView, resource } = proxy(el);
+    fromView({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
+    fromView({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
     const listener = add.mock.calls.filter(([type]) => type === "message").at(-1)?.[1];
     unmount();
-    expect(sent.mock.calls.at(-1)?.[0]).toMatchObject({ method: "ui/resource-teardown", params: { reason: "closed" } });
+    expect(toView().at(-1)).toMatchObject({ method: "ui/resource-teardown", params: { reason: "closed" } });
     expect(remove).toHaveBeenCalledWith("message", listener);
     const count = sent.mock.calls.length;
-    window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", id: 2, method: "ping" }, source: view, origin: "null" }));
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { session: resource.session, message: { jsonrpc: "2.0", id: 2, method: "ping" } },
+        source: view,
+        origin: VIEW_ORIGIN,
+      }),
+    );
     expect(sent.mock.calls.length).toBe(count);
     add.mockRestore();
     remove.mockRestore();
   });
 
-  it("closes a view that navigates itself away, and reopens it in a fresh session", async () => {
+  it.each([
+    ["the proxy frame loads a second document", (el: HTMLIFrameElement) => fireEvent.load(el)],
+    [
+      "the frame reports ready a second time",
+      (el: HTMLIFrameElement) => fromProxy(el, { jsonrpc: "2.0", method: SANDBOX_PROXY_READY, params: {} }),
+    ],
+    [
+      "the proxy reports the view frame loaded another document",
+      (el: HTMLIFrameElement, session: string) => fromProxy(el, { session, stopped: "navigated" }),
+    ],
+  ])("closes the view when %s, tells that document nothing, and reopens in a fresh session", async (_, navigate) => {
     show();
     const el = await frame();
-    const sent = vi.spyOn(el.contentWindow as Window, "postMessage").mockImplementation(() => {});
     fireEvent.load(el);
-    fromView(el, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
-    fromView(el, { jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    const { sent, fromView, resource } = proxy(el);
+    fromView({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
+    fromView({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
     expect(screen.getByTitle("Lịch mini-app")).toBe(el);
     const count = sent.mock.calls.length;
-    fireEvent.load(el);
+    navigate(el, resource.session);
     expect(await screen.findByText("Lịch stopped")).toBeTruthy();
-    // The document that replaced the view is told nothing, not even why it was closed.
+    // The document that replaced the proxy or the view is told nothing, not even why it was closed.
     expect(sent.mock.calls.length).toBe(count);
     expect(document.querySelector("iframe")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
-    expect(await frame()).not.toBe(el);
+    const reopened = await frame();
+    expect(reopened).not.toBe(el);
+    // The fresh session has a session value of its own.
+    expect(proxy(reopened).resource.session).not.toBe(resource.session);
   });
 
   it("ends the session when the app leaves the dock", async () => {
@@ -434,11 +501,11 @@ describe("refused view messages", () => {
     const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
     const { unmount } = show();
     const el = await frame();
-    vi.spyOn(el.contentWindow as Window, "postMessage").mockImplementation(() => {});
-    fromView(el, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { secret: "s3cr3t-token" } });
-    fromView(el, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { secret: "s3cr3t-token" } });
-    fromView(el, { jsonrpc: "2.0", method: "ui/notifications/initialized", params: { secret: "s3cr3t-token" } });
-    fromView(el, { jsonrpc: "2.0", method: "x", params: { blob: new Blob(["s3cr3t-token"]) } });
+    const { fromView } = proxy(el);
+    fromView({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { secret: "s3cr3t-token" } });
+    fromView({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { secret: "s3cr3t-token" } });
+    fromView({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: { secret: "s3cr3t-token" } });
+    fromView({ jsonrpc: "2.0", method: "x", params: { blob: new Blob(["s3cr3t-token"]) } });
     expect(debug).not.toHaveBeenCalled();
     unmount();
     expect(debug).toHaveBeenCalledTimes(1);
@@ -449,14 +516,12 @@ describe("refused view messages", () => {
   });
 });
 
-describe("host content policy", () => {
+describe("view content policy in the document", () => {
   it("comes first, replaces the view's doctype, and leaves the view's own policy to narrow it", () => {
     const view = '<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="script-src \'none\'"></head></html>';
     const doc = new DOMParser().parseFromString(withHostPolicy(view), "text/html");
     const policies = [...doc.querySelectorAll('meta[http-equiv="Content-Security-Policy"]')].map((m) => m.getAttribute("content"));
-    expect(policies).toEqual([HOST_CSP, "script-src 'none'"]);
+    expect(policies).toEqual([APP_VIEW_CSP, "script-src 'none'"]);
     expect(withHostPolicy(view).match(/<!doctype/gi)).toHaveLength(1);
-    for (const directive of ["default-src 'none'", "form-action 'none'", "base-uri 'none'"]) expect(HOST_CSP).toContain(directive);
-    expect(HOST_CSP).not.toMatch(/connect-src|frame-src|img-src|https?:|\*/);
   });
 });
