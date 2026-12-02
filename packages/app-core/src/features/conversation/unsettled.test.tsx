@@ -365,6 +365,55 @@ describe("Check and retry when the user switches away during the check", () => {
     });
   }
 
+  it("finishes a check that started while the screen was reading history, after a conversation switch", async () => {
+    let calls = 0;
+    const send = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) throw new Error("socket closed");
+      return { runId: "r2" };
+    });
+    let hold = false;
+    const held: { resolve: () => void; signal?: AbortSignal }[] = [];
+    const h = setup({
+      "chat.send": send,
+      "chat.history": (params, _emit, options) => {
+        const { sessionKey } = params as { sessionKey: string };
+        if (sessionKey !== "s1" || !hold) return { messages: [] };
+        return new Promise((resolve) => {
+          held.push({ resolve: () => resolve({ messages: [{ role: "user", content: "kiểm tra đơn" }] }), signal: options?.signal });
+        });
+      },
+    });
+    const { result, rerender } = h;
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("kiểm tra đơn"));
+    await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("unknown"));
+    const id = result.current.messages.at(-1)?.id ?? "";
+
+    // The screen's own history read is in flight (a reload, a reconnect) when the person checks.
+    hold = true;
+    act(() => void result.current.reloadHistory());
+    await waitFor(() => expect(held).toHaveLength(1));
+    let checked: Promise<void> = Promise.resolve();
+    act(() => {
+      checked = result.current.retry(id) ?? Promise.resolve();
+    });
+    // The check reads on its own, with nothing that leaving can cancel.
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(held[1]?.signal).toBeUndefined();
+
+    rerender(ROOM_2);
+    await waitFor(() => expect(held[0]?.signal?.aborted).toBe(true));
+    hold = false;
+    await act(async () => {
+      for (const h of held.splice(0)) h.resolve();
+      await checked;
+    });
+    // The check found the message in its own conversation and retired it there, unsent.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(unsettledCount()).toBe(0);
+  });
+
   it("never sends a message whose account signed out while it was being checked", async () => {
     const { send, result } = await checking(() => act(() => announceSignOut(ACC_A)), false);
     expect(send).toHaveBeenCalledTimes(1);

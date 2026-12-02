@@ -217,6 +217,7 @@ describe("side-effect outcomes", () => {
     // The kind's own default says retryable, but only the server's flag says nothing was applied.
     expect(outcome(rpc("UNAVAILABLE"))).toEqual({ kind: "unknown" });
     expect(outcome(rpc("RESOURCE_EXHAUSTED"))).toEqual({ kind: "unknown" });
+    expect(outcome(rpc("RATE_LIMITED"))).toEqual({ kind: "unknown" });
   });
 
   it("keeps an answer that cannot say the change did not run as an unknown outcome, never refused, stale or not applied", () => {

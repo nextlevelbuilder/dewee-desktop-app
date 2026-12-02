@@ -1,4 +1,12 @@
-import { type ClientMethod, createFixtureTransport, PROTOCOL_VERSION, RpcError } from "@dewee/core";
+import {
+  type ClientMethod,
+  createFixtureTransport,
+  isNoAnswer,
+  NoAnswerError,
+  PROTOCOL_VERSION,
+  type RequestOptions,
+  RpcError,
+} from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   type AppStatus,
@@ -226,5 +234,104 @@ describe("side-effect hold while the active workspace is unknown", () => {
     }
     await expect(h.transport.request("chat.send")).resolves.toEqual(["ok"]);
     expect(h.calls).toEqual(["chat.history", "chat.send"]);
+  });
+});
+
+describe("withAppStatus read deadline and cancellation", () => {
+  /** A transport whose handlers record the options of every request; `answer` decides each reply. */
+  function deadlineHarness(answer: (method: string, n: number) => unknown, extra: { sleep?: (ms: number) => Promise<void> } = {}) {
+    const seen: { method: string; options: RequestOptions }[] = [];
+    const handle = (method: ClientMethod) => (_params: unknown, _emit: unknown, options?: RequestOptions) => {
+      seen.push({ method, options: options ?? {} });
+      return answer(method, seen.filter((s) => s.method === method).length);
+    };
+    const events: AppStatusEvent[] = [];
+    const inner = createFixtureTransport({ "agents.list": handle("agents.list"), "chat.send": handle("chat.send") });
+    const transport = withAppStatus(inner, {
+      dispatch: (e) => events.push(e),
+      getStatus: () => ({ unsupported: null }),
+      now: () => 1_000,
+      sleep: extra.sleep ?? (async () => {}),
+      readTimeoutMs: 40,
+    });
+    return { transport, seen, events };
+  }
+  const never = () => new Promise(() => {});
+
+  it("gives up on a read that never answers, cancels it and says no answer came", async () => {
+    const h = deadlineHarness(never);
+    const err = await h.transport.request("agents.list").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NoAnswerError);
+    expect(isNoAnswer(err)).toBe(true);
+    expect(h.seen[0]?.options.signal?.aborted).toBe(true);
+    expect(h.events).toEqual([{ type: "request-failed", area: "agents", transient: false }]);
+  });
+
+  it("answers a read that replies in time, with its request left alone", async () => {
+    const h = deadlineHarness(() => ({ agents: [] }));
+    await expect(h.transport.request("agents.list")).resolves.toEqual({ agents: [] });
+    expect(h.seen[0]?.options.signal?.aborted).toBe(false);
+  });
+
+  it("gives each attempt its own deadline, so a rate-limited read is retried rather than reported as no answer", async () => {
+    let slept = 0;
+    const h = deadlineHarness(
+      (_m, n) => {
+        if (n === 1) throw rateLimited();
+        return new Promise((resolve) => setTimeout(() => resolve({ agents: [] }), 30));
+      },
+      // The wait is longer than one deadline: a deadline for the whole call would fire during it.
+      {
+        sleep: (ms) => {
+          slept = ms;
+          return new Promise((resolve) => setTimeout(resolve, 60));
+        },
+      },
+    );
+    await expect(h.transport.request("agents.list")).resolves.toEqual({ agents: [] });
+    expect(slept).toBe(2_000);
+    expect(h.seen).toHaveLength(2);
+  });
+
+  it("cancels a read when its caller does, without reporting a failure", async () => {
+    const h = deadlineHarness(never);
+    const caller = new AbortController();
+    const pending = h.transport.request("agents.list", undefined, { signal: caller.signal });
+    await vi.waitFor(() => expect(h.seen).toHaveLength(1));
+    caller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(h.seen[0]?.options.signal?.aborted).toBe(true);
+    expect(h.events).toEqual([]);
+  });
+
+  it("stops a rate-limit wait when its caller cancels, and asks nothing more", async () => {
+    const h = deadlineHarness(
+      () => {
+        throw rateLimited();
+      },
+      { sleep: () => new Promise(() => {}) },
+    );
+    const caller = new AbortController();
+    const pending = h.transport.request("agents.list", undefined, { signal: caller.signal });
+    await vi.waitFor(() => expect(h.events.some((e) => e.type === "rate-limited")).toBe(true));
+    caller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it("passes a read's fresh flag through", async () => {
+    const h = deadlineHarness(() => ({ agents: [] }));
+    await h.transport.request("agents.list", undefined, { fresh: true });
+    expect(h.seen[0]?.options.fresh).toBe(true);
+  });
+
+  it("gives a side effect no deadline and no signal of its own: once sent it is not withdrawn", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const h = deadlineHarness(() => new Promise((resolve) => (answer = resolve)));
+    const pending = h.transport.request("chat.send", { message: "hi" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(h.seen[0]?.options).toEqual({});
+    answer({ runId: "r1" });
+    await expect(pending).resolves.toEqual({ runId: "r1" });
   });
 });

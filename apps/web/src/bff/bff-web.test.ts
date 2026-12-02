@@ -1,9 +1,9 @@
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
-import { type BffAdapterOptions, BffSignInAdapter, openWorkspaces, userActivated } from "./bff-sign-in-adapter";
+import { type BffAdapterOptions, BffSignInAdapter, openWorkspaces } from "./bff-sign-in-adapter";
 import { BffTransport, mapHistory } from "./bff-transport";
 
 const ISSUER = "https://issuer.example";
@@ -60,7 +60,7 @@ async function boot(routes: Record<string, Handler>, opts: BffAdapterOptions = {
   const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces, ...routes });
   const n = nav();
   // Requests here are automatic unless a test says otherwise (Node has no user activation).
-  const probe = await probeBff({ fetch: bff.fetch, nav: n, timeoutMs: 2_500, explicitAction: () => false, ...opts });
+  const probe = await probeBff({ fetch: bff.fetch, nav: n, timeoutMs: 2_500, ...opts });
   if (probe.status !== "ready") throw new Error(`BFF probe: ${probe.status}`);
   const parts: BffParts = probe.bff;
   return { bff, nav: n, parts };
@@ -336,6 +336,7 @@ describe("a page whose account another tab replaced", () => {
       (error: unknown) => ({ error }),
     );
     expect(result).toEqual({ error: expect.objectContaining({ code: "ACCOUNT_CHANGED" }) });
+    expect(clientReasonOf((result as { error?: unknown }).error)).toBe("account-changed");
     expect(JSON.stringify(result)).not.toContain("secret-agent-of-b");
     await vi.waitFor(() => expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
     const before = bff.calls.length;
@@ -802,15 +803,11 @@ describe("no open workspace", () => {
    */
   async function waitingMember() {
     let ready = false;
-    let pressed = false;
-    const booted = await boot(
-      {
-        "GET /bff/api/workspaces": (call) => (ready && call.path.endsWith("?fresh=1") ? threeWorkspaces() : none()),
-        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
-      },
-      { explicitAction: () => pressed },
-    );
-    return { ...booted, open: () => (ready = true), press: (on: boolean) => (pressed = on) };
+    const booted = await boot({
+      "GET /bff/api/workspaces": (call) => (ready && call.path.endsWith("?fresh=1") ? threeWorkspaces() : none()),
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+    });
+    return { ...booted, open: () => (ready = true) };
   }
 
   it("is a retryable failure, so the screen offers Retry rather than a dead end", async () => {
@@ -818,51 +815,37 @@ describe("no open workspace", () => {
     const err = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
     expect((err as RpcError).details).toEqual({ relayCode: "no_workspace" });
     expect(classifyError(err)).toMatchObject({ kind: "not-found", retryable: true });
+    // This client wrote it, so screens explain it in the person's language, not in its English.
+    expect(clientReasonOf(err)).toBe("no-workspace");
   });
 
-  it("reads from the BFF cache on automatic retries, and past it when the user presses Retry", async () => {
-    const { parts, bff, open, press } = await waitingMember();
+  it("reads from the BFF cache on automatic retries, and past it when the request is fresh", async () => {
+    const { parts, bff, open } = await waitingMember();
     open();
     // Automatic reads (first load, background retry) take the cached "none".
     await expect(parts.parts.transport.request("agents.list")).rejects.toMatchObject({ details: { relayCode: "no_workspace" } });
-    await expect(parts.parts.transport.request("agents.list")).rejects.toMatchObject({ details: { relayCode: "no_workspace" } });
+    await expect(parts.parts.transport.request("agents.list", undefined, { fresh: false })).rejects.toMatchObject({
+      details: { relayCode: "no_workspace" },
+    });
     expect(listReads(bff.calls)).toEqual(["/bff/api/workspaces?fresh=1", "/bff/api/workspaces", "/bff/api/workspaces"]);
-    // A Retry press asks the server again and opens the workspace that is now ready.
-    press(true);
-    expect(await parts.parts.transport.request("agents.list")).toEqual({ agents: [] });
+    // A Try again press asks for a fresh read: the server is asked again and the workspace now ready opens.
+    expect(await parts.parts.transport.request("agents.list", undefined, { fresh: true })).toEqual({ agents: [] });
     expect(listReads(bff.calls).at(-1)).toBe("/bff/api/workspaces?fresh=1");
     expect(parts.adapter.workspaceId()).toBe("ws_1");
   });
 
   it("does not let a pressed Retry join an automatic read already waiting on the cache", async () => {
-    const { parts, bff, open, press } = await waitingMember();
+    const { parts, bff, open } = await waitingMember();
     open();
     const automatic = parts.adapter.ensureWorkspace();
-    press(true);
-    const pressedRead = parts.adapter.ensureWorkspace();
+    const pressedRead = parts.adapter.ensureWorkspace(true);
     // A second press joins the fresh read in flight instead of starting another.
-    const again = parts.adapter.ensureWorkspace();
+    const again = parts.adapter.ensureWorkspace(true);
     expect(await pressedRead).toBe("ws_1");
     expect(await again).toBe("ws_1");
     await automatic;
     expect(listReads(bff.calls)).toEqual(["/bff/api/workspaces?fresh=1", "/bff/api/workspaces", "/bff/api/workspaces?fresh=1"]);
     expect(parts.adapter.workspaceId()).toBe("ws_1");
-  });
-
-  it("treats every read as explicit where the browser has no user activation", () => {
-    const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-    const as = (value: unknown) => Object.defineProperty(globalThis, "navigator", { configurable: true, value });
-    try {
-      as({});
-      expect(userActivated()).toBe(true);
-      as({ userActivation: { isActive: false } });
-      expect(userActivated()).toBe(false);
-      as({ userActivation: { isActive: true } });
-      expect(userActivated()).toBe(true);
-    } finally {
-      if (real) Object.defineProperty(globalThis, "navigator", real);
-      else Reflect.deleteProperty(globalThis, "navigator");
-    }
   });
 
   it("reports a list that cannot be read as that failure, not as no workspace", async () => {
@@ -884,8 +867,22 @@ describe("new conversations", () => {
     const err = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi" }).catch((e: unknown) => e);
     expect(classifyError(err).kind).toBe("unsupported");
     expect((err as RpcError).details).toEqual({ relayCode: "new_conversation_unavailable" });
+    expect(clientReasonOf(err)).toBe("new-conversation-unavailable");
     expect(bff.calls.length).toBe(before);
     expect(parts.parts.capabilities.get("rooms")).toBe("gated");
+  });
+});
+
+describe("failures this client writes", () => {
+  it("names each by its reason, so screens never show the client's English", async () => {
+    const { parts } = await boot({ "GET /bff/api/workspaces/ws_1/agents": () => new Response("<html>", { status: 200 }) });
+    const unreadable = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
+    expect(unreadable).toMatchObject({ code: "UNAVAILABLE" });
+    expect(clientReasonOf(unreadable)).toBe("unexpected-answer");
+    const unknownMethod = await parts.parts.transport.request("usage.summary").catch((e: unknown) => e);
+    expect(clientReasonOf(unknownMethod)).toBe("not-on-web");
+    const incomplete = await parts.parts.transport.request("chat.history", {}).catch((e: unknown) => e);
+    expect(clientReasonOf(incomplete)).toBe("incomplete-request");
   });
 });
 

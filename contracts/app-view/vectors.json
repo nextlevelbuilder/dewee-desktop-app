@@ -145,6 +145,26 @@
       "valid": false
     },
     {
+      "value": "tauri://localhost:1420",
+      "valid": false
+    },
+    {
+      "value": "https://[::1]x",
+      "valid": false
+    },
+    {
+      "value": "https://[::1]\"; x",
+      "valid": false
+    },
+    {
+      "value": "https://[]",
+      "valid": false
+    },
+    {
+      "value": "http://a.b.localhost",
+      "valid": false
+    },
+    {
       "value": "javascript://localhost",
       "valid": false
     },

@@ -6,6 +6,7 @@ import { formatMoney } from "../../features/agents/model";
 import { LaneDemoBadge, LoadError, NotReported, StatCard } from "../../features/agents/ui";
 import { capStatus, monthName, type UsageSummary } from "../../features/agents/usage-model";
 import { useLocale, useRuntime, useT } from "../../runtime";
+import { refetchPressed } from "../../shared/read-retry";
 import { LimitsCard } from "./limits-card";
 import { usageMessages } from "./messages";
 import { SettingsNav } from "./settings-nav";
@@ -106,7 +107,7 @@ export default function UsageScreen() {
         {summary.isPending ? (
           <Skeleton lines={4} />
         ) : summary.isError ? (
-          <LoadError error={summary.error} onRetry={() => void summary.refetch()} />
+          <LoadError error={summary.error} onRetry={() => void refetchPressed(summary)} />
         ) : (
           <>
             <Stats s={summary.data} />

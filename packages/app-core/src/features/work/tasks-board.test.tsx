@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { RpcError } from "@dewee/core";
+import { type RequestOptions, RpcError } from "@dewee/core";
 import { act, cleanup, screen } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -174,13 +174,19 @@ describe("tasks board links into the Inbox", () => {
   });
 
   it("joins the read already under way on arrival, so a board link reads the list once (StrictMode)", async () => {
-    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    const list = vi.fn((_params: unknown, _emit: unknown, options?: RequestOptions) => {
+      signals.push(options?.signal);
+      return { pending: [APPROVAL] };
+    });
+    const signals: (AbortSignal | undefined)[] = [];
     renderScreen(BoardThenInbox, { path: "/tasks", pattern: "*", strict: true, handlers: { ...HANDLERS, "exec.approval.list": list } });
     const link = await screen.findByRole("link", { name: "Send restock quote" });
-    const reads = list.mock.calls.length;
+    const reads = signals.length;
     await act(async () => link.click());
     expect(await screen.findByRole("button", { name: "Approve once…" })).toBeTruthy();
-    expect(list.mock.calls.length - reads).toBe(1);
+    // StrictMode's practice unmount cancels a read it started, and cancelling it aborts the
+    // request; exactly one read on arrival is left to answer.
+    expect(signals.slice(reads).filter((s) => !s?.aborted)).toHaveLength(1);
   });
 });
 

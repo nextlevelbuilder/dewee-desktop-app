@@ -6,6 +6,7 @@ import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
 import { useLocale, useRuntime, useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
 import { dayPart } from "./home-format";
@@ -15,10 +16,12 @@ import { homeMessages } from "./messages";
  * Home summary. No client method serves it yet, so only the demo runtime has data;
  * demo content arrives through the start demo registry, never in stable bundles.
  */
+const SUMMARY_KEY = ["start", "home-summary"] as const;
+
 function useHomeSummary() {
   const { demo } = useRuntime();
   return useQuery({
-    queryKey: ["start", "home-summary"],
+    queryKey: SUMMARY_KEY,
     enabled: demo,
     queryFn: async () => (await startDemo()).home(),
   });
@@ -33,6 +36,7 @@ export default function HomeScreen() {
   // The greeting names the adapter's current account; the session observer keeps the shell in step.
   const user = session.status === "signed-in" ? session.account.user : null;
   const summary = useHomeSummary();
+  const summaryShown = useRetryInPlace({ ...summary, queryKey: SUMMARY_KEY });
 
   // The sign-in adapter is the authority on the session: signed out means sign in first.
   if (session.status === "signed-out") return <Navigate to="/login" replace />;
@@ -49,12 +53,11 @@ export default function HomeScreen() {
   const now = new Date();
   const part = dayPart(now.getHours());
   const greeting = user ? t(part, { name: user.name }) : t(`${part}Anon`);
-  const load: CardLoad =
-    summary.status === "pending"
+  const load: CardLoad = summaryShown.failed
+    ? { status: "error", error: summaryShown.error, busy: summaryShown.busy, retry: summaryShown.retry }
+    : summary.status === "pending"
       ? { status: "pending" }
-      : summary.status === "error"
-        ? { status: "error", retry: () => void summary.refetch() }
-        : { status: "success" };
+      : { status: "success" };
   const count = summary.data?.needsYou.length;
   const countText = count === undefined ? null : count === 0 ? t("countNone") : count === 1 ? t("countOne") : t("countMany", { n: count });
   const props = { data: summary.data, load };

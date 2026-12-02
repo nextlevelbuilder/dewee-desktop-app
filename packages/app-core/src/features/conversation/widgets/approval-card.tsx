@@ -3,11 +3,11 @@ import { Chip, Icon } from "@dewee/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useAvailability, useLocale, useRuntime, useT } from "../../../runtime";
+import { useReadFailure } from "../../../shared/read-failure";
+import { refetchPressed } from "../../../shared/read-retry";
 import { useSession } from "../../../shell/session";
 import { canQuery, useApprovals } from "../../work/hooks";
 import { reviewLinkState } from "../../work/return-path";
-import { WireError } from "../../work/wire";
-import { failureKind } from "../errors";
 import { useConversationScope } from "../scope";
 import type { ApprovalWidgetData } from "../types";
 import { OffButton } from "../ui-helpers";
@@ -139,8 +139,10 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
   const scope = useConversationScope();
   const signedIn = useSession((s) => s.user !== null);
   const linkState = signedIn ? reviewLinkState(scope) : undefined;
-  // A response this version cannot read, or a refusal, is not helped by checking again.
-  const canRecheck = q.isError && !(q.error instanceof WireError) && failureKind(q.error) === "retryable";
+  // The same rule as the Inbox's Try again for this list (`readFailure`): a response this
+  // version cannot read, or a refusal, is not helped by checking again.
+  const failure = useReadFailure(q.error);
+  const canRecheck = q.isError && failure.retryable;
 
   let body: ReactNode;
   if (!available) body = <div className="small muted">{t("approvalsOff")}</div>;
@@ -150,7 +152,7 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
       <div className="row wrap small" role="alert" style={{ gap: 8 }}>
         <span className="grow">{t("approvalCheckFailed")}</span>
         {canRecheck && (
-          <button type="button" className="btn btn-sm" onClick={() => void q.refetch()}>
+          <button type="button" className="btn btn-sm" onClick={() => void refetchPressed(q)}>
             {t("checkAgain")}
           </button>
         )}

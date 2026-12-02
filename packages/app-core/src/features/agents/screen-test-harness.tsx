@@ -32,7 +32,20 @@ export function rejectWith(code: string, retryable?: boolean, retryAfterMs?: num
 
 export function renderScreen(
   element: ReactElement,
-  { demo = false, handlers = {}, path = "/", route = "*" }: { demo?: boolean; handlers?: Handlers; path?: string; route?: string },
+  {
+    demo = false,
+    handlers = {},
+    path = "/",
+    route = "*",
+    wrap = (t) => t,
+  }: {
+    demo?: boolean;
+    handlers?: Handlers;
+    path?: string;
+    route?: string;
+    /** Wraps the transport the screen uses, as the app wraps it with `withAppStatus`. */
+    wrap?: (transport: Transport) => Transport;
+  },
 ) {
   // The fixture transport is always connected; tests move this one between states.
   const fixture = createFixtureTransport(handlers);
@@ -47,7 +60,7 @@ export function renderScreen(
   const runtime: Runtime = {
     platform: "web",
     demo,
-    transport,
+    transport: wrap(transport),
     capabilities: createCapabilities(DEMO_CAPABILITIES),
     preferences: createPreferences(memoryStorage(), "en"),
     openExternal: () => {},

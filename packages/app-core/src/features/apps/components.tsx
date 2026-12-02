@@ -3,6 +3,7 @@ import { Button, Chip, DemoBadge, Eyebrow, Skeleton, StateNotice, TrustBadge } f
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
+import { ReadRetry, useRetryInPlace } from "../../shared/retry-action";
 import { appsMessages } from "./messages";
 import type { AppsData, AppTrust, Contribution, Localized } from "./types";
 import { useAppsData } from "./use-apps-data";
@@ -202,7 +203,9 @@ export function AppsDataGate({
   unavailable?: { title: string; body: string };
 }) {
   const t = useT(appsMessages);
-  const { enabled, query } = useAppsData(feature);
+  const { enabled, query, queryKey } = useAppsData(feature);
+  // Try again keeps the notice and its button in place while the retry runs.
+  const shown = useRetryInPlace({ ...query, queryKey });
   if (!enabled) {
     return (
       <StateNotice
@@ -216,7 +219,7 @@ export function AppsDataGate({
       />
     );
   }
-  if (query.isPending) {
+  if (query.isPending && !shown.failed) {
     return (
       <div className="card pad col" style={{ maxWidth: 560 }}>
         <span className="sr">{t("loading")}</span>
@@ -224,13 +227,13 @@ export function AppsDataGate({
       </div>
     );
   }
-  if (query.isError) {
+  if (shown.failed || !query.isSuccess) {
     return (
       <StateNotice
         tone="bad"
         title={t("loadErrorTitle")}
         body={t("loadErrorBody")}
-        action={<Button onClick={() => void query.refetch()}>{t("retry")}</Button>}
+        action={<ReadRetry error={shown.error} onRetry={shown.retry} busy={shown.busy} />}
       />
     );
   }

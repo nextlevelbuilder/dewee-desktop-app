@@ -2,11 +2,15 @@ import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link, NavLink, useSearchParams } from "react-router";
 import { useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction } from "../../shared/retry-action";
+import { laneMessages } from "../agents/messages";
 import { panelHref, safeAppId } from "../apps/panel/panel-link";
-import { failureKind, failureReason } from "./errors";
+import { useFailureReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
 import { useConversationSamples } from "./samples";
+import { SignInLink } from "./sign-in-link";
 import type { AgentSummary } from "./types";
 
 export interface ConversationEntry {
@@ -29,24 +33,37 @@ function Heading({ children, action }: { children: ReactNode; action?: ReactNode
   );
 }
 
-/** A list failed to load: explain no access or an unreadable reply; offer Retry only when it can help. */
-function ListFailure({ error, generic, onRetry }: { error: unknown; generic: string; onRetry(): void }) {
+/**
+ * A list failed to load, explained by the shared read rule: sign in again, no access, no
+ * membership or an unreadable reply; otherwise the list's own words. Try again only when
+ * it can help, after any wait the server asked for, and in place while it runs (`busy`).
+ */
+export function ListFailure({ error, generic, onRetry, busy }: { error: unknown; generic: string; onRetry(): void; busy: boolean }) {
   const t = useT(roomMessages);
-  const tc = useT(convMessages);
-  const kind = failureKind(error);
+  const tl = useT(laneMessages);
+  const failure = useReadFailure(error);
+  const reasonOf = useFailureReason();
   const text =
-    kind === "denied"
-      ? t("listDenied")
-      : kind === "unreadable"
-        ? t("listUnreadable")
-        : [generic, failureReason(error)].filter(Boolean).join(" ");
+    failure.kind === "signed-out"
+      ? tl("signedOutBody")
+      : failure.kind === "denied"
+        ? t("listDenied")
+        : failure.kind === "not-member"
+          ? tl("notMemberBody")
+          : failure.kind === "unreadable"
+            ? t("listUnreadable")
+            : [generic, failure.noAnswer ? t("noAnswer") : reasonOf(error)].filter(Boolean).join(" ");
   return (
     <div className="small row wrap" role="alert" style={{ padding: "0 10px", gap: 8 }}>
       <span className="grow">{text}</span>
-      {kind === "retryable" && (
-        <button type="button" className="btn btn-sm" onClick={onRetry}>
-          {tc("tryAgain")}
-        </button>
+      {failure.kind === "signed-out" ? (
+        <SignInLink />
+      ) : failure.kind === "not-member" ? (
+        <Link className="btn btn-sm" to="/">
+          {tl("backHome")}
+        </Link>
+      ) : (
+        failure.retryable && <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} className="btn btn-sm" />
       )}
     </div>
   );
@@ -59,10 +76,12 @@ export function RoomSidebar({
   status,
   error,
   onRetry,
+  busy,
   agents,
   agentsStatus,
   agentsError,
   onRetryAgents,
+  agentsBusy,
   workingAgent,
   alone,
 }: {
@@ -71,10 +90,13 @@ export function RoomSidebar({
   status: "pending" | "error" | "success";
   error?: unknown;
   onRetry(): void;
+  /** A person's Try again of the list is in flight; its failure stays shown meanwhile. */
+  busy?: boolean;
   agents: AgentSummary[];
   agentsStatus: "pending" | "error" | "success";
   agentsError?: unknown;
   onRetryAgents(): void;
+  agentsBusy?: boolean;
   /** Name of the agent currently answering in the open conversation. */
   workingAgent?: string;
   /** Compact layout: the list is its own full-width view. */
@@ -104,7 +126,7 @@ export function RoomSidebar({
           {title}
         </Heading>
         {status === "pending" && <Skeleton lines={3} />}
-        {status === "error" && <ListFailure error={error} generic={t("listError")} onRetry={onRetry} />}
+        {status === "error" && <ListFailure error={error} generic={t("listError")} onRetry={onRetry} busy={!!busy} />}
         {status === "success" && entries.length === 0 && (
           <div className="small muted" style={{ padding: "0 10px" }}>
             {t("noSessionsBody")}
@@ -146,7 +168,9 @@ export function RoomSidebar({
       <nav className="col" style={{ gap: 2 }} aria-label={t("agents")}>
         <Heading>{t("agents")}</Heading>
         {agentsStatus === "pending" && <Skeleton lines={2} />}
-        {agentsStatus === "error" && <ListFailure error={agentsError} generic={t("agentsError")} onRetry={onRetryAgents} />}
+        {agentsStatus === "error" && (
+          <ListFailure error={agentsError} generic={t("agentsError")} onRetry={onRetryAgents} busy={!!agentsBusy} />
+        )}
         {agentsStatus === "success" && agents.length === 0 && (
           <div className="small muted" style={{ padding: "0 10px" }}>
             {tc("noAgents")}

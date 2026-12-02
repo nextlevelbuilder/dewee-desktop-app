@@ -7,6 +7,7 @@ use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
 mod app_menu;
+mod app_view_scheme;
 mod auth;
 mod auth_commands;
 mod browser;
@@ -129,13 +130,16 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(app_view_scheme::guard())
         .setup(|app| {
             let session = auth_commands::create(app.handle())?;
             app.manage(session);
             Ok(())
         })
+        .register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)
         .invoke_handler(tauri::generate_handler![
             open_external,
+            app_view_scheme::app_view_origin,
             auth_commands::auth_session,
             auth_commands::auth_discover,
             auth_commands::auth_begin,
