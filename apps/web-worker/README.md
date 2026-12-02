@@ -58,6 +58,43 @@ browser's `Origin`, cookies or headers.
 
   Reads refuse a cross-site `Sec-Fetch-Site`. The page gets the token from `/bff/session`, and the
   Worker sends no CORS headers.
+- **Account.** Every tab of a browser shares the one session cookie, so another tab can sign the
+  account out and another one in while a page still shows the first.
+  - A page names the account it acts for in `x-dewee-account`: the `session.user.id` from
+    `/bff/session`, percent-encoded (`src/account-header.ts`, shared with the web app). It knows
+    the account from its first session read at start-up, which names none; from then on it names
+    it on every relay request and every later `/bff/session` read.
+  - **State-changing requests** (the `POST` relay routes and `POST /bff/auth/logout`) must name
+    the session's account:
+    - a different account is refused with `409 account_changed`;
+    - no account at all means a page built before this header existed, refused with
+      `409 client_outdated` ("Dewee Chat was updated. Reload to continue.").
+
+    The check runs after the origin check and before the CSRF token compare, so a stale page is
+    told the account changed rather than that its token is stale.
+  - **Relay reads** (`GET`) naming a different account are refused with `409 account_changed`. A read
+    naming no account is still answered, so an older page keeps reading until it reloads.
+  - Both refusals happen before any token is loaded or refreshed. The session is read as stored
+    (`identity()`, which never refreshes), so nothing reaches the upstream, no token of the other
+    account is refreshed for the stale page, and the session is left as it is.
+  - `/bff/session` read by a page naming another account answers from the stored session without a
+    refresh. Every other session read works as before.
+  - Refusals are logged as `bff.account_changed` or `bff.client_outdated` with the operation name
+    only, never an account id. Both codes are in the log allowlist.
+  - Every relay answer that carries what the upstream answered has the session's account in the
+    same `x-dewee-account` header, so a page acting for another account can discard it unread:
+    the relayed answer itself, errors included; the Worker's replacement for an upstream answer it
+    cannot pass on (`502 upstream_invalid`, `404 client_api_unavailable`); and the cached workspace
+    list. The Worker's own fixed answers carry no account data and no header: request
+    validation, the refusals above, a session that ended (`401 session_ended`, also when the
+    upstream refused a token again after a refresh) and an upstream that could not be reached or
+    refreshed (`503 upstream_unavailable`).
+  - The account check reads the stored session (`identity()`) before the access token is loaded,
+    so a relay read makes one more Durable Object call than before. The check needs the stored
+    account before anything can refresh a token, and keeping it a separate read keeps the
+    token path unchanged.
+  - Sign-in itself (`/bff/auth/login`, `/bff/auth/callback`) is a top-level navigation and is not
+    part of this check.
 - **Session lifecycle.**
   - A new session id is minted at sign-in, and a previous session in the same browser is signed
     out.
@@ -210,6 +247,42 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 - **Session ended.** When a request finds the session gone without the user signing out (for
   example after a lost refresh answer, which the upstream treats as a replay), the app asks to sign
   in again and returns to the same page afterwards.
+- **Account changed in another tab.** A page is bound to the account of the first session it read
+  and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
+  for another account. It learns the account changed from any of these:
+  - a session read for another account. An idle page reads the session again when another tab of
+    the app announces a sign-out (once more after a read already under way, which may have been
+    sent before the sign-out), and when it is shown or focused (at most once every 5 seconds,
+    because session reads count against the per-address session limit that relay requests share);
+    a busy page finds out from its next request;
+  - a `409 account_changed`;
+  - a relay answer of any status (success or error) naming another account.
+
+  A read that finds no session at all ends the page's session, as a `401` does. A session that
+  belongs to the page's own account again by the time it is read (the other account signed out
+  and this one back in) is not a change: the page goes on with it.
+
+  That is the end of the previous account's session on this device. The page:
+  - sends nothing more and discards answers for the other account unread. The error is
+    `ACCOUNT_CHANGED`, the desktop host's code for the same outcome;
+  - never switches to the other account, so nothing of the previous one is carried into it;
+  - aborts its open answer streams and delivers nothing more from them;
+  - takes the app down and shows one full screen, with nothing of the previous account behind or
+    under it: the heading "You're now signed in as <name> in another tab" in English or
+    Vietnamese, which takes focus so a screen reader says it, the line "Unsent messages from the
+    previous account were not kept.", and one action, continue as that account, which starts
+    the app again from its home page;
+  - ends the previous account on the device once: the workspace menu bridge and the watch on
+    other tabs stop, then the shell's session end runs as a sign-out's does. Device control is
+    stopped, the shown identity, workspace list and dock are cleared, and the account's unsent
+    and unsettled messages are discarded. The account's server data (the query cache) goes with
+    the app, whose runtime holds it, so whoever uses the device next sees none of it.
+- **Page out of date.** A `409 client_outdated` shows "Dewee Chat was updated" / "Reload to
+  continue." in English or Vietnamese, over the app and below its top bar, with one action:
+  Reload. The app stays as it was underneath, so unsent text can still be copied. Reload goes
+  through the PWA host: a waiting new version is activated, and otherwise the page reloads past
+  the cached app shell, so an installed app does not load the same outdated bundle again. A send
+  refused this way shows as not sent, with the reason.
 - **Workspaces.** The shell's workspace menu lists every workspace the member can open and switches
   through the adapter, which reads membership again first (`?fresh=1`). A refusal keeps the current
   workspace; any other failure keeps the shell's hold on side effects until the adapter has read the

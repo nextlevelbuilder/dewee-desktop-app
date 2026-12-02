@@ -71,6 +71,10 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
     return this.store.view();
   }
 
+  identity(): Promise<SessionView | null> {
+    return this.store.identity();
+  }
+
   async accessToken(): Promise<AccessResult> {
     const result = await this.store.accessToken();
     if (result.ok) await this.schedule();
