@@ -2,27 +2,17 @@ name: Desktop escape test
 
 # Builds a debug Windows app with the demo flag and drives its real WebView2 over CDP,
 # checking that mini-app frames served from the `dewee-app` scheme cannot reach the
-# host page, its storage, native commands or the network. The evidence JSON is kept
-# as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
+# host page, its storage, native commands or the network; WebRTC and preconnect, which
+# the frame policy cannot stop yet (#158), are reported as known gaps. The evidence JSON
+# is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
+#
+# Pull requests and pushes run it as the `escape` job of ci.yml, behind that workflow's
+# path filter, so `ci-ok` waits for it. The weekly run re-checks the default branch
+# against the runner's current WebView2, which updates without any change here.
 on:
-  pull_request:
-    branches: [dev, main]
-    paths:
-      - "apps/desktop/**"
-      - "packages/**"
-      - "contracts/app-view/**"
-      - "pnpm-lock.yaml"
-      - "tests/e2e/desktop-escape/**"
-      - ".github/workflows/desktop-escape.yml"
-  push:
-    branches: [dev]
-    paths:
-      - "apps/desktop/**"
-      - "packages/**"
-      - "contracts/app-view/**"
-      - "pnpm-lock.yaml"
-      - "tests/e2e/desktop-escape/**"
-      - ".github/workflows/desktop-escape.yml"
+  workflow_call:
+  schedule:
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:

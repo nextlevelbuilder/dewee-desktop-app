@@ -26,6 +26,7 @@ jobs:
     outputs:
       js: ${{ steps.f.outputs.js }}
       rust: ${{ steps.f.outputs.rust }}
+      escape: ${{ steps.f.outputs.escape }}
       workflows: ${{ steps.f.outputs.workflows }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -41,10 +42,21 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'tsconfig.base.json'
               - 'biome.json'
+              # The core and panel tests read the shared view proxy and its test vectors.
+              - 'contracts/app-view/**'
             rust:
               - 'apps/desktop/src-tauri/**'
               # The Rust tests embed the shared view proxy and its test vectors.
               - 'contracts/app-view/**'
+            # What the desktop escape test exercises: the app, the shared packages and
+            # proxy contract it renders, and the test itself.
+            escape:
+              - 'apps/desktop/**'
+              - 'packages/**'
+              - 'contracts/app-view/**'
+              - 'pnpm-lock.yaml'
+              - 'tests/e2e/desktop-escape/**'
+              - '.github/workflows/desktop-escape.yml'
             workflows:
               - '.github/workflows/**'
 
@@ -76,8 +88,8 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # Shared config or workflow changes affect every package: run them all.
-          SHARED='^(pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json|tsconfig\.base\.json|biome\.json|\.github/)'
+          # Shared config, workflow or contract changes affect every package: run them all.
+          SHARED='^(pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json|tsconfig\.base\.json|biome\.json|\.github/|contracts/)'
           if git cat-file -e "$BASE^{commit}" 2>/dev/null && ! git diff --name-only "$BASE" HEAD | grep -qE "$SHARED"; then
             SELECT=(--filter "...[$BASE]")
           else
@@ -135,9 +147,16 @@ jobs:
         run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo test
 
+  # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
+  # exercises changes. A known gap it reports is a warning, not a failure.
+  escape:
+    needs: changes
+    if: needs.changes.outputs.escape == 'true'
+    uses: ./.github/workflows/desktop-escape.yml
+
   ci-ok:
     if: ${{ !cancelled() }}
-    needs: [changes, js, rust]
+    needs: [changes, js, rust, escape]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
