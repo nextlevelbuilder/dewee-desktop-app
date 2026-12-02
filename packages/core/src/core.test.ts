@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCapabilities, DEMO_CAPABILITIES } from "./capabilities";
+import { createCapabilities, DEMO_CAPABILITIES, type FeatureId, KEPT_FEATURE_IDS } from "./capabilities";
 import { createFixtureTransport } from "./fixture-transport";
 import { defineMessages, format, translate } from "./i18n";
 import { createPreferences, detectLocale, memoryStorage, resolveTheme } from "./preferences";
@@ -72,6 +72,57 @@ describe("capabilities", () => {
     const c = createCapabilities(DEMO_CAPABILITIES);
     expect(c.get("computer-use")).toBe("dark");
     expect(createCapabilities({}).get("chat")).toBe("gated");
+  });
+
+  // The kept design features, as listed in their tracking issue. Kept here as a separate
+  // copy so a silent edit to the exported list fails this test.
+  const kept: FeatureId[] = [
+    "tls-server-trust",
+    "apps-isolated",
+    "apps-community",
+    "apps-business",
+    "widget-refund",
+    "room-pins",
+    "room-widgets",
+    "apps-host",
+    "agent-commands",
+    "extension-commands",
+    "channel-bridge",
+    "undo-send",
+    "undo-accept",
+    "approval-amend",
+    "task-pause",
+    "task-templates",
+    "work-metrics",
+    "knowledge-write",
+    "knowledge-drive",
+    "agent-admin",
+    "audit-export",
+    "approval-policy",
+    "search",
+    "crash-reports",
+    "member-roles",
+    "spend-caps",
+  ];
+
+  it("lists every kept design feature exactly once", () => {
+    expect([...KEPT_FEATURE_IDS].sort()).toEqual([...kept].sort());
+    expect(new Set(KEPT_FEATURE_IDS).size).toBe(KEPT_FEATURE_IDS.length);
+  });
+
+  it("never turns a kept feature on in demo builds", () => {
+    for (const id of kept) {
+      expect(Object.hasOwn(DEMO_CAPABILITIES, id), id).toBe(true);
+      expect(["dark", "gated"], id).toContain(DEMO_CAPABILITIES[id]);
+    }
+  });
+
+  it("keeps the role and spend-cap ids gated in demo builds while members and usage stay demo", () => {
+    const demo = createCapabilities(DEMO_CAPABILITIES);
+    expect(demo.get("members")).toBe("demo");
+    expect(demo.get("usage")).toBe("demo");
+    expect(demo.get("member-roles")).toBe("gated");
+    expect(demo.get("spend-caps")).toBe("gated");
   });
 });
 

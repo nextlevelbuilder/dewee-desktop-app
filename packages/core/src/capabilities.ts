@@ -32,7 +32,66 @@ export type FeatureId =
   | "audit"
   | "onboarding"
   | "search"
-  | "attachments";
+  | "attachments"
+  | "tls-server-trust"
+  | "apps-isolated"
+  | "apps-community"
+  | "apps-business"
+  | "widget-refund"
+  | "room-pins"
+  | "room-widgets"
+  | "apps-host"
+  | "agent-commands"
+  | "extension-commands"
+  | "channel-bridge"
+  | "undo-send"
+  | "undo-accept"
+  | "approval-amend"
+  | "task-pause"
+  | "task-templates"
+  | "work-metrics"
+  | "knowledge-write"
+  | "knowledge-drive"
+  | "agent-admin"
+  | "audit-export"
+  | "approval-policy"
+  | "crash-reports"
+  | "member-roles"
+  | "spend-caps";
+
+/**
+ * Kept design-feature ids. No client-side map turns them on: the demo map holds them
+ * `dark` or `gated`, and production maps leave them absent, so they resolve to `gated`
+ * unless the server's capability read enables them.
+ */
+export const KEPT_FEATURE_IDS: readonly FeatureId[] = [
+  "tls-server-trust",
+  "apps-isolated",
+  "apps-community",
+  "apps-business",
+  "widget-refund",
+  "room-pins",
+  "room-widgets",
+  "apps-host",
+  "agent-commands",
+  "extension-commands",
+  "channel-bridge",
+  "undo-send",
+  "undo-accept",
+  "approval-amend",
+  "task-pause",
+  "task-templates",
+  "work-metrics",
+  "knowledge-write",
+  "knowledge-drive",
+  "agent-admin",
+  "audit-export",
+  "approval-policy",
+  "search",
+  "crash-reports",
+  "member-roles",
+  "spend-caps",
+];
 
 export type CapabilityMap = Partial<Record<FeatureId, Availability>>;
 
@@ -44,7 +103,15 @@ export function createCapabilities(map: CapabilityMap, fallback: Availability = 
   return { get: (id) => map[id] ?? fallback };
 }
 
-/** Every feature on in demo mode, but privileged ones stay dark. */
+/**
+ * Every feature on in demo mode, but privileged ones stay dark. Kept features without a
+ * server route are never on: privileged ones (trust, install and extension execution,
+ * connectors, federation, money movement, admin and policy writes, audit export) are
+ * `dark`; the rest are `gated`. Write controls inside a page that is itself on in demo
+ * builds (changing a member's role, editing spend caps) have their own ids, `gated`, so the
+ * features that own those controls can hide them while the Members and Usage pages still
+ * render. Nothing reads these ids yet.
+ */
 export const DEMO_CAPABILITIES: CapabilityMap = {
   chat: "demo",
   agents: "demo",
@@ -67,6 +134,31 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   usage: "demo",
   audit: "demo",
   onboarding: "demo",
-  search: "demo",
   attachments: "gated",
+  "tls-server-trust": "dark",
+  "apps-isolated": "dark",
+  "apps-community": "dark",
+  "apps-business": "dark",
+  "widget-refund": "dark",
+  "room-pins": "gated",
+  "room-widgets": "gated",
+  "apps-host": "dark",
+  "agent-commands": "gated",
+  "extension-commands": "dark",
+  "channel-bridge": "dark",
+  "undo-send": "gated",
+  "undo-accept": "gated",
+  "approval-amend": "gated",
+  "task-pause": "gated",
+  "task-templates": "gated",
+  "work-metrics": "gated",
+  "knowledge-write": "gated",
+  "knowledge-drive": "dark",
+  "agent-admin": "dark",
+  "audit-export": "dark",
+  "approval-policy": "dark",
+  search: "gated",
+  "crash-reports": "gated",
+  "member-roles": "gated",
+  "spend-caps": "gated",
 };

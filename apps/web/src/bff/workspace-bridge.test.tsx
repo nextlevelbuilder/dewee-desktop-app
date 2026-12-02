@@ -51,7 +51,7 @@ async function mount(list: (n: number) => Response | Promise<Response>) {
     if (path.endsWith("/agents")) return Response.json({ agents: [] });
     return Response.json({ sessions: [] });
   };
-  const probe = await probeBff({ fetch, nav: { assign: () => {}, returnPath: () => "/" }, timeoutMs: 1_000 });
+  const probe = await probeBff({ fetch, nav: { assign: () => {}, returnPath: () => "/", reload: () => {} }, timeoutMs: 1_000 });
   if (probe.status !== "ready") throw new Error("probe");
   const bff: BffParts = probe.bff;
   disconnect = connectWorkspaces(bff.adapter);

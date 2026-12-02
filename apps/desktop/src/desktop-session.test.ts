@@ -1,5 +1,5 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, RpcError } from "@dewee/core";
+import { classifyError, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopSession, type HostBridge, loadAppViewOrigin, SESSION_EVENT } from "./desktop-session";
 
@@ -330,6 +330,7 @@ describe("desktop session", () => {
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
     expect(capabilities.get("chat")).toBe("gated");
+    for (const id of KEPT_FEATURE_IDS) expect(capabilities.get(id), id).toBe("gated");
   });
 });
 

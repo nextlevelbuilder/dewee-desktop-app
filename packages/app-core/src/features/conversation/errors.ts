@@ -21,8 +21,12 @@ export type FailureKind = "denied" | "unreadable" | "retryable" | "refused";
 // Codes the Gateway uses for missing authority; shared with the work lane's classifier.
 const NO_ACCESS = new Set(["UNAUTHENTICATED", "UNAUTHORIZED", "PERMISSION_DENIED", "POLICY_DENIED", "TENANT_ACCESS_REVOKED"]);
 
-/** Codes that are a definitive server answer to `chat.send`: the message was not accepted. */
-const NOT_ACCEPTED = new Set([...NO_ACCESS, "INVALID_REQUEST", "INVALID_PARAMS", "NOT_FOUND", "BUSY", "RATE_LIMITED"]);
+/**
+ * Codes that are a definitive server answer to `chat.send`: the message was not accepted.
+ * CLIENT_OUTDATED is the web BFF refusing a page older than itself before anything reached
+ * the server.
+ */
+const NOT_ACCEPTED = new Set([...NO_ACCESS, "INVALID_REQUEST", "INVALID_PARAMS", "NOT_FOUND", "BUSY", "RATE_LIMITED", "CLIENT_OUTDATED"]);
 
 export function failureKind(error: unknown): FailureKind {
   if (error instanceof WireShapeError) return "unreadable";

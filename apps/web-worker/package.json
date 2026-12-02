@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./account-header": "./src/account-header.ts",
     "./return-path": "./src/return-path.ts",
     "./sign-in-reasons": "./src/sign-in-reasons.ts"
   },

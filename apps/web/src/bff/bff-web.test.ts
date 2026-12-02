@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, RpcError } from "@dewee/core";
+import { classifyError, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -20,6 +20,7 @@ interface Call {
   path: string;
   headers: Headers;
   body: unknown;
+  signal?: AbortSignal | null;
 }
 
 type Handler = (call: Call) => Response | Promise<Response>;
@@ -30,7 +31,13 @@ function fakeBff(routes: Record<string, Handler>) {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const path = typeof input === "string" ? input : input instanceof URL ? input.pathname + input.search : input.url;
     const method = init?.method ?? "GET";
-    const call = { method, path, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    const call = {
+      method,
+      path,
+      headers: new Headers(init?.headers),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      signal: init?.signal,
+    };
     calls.push(call);
     // An explicit `fresh` read reaches the same route; tests that care look at `calls`.
     const handler = routes[`${method} ${path}`] ?? routes[`${method} ${path.replace(/\?fresh=1$/, "")}`];
@@ -39,7 +46,7 @@ function fakeBff(routes: Record<string, Handler>) {
   return { fetch, calls };
 }
 
-const nav = () => ({ assign: vi.fn<(url: string) => void>(), returnPath: () => "/chat?x=1" });
+const nav = () => ({ assign: vi.fn<(url: string) => void>(), returnPath: () => "/chat?x=1", reload: vi.fn<() => void>() });
 
 const workspaces = () =>
   Response.json({
@@ -127,6 +134,7 @@ describe("capability gating", () => {
     expect(parts.parts.transport.state()).toBe("connected");
     expect(parts.parts.capabilities.get("chat")).toBe("live");
     expect(parts.parts.capabilities.get("approvals")).toBe("gated");
+    for (const id of KEPT_FEATURE_IDS) expect(parts.parts.capabilities.get(id), id).toBe("gated");
     expect(openWorkspaces({ workspaces: [{ id: "x", status: "suspended" }] })).toEqual([]);
   });
 });
@@ -162,6 +170,7 @@ describe("sign-in adapter", () => {
     await parts.adapter.signOut("u_1", new AbortController().signal);
     const logout = bff.calls.find((c) => c.path === "/bff/auth/logout")!;
     expect(logout.headers.get("x-dewee-csrf")).toBe(CSRF);
+    expect(logout.headers.get("x-dewee-account")).toBe("u_1");
     expect(order).toEqual(["transport:signed-out", "session:signed-out"]);
   });
 
@@ -182,6 +191,322 @@ describe("sign-in adapter", () => {
     expect(parts.adapter.getSession()).toEqual({ status: "signed-out" });
     expect(parts.parts.transport.state()).toBe("signed-out");
     expect(changed).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a page whose account another tab replaced", () => {
+  const A = { id: "u_1", email: "an@example.com", displayName: "An", csrf: CSRF };
+  const B = { id: "u_2", email: "binh@example.com", displayName: "Bình", csrf: "b".repeat(43) };
+  const STREAM = "POST /bff/api/workspaces/ws_1/chat/stream";
+  const SEND = { agentId: "super-agent", sessionKey: "k", message: "A's unsent work" };
+
+  /**
+   * A stand-in for the BFF with one session per browser, checked the way the Worker checks
+   * it: a state-changing request must name the session's account (else 409 `account_changed`)
+   * before its CSRF token is compared, and every relay answer names the session's account.
+   * `upstream` records what passed those checks.
+   */
+  function switchableBff(other = B) {
+    let current = A;
+    const upstream: Call[] = [];
+    const named = (res: Response) => {
+      const out = new Response(res.body, res);
+      out.headers.set("x-dewee-account", encodeURIComponent(current.id));
+      return out;
+    };
+    const relay =
+      (answer: () => Response): Handler =>
+      (call) => {
+        if (call.method === "POST") {
+          if (call.headers.get("x-dewee-account") !== encodeURIComponent(current.id))
+            return Response.json({ error: { code: "account_changed", message: "Another account." } }, { status: 409 });
+          if (call.headers.get("x-dewee-csrf") !== current.csrf)
+            return Response.json({ error: { code: "csrf_failed", message: "Refused." } }, { status: 403 });
+        }
+        upstream.push(call);
+        return named(answer());
+      };
+    const routes: Record<string, Handler> = {
+      "GET /bff/session": () =>
+        Response.json({
+          ...SESSION,
+          session: {
+            user: { id: current.id, email: current.email, displayName: current.displayName },
+            expiresAt: SESSION.session.expiresAt,
+          },
+          csrfToken: current.csrf,
+        }),
+      "GET /bff/api/workspaces": relay(workspaces),
+      "GET /bff/api/workspaces/ws_1/agents": relay(() => Response.json({ agents: [{ key: "secret-agent-of-b", name: "B's agent" }] })),
+      [STREAM]: relay(
+        () => new Response('event: chat.started\ndata: {"run_id":"r1"}\n\n', { headers: { "content-type": "text/event-stream" } }),
+      ),
+      "POST /bff/auth/logout": relay(() => Response.json({ signedOut: true, revoked: true })),
+    };
+    return {
+      routes,
+      upstream,
+      switchToB: () => {
+        current = other;
+      },
+    };
+  }
+
+  const sends = (calls: Call[]) => calls.filter((c) => `${c.method} ${c.path}` === STREAM);
+
+  it("never sends once a session read shows the other account, and never takes that account's CSRF token", async () => {
+    const server = switchableBff();
+    const { parts, bff } = await boot(server.routes);
+    server.switchToB();
+    // The page reads the session again (as going through sign-in does) and gets B's token offered.
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", from: { id: A.id }, to: "Bình" });
+
+    const err = await parts.parts.transport.request("chat.send", SEND).catch((e: unknown) => e);
+    expect((err as RpcError).code).toBe("ACCOUNT_CHANGED");
+    expect(sends(bff.calls)).toEqual([]);
+    expect(bff.calls.some((c) => c.headers.get("x-dewee-csrf") === B.csrf)).toBe(false);
+    // The page never switches to B, so nothing of A is carried into B's session.
+    const session = parts.adapter.getSession();
+    expect(session.status === "signed-in" && session.account.id).toBe(A.id);
+    expect(parts.parts.transport.state()).toBe("connected");
+  });
+
+  it("stops after the BFF refuses a send for the other account, and nothing reaches upstream", async () => {
+    const server = switchableBff();
+    const { parts, bff } = await boot(server.routes);
+    const changed = vi.fn();
+    parts.adapter.onStopped(changed);
+    server.switchToB();
+
+    const err = await parts.parts.transport.request("chat.send", SEND).catch((e: unknown) => e);
+    expect((err as RpcError).code).toBe("ACCOUNT_CHANGED");
+    expect(classifyError(err)).toMatchObject({ kind: "unknown", code: "ACCOUNT_CHANGED" });
+    expect(sends(bff.calls)[0]?.headers.get("x-dewee-account")).toBe(A.id);
+    expect(sends(server.upstream)).toEqual([]);
+    await vi.waitFor(() => expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", from: { id: A.id }, to: "Bình" }));
+    expect(changed).toHaveBeenCalledOnce();
+
+    // The next send is not even made.
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("chat.send", SEND)).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect(bff.calls.length).toBe(before);
+    expect(parts.adapter.getSession()).toMatchObject({ status: "signed-in", account: { id: A.id } });
+  });
+
+  it("discards a read that comes back for the other account", async () => {
+    const server = switchableBff();
+    const { parts, bff } = await boot(server.routes);
+    server.switchToB();
+    const result = await parts.parts.transport.request("agents.list").then(
+      (data) => ({ data }),
+      (error: unknown) => ({ error }),
+    );
+    expect(result).toEqual({ error: expect.objectContaining({ code: "ACCOUNT_CHANGED" }) });
+    expect(JSON.stringify(result)).not.toContain("secret-agent-of-b");
+    await vi.waitFor(() => expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" }));
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("agents.list")).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([403, 404, 409, 500])("discards an error answer (%i) that comes back for the other account", async (status) => {
+    const server = switchableBff();
+    const { parts, bff } = await boot({
+      ...server.routes,
+      "GET /bff/api/workspaces/ws_1/agents": (call) => {
+        const named = server.routes["GET /bff/api/workspaces/ws_1/agents"]!(call) as Response;
+        const error = Response.json({ error: { code: "forbidden", message: "Bình's workspace error" } }, { status });
+        error.headers.set("x-dewee-account", named.headers.get("x-dewee-account") ?? "");
+        return error;
+      },
+    });
+    server.switchToB();
+    const err = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect((err as RpcError).message).not.toContain("Bình");
+    await vi.waitFor(() => expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", from: { id: A.id }, to: "Bình" }));
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("agents.list")).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it("names its account when it reads the session, so the BFF never refreshes the other account for it", async () => {
+    const server = switchableBff();
+    const { parts, bff } = await boot(server.routes);
+    const first = bff.calls.find((c) => c.path === "/bff/session")!;
+    // Start-up reads the session before it knows any account.
+    expect(first.headers.get("x-dewee-account")).toBeNull();
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    expect(
+      bff.calls
+        .filter((c) => c.path === "/bff/session")
+        .at(-1)
+        ?.headers.get("x-dewee-account"),
+    ).toBe(A.id);
+  });
+
+  it("asks to reload, and keeps the page's account, when the BFF says the page is out of date", async () => {
+    const { parts, nav: n } = await boot({
+      [STREAM]: () => Response.json({ error: { code: "client_outdated", message: "Dewee Chat was updated." } }, { status: 409 }),
+    });
+    const err = await parts.parts.transport.request("chat.send", SEND).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "CLIENT_OUTDATED" });
+    expect(classifyError(err).retryable).toBe(false);
+    expect(parts.adapter.stopped()).toEqual({ reason: "client-outdated" });
+    expect(parts.adapter.getSession()).toMatchObject({ status: "signed-in", account: { id: A.id } });
+    parts.adapter.reloadPage();
+    expect(n.reload).toHaveBeenCalledOnce();
+  });
+
+  it("lets an account change replace an out-of-date notice", async () => {
+    const server = switchableBff();
+    const { parts } = await boot({
+      ...server.routes,
+      [STREAM]: () => Response.json({ error: { code: "client_outdated", message: "" } }, { status: 409 }),
+    });
+    await parts.parts.transport.request("chat.send", SEND).catch(() => undefined);
+    expect(parts.adapter.stopped()).toEqual({ reason: "client-outdated" });
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", to: "Bình" });
+  });
+
+  it("never signs the other account out from the stale page", async () => {
+    const server = switchableBff();
+    const { parts } = await boot(server.routes);
+    server.switchToB();
+    await expect(parts.adapter.signOut(A.id, new AbortController().signal)).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect(server.upstream.filter((c) => c.path === "/bff/auth/logout")).toEqual([]);
+  });
+
+  it("continues as the account now signed in by starting the app again from home", async () => {
+    const server = switchableBff();
+    const { parts, nav: n } = await boot(server.routes);
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    parts.adapter.continueAsSignedInAccount();
+    expect(n.assign).toHaveBeenCalledExactlyOnceWith("/");
+  });
+
+  it("names the other account by email when it has no display name", async () => {
+    const server = switchableBff({ ...B, displayName: "" });
+    const { parts } = await boot(server.routes);
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", to: B.email });
+  });
+
+  it("still stops, without a name, when the session cannot be read after a refusal", async () => {
+    const server = switchableBff();
+    let failing = false;
+    const readSession = server.routes["GET /bff/session"]!;
+    const { parts, bff } = await boot({
+      ...server.routes,
+      "GET /bff/session": (c) => (failing ? Response.json({ error: { code: "internal" } }, { status: 500 }) : readSession(c)),
+    });
+    server.switchToB();
+    failing = true;
+    await expect(parts.parts.transport.request("chat.send", SEND)).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    await vi.waitFor(() => expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed", from: { id: A.id }, to: null }));
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("chat.send", SEND)).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it("stops reading an open answer once the account changed, and delivers nothing more from it", async () => {
+    const server = switchableBff();
+    const encoder = new TextEncoder();
+    let push: (frame: string) => void = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        push = (frame) => c.enqueue(encoder.encode(frame));
+      },
+    });
+    const { parts, bff } = await boot({
+      ...server.routes,
+      [STREAM]: () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const events: { type: string }[] = [];
+    parts.parts.transport.subscribe("agent", (e) => events.push(e as { type: string }));
+    push('event: chat.started\ndata: {"run_id":"r1"}\n\n');
+    await parts.parts.transport.request("chat.send", SEND);
+    push('event: message.delta\ndata: {"delta":"for An"}\n\n');
+    await vi.waitFor(() => expect(events.map((e) => e.type)).toEqual(["run.started", "chunk"]));
+
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    expect(parts.adapter.stopped()).toMatchObject({ reason: "account-changed" });
+    expect(sends(bff.calls)[0]?.signal?.aborted).toBe(true);
+
+    // This stand-in keeps the body open after the abort: the page must still deliver nothing more.
+    push('event: message.delta\ndata: {"delta":"after the change"}\n\n');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events.map((e) => e.type)).toEqual(["run.started", "chunk"]);
+  });
+
+  it("discards an answer for this page's account that arrives after the page learned the account changed", async () => {
+    const server = switchableBff();
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { parts, bff } = await boot({
+      ...server.routes,
+      "GET /bff/api/workspaces/ws_1/agents": async () => {
+        await held;
+        // Served before the switch, so it names this page's account.
+        const res = Response.json({ agents: [{ key: "late", name: "Late agent" }] });
+        res.headers.set("x-dewee-account", A.id);
+        return res;
+      },
+    });
+    const late = parts.parts.transport.request("agents.list").then(
+      (data) => ({ data }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.waitFor(() => expect(bff.calls.some((c) => c.path.endsWith("/agents"))).toBe(true));
+    server.switchToB();
+    await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    release();
+    const result = await late;
+    expect(result).toEqual({ error: expect.objectContaining({ code: "ACCOUNT_CHANGED" }) });
+    expect(JSON.stringify(result)).not.toContain("Late agent");
+  });
+
+  it("goes on with its own account when the session is this page's again by the time it is read", async () => {
+    const renewed = "n".repeat(43);
+    let refusing = true;
+    let csrf = CSRF;
+    const { parts, bff } = await boot({
+      "GET /bff/session": () => Response.json({ ...SESSION, csrfToken: csrf }),
+      [STREAM]: (call) => {
+        if (refusing) return Response.json({ error: { code: "account_changed", message: "Another account." } }, { status: 409 });
+        if (call.headers.get("x-dewee-csrf") !== renewed) return Response.json({ error: { code: "csrf_failed" } }, { status: 403 });
+        return new Response('event: chat.started\ndata: {"run_id":"r1"}\n\n', { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    // Another tab signed the other account out and this one back in, with a new session.
+    csrf = renewed;
+    await expect(parts.parts.transport.request("chat.send", SEND)).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    await vi.waitFor(() => expect(bff.calls.filter((c) => c.path === "/bff/session")).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(parts.adapter.stopped()).toBeNull();
+
+    refusing = false;
+    await expect(parts.parts.transport.request("chat.send", SEND)).resolves.toEqual({ runId: "r1" });
+    expect(sends(bff.calls).at(-1)?.headers.get("x-dewee-csrf")).toBe(renewed);
+  });
+
+  it("binds a page that starts signed in to that account, with nothing changed", async () => {
+    const server = switchableBff();
+    server.switchToB();
+    const { parts, bff } = await boot(server.routes);
+    expect(parts.adapter.stopped()).toBeNull();
+    await parts.parts.transport.request("chat.send", SEND);
+    expect(sends(bff.calls)[0]?.headers.get("x-dewee-account")).toBe(B.id);
+    expect(sends(server.upstream)).toHaveLength(1);
   });
 });
 
