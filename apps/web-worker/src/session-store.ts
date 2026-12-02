@@ -40,9 +40,13 @@ interface StoredSession {
   createdAt: number;
 }
 
-export interface SessionView {
+/** Whose session this is and its CSRF token, as stored: reading it never calls the upstream. */
+export interface SessionIdentity {
   user: UserIdentity;
   csrf: string;
+}
+
+export interface SessionView extends SessionIdentity {
   /** Epoch ms when the session ends without a refresh (the refresh token's expiry). */
   expiresAt: number;
 }
@@ -72,6 +76,12 @@ export interface SessionApi {
   supersedeLogin(): Promise<string[]>;
   create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
   view(): Promise<SessionView | null>;
+  /**
+   * The stored account and CSRF token, or null when there is no session or its refresh
+   * lifetime is over. Unlike `view`, it never refreshes, so a request can be refused on
+   * them before anything reaches the upstream.
+   */
+  identity(): Promise<SessionIdentity | null>;
   accessToken(): Promise<AccessResult>;
   /** Called after the upstream refused `rejected`: refresh unless another request already did. */
   refreshAfterReject(rejected: string): Promise<AccessResult>;
@@ -174,6 +184,11 @@ export class SessionStore implements SessionApi {
     if (!access.ok && access.reason === "ended") return null;
     const s = await this.load();
     return s ? { user: s.user, csrf: s.csrf, expiresAt: s.tokens.refreshExpiresAt } : null;
+  }
+
+  async identity(): Promise<SessionIdentity | null> {
+    const s = await this.load();
+    return s ? { user: s.user, csrf: s.csrf } : null;
   }
 
   async accessToken(): Promise<AccessResult> {

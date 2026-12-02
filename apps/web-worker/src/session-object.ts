@@ -10,6 +10,7 @@ import {
   type AccessResult,
   type PendingLogin,
   type SessionApi,
+  type SessionIdentity,
   SessionStore,
   type SessionView,
   type TakeLoginResult,
@@ -69,6 +70,10 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
 
   view(): Promise<SessionView | null> {
     return this.store.view();
+  }
+
+  identity(): Promise<SessionIdentity | null> {
+    return this.store.identity();
   }
 
   async accessToken(): Promise<AccessResult> {

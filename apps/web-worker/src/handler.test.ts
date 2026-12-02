@@ -492,6 +492,10 @@ describe("the account a state-changing request acts for", () => {
       Response.json({ user: { id: B, email: "binh@example.com", display_name: "Bình" } }),
     );
     const b = await signIn(h);
+    // The fake issuer tracks one revocation for all sign-ins; A's must not end B's.
+    h.upstream.revoked = false;
+    // B's access token is due for a refresh, so even a refresh would show up as an upstream call.
+    h.clock.now += 16 * 60_000;
     return { h, a, b, before: h.upstream.calls.length };
   }
 
@@ -533,6 +537,8 @@ describe("the account a state-changing request acts for", () => {
     const res = await handle(postJson(path, body, b, { [ACCOUNT_HEADER]: B }), h.deps);
     expect(res.status).toBe(200);
     expect(h.upstream.calls.length).toBeGreaterThan(before);
+    // The token due for a refresh was refreshed only once the request was accepted.
+    if (path !== "/bff/auth/logout") expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
   });
 
   it("refuses a cross-site request as such, before it learns anything about the account", async () => {

@@ -31,7 +31,7 @@ import {
 import { authorizeUrl, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
 import { type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
-import type { SessionApi, SessionView } from "./session-store";
+import type { SessionApi, SessionIdentity } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
 
 /** The Workers rate limiting binding's shape (`RateLimit`): one call counts one request against `key`. */
@@ -96,15 +96,17 @@ const csrfFailed = () => errorResponse(403, "csrf_failed", "This request was ref
  * The checks every state-changing request passes before anything else happens: same origin,
  * then the account the page acts for, then the CSRF token. The account is checked before the
  * token, so a tab still showing an earlier account (which also holds that account's token) is
- * told the account changed rather than that its token is stale. Neither account id is logged.
+ * told the account changed rather than that its token is stale. `who` comes from
+ * `SessionApi.identity`, which never refreshes, so a refused request reaches no upstream at all.
+ * Neither account id is logged.
  */
-function refuseStateChange(request: Request, config: BffConfig, view: SessionView, op: string): Response | null {
+function refuseStateChange(request: Request, config: BffConfig, who: SessionIdentity, op: string): Response | null {
   if (!fromThisApp(request, config)) return csrfFailed();
-  if (!actsFor(request, view.user.id)) {
+  if (!actsFor(request, who.user.id)) {
     console.warn(JSON.stringify({ event: "bff.account_changed", op }));
     return errorResponse(409, ACCOUNT_CHANGED_CODE, "This page is signed in as another account. Reload the page.");
   }
-  if (!csrfTokenValid(request, view.csrf)) return csrfFailed();
+  if (!csrfTokenValid(request, who.csrf)) return csrfFailed();
   return null;
 }
 
@@ -332,9 +334,9 @@ async function logout(request: Request, config: BffConfig, deps: Deps): Promise<
   if (!id) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
   if (!(await sessionReadAllowed(request, deps))) return sessionLimited();
   const session = deps.session(id);
-  const view = await session.view();
-  if (!view) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
-  const refused = refuseStateChange(request, config, view, "logout");
+  const who = await session.identity();
+  if (!who) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
+  const refused = refuseStateChange(request, config, who, "logout");
   if (refused) return refused;
   const { revoked } = await session.signOut();
   return withCookies(jsonResponse({ signedOut: true, revoked }), clearSessionCookies());
@@ -426,12 +428,12 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   if (!(await sessionReadAllowed(request, deps))) return sessionLimited();
   const session = deps.session(id);
   // Every answer that carries account data names the session's account, so it is read for reads too.
-  const view = await session.view();
-  if (!view) return sessionEnded();
-  const account = view.user.id;
+  const who = await session.identity();
+  if (!who) return sessionEnded();
+  const account = who.user.id;
   if (unsafe) {
     // Refused before a token is loaded or refreshed: nothing reaches the upstream.
-    const refused = refuseStateChange(request, config, view, op.name);
+    const refused = refuseStateChange(request, config, who, op.name);
     if (refused) return refused;
   }
 
