@@ -18,7 +18,7 @@ describe("Usage screen outside demo builds", () => {
   it("does not send the unverified period param and shows the period as text, not a dead control", async () => {
     const { request } = show({ "usage.summary": () => ({ periodStart: "2026-11-01", spent: 10 }), "quota.usage": quota });
     await screen.findByText("— Usage & budget · November");
-    expect(request).toHaveBeenCalledWith("usage.summary", undefined);
+    expect(request).toHaveBeenCalledWith("usage.summary", undefined, { signal: expect.any(AbortSignal) });
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByText("Other periods aren't available from your server yet.")).toBeTruthy();
     expect(screen.queryByText("DEMO DATA")).toBeNull();

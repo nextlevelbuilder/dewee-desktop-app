@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRuntime } from "../../runtime";
-import { useReadRetry } from "../../shared/read-retry";
+import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { parseAgentList, parseAgentProfile, parseSkills } from "./model";
 import { parseQuota, parseUsageSummary } from "./usage-model";
@@ -22,7 +22,7 @@ export function useAgents() {
   const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
-    queryFn: async () => parseAgentList(await transport.request("agents.list")),
+    queryFn: async (ctx) => parseAgentList(await transport.request("agents.list", undefined, readRequest(ctx))),
   });
   // The key goes with the result so a Try again held in place belongs to this workspace's read.
   return { ...query, queryKey };
@@ -36,7 +36,7 @@ export function useAgentProfile(agentId: string | undefined) {
     queryKey,
     enabled: Boolean(agentId),
     ...useReadRetry(queryKey),
-    queryFn: async () => parseAgentProfile(await transport.request("agent.identity.get", { agentId }), agentId ?? ""),
+    queryFn: async (ctx) => parseAgentProfile(await transport.request("agent.identity.get", { agentId }, readRequest(ctx)), agentId ?? ""),
   });
   return { ...query, queryKey };
 }
@@ -53,7 +53,7 @@ export function useWorkspaceSkills() {
   return useQuery({
     queryKey,
     ...useReadRetry(queryKey),
-    queryFn: async () => parseSkills(await transport.request("skills.list")),
+    queryFn: async (ctx) => parseSkills(await transport.request("skills.list", undefined, readRequest(ctx))),
   });
 }
 
@@ -71,7 +71,7 @@ export function useUsageSummary(period: UsagePeriod) {
   return useQuery({
     queryKey,
     ...useReadRetry(queryKey),
-    queryFn: async () => parseUsageSummary(await transport.request("usage.summary", demo ? { period } : undefined)),
+    queryFn: async (ctx) => parseUsageSummary(await transport.request("usage.summary", demo ? { period } : undefined, readRequest(ctx))),
   });
 }
 
@@ -82,6 +82,6 @@ export function useQuotaUsage() {
   return useQuery({
     queryKey,
     ...useReadRetry(queryKey),
-    queryFn: async () => parseQuota(await transport.request("quota.usage")),
+    queryFn: async (ctx) => parseQuota(await transport.request("quota.usage", undefined, readRequest(ctx))),
   });
 }

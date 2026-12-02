@@ -202,7 +202,7 @@ describe("Agents screen outside demo builds", () => {
     expect(screen.getByText("Workspace skills")).toBeTruthy();
     expect(screen.getByText("Skills available in this workspace. Your server doesn't yet say which of them this agent uses.")).toBeTruthy();
     const skillsCall = request.mock.calls.find(([method]) => method === "skills.list");
-    expect(skillsCall).toEqual(["skills.list"]);
+    expect(skillsCall).toEqual(["skills.list", undefined, { signal: expect.any(AbortSignal) }]);
   });
 
   it("treats an agent with a top-level partner organisation as a partner, without showing the org id", async () => {

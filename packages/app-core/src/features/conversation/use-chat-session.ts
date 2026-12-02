@@ -1,7 +1,8 @@
 import type { Transport } from "@dewee/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
+import { readRequest } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
 import { retryOnce, sendFailure } from "./errors";
@@ -20,18 +21,32 @@ import {
 } from "./unsettled";
 import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
-/** One conversation's history query, the same for the screen's observer and for a "Check and retry". */
+/**
+ * One conversation's history query, the same for the screen's observer and for a "Check
+ * and retry". The screen's read hands over its signal (`readRequest`), so leaving the
+ * conversation cancels it. A check passes `cancellable: false`: it must finish even when
+ * the person switches away, and TanStack Query cancels a fetch that read its signal once
+ * the last screen following it leaves.
+ */
 function historyQuery(
   transport: Transport,
   c: { scope: string; agentId?: string; sessionKey?: string; meId?: string; ownSession: boolean },
+  { cancellable = true }: { cancellable?: boolean } = {},
 ) {
   return {
     queryKey: ["conversation", c.scope, "chat.history", c.agentId, c.sessionKey],
-    queryFn: async () =>
-      parseHistory(await transport.request("chat.history", { agentId: c.agentId, sessionKey: c.sessionKey }), {
-        meId: c.meId,
-        ownSession: c.ownSession,
-      }),
+    queryFn: async (ctx: QueryFunctionContext) =>
+      parseHistory(
+        await transport.request(
+          "chat.history",
+          { agentId: c.agentId, sessionKey: c.sessionKey },
+          cancellable ? readRequest(ctx) : undefined,
+        ),
+        {
+          meId: c.meId,
+          ownSession: c.ownSession,
+        },
+      ),
   };
 }
 
@@ -291,7 +306,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
       if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
-      const conversation = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession });
+      const conversation = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession }, { cancellable: false });
       checksInFlight.add(id);
       settleSend(from, id, { delivery: "sending" });
       let fresh: ChatMessage[] | null = null;

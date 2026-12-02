@@ -1,4 +1,4 @@
-import { type ConnectionState, classifyError, type ErrorKind, RpcError } from "@dewee/core";
+import { type ConnectionState, classifyError, type ErrorKind, isNoAnswer, RpcError } from "@dewee/core";
 import { useConnectionState } from "../runtime";
 
 /**
@@ -36,13 +36,14 @@ export interface ReadFailure {
  * shown, so an ambiguous denial reads as signed out once the transport is signed out,
  * even if it failed while connected. Two rules sit on top:
  * - a reply this client cannot read (`UnreadableReplyError`) will not improve on retry;
- * - a failure that never got a server answer (no error code: lost connection, timeout)
+ * - a failure that never got a server answer (`isNoAnswer`: a transport's `NoAnswerError`
+ *   for a lost connection or a read nobody answered in time, or an error with no code)
  *   may be read again, because a read has no side effect to repeat.
  */
 export function readFailure(err: unknown, connection: ConnectionState): ReadFailure {
   if (err instanceof UnreadableReplyError) return { kind: "unreadable", retryable: false };
   const c = classifyError(err, { connection, operation: "read" });
-  const noServerAnswer = c.code === undefined && !(err instanceof RpcError);
+  const noServerAnswer = isNoAnswer(err);
   const retryable = c.retryable || noServerAnswer;
   const wait = err instanceof RpcError ? err.retryAfterMs : undefined;
   const failure: ReadFailure = { kind: c.kind, retryable };
