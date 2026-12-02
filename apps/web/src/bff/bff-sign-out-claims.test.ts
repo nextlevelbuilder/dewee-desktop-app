@@ -34,7 +34,7 @@ async function tab() {
     return route ? route() : Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
   };
   const notify = vi.fn();
-  const nav = { assign: vi.fn<(url: string) => void>(), returnPath: () => "/chat" };
+  const nav = { assign: vi.fn<(url: string) => void>(), returnPath: () => "/chat", reload: vi.fn() };
   const probe = await probeBff({ fetch, nav, timeoutMs: 2_500, explicitAction: () => false, notify });
   if (probe.status !== "ready") throw new Error(`BFF probe: ${probe.status}`);
   const { adapter, parts } = probe.bff;
