@@ -10,7 +10,7 @@ export const SCOPE = "workspaces chat";
 export const CALLBACK_PATH = "/bff/auth/callback";
 export const CLIENT_API = "/api/client/v1";
 /** Upstream token bodies are tiny; anything larger is refused rather than buffered. */
-const MAX_TOKEN_BODY = 16 * 1024;
+export const MAX_TOKEN_BODY = 16 * 1024;
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
 export interface TokenSet {
@@ -134,14 +134,44 @@ export function authorizeUrl(issuer: string, redirectUri: string, state: string,
   return url.toString();
 }
 
-/** Reads a small JSON body, or null when it is missing, too large or not JSON. */
+/**
+ * Reads a small JSON body, or null when it is missing, too large, cut short or not JSON. The
+ * size limit holds while the body streams: reading stops at `MAX_TOKEN_BODY` bytes, so a body
+ * of undeclared length is never buffered whole.
+ */
 export async function readJson(res: Response): Promise<unknown> {
   const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > MAX_TOKEN_BODY) return null;
-  const text = await res.text().catch(() => "");
-  if (!text || text.length > MAX_TOKEN_BODY) return null;
+  if (!res.body) return null;
+  if (declared > MAX_TOKEN_BODY) {
+    void res.body.cancel().catch(() => undefined);
+    return null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    return JSON.parse(text) as unknown;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_TOKEN_BODY) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  if (size === 0) return null;
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   } catch {
     return null;
   }

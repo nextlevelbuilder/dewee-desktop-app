@@ -6,7 +6,7 @@ import type { WorkerVars } from "./config";
 import { handle } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
 import { READINESS_TIMEOUT_MS, READY_TTL_MS } from "./issuer-readiness";
-import { loggableCode, pkceChallenge } from "./oauth";
+import { loggableCode, MAX_TOKEN_BODY, pkceChallenge, readJson } from "./oauth";
 import { safeReturnPath } from "./return-path";
 import { EMPTY_WORKSPACES_TTL_MS } from "./session-store";
 import { SIGN_IN_FAILURES, SIGN_IN_QUERY } from "./sign-in-reasons";
@@ -587,6 +587,8 @@ describe("issuer readiness before sign-in", () => {
     expect(checks(h)).toHaveLength(1);
     const check = checks(h)[0]!;
     expect(check.method).toBe("GET");
+    // A redirect is an answer that is not ready, never a hop to another host.
+    expect(check.redirect).toBe("manual");
     expect(check.body).toBeUndefined();
     expect([...check.headers.keys()]).toEqual(["accept"]);
     // Within the window, a sign-in start reaches no upstream at all.
@@ -682,6 +684,45 @@ describe("issuer readiness before sign-in", () => {
       warn.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it("stops reading an oversized answer of undeclared length at the size limit", async () => {
+    const h = createHarness();
+    const chunk = 4 * 1024;
+    let pulled = 0;
+    // 4 MB of whitespace in 4 KB pieces, with no content-length: only the limit can stop the read.
+    h.upstream.anonymous = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(c) {
+            pulled += 1;
+            c.enqueue(new Uint8Array(chunk).fill(0x20));
+            if (pulled === 1024) c.close();
+          },
+        }),
+        { status: 401, headers: { "content-type": "application/json" } },
+      );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expectUnavailable(h, await handle(req("/bff/auth/login"), h.deps));
+    } finally {
+      warn.mockRestore();
+    }
+    // The limit plus what the stream had queued ahead, never the whole body.
+    expect(pulled * chunk).toBeLessThanOrEqual(MAX_TOKEN_BODY + 2 * chunk);
+  });
+
+  it("reads a contract answer that arrives in pieces, even split inside a character", async () => {
+    const body = { error: { code: "unauthenticated", message: "Đăng nhập để tiếp tục." } };
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < bytes.length; i += 5) c.enqueue(bytes.slice(i, i + 5));
+        c.close();
+      },
+    });
+    expect(await readJson(new Response(stream))).toEqual(body);
+    expect(await readJson(new Response(null, { status: 401 }))).toBeNull();
   });
 
   it("does not remember a failed check: the next sign-in works once the issuer is back", async () => {
@@ -1126,6 +1167,23 @@ describe("relay allowlist", () => {
       // It replaces what the upstream answered for this account, so it names the account as that answer would.
       expect(res.headers.get(ACCOUNT_HEADER)).toBe(ACCOUNT);
       expect(warn.mock.calls.map(([line]) => String(line)).join("\n")).not.toMatch(LEAK);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("drops a Retry-After that is not whole seconds from an upstream 5xx", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () =>
+      Response.json({ error: { code: "internal" } }, { status: 503, headers: { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" } }),
+    );
+    const c = await signIn(h);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handle(req("/bff/api/workspaces/ws_1/agents", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status).toBe(503);
+      expect(res.headers.get("retry-after")).toBeNull();
+      expect(await res.json()).toEqual(UNAVAILABLE);
     } finally {
       warn.mockRestore();
     }

@@ -8,6 +8,9 @@
  * The check carries no credential (no token, no client secret, no cookie), never follows a
  * redirect, and ends within `READINESS_TIMEOUT_MS`, body included, so a slow issuer cannot
  * hold a sign-in open. It never throws.
+ *
+ * Ready only means the client API is mounted there: not that it is the intended deployment,
+ * that this client's redirect URI is registered, or that the client secret is right.
  */
 import { CLIENT_API, errorCode, readJson } from "./oauth";
 

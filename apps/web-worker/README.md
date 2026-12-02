@@ -161,8 +161,15 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
     `bff.sign_in` with outcome `issuer_unavailable` and a fixed code (`upstream_unreachable`,
     `upstream_timeout`, `upstream_invalid` or `http_<status>`), never upstream text.
   - A ready answer is kept for 60 seconds per isolate, so sign-in traffic does not become probe
-    traffic. A failed check is not kept: the next sign-in checks again and goes through as soon
-    as the issuer is back.
+    traffic. An issuer that goes down within that minute still receives sign-in starts until the
+    answer expires; from the callback on they end in `sign_in=failed` or `sign_in=unavailable`.
+    A failed check is not kept: the next sign-in checks again and goes through as soon as the
+    issuer is back.
+  - A ready answer only shows that the client API is mounted on `DEWEE_ISSUER`. It does not show
+    that this is the intended deployment, that the `dewee-chat-web` redirect URI is registered
+    there, or that the client secret is right. A mismatch still ends on the upstream's own
+    redirect URI error page or in `sign_in=failed` (`sign_in=unavailable` for a refused secret)
+    at the code exchange, so check those when turning sign-in on.
   - From the callback on, an unreachable issuer already ends in `sign_in=failed` or
     `sign_in=unavailable`; the readiness check does not change that path.
 - **Sign-in failure reasons** live in `src/sign-in-reasons.ts`, which the web app imports

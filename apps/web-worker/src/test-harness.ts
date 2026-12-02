@@ -40,6 +40,8 @@ export interface UpstreamCall {
   path: string;
   headers: Headers;
   body: unknown;
+  /** The caller's redirect mode, as it asked for it (`undefined` means fetch's default, `follow`). */
+  redirect: RequestRedirect | undefined;
 }
 
 type Route = (call: UpstreamCall) => Response | Promise<Response>;
@@ -102,7 +104,7 @@ export class FakeUpstream {
     const method = init?.method ?? "GET";
     const headers = new Headers(init?.headers);
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
-    const call = { method, path: `${url.pathname}${url.search}`, headers, body };
+    const call = { method, path: `${url.pathname}${url.search}`, headers, body, redirect: init?.redirect };
     this.calls.push(call);
     if (!headers.has("authorization") && url.pathname.startsWith("/api/client/v1/") && !url.pathname.startsWith("/api/client/v1/auth/"))
       return this.anonymous(call);
