@@ -179,14 +179,18 @@ export function createWebPwaHost(): PwaHost {
         if (controller === handledController) return;
         handledController = controller;
       }
+      // The user chose Reload now here: reload, even if the worker taking over is one this page runs.
+      if (accepted) {
+        window.location.reload();
+        return;
+      }
       if (current) {
         current = false;
         // An update postponed earlier is replaced by the version this page runs.
         update({ updateReady: false });
         return;
       }
-      if (accepted) window.location.reload();
-      else update({ updateReady: false, reloadRequired: true });
+      update({ updateReady: false, reloadRequired: true });
     },
     onRegisteredSW: (_url, reg) => {
       registration = reg;

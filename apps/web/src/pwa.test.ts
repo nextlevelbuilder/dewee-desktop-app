@@ -170,6 +170,24 @@ describe("web PWA host updates", () => {
     expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: false });
   });
 
+  it("still reloads when the user chose Reload now on a postponed update while a newer one activates silently", async () => {
+    const postponed = {};
+    const browser = stubBrowser({
+      entry: "/assets/index-V3.js",
+      deployedWorker: deployed(() => "assets/index-V3.js"),
+      waitingAtLoad: postponed,
+    });
+    const host = createWebPwaHost();
+    updateWaiting(postponed);
+    await vi.waitFor(() => expect(host.getSnapshot().updateReady).toBe(true));
+    updateWaiting();
+    await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
+    // The prompt is still on screen and the user accepts it.
+    await host.applyUpdate();
+    takeOver();
+    expect(browser.reload).toHaveBeenCalledTimes(1);
+  });
+
   it("asks for a later update in the same tab after a silent activation, and reloads once accepted", async () => {
     let entry = "assets/index-NEW.js";
     const browser = stubBrowser({ entry: "/assets/index-NEW.js", deployedWorker: deployed(() => entry) });
