@@ -331,6 +331,5 @@ describe("desktop session", () => {
     expect(classifyError(error).kind).toBe("unsupported");
     expect(capabilities.get("chat")).toBe("gated");
     for (const id of KEPT_FEATURE_IDS) expect(capabilities.get(id), id).toBe("gated");
-    for (const id of ["member-roles", "spend-caps"] as const) expect(capabilities.get(id), id).toBe("gated");
   });
 });

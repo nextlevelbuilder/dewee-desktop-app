@@ -117,7 +117,7 @@ describe("capabilities", () => {
     }
   });
 
-  it("hides role changes and spend-cap edits in demo builds while their pages render", () => {
+  it("keeps the role and spend-cap ids gated in demo builds while members and usage stay demo", () => {
     const demo = createCapabilities(DEMO_CAPABILITIES);
     expect(demo.get("members")).toBe("demo");
     expect(demo.get("usage")).toBe("demo");

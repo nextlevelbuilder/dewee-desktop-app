@@ -108,8 +108,9 @@ export function createCapabilities(map: CapabilityMap, fallback: Availability = 
  * server route are never on: privileged ones (trust, install and extension execution,
  * connectors, federation, money movement, admin and policy writes, audit export) are
  * `dark`; the rest are `gated`. Write controls inside a page that is itself on in demo
- * builds (changing a member's role, editing spend caps) are `gated`, so the control stays
- * hidden while the Members and Usage pages still render.
+ * builds (changing a member's role, editing spend caps) have their own ids, `gated`, so the
+ * features that own those controls can hide them while the Members and Usage pages still
+ * render. Nothing reads these ids yet.
  */
 export const DEMO_CAPABILITIES: CapabilityMap = {
   chat: "demo",
