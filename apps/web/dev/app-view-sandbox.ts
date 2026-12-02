@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
+import { appViewSandboxResponse, fillAppViewProxy } from "@dewee/core/app-view";
 import type { Plugin } from "vite";
-import { appViewSandboxResponse, fillAppViewProxy } from "../../../packages/core/src/app-view";
 
 /** The host name the development sandbox origin answers on, beside the app's own `localhost`. */
 export const DEV_APP_VIEW_HOST = "dewee-app-view.localhost";

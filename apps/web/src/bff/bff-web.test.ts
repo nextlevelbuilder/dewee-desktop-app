@@ -123,6 +123,18 @@ describe("capability gating", () => {
     expect(parseSessionInfo(null).signIn).toBe("unavailable");
   });
 
+  it("passes on where the deployment serves mini-app views, and nothing that is not a string", async () => {
+    const sandbox = "https://apps-sandbox.chat.example";
+    expect(parseSessionInfo(SESSION).appViewOrigin).toBeNull();
+    expect(parseSessionInfo({ ...SESSION, appViewOrigin: sandbox }).appViewOrigin).toBe(sandbox);
+    for (const appViewOrigin of [null, "", 42, { origin: sandbox }])
+      expect(parseSessionInfo({ ...SESSION, appViewOrigin }).appViewOrigin).toBeNull();
+    expect((await boot({ "GET /bff/session": () => Response.json({ ...SESSION, appViewOrigin: sandbox }) })).parts.appViewOrigin).toBe(
+      sandbox,
+    );
+    expect((await boot({})).parts.appViewOrigin).toBeNull();
+  });
+
   it("restores a signed-in session with the first open workspace and live chat capabilities only", async () => {
     const { parts } = await boot({});
     const session = parts.adapter.getSession();

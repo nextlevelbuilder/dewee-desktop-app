@@ -19,6 +19,8 @@ export const BFF_CAPABILITIES = createCapabilities({ chat: "live", agents: "live
 export interface BffParts {
   adapter: BffSignInAdapter & SignInAdapter;
   parts: { transport: Transport; capabilities: Capabilities };
+  /** Where this deployment serves mini-app views from, as `/bff/session` reported it; null while views are off. */
+  appViewOrigin: string | null;
 }
 
 export type BffProbe =
@@ -65,7 +67,7 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
     if (adapter.stopped()?.reason === "account-changed") transport.abortStreams();
   });
   await adapter.restore(info, AbortSignal.timeout(WORKSPACE_READ_MS)).catch(() => undefined);
-  return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES } } };
+  return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES }, appViewOrigin: info.appViewOrigin } };
 }
 
 /**

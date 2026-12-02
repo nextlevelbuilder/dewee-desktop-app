@@ -63,9 +63,9 @@ async function mount(bff: BffParts | null): Promise<void> {
     preferences,
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     pwa,
-    // The dev server serves the view proxy on its own origin (dev/app-view-sandbox.ts);
-    // a deployed build has none until its Worker serves one, so views stay off.
-    appViewOrigin: !bff && import.meta.env.DEV ? import.meta.env.VITE_DEWEE_APP_VIEW_ORIGIN : undefined,
+    // The Worker reports the origin it serves the view proxy on (`DEWEE_CHAT_APP_VIEW_ORIGIN`);
+    // the dev server serves one of its own (dev/app-view-sandbox.ts). Otherwise views stay off.
+    appViewOrigin: bff ? (bff.appViewOrigin ?? undefined) : import.meta.env.DEV ? import.meta.env.VITE_DEWEE_APP_VIEW_ORIGIN : undefined,
   };
   const app = <App runtime={runtime} router={createRouter("browser")} />;
   const content = (

@@ -1,6 +1,8 @@
 /**
  * Request routing for the Dewee Chat web Worker: `/bff/*` is the server-side BFF of the
- * confidential `dewee-chat-web` client, everything else is the static web/PWA build.
+ * confidential `dewee-chat-web` client, everything else is the static web/PWA build. A
+ * request for the mini-app view sandbox origin (`DEWEE_CHAT_APP_VIEW_ORIGIN`), told apart
+ * by its exact origin, gets only the view proxy (`app-view.ts`), never the app or the BFF.
  *
  * Browser credentials are only the `__Host-` session cookie (Secure, HttpOnly,
  * SameSite=Lax) and the CSRF pair. Tokens and the client secret never leave the Worker
@@ -8,6 +10,7 @@
  */
 
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
+import { serveAppView } from "./app-view";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
 import { type BffConfig, resolveConfig, type WorkerVars } from "./config";
 import {
@@ -191,8 +194,10 @@ const unavailable = () => errorResponse(503, "sign_in_unavailable", "Sign-in for
 
 export async function handle(request: Request, deps: Deps): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname !== "/bff" && !url.pathname.startsWith("/bff/")) return serveAsset(request, deps.assets);
   const config = resolveConfig(deps.vars);
+  const views = config?.appViewOrigin ?? null;
+  if (config && views !== null && url.origin === views) return serveAppView(request, config.appOrigin);
+  if (url.pathname !== "/bff" && !url.pathname.startsWith("/bff/")) return serveAsset(request, deps.assets, views);
   let res: Response;
   if (!config) {
     console.error(JSON.stringify({ event: "bff.config_invalid" }));
@@ -209,7 +214,7 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     res = new Response(res.body, res);
     res.headers.set("cache-control", "no-store");
   }
-  return applySecurityHeaders(res);
+  return applySecurityHeaders(res, views);
 }
 
 async function route(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
@@ -235,14 +240,20 @@ function tokenClient(config: BffConfig, deps: Deps): TokenClient | null {
   });
 }
 
-/** What the page may know: whether sign-in is offered, and the signed-in display identity. Never a token. */
+/**
+ * What the page may know: whether sign-in is offered, the signed-in display identity, and
+ * the origin mini-app views are framed from (null while views are off). Never a token.
+ */
 async function getSession(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
   if (fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
   const signIn = config.signIn;
+  if (deps.vars.DEWEE_CHAT_APP_VIEW_ORIGIN && config.appViewOrigin === null)
+    console.error(JSON.stringify({ event: "bff.config_invalid", setting: "DEWEE_CHAT_APP_VIEW_ORIGIN" }));
   const body = {
     signIn: signIn.available ? "available" : "unavailable",
     reason: signIn.available ? null : signIn.reason,
     issuer: signIn.available ? signIn.issuer : null,
+    appViewOrigin: config.appViewOrigin,
     session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string },
     csrfToken: null as string | null,
   };

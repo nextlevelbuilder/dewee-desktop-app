@@ -2,7 +2,13 @@
 
 Hosts render MCP Apps views (`io.modelcontextprotocol/ui`) through one sandbox proxy, following the specification's sandbox proxy pattern. The host page frames the proxy, which is served from a separate origin. The proxy then renders the view in an inner `srcdoc` frame with `sandbox="allow-scripts"` only, so the view has an opaque origin and inherits the proxy's header policy, which it cannot change.
 
-Every host serves the same bytes. Today only the web dev server serves it (`apps/web/dev/app-view-sandbox.ts`). Serving it from the web Worker is pending, and the desktop app will embed the same file; until a host serves it, that host supplies no sandbox origin and its views stay off.
+Every host serves the same bytes:
+
+- **Web Worker** (`apps/web-worker/src/app-view.ts`): serves it on the origin named by `DEWEE_CHAT_APP_VIEW_ORIGIN`, told apart by Host. That setting is unset on staging and production, which have no route for a sandbox host yet, so deployed views stay off.
+- **Web dev server** (`apps/web/dev/app-view-sandbox.ts`): serves it on `http://dewee-app-view.localhost:<port>`.
+- **Desktop app:** pending; it will embed the same file.
+
+A host that does not serve the proxy supplies no sandbox origin, and its views stay off.
 
 | File | Purpose |
 | --- | --- |

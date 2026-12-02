@@ -16,7 +16,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 
 | Route | Purpose |
 | --- | --- |
-| `GET /bff/session` | Whether sign-in is offered, the signed-in display identity and the CSRF token. Never a token. |
+| `GET /bff/session` | Whether sign-in is offered, the signed-in display identity, the CSRF token and the mini-app view origin (`appViewOrigin`, null while views are off). Never a token. |
 | `GET /bff/auth/login?return_to=/path` | Starts Authorization Code + PKCE (S256) with a fresh `state`, bound to this browser by a short-lived `__Host-dewee_login` cookie. |
 | `GET /bff/auth/callback` | The exact registered redirect URI. Checks the login cookie and `state`, exchanges the code with the client secret and opens a session. |
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
@@ -28,6 +28,22 @@ Everything else under `/bff/` answers 404 and never falls back to the app page. 
 operation table: it builds each upstream path itself, validates every body key, value and query
 parameter, and forwards only the bearer token and the validated JSON. It never forwards the
 browser's `Origin`, cookies or headers.
+
+### Mini-app view sandbox origin
+
+When `DEWEE_CHAT_APP_VIEW_ORIGIN` is set, a request for that exact origin (told apart by Host) gets
+only the MCP Apps view proxy (`contracts/app-view/`):
+
+- `GET` or `HEAD /` returns the proxy document, with the host origin set to `APP_ORIGIN` and the
+  view policy as a header (`frame-ancestors` is `APP_ORIGIN`).
+- Any other method on `/` answers 405, and every other path, including `/bff/*` and every asset,
+  answers 404.
+- It reads no session, sets no cookie and sends none of the app's headers.
+
+The app's own policy then allows `frame-src` for that origin only. While the setting is unset,
+malformed or equal to `APP_ORIGIN`, no proxy is served, the app keeps `frame-src 'none'`, and
+`/bff/session` reports `appViewOrigin: null`, so views stay off. Neither environment sets it yet:
+serving it needs a route for the sandbox hostname, which is a separate, reviewed Cloudflare change.
 
 ## Security model
 
@@ -171,6 +187,7 @@ browser's `Origin`, cookies or headers.
 | `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Exactly `1` offers sign-in. Ships `0` (dark) in every environment. |
 | `DEWEE_ISSUER` | secret | The Dewee issuer origin of the environment. Not committed. |
 | `DEWEE_CHAT_WEB_CLIENT_SECRET` | secret | The confidential client secret (`dcs_` + 43 characters), issued by the Dewee operator. |
+| `DEWEE_CHAT_APP_VIEW_ORIGIN` | var (`wrangler.jsonc`) | Optional. The exact origin (lowercase, no path) that serves the mini-app view proxy; see [Mini-app view sandbox origin](#mini-app-view-sandbox-origin). Unset in every environment. |
 
 Sign-in is offered only while all three are set: the variable is `1`, the issuer is an exact
 origin (`https`, or `http://localhost` / `http://127.0.0.1` for local development only), and the

@@ -1,3 +1,5 @@
+import { appViewOrigin } from "@dewee/core/app-view";
+
 /**
  * Worker configuration. Sign-in ships dark: it is available only when the operator
  * turned it on for this environment AND both secrets are present. Deleting the client
@@ -8,12 +10,16 @@
  * - `DEWEE_CHAT_SIGN_IN_ENABLED` (var): exactly "1" turns sign-in on.
  * - `DEWEE_ISSUER` (secret): the Dewee issuer origin for this environment. Kept out of the repository.
  * - `DEWEE_CHAT_WEB_CLIENT_SECRET` (secret): the confidential client secret (`dcs_…`).
+ * - `DEWEE_CHAT_APP_VIEW_ORIGIN` (var): the exact origin (lowercase, no path) this Worker
+ *   serves the mini-app view proxy on, routed to it by Host. Unset, malformed or equal to
+ *   `APP_ORIGIN`, it turns views off: no proxy is served and the app frames nothing.
  */
 export interface WorkerVars {
   APP_ORIGIN?: string;
   DEWEE_CHAT_SIGN_IN_ENABLED?: string;
   DEWEE_ISSUER?: string;
   DEWEE_CHAT_WEB_CLIENT_SECRET?: string;
+  DEWEE_CHAT_APP_VIEW_ORIGIN?: string;
 }
 
 export type SignInConfig =
@@ -23,6 +29,8 @@ export type SignInConfig =
 export interface BffConfig {
   appOrigin: string;
   signIn: SignInConfig;
+  /** The sandbox origin views are framed from, or null while views are off. */
+  appViewOrigin: string | null;
 }
 
 const CLIENT_SECRET = /^dcs_[A-Za-z0-9_-]{43}$/;
@@ -45,9 +53,11 @@ export function exactOrigin(raw: string | undefined): string | null {
 export function resolveConfig(vars: WorkerVars): BffConfig | null {
   const appOrigin = exactOrigin(vars.APP_ORIGIN);
   if (!appOrigin) return null;
-  if (vars.DEWEE_CHAT_SIGN_IN_ENABLED !== "1") return { appOrigin, signIn: { available: false, reason: "disabled" } };
+  const views = appViewOrigin(vars.DEWEE_CHAT_APP_VIEW_ORIGIN, appOrigin);
+  if (vars.DEWEE_CHAT_SIGN_IN_ENABLED !== "1") return { appOrigin, appViewOrigin: views, signIn: { available: false, reason: "disabled" } };
   const issuer = exactOrigin(vars.DEWEE_ISSUER);
   const secret = vars.DEWEE_CHAT_WEB_CLIENT_SECRET ?? "";
-  if (!issuer || !CLIENT_SECRET.test(secret)) return { appOrigin, signIn: { available: false, reason: "not_configured" } };
-  return { appOrigin, signIn: { available: true, issuer, clientSecret: secret } };
+  if (!issuer || !CLIENT_SECRET.test(secret))
+    return { appOrigin, appViewOrigin: views, signIn: { available: false, reason: "not_configured" } };
+  return { appOrigin, appViewOrigin: views, signIn: { available: true, issuer, clientSecret: secret } };
 }

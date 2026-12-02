@@ -1,12 +1,15 @@
+import { appViewProxyHeaders, fillAppViewProxy } from "@dewee/core/app-view";
 import { describe, expect, it, vi } from "vitest";
+import proxyTemplate from "../../../contracts/app-view/proxy.html";
 import { ACCOUNT_HEADER } from "./account-header";
+import type { WorkerVars } from "./config";
 import { handle } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
 import { loggableCode, pkceChallenge } from "./oauth";
 import { safeReturnPath } from "./return-path";
 import { EMPTY_WORKSPACES_TTL_MS } from "./session-store";
 import { SIGN_IN_FAILURES, SIGN_IN_QUERY } from "./sign-in-reasons";
-import { APP, cookieValue, createHarness, type Harness, ISSUER, SECRET, setCookies, VARS } from "./test-harness";
+import { APP, cookieValue, createHarness, type Harness, INDEX_HTML, ISSUER, SECRET, setCookies, VARS } from "./test-harness";
 
 const req = (path: string, init: RequestInit & { cookies?: Record<string, string> } = {}) => {
   const headers = new Headers(init.headers);
@@ -69,6 +72,8 @@ describe("static assets", () => {
       expect(res.headers.get("cache-control")).toBe("no-cache");
       const csp = res.headers.get("content-security-policy") ?? "";
       expect(csp).toContain("frame-ancestors 'none'");
+      // No view sandbox origin is configured, so the app frames nothing.
+      expect(csp).toContain("frame-src 'none';");
       // Self-hosted fonts and no inline styles: nothing outside this origin, nothing inline.
       expect(csp).toContain("style-src 'self';");
       expect(csp).toContain("font-src 'self';");
@@ -100,6 +105,100 @@ describe("static assets", () => {
   });
 });
 
+describe("mini-app view sandbox origin", () => {
+  const SANDBOX = "https://apps-sandbox.staging.chat.example";
+  const WITH_VIEWS = { ...VARS, DEWEE_CHAT_APP_VIEW_ORIGIN: SANDBOX };
+  const atSandbox = (path: string, init: RequestInit = {}) => new Request(`${SANDBOX}${path}`, init);
+
+  /** A harness that records whether a request reached the app's assets or any session. */
+  function watched(vars: WorkerVars = WITH_VIEWS) {
+    const h = createHarness(vars);
+    const assets = vi.spyOn(h.deps.assets, "fetch");
+    const session = vi.spyOn(h.deps, "session");
+    return { h, assets, session };
+  }
+
+  it("serves the view proxy at /, for this app's origin, with its own policy header and nothing of the app's", async () => {
+    const { h, assets } = watched();
+    const res = await handle(atSandbox("/"), h.deps);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(fillAppViewProxy(proxyTemplate, APP));
+    expect(Object.fromEntries(res.headers)).toEqual(appViewProxyHeaders(APP));
+    expect(res.headers.get("x-frame-options")).toBeNull();
+    expect(setCookies(res)).toEqual([]);
+    const head = await handle(atSandbox("/", { method: "HEAD" }), h.deps);
+    expect([head.status, await head.text()]).toEqual([200, ""]);
+    expect(assets).not.toHaveBeenCalled();
+  });
+
+  it("serves no app page, asset or BFF route from the sandbox origin, even with a session cookie", async () => {
+    const h = createHarness(WITH_VIEWS);
+    const c = await signIn(h);
+    const assets = vi.spyOn(h.deps.assets, "fetch");
+    const session = vi.spyOn(h.deps, "session");
+    const cookie = `${SESSION_COOKIE}=${c.session}; ${CSRF_COOKIE}=${c.csrf}`;
+    for (const path of [
+      "/index.html",
+      "/chat",
+      "/sw.js",
+      "/assets/index-abc123.js",
+      "/manifest.webmanifest",
+      "/bff",
+      "/bff/session",
+      "/bff/auth/login",
+      "/bff/api/workspaces",
+    ]) {
+      const res = await handle(atSandbox(path, { headers: { cookie } }), h.deps);
+      expect([path, res.status, setCookies(res)]).toEqual([path, 404, []]);
+      expect(await res.text()).not.toContain("Dewee Chat");
+    }
+    const post = await handle(atSandbox("/bff/auth/logout", { method: "POST", headers: { cookie, origin: SANDBOX } }), h.deps);
+    expect(post.status).toBe(404);
+    expect((await handle(atSandbox("/", { method: "POST" }), h.deps)).status).toBe(405);
+    expect(assets).not.toHaveBeenCalled();
+    expect(session).not.toHaveBeenCalled();
+  });
+
+  it("lets the app frame only the sandbox origin, and tells the page where it is", async () => {
+    const { h } = watched();
+    const page = await handle(req("/"), h.deps);
+    expect(await page.text()).toBe(INDEX_HTML);
+    const csp = page.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain(`frame-src ${SANDBOX};`);
+    expect(csp).toContain("frame-ancestors 'none'");
+    const body = (await (await handle(req("/bff/session"), h.deps)).json()) as { appViewOrigin: string | null };
+    expect(body.appViewOrigin).toBe(SANDBOX);
+  });
+
+  it("turns views off when the setting is unset, malformed or the app's own origin", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const value of [
+      undefined,
+      "",
+      "https://Apps.example",
+      "https://apps.example/",
+      "http://apps.example",
+      "https://a.example https://b.example",
+      APP,
+    ]) {
+      const { h, assets } = watched({ ...VARS, DEWEE_CHAT_APP_VIEW_ORIGIN: value });
+      const body = (await (await handle(req("/bff/session"), h.deps)).json()) as { appViewOrigin: string | null };
+      expect([value, body.appViewOrigin]).toEqual([value, null]);
+      expect((await handle(req("/"), h.deps)).headers.get("content-security-policy")).toContain("frame-src 'none';");
+      // Nothing answers as the sandbox: a request there is the app's, as for any other host.
+      if (value)
+        expect(await (await handle(new Request(`${value.split(" ")[0]?.replace(/\/$/, "")}/`), h.deps)).text()).not.toContain(
+          "sandbox-proxy-ready",
+        );
+      expect(assets).toHaveBeenCalled();
+    }
+    const logged = error.mock.calls.map(([line]) => String(line));
+    // Each set but unusable value is reported, by setting name only; unset is not an error.
+    expect(logged.filter((line) => line.includes("DEWEE_CHAT_APP_VIEW_ORIGIN"))).toHaveLength(5);
+    expect(logged.join("\n")).not.toContain("apps.example");
+    error.mockRestore();
+  });
+});
 describe("session endpoint and capability", () => {
   it("reports sign-in unavailable while the environment has it switched off or unconfigured", async () => {
     for (const vars of [
