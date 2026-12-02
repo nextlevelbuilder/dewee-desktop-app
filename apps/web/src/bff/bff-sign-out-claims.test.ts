@@ -35,7 +35,7 @@ async function tab() {
   };
   const notify = vi.fn();
   const nav = { assign: vi.fn<(url: string) => void>(), returnPath: () => "/chat" };
-  const probe = await probeBff({ fetch, nav, timeoutMs: 2_500, explicitAction: () => false, notify });
+  const probe = await probeBff({ fetch, nav, timeoutMs: 2_500, notify });
   if (probe.status !== "ready") throw new Error(`BFF probe: ${probe.status}`);
   const { adapter, parts } = probe.bff;
   const session = adapter.getSession();
