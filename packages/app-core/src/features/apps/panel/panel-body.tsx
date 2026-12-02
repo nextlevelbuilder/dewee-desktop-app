@@ -1,3 +1,4 @@
+import { appViewOrigin } from "@dewee/core";
 import { DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -16,10 +17,11 @@ import { panelHostMessages } from "./messages";
  *
  * - Stable builds: no Gateway method lists mini-apps or serves their `ui://` views yet,
  *   so the server lists none and `fallback` (the room's honest unavailable notice) shows.
- * - Desktop: the desktop shell's content policy forbids frames until the isolation has
- *   passed real WebView escape tests, so the panel says so instead of a blank frame.
- * - Demo builds on the web: an installed catalog app opens its sample view in the
- *   sandboxed frame, under the DEMO DATA marker, with sample data sent over the bridge.
+ * - No sandbox origin (`Runtime.appViewOrigin`): the host does not serve the view proxy,
+ *   or its isolation has not passed review on this platform, so the panel says views are
+ *   off instead of showing a blank frame. Enablement is the host's data, not a platform check.
+ * - Demo builds with a sandbox origin: an installed catalog app opens its sample view
+ *   through the proxy, under the DEMO DATA marker, with sample data sent over the bridge.
  */
 /** The sample view for the panel, shared by every panel that opens one. */
 const VIEW_KEY = ["apps", "panel-view"] as const;
@@ -39,13 +41,13 @@ export function MiniAppPanelBody({
   const t = useT(panelHostMessages);
   const ta = useT(appsMessages);
   const locale = useLocale();
-  const { platform } = useRuntime();
+  const runtime = useRuntime();
+  const origin = appViewOrigin(runtime.appViewOrigin, window.location.origin);
   const { enabled, query, queryKey } = useAppsData("apps");
-  const desktop = platform === "desktop";
   const view = useQuery({
     queryKey: VIEW_KEY,
     queryFn: loadDemoView,
-    enabled: enabled && !desktop,
+    enabled: enabled && origin !== null,
     staleTime: Number.POSITIVE_INFINITY,
   });
   // Try again keeps the notice and its button in place while the retry runs.
@@ -74,10 +76,10 @@ export function MiniAppPanelBody({
   }
   if (query.isSuccess && !entry) return <>{fallback}</>;
 
-  if (desktop) {
+  if (origin === null) {
     return (
       <div style={{ padding: 12 }}>
-        <StateNotice title={t("desktopOffTitle")} body={t("desktopOffBody")} action={aboutLink} />
+        <StateNotice title={t("viewsOffTitle")} body={t("viewsOffBody")} action={aboutLink} />
       </div>
     );
   }
@@ -122,6 +124,7 @@ export function MiniAppPanelBody({
       <AppFrame
         key={appId}
         name={entry.name}
+        origin={origin}
         onReopen={onReopen}
         document={view.data.SAMPLE_VIEW_DOCUMENT}
         toolResult={view.data.sampleToolResult(entry, query.data?.profiles[entry.id], locale, ta("demo"))}

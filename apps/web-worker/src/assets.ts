@@ -6,8 +6,11 @@
  *   manifest: revalidated on every load, so a PWA update is picked up at once.
  */
 
-/** Fixed security headers for every response of this origin. */
-export function securityHeaders(): Record<string, string> {
+/**
+ * Security headers for every response of this origin. The app may frame only the mini-app
+ * view sandbox origin, and only while one is configured (`appViewOrigin`); otherwise no frame.
+ */
+export function securityHeaders(appViewOrigin: string | null): Record<string, string> {
   return {
     "content-security-policy": [
       "default-src 'self'",
@@ -21,7 +24,7 @@ export function securityHeaders(): Record<string, string> {
       "connect-src 'self'",
       "worker-src 'self'",
       "manifest-src 'self'",
-      "frame-src 'none'",
+      `frame-src ${appViewOrigin ?? "'none'"}`,
       "frame-ancestors 'none'",
       "object-src 'none'",
       "base-uri 'none'",
@@ -37,9 +40,9 @@ export function securityHeaders(): Record<string, string> {
   };
 }
 
-export function applySecurityHeaders(response: Response): Response {
+export function applySecurityHeaders(response: Response, appViewOrigin: string | null): Response {
   const out = new Response(response.body, response);
-  for (const [k, v] of Object.entries(securityHeaders())) out.headers.set(k, v);
+  for (const [k, v] of Object.entries(securityHeaders(appViewOrigin))) out.headers.set(k, v);
   return out;
 }
 
@@ -53,9 +56,9 @@ export interface AssetFetcher {
   fetch(request: Request): Promise<Response>;
 }
 
-export async function serveAsset(request: Request, assets: AssetFetcher): Promise<Response> {
+export async function serveAsset(request: Request, assets: AssetFetcher, appViewOrigin: string | null): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return applySecurityHeaders(new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } }));
+    return applySecurityHeaders(new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } }), appViewOrigin);
   }
   const { pathname } = new URL(request.url);
   const upstream = await assets.fetch(request);
@@ -63,10 +66,10 @@ export async function serveAsset(request: Request, assets: AssetFetcher): Promis
   // The SPA fallback answers unknown paths with index.html. A missing file (a stale
   // chunk, a typo) must stay a 404, or the browser would run HTML as a script.
   if (html && (pathname.startsWith("/assets/") || STATIC_FILE.test(pathname))) {
-    return applySecurityHeaders(new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }));
+    return applySecurityHeaders(new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }), appViewOrigin);
   }
   const res = new Response(upstream.body, upstream);
   const hashed = pathname.startsWith("/assets/") && upstream.status === 200 && !html;
   res.headers.set("cache-control", hashed ? IMMUTABLE : REVALIDATE);
-  return applySecurityHeaders(res);
+  return applySecurityHeaders(res, appViewOrigin);
 }

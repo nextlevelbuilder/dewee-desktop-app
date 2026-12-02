@@ -1,3 +1,4 @@
+export * from "./app-view";
 export * from "./capabilities";
 export * from "./classify-error";
 export * from "./fixture-transport";
