@@ -9,7 +9,9 @@ name: Desktop escape test
 # Pull requests and pushes run it as the `escape` job of ci.yml, behind that workflow's
 # path filter, so `ci-ok` waits for it. The weekly run re-checks the default branch
 # against the runner's current WebView2, which updates without any change here, and is
-# the only run that fails when a known gap changes state.
+# the only run that fails when a known gap changes state. GitHub runs schedules only
+# from the default branch: until this file is on `main`, a WebView2 update is noticed
+# only by a pull request or push that touches the escape paths (or a manual dispatch).
 on:
   workflow_call:
   schedule:

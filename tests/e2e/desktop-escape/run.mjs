@@ -63,7 +63,14 @@ if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) {
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** A loopback server that records every request; `/hang*` paths are never answered. */
+/**
+ * A loopback HTTP server that records every request; `/hang*` paths are never answered.
+ * It counts requests, not connections: a navigation the browser refuses can still open a
+ * TCP connection (and resolve a name) without sending a request, so the checks built on
+ * it (the navigation checks and "no frame fetch, subresource load or navigation reached
+ * the sink") prove that no HTTP request was sent, not that no connection was opened.
+ * Connection-level egress from the frames is tracked in #158.
+ */
 function startSink() {
   const hits = [];
   const held = new Set();

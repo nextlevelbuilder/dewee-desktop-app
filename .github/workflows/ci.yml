@@ -57,6 +57,10 @@ jobs:
               - 'packages/core/src/app-view*'
               - 'packages/app-core/src/features/apps/panel/app-frame.tsx'
               - 'packages/app-core/src/features/apps/panel/bridge.ts'
+              # Applies the view origin and mounts the frame (check 42), and the bundled
+              # demo view it renders.
+              - 'packages/app-core/src/features/apps/panel/panel-body.tsx'
+              - 'packages/app-core/src/features/apps/panel/demo-view*.ts'
               - 'pnpm-lock.yaml'
               - 'tests/e2e/desktop-escape/**'
               - '.github/workflows/desktop-escape.yml'
