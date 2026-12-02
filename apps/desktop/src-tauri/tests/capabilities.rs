@@ -3,8 +3,10 @@
 //!
 //! Capabilities name the main webview by its label (`webviews`), the field Tauri
 //! recommends for fine-grained access control, and carry no `windows` or `remote` entry.
-//! They live only in `capabilities/`: no config defines one inline and the app adds none
-//! at run time, so this test reads every capability there is.
+//! They live only in `capabilities/`: no config defines one inline, and neither the build
+//! script, the context macro nor the app adds one, so this test reads every capability
+//! there is. The main label comes from `tauri.conf.json`, the only place windows are
+//! declared unless a label is listed in `CODE_WINDOW_LABELS`.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -12,6 +14,11 @@ use std::path::{Path, PathBuf};
 
 /// The mini-app view scheme (`app_view_scheme::SCHEME`); no capability may name it.
 const VIEW_SCHEME: &str = "dewee-app";
+
+/// Labels of the windows the app may build in code. None today: the only window is the
+/// one in `tauri.conf.json`. Each window built in code, the lane-4 window included, needs
+/// its own reviewed entry here.
+const CODE_WINDOW_LABELS: &[&str] = &[];
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -178,16 +185,96 @@ fn no_config_defines_a_capability_or_another_window() {
     }
 }
 
-#[test]
-fn the_app_adds_no_capability_at_run_time() {
-    for path in files_under(&manifest_dir().join("src")) {
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            !text.contains("add_capability"),
-            "{} adds a capability",
-            path.display()
-        );
+/// The Rust sources under `src/`, with line endings normalised.
+fn sources() -> Vec<(PathBuf, String)> {
+    files_under(&manifest_dir().join("src"))
+        .into_iter()
+        .filter(|path| path.extension() == Some("rs".as_ref()))
+        .map(|path| {
+            let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            (path, text)
+        })
+        .collect()
+}
+
+/// The sources the app is built from: `src/` without its `#[cfg(test)] mod tests { .. }`
+/// blocks (written last in each file) and without test-only modules (`#[cfg(test)] mod x;`).
+fn app_sources() -> Vec<(PathBuf, String)> {
+    let all = sources();
+    let mut test_only = Vec::new();
+    for (path, text) in &all {
+        let dir = path.parent().unwrap();
+        for (i, _) in text.match_indices("#[cfg(test)]\n") {
+            let next = text[i..].lines().nth(1).unwrap_or_default().trim();
+            if let Some(name) = next.strip_prefix("mod ").and_then(|n| n.strip_suffix(';')) {
+                test_only.push(dir.join(format!("{name}.rs")));
+            }
+        }
     }
+    all.into_iter()
+        .filter(|(path, _)| !test_only.contains(path))
+        .map(|(path, text)| {
+            let end = text.find("\n#[cfg(test)]\nmod ").unwrap_or(text.len());
+            (path, text[..end].to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn neither_the_app_nor_its_build_adds_a_capability() {
+    for (path, text) in sources() {
+        let name = path.display();
+        assert!(!text.contains("add_capability"), "{name} adds a capability");
+        for (i, _) in text.match_indices("generate_context!(") {
+            let call = &text[i..];
+            let args = &call[..call.find(')').unwrap_or(call.len())];
+            assert!(
+                !args.contains("capabilities"),
+                "{name} passes capabilities to generate_context!"
+            );
+        }
+    }
+    let build = fs::read_to_string(manifest_dir().join("build.rs")).unwrap();
+    for call in [".capability(", "capabilities_path_pattern"] {
+        assert!(!build.contains(call), "build.rs uses {call}");
+    }
+}
+
+#[test]
+fn the_app_builds_no_unlisted_window_in_code() {
+    for (path, code) in app_sources() {
+        for needle in [
+            "WindowBuilder::new",
+            "WindowBuilder::from_config",
+            "add_child",
+        ] {
+            for (i, _) in code.match_indices(needle) {
+                let call = &code[i..];
+                let call = &call[..call.find(')').map_or(call.len(), |end| end + 1)];
+                assert!(
+                    CODE_WINDOW_LABELS
+                        .iter()
+                        .any(|label| call.contains(&format!("\"{label}\""))),
+                    "{} builds a window in code (`{call}`); list its label in CODE_WINDOW_LABELS after review",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn app_sources_leave_out_tests() {
+    let lib = app_sources()
+        .into_iter()
+        .find(|(path, _)| path.ends_with("lib.rs"))
+        .map(|(_, code)| code)
+        .expect("src/lib.rs");
+    assert!(lib.contains("generate_context!("), "the app code is kept");
+    assert!(!lib.contains("mod tests"), "the test module is left out");
+    assert!(!app_sources()
+        .iter()
+        .any(|(path, _)| path.ends_with("session_tests.rs")));
 }
 
 #[test]
