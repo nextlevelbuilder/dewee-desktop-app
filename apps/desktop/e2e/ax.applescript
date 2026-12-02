@@ -11,6 +11,8 @@
 --                                    after bringing the app forward ("not-frontmost" if it fails)
 --   keys-as-is <pid> <spec>          the same without bringing the app forward: sent only if
 --                                    it is frontmost already; reports AXMinimized just before
+--   keys-timed <pid> <spec>          like keys-as-is, but prints the epoch time (seconds) taken
+--                                    just before the keystroke, then the result
 --   count <pid> <role> <needle>      elements of the first window with this role ("*": any)
 --   press <pid> <role> <needle>      AXPress the first match
 --   focus <pid> <role> <needle>      focus the first match (clicks it if focusing fails)
@@ -52,6 +54,13 @@ on run argv
 			set m to (value of attribute "AXMinimized" of window 1 of p) as text
 		end tell
 		return my sendKeys(item 3 of argv) & " (AXMinimized just before: " & m & ")"
+	end if
+	if cmd is "keys-timed" then
+		tell application "System Events"
+			if not (frontmost of p) then return "not-frontmost"
+		end tell
+		set t to do shell script "perl -MTime::HiRes=time -e 'printf \"%.3f\", time'"
+		return t & " " & my sendKeys(item 3 of argv)
 	end if
 	if cmd is "count" then return (count of my findAll(p, item 3 of argv, item 4 of argv)) as text
 	if cmd is "press" then

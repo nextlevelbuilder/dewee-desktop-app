@@ -5,8 +5,9 @@
 
 /// Menu id of the app menu's Quit item (Cmd+Q) on macOS.
 pub(crate) const QUIT_MENU_ID: &str = "dewee-quit";
-/// The standard macOS menu, with the app menu's Quit (Cmd+Q) replaced. The predefined
-/// Quit sends `terminate:`, which ends the app without asking: tao implements no
+/// The standard macOS menu, with the app menu's Quit (Cmd+Q) replaced and no Services
+/// submenu (see `with_quit_app_menu`). The predefined Quit sends `terminate:`, which
+/// ends the app without asking: tao implements no
 /// `applicationShouldTerminate:`, so the runtime reports only the final, non-preventable
 /// `RunEvent::Exit`. This Quit closes the main window instead (`on_menu_event`). The
 /// Dock's Quit and logging out still send `terminate:` directly and are not covered.
@@ -45,15 +46,16 @@ pub(crate) fn with_quit_app_menu<R: tauri::Runtime>(
         true,
         Some("CmdOrCtrl+Q"),
     )?;
-    // The same app menu `Menu::default` builds, but with this Quit.
+    // The app menu `Menu::default` builds, with this Quit and without the Services submenu.
+    // With Services in this menu, AppKit took about 3 s to act on the first Cmd+Q of each
+    // process on a macOS 15 runner, while a click on Quit acted at once; without it, the first
+    // Cmd+Q acted within 0.15 s in every sample. The mechanism inside AppKit is not confirmed.
     let app_menu = Submenu::with_items(
         app,
         pkg.name.clone(),
         true,
         &[
             &PredefinedMenuItem::about(app, None, Some(about))?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::services(app, None)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, None)?,
             &PredefinedMenuItem::hide_others(app, None)?,
