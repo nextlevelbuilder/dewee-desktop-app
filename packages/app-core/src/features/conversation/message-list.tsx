@@ -175,7 +175,10 @@ export function MessageList({
         }}
       >
         {messages.length === 0 && !run && empty}
-        <ol className="col" style={{ listStyle: "none", margin: 0, padding: 0, gap: compact ? 12 : 16 }}>
+        <ol
+          className="col"
+          style={{ listStyle: "none", margin: 0, padding: 0, gap: compact ? "var(--space-message-tight)" : "var(--space-message)" }}
+        >
           {messages.map((m, i) => {
             const prev = messages[i - 1];
             // Messages without a usable time get no day divider and are never grouped by time.

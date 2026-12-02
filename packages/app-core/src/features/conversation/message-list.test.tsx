@@ -78,3 +78,13 @@ describe("delivery states", () => {
     expect(retried).toEqual(["x"]);
   });
 });
+
+describe("density", () => {
+  afterEach(cleanup);
+
+  it("spaces messages with the density token, so Compact tightens the conversation", () => {
+    const view = render(list([{ id: "a", author: { kind: "me", name: "Duy" }, text: "chào" }]));
+    const log = view.container.querySelector(".cv-list > ol") as HTMLElement;
+    expect(log.style.gap).toBe("var(--space-message)");
+  });
+});

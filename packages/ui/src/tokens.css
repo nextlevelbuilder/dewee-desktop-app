@@ -38,6 +38,17 @@
   --statusbar-ink: oklch(0.985 0.005 290);
   --stop: oklch(0.7 0.16 30);
   --stop-ink: oklch(0.16 0.03 278);
+  /* Density (Settings, Appearance): spacing and row-height tokens. These are the
+     Comfortable values; Compact overrides only these tokens, below. */
+  --space-card-y: 14px;
+  --space-card-x: 16px;
+  --space-row-y: 8px;
+  --space-row-x: 10px;
+  --space-cell-y: 10px;
+  --space-cell-x: 14px;
+  --space-message: 16px;
+  --space-message-tight: 12px;
+  --row-min-height: auto;
   min-height: 100vh;
   background: var(--paper);
   color: var(--ink);
@@ -73,6 +84,23 @@
   --danger-ink: oklch(0.76 0.13 25);
   --danger-soft: oklch(0.32 0.06 25);
   --statusbar: oklch(0.3 0.07 282);
+}
+/* Compact density, mirrored on <html> by the runtime. Tokens only: no per-screen rules. */
+:root[data-density="compact"] {
+  --space-card-y: 10px;
+  --space-card-x: 12px;
+  --space-row-y: 5px;
+  --space-row-x: 10px;
+  --space-cell-y: 6px;
+  --space-cell-x: 10px;
+  --space-message: 10px;
+  --space-message-tight: 8px;
+}
+/* On touch screens Compact never shrinks a row below a 44px target. */
+@media (pointer: coarse) {
+  :root[data-density="compact"] {
+    --row-min-height: 44px;
+  }
 }
 * {
   box-sizing: border-box;
@@ -113,7 +141,7 @@ a {
   background: var(--surface);
 }
 .pad {
-  padding: 14px 16px;
+  padding: var(--space-card-y) var(--space-card-x);
 }
 .lift {
   box-shadow: var(--shadow-2);
@@ -352,7 +380,8 @@ a {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  min-height: var(--row-min-height);
+  padding: var(--space-row-y) var(--space-row-x);
   border-radius: 10px;
   color: var(--ink-2);
   text-decoration: none;
@@ -370,11 +399,11 @@ a {
 .tbl th {
   text-align: left;
   font-weight: 600;
-  padding: 10px 14px;
+  padding: var(--space-cell-y) var(--space-cell-x);
   background: var(--paper-3);
 }
 .tbl td {
-  padding: 10px 14px;
+  padding: var(--space-cell-y) var(--space-cell-x);
   border-top: 1px solid var(--rule);
 }
 .seal {
@@ -846,7 +875,8 @@ body {
     transition: none !important;
   }
 }
-/* User preferences mirrored on <html> by the runtime: data-motion, data-ornaments, data-density. */
+/* User preferences mirrored on <html> by the runtime: data-motion and data-ornaments.
+   data-density switches the density tokens at the top of this file. */
 [data-motion="reduce"] * {
   animation: none !important;
   transition: none !important;
@@ -859,12 +889,6 @@ body {
 [data-ornaments="off"] .drum-corner::after,
 [data-ornaments="off"] .rail .foot {
   background: none;
-}
-[data-density="compact"] .pad {
-  padding: 10px 12px;
-}
-[data-density="compact"] .list-i {
-  padding: 5px 10px;
 }
 @media (max-width: 767px) {
   .rail {

@@ -61,6 +61,15 @@ describe("preferences", () => {
     p.getState().setDensity("compact");
     expect(p.getState().density).toBe("compact");
   });
+  it("uses Comfortable density when storage cannot be read", () => {
+    const blocked = {
+      get: (): string | null => {
+        throw new Error("storage blocked");
+      },
+      set: () => {},
+    };
+    expect(createPreferences(blocked, "en").getState().density).toBe("comfortable");
+  });
   it("resolves system theme", () => {
     expect(resolveTheme("system", true)).toBe("dark");
     expect(resolveTheme("light", true)).toBe("light");

@@ -15,15 +15,18 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
+  describedBy,
 }: {
   label: string;
   value: T;
   options: readonly SegmentedOption<T>[];
   onChange: (value: T) => void;
+  /** Id of helper text announced with the group. */
+  describedBy?: string;
 }) {
   const name = useId();
   return (
-    <fieldset className="st-seg">
+    <fieldset className="st-seg" aria-describedby={describedBy}>
       <legend className="sr">{label}</legend>
       {options.map((o) => {
         const on = o.value === value;

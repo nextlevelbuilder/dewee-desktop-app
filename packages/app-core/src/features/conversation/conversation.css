@@ -88,7 +88,7 @@ label.cv-off {
   padding: 18px 22px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-message);
 }
 .cv-jump {
   position: absolute;
