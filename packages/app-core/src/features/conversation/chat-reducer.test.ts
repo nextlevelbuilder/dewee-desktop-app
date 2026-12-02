@@ -307,6 +307,9 @@ describe("sendFailure", () => {
     expect(sendFailure(rpc("RATE_LIMITED"), "connected")).toEqual({ delivery: "unknown", retryable: true });
     expect(sendFailure(rpc("RESOURCE_EXHAUSTED"), "connected")).toEqual({ delivery: "unknown", retryable: true });
     expect(sendFailure(rpc("RESOURCE_EXHAUSTED", { retryable: true }), "connected").delivery).toBe("failed");
+    // The wait a flagged rate limit asked for travels with it, so Retry can honour it.
+    const slow = Object.assign(rpc("RATE_LIMITED", { retryable: true }), { retryAfterMs: 9_000 });
+    expect(sendFailure(slow, "connected")).toMatchObject({ delivery: "failed", retryable: true, retryAfterMs: 9_000 });
     // A code that cannot say the message was not taken stays unknown, whatever its kind or flag.
     for (const code of ["IDEMPOTENCY_KEY_REUSED", "AGENT_TIMEOUT", "TENANT_NOT_FOUND"]) {
       expect(sendFailure(rpc(code, { retryable: false }), "connected"), code).toEqual({ delivery: "unknown", retryable: true });

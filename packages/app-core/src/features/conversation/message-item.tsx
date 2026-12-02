@@ -1,7 +1,9 @@
 import { formatTime } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
-import { memo } from "react";
+import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
+import { readMessages } from "../../shared/messages";
+import { useSecondsLeft } from "../start/countdown";
 import { convMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { splitMentions } from "./ui-helpers";
@@ -45,6 +47,11 @@ export function MessageText({ text, names, small }: { text: string; names: strin
 
 function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }) {
   const t = useT(convMessages);
+  const tr = useT(readMessages);
+  const waitId = useId();
+  // A rate limit's wait: Retry stays focusable but inert, with the time left as its reason.
+  const waitS = useSecondsLeft(m.delivery === "failed" ? (m.failure?.retryAt ?? null) : null) ?? 0;
+  const waiting = waitS > 0;
   switch (m.delivery) {
     case "sending":
       return <div className="small muted">{t("sending")}</div>;
@@ -63,9 +70,20 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
           {m.failure?.reason && <span className="sub">{t("refusedReason", { reason: m.failure.reason })}</span>}
           {m.checkFailed && <span className="sub">{t("checkFailed")}</span>}
           {handlers.onRetry && canRetry && (
-            <button type="button" className="btn btn-sm" onClick={() => handlers.onRetry?.(m.id)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-disabled={waiting || undefined}
+              aria-describedby={waiting ? waitId : undefined}
+              onClick={waiting ? undefined : () => handlers.onRetry?.(m.id)}
+            >
               {m.delivery === "unknown" ? t("checkRetry") : t("retry")}
             </button>
+          )}
+          {handlers.onRetry && canRetry && waiting && (
+            <span id={waitId} className="sub">
+              {tr("retryIn", { s: waitS })}
+            </span>
           )}
           {handlers.onDiscard && (
             <button type="button" className="btn-d btn-sm" onClick={() => handlers.onDiscard?.(m.id)}>

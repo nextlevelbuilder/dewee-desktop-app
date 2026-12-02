@@ -257,6 +257,36 @@ describe("live conversations", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("waits as long as a rate limit asked before a refused message can be sent again, and shows the wait", async () => {
+    const send = vi.fn((_params: unknown) => {
+      if (send.mock.calls.length === 1)
+        throw new RpcError({ code: "RATE_LIMITED", message: "slow down", retryable: true, retryAfterMs: 5_000 });
+      return { runId: "r2" };
+    });
+    setupLive("/chat/s-1", {
+      "sessions.list": liveSessions,
+      "agents.list": agentsList,
+      "chat.history": () => ({ messages: [] }),
+      "chat.send": send,
+    });
+    await flush(50);
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    fireEvent.change(box, { target: { value: "báo giá" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await flush(50);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(retry.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(retry.getAttribute("aria-describedby") ?? "")?.textContent).toBe("You can try again in 5 s.");
+    fireEvent.click(retry);
+    await flush(50);
+    expect(send).toHaveBeenCalledTimes(1);
+    await flush(5_000);
+    expect(screen.getByRole("button", { name: "Retry" }).getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await flush(50);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it("asks a signed-out person to sign in again for history, without a Try again", async () => {
     setupLive("/chat/s-1", {
       "sessions.list": liveSessions,

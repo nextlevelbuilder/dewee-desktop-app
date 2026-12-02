@@ -48,16 +48,19 @@ const NOT_ACCEPTED: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
  * answer, a timeout, a server failure such as INTERNAL, an unrecognised code, or a code
  * that cannot say the message was not taken) may have been accepted, so it stays
  * "unknown" and must be reconciled against history before it is ever sent again.
+ * `retryAfterMs` is the wait a rate limit asked for before the message is sent again.
  */
 export function sendFailure(
   error: unknown,
   connection: ConnectionState,
-): { delivery: "failed" | "unknown"; retryable: boolean; reason?: string } {
+): { delivery: "failed" | "unknown"; retryable: boolean; reason?: string; retryAfterMs?: number } {
   const c = classifyEffect(error, connection);
   // Held by the client while the active workspace is being confirmed: never sent, safe to send again later.
   if (c.held) return { delivery: "failed", retryable: true };
   if (connection === "connected" && !c.mayHaveRun && NOT_ACCEPTED.has(c.kind)) {
-    return { delivery: "failed", retryable: c.retryable, reason: failureReason(error) };
+    const failed = { delivery: "failed" as const, retryable: c.retryable, reason: failureReason(error) };
+    const wait = error instanceof RpcError ? error.retryAfterMs : undefined;
+    return c.kind === "rate-limited" && c.retryable && wait !== undefined ? { ...failed, retryAfterMs: wait } : failed;
   }
   return { delivery: "unknown", retryable: true };
 }

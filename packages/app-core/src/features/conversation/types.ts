@@ -37,8 +37,11 @@ export interface ChatMessage {
   at?: number;
   /** Only for messages typed on this device that are not yet confirmed. */
   delivery?: DeliveryState;
-  /** Why a "failed" send was refused, and whether sending again can help. */
-  failure?: { retryable: boolean; reason?: string };
+  /**
+   * Why a "failed" send was refused, and whether sending again can help. `retryAt`
+   * (epoch ms) is when a rate limit allows sending it again; Retry waits until then.
+   */
+  failure?: { retryable: boolean; reason?: string; retryAt?: number };
   /** An "unknown" send whose check against history could not be completed. */
   checkFailed?: boolean;
   /** Agent this message was addressed to when it differs from the conversation's own. */

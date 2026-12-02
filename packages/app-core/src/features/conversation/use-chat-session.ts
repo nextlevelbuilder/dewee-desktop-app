@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { useConnectionState, useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useRetryInPlace } from "../../shared/retry-action";
+import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
 import { sendFailure } from "./errors";
@@ -238,10 +239,10 @@ export function useChatSession(target: ChatTarget | null) {
         settleSend(from, id, { delivery: "sent" });
       } catch (err) {
         const f = sendFailure(err, transport.state());
-        settleSend(from, id, {
-          delivery: f.delivery,
-          failure: f.delivery === "failed" ? { retryable: f.retryable, reason: f.reason } : undefined,
-        });
+        const failure: ChatMessage["failure"] = { retryable: f.retryable, reason: f.reason };
+        // A rate limit's wait, bounded as for every other request (`clampRetryAfter`).
+        if (f.retryAfterMs !== undefined && failure) failure.retryAt = Date.now() + clampRetryAfter(f.retryAfterMs);
+        settleSend(from, id, { delivery: f.delivery, failure: f.delivery === "failed" ? failure : undefined });
       } finally {
         sendsInFlight.delete(id);
       }
@@ -297,6 +298,8 @@ export function useChatSession(target: ChatTarget | null) {
       if (!m || !from || !agentId || !sessionKey) return;
       if (m.delivery === "failed") {
         if (m.failure?.retryable === false) return;
+        // Not before the wait a rate limit asked for.
+        if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
         return dispatchSend(from, id, m.text, m.toAgentId);
       }
       if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
