@@ -51,11 +51,11 @@ None of these can be blocked per origin or per frame in WebView2, and no engine 
 **Desktop target (#158, decided 2026-12-02 under the owner's delegation, reversible by the owner).**
 - Lane-4 views render in a dedicated WebView2 environment with its own data folder.
 - That environment is a **separate window by default**, because a separate window needs only stable Tauri APIs. A child webview is used only if the #158 spike shows it closes every channel and the `unstable` feature can be confined.
-- The environment's traffic goes through a host-run egress proxy (Tauri `proxy_url`). The proxy denies by default and allows only the origins the reviewed manifest declares, and the Gateway checks those origins.
-- The environment runs with `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
+- The environment's traffic goes through a host-run egress proxy, set with `--proxy-server` in the WebView2 browser arguments (not Tauri's `proxy_url`), together with `--proxy-bypass-list=<-loopback>`, which is required. The proxy denies by default and allows only the origins the reviewed manifest declares, and the Gateway checks those origins.
+- The environment runs with `--webrtc-ip-handling-policy=disable_non_proxied_udp` (not the `force-` form).
 - The host window keeps its own environment, unchanged.
 - This depends on #158 and its escape-test spike. The spike covers every channel above with loopback and non-loopback sinks and a DNS sink, and checks that the view and the bridge still work with the proxy on.
-- **Spike result.** The #158 spike (#173) chose the separate-window shape. It corrected the WebView2 configuration given above, and those corrections and the open platform items are recorded on #158 (issuecomment-7336009530). That record supersedes the configuration details in this section. No third-party lane-4 view renders until #173 passes independent QA and merges.
+- **Spike result.** The #158 spike (#173) chose the separate-window shape. It corrected the WebView2 configuration, and the settings above follow that correction. The corrections and the open platform items are recorded on #158 (issuecomment-7336009530). No third-party lane-4 view renders until #173 passes independent QA and merges.
 - WKWebView and WebKitGTK get bridge data only once an equivalent control passes the same checks there.
 - **The broker in the separate-window layout is settled with the #158 spike.** This note assumes the host page parents the proxy frame and renders prompts next to it, but a separate window moves the view into a different WebView2 environment, where `postMessage` from the host window cannot reach it. The spike and #158 decide three things:
   - which page parents the proxy frame: a trusted host page in the lane-4 window that the app cannot script;
