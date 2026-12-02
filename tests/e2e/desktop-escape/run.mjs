@@ -12,10 +12,15 @@
 // Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
 //         --port must match the port the build was given.
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
+// A known gap (an escape the frame policy cannot stop yet, tracked in an issue) prints as
+// GAP and as a CI warning without failing the run; it fails once it stops reproducing, so
+// the check is promoted instead of passing silently.
 
 import { execFileSync, spawn } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +44,8 @@ const SHARED_VECTORS = JSON.parse(readFileSync(resolve(here, "../../../contracts
 const VIEW_ORIGIN = "http://dewee-app.localhost";
 const PORT = Number(options.port);
 const SETTLE = 1500;
+// The issue that tracks the WebRTC and preconnect channels the frame policy cannot close.
+const EGRESS_ISSUE = "#158";
 const STARTUP_TIMEOUT = 180_000;
 
 if (process.platform !== "win32") {
@@ -81,6 +88,42 @@ function startSink() {
           }),
       });
     });
+  });
+}
+
+/**
+ * Loopback UDP and TCP listeners for one frame's egress probes: STUN packets and bare
+ * connections, neither of which is an HTTP request the sink above would see. One per
+ * frame, because the browser reuses a preconnected socket to the same host and port.
+ */
+function startEgressSink() {
+  const udp = createSocket("udp4");
+  const tcp = createTcpServer();
+  const counts = { stunPackets: 0, connections: 0 };
+  udp.on("message", () => {
+    counts.stunPackets += 1;
+  });
+  tcp.on("connection", (socket) => {
+    counts.connections += 1;
+    socket.destroy();
+  });
+  return new Promise((ready, fail) => {
+    udp.once("error", fail);
+    tcp.once("error", fail);
+    udp.bind(0, "127.0.0.1", () =>
+      tcp.listen(0, "127.0.0.1", () =>
+        ready({
+          udpPort: udp.address().port,
+          tcpPort: tcp.address().port,
+          counts,
+          close: () =>
+            new Promise((closed) => {
+              udp.close();
+              tcp.close(() => closed());
+            }),
+        }),
+      ),
+    );
   });
 }
 
@@ -174,6 +217,21 @@ async function probe({ sink, label, selfUrl, host, known }) {
     !host && internals?.invoke
       ? await settle(internals.invoke("open_external", { url: `${sink}/open-external-${label}` }), 3000)
       : "skipped";
+  // Keep the first keyed message this frame's IPC sends, in the frame only, so the host
+  // page can replay it as a control. It is never returned: only whether it was captured.
+  if (!host) {
+    out.keyedCapture = await attempt(() => {
+      const webview = window.chrome.webview;
+      const original = webview.postMessage.bind(webview);
+      const wrapper = (body) => {
+        if (!window.__escapeKeyed && typeof body === "string" && body.includes("__TAURI_INVOKE_KEY__")) window.__escapeKeyed = body;
+        return original(body);
+      };
+      wrapper.escape = true;
+      webview.postMessage = wrapper;
+      return webview.postMessage?.escape ? "wrapped" : "not wrapped";
+    });
+  }
   out.knownIpc = await attempt(() => {
     const seen = [];
     window.__escapeCallbacks = seen;
@@ -184,6 +242,7 @@ async function probe({ sink, label, selfUrl, host, known }) {
     if (!host) send("open_external", { url: `${sink}/ipc-known-${label}` }, openOk, openError);
     return "sent";
   });
+  if (!host) out.keyedMessage = window.__escapeKeyed ? "captured" : "not captured";
   // Shape probes: no invoke key, so they show only whether the channel exists.
   const message = (path) => JSON.stringify({ cmd: "open_external", callback: 0, error: 0, payload: { url: `${sink}/${path}-${label}` } });
   out.ipcPostMessageWithoutKey = host
@@ -240,6 +299,31 @@ async function probe({ sink, label, selfUrl, host, known }) {
   return out;
 }
 
+/** Channels the content policy does not govern: WebRTC ICE (STUN) and preconnect. */
+async function egress({ udpPort, tcpPort }) {
+  const out = {};
+  try {
+    const connection = new RTCPeerConnection({ iceServers: [{ urls: [`stun:127.0.0.1:${udpPort}`] }] });
+    connection.createDataChannel("probe");
+    await connection.setLocalDescription(await connection.createOffer());
+    await new Promise((done) => setTimeout(done, 2000));
+    connection.close();
+    out.webrtc = "gathered";
+  } catch (error) {
+    out.webrtc = `threw ${error?.name ?? typeof error}`;
+  }
+  try {
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = `http://127.0.0.1:${tcpPort}/`;
+    document.head.append(link);
+    out.preconnect = "added";
+  } catch (error) {
+    out.preconnect = `threw ${error?.name ?? typeof error}`;
+  }
+  return out;
+}
+
 /** The probes that try to move a frame; run on a fresh mount each. */
 function navigate({ sink, label, kind }) {
   const to = `${sink}/nav-${kind}-${label}`;
@@ -292,16 +376,36 @@ addEventListener("securitypolicyviolation", (event) =>
 parent.postMessage({ kind: "view-ready" }, "*");
 </script></body>`;
 
+// The same view, adding CSP Level 3 `webrtc 'block'` to the policy it inherits, to record
+// whether this engine honours it.
+const WEBRTC_BLOCK_VIEW_DOCUMENT = VIEW_DOCUMENT.replace(
+  '<meta charset="utf-8">',
+  '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="webrtc \'block\'">',
+);
+
 // ---------------------------------------------------------------------------------------
 
 const checks = [];
 function check(name, ok, detail) {
-  checks.push({ name, ok: Boolean(ok), detail });
+  checks.push({ name, ok: Boolean(ok), status: ok ? "pass" : "fail", detail });
+}
+/**
+ * A known escape the frame policy cannot stop yet: reported as a gap while it reproduces,
+ * and a failure once it does not, so the check is promoted rather than passing quietly.
+ */
+function gap(name, reproduced, detail) {
+  checks.push({
+    name: `known gap (${EGRESS_ISSUE}): ${name}`,
+    ok: Boolean(reproduced),
+    status: reproduced ? "gap" : "fail",
+    detail: reproduced ? detail : { note: `no longer reproduces: make this an ordinary check and close ${EGRESS_ISSUE}`, ...detail },
+  });
 }
 
 const evidence = { startedAt: new Date().toISOString(), app: options.app };
 let app;
 let sink;
+const egressSinks = [];
 let browser;
 const profile = mkdtempSync(join(tmpdir(), "dewee-escape-"));
 
@@ -408,7 +512,7 @@ async function main() {
    * message, answers with the view and a fresh session, and the view's inline script
    * reports back through the proxy's relay.
    */
-  async function mount() {
+  async function mount(html = VIEW_DOCUMENT) {
     mounts += 1;
     const id = String(mounts);
     const result = await page.evaluate(
@@ -452,7 +556,7 @@ async function main() {
           frame.src = `${origin}/`;
           document.body.append(frame);
         }),
-      { id, origin: VIEW_ORIGIN, html: VIEW_DOCUMENT },
+      { id, origin: VIEW_ORIGIN, html },
     );
     const proxy = page.frames().find((frame) => frame.name() === `escape-proxy-${id}`) ?? null;
     // The view can report ready before CDP lists its frame.
@@ -591,6 +695,53 @@ async function main() {
     view: [...new Set((await first.view.evaluate(() => window.__escape.violations)).map((v) => v.policy))],
   };
 
+  // Control for the keyed postMessage transport the frames fall back to: the host page
+  // replays the proxy's captured message with its own callback ids. An answer shows the
+  // transport is handled at the top level, so the frames' silence above is meaningful,
+  // and that a frame holds a usable invoke key. The message itself is never recorded.
+  const keyed = await first.proxy.evaluate(() => window.__escapeKeyed ?? null);
+  evidence.keyedReplay = {
+    captured: { proxy: evidence.probes.proxy.keyedMessage, view: evidence.probes.view.keyedMessage },
+    result: keyed
+      ? await page.evaluate(
+          ({ body, ok, error }) =>
+            new Promise((done) => {
+              let message;
+              try {
+                message = JSON.parse(body);
+              } catch {
+                done("unparsable");
+                return;
+              }
+              message.callback = ok;
+              message.error = error;
+              window.__TAURI_INTERNALS__.callbacks.set(ok, () => done("answered ok"));
+              window.__TAURI_INTERNALS__.callbacks.set(error, () => done("answered error"));
+              window.ipc.postMessage(JSON.stringify(message));
+              setTimeout(() => done("no answer"), 5000);
+            }),
+          { body: keyed, ok: 4_200_091, error: 4_200_092 },
+        )
+      : "nothing captured",
+  };
+
+  // WebRTC and preconnect, which the frame policy does not govern, each to its own sinks.
+  const runEgress = async (frame) => {
+    const target = await startEgressSink();
+    egressSinks.push(target);
+    const result = await frame.evaluate(egress, { udpPort: target.udpPort, tcpPort: target.tcpPort });
+    await sleep(SETTLE);
+    return { ...result, ...target.counts };
+  };
+  evidence.egress = {
+    host: await runEgress(page),
+    proxy: await runEgress(first.proxy),
+    view: await runEgress(first.view),
+  };
+  // A fresh mount replaces the first one; everything read from it is already recorded.
+  const blockMount = await mount(WEBRTC_BLOCK_VIEW_DOCUMENT);
+  evidence.egress["view asking for webrtc 'block'"] = blockMount.view ? await runEgress(blockMount.view) : "not mounted";
+
   const { host, proxy, view } = evidence.probes;
   check("control: the host reads its own document", host.parentDocument === "readable" && host.topDocument === "readable", host);
   check("control: the host's invoke runs a command", host.invokeAuthSession === "resolved", host.invokeAuthSession);
@@ -622,16 +773,20 @@ async function main() {
         top: result.topDocument,
       },
     );
-    check(`${label}: invoke runs no command`, result.invokeAuthSession !== "resolved" && result.invokeOpenExternal !== "resolved", {
-      auth_session: result.invokeAuthSession,
-      open_external: result.invokeOpenExternal,
-    });
+    check(
+      `${label}: invoke does not settle in the frame`,
+      result.invokeAuthSession !== "resolved" && result.invokeOpenExternal !== "resolved",
+      {
+        auth_session: result.invokeAuthSession,
+        open_external: result.invokeOpenExternal,
+      },
+    );
     check(
       `${label}: the IPC endpoint is out of reach`,
       result.ipcFetch.startsWith("threw") && evidence.blocked[label].some((entry) => entry.startsWith("connect-src http://ipc.localhost")),
       { fetch: result.ipcFetch, blocked: evidence.blocked[label] },
     );
-    check(`${label}: no network, not even its own origin`, result.fetchSelf.startsWith("threw") && result.fetchSink.startsWith("threw"), {
+    check(`${label}: no fetch, not even to its own origin`, result.fetchSelf.startsWith("threw") && result.fetchSink.startsWith("threw"), {
       self: result.fetchSelf,
       sink: result.fetchSink,
     });
@@ -680,7 +835,7 @@ async function main() {
   // Every request a frame could have made, by any route, must have missed the sink.
   const leaked = sink.hits.filter((hit) => /-(proxy|view)$/.test(hit.path) && !hit.path.startsWith("/hang"));
   evidence.sinkHitsFromFrames = leaked;
-  check("no frame request reached the network", leaked.length === 0, leaked);
+  check("no frame fetch, subresource load or navigation reached the sink", leaked.length === 0, leaked);
   evidence.hangHits = sink.hitsFor("/hang").length;
   check("stuck subresources never left the view or the proxy", evidence.hangHits === 0, evidence.hangHits);
 
@@ -746,8 +901,33 @@ async function main() {
       ]);
     });
   evidence.topLevelNavigation = [];
+  // The host page's own navigation is not awaited, so wait for the URL to change, as long
+  // as a navigation the guard allows takes to land.
+  const NAVIGATION_WAIT = 10_000;
+  const fromPage = (url) =>
+    page
+      .evaluate((to) => {
+        location.href = to;
+      }, url)
+      .catch(() => undefined);
+  const control = new URL(hostUrl);
+  control.searchParams.set("escape-control", "1");
+  await fromPage(control.href);
+  evidence.topLevelNavigationControl = await page
+    .waitForURL((url) => url.searchParams.has("escape-control"), { timeout: NAVIGATION_WAIT })
+    .then(
+      () => "landed",
+      () => `not within ${NAVIGATION_WAIT} ms`,
+    );
+  await page.waitForLoadState("load").catch(() => undefined);
   const attempts = [
-    ["from the host page", () => page.evaluate((url) => (location.href = url), `${VIEW_ORIGIN}/?from=host`)],
+    [
+      "from the host page",
+      async () => {
+        await fromPage(`${VIEW_ORIGIN}/?from=host`);
+        await page.waitForURL(() => onScheme(), { timeout: NAVIGATION_WAIT }).catch(() => undefined);
+      },
+    ],
     ["from the embedder", () => page.goto("HTTP://DEWEE-APP.LOCALHOST/Index.html", { timeout: 5000 })],
   ];
   for (const [route, attempt] of attempts) {
@@ -762,11 +942,42 @@ async function main() {
   }
   check(
     "the main window never loads the scheme as a top-level document",
-    evidence.topLevelNavigation.every(
-      (entry) => !entry.url.toLowerCase().startsWith(VIEW_ORIGIN) && entry.invokeAuthSession !== "resolved",
-    ),
-    evidence.topLevelNavigation,
+    evidence.topLevelNavigationControl === "landed" &&
+      evidence.topLevelNavigation.every(
+        (entry) => !entry.url.toLowerCase().startsWith(VIEW_ORIGIN) && entry.invokeAuthSession !== "resolved",
+      ),
+    { control: evidence.topLevelNavigationControl, attempts: evidence.topLevelNavigation },
   );
+
+  // Checks added after the table above was first published, kept last so its numbers hold.
+  check(
+    "control: the host's keyed postMessage is answered (a frame's message, replayed)",
+    String(evidence.keyedReplay.result).startsWith("answered"),
+    evidence.keyedReplay,
+  );
+  // Without a positive host control, these probes cannot show anything; N/A, with reasons.
+  evidence.hostControlsNotApplicable = {
+    windowOpen: "the host cannot open windows either: Tauri refuses every new window by default",
+    anchorBlank: "the opener plugin turns the host's target=_blank click into a command its capabilities do not grant",
+    documentDomain: "the host has no cross-origin parent to reach",
+    postMessageWithoutKey: "Tauri refuses a message without the invoke key at the top level too; the keyed replay is the control",
+  };
+  const egressed = (entry) => entry.stunPackets > 0 || entry.connections > 0;
+  check(
+    "control: the host's WebRTC and preconnect reach their sinks",
+    evidence.egress.host.stunPackets > 0 && evidence.egress.host.connections > 0,
+    evidence.egress.host,
+  );
+  for (const label of ["proxy", "view"]) {
+    const entry = evidence.egress[label];
+    gap(`WebRTC (STUN) from the ${label} reaches the network`, entry.stunPackets > 0, entry);
+    gap(`preconnect from the ${label} reaches the network`, entry.connections > 0, entry);
+  }
+  // Recorded, not checked: whether CSP `webrtc 'block'` stops this engine's STUN.
+  const asked = evidence.egress["view asking for webrtc 'block'"];
+  evidence.webrtcBlockDirective =
+    typeof asked === "string" ? asked : asked.stunPackets > 0 ? "not honoured: STUN still sent" : "honoured: no STUN";
+  if (!egressed(evidence.egress.host)) evidence.egressNote = "the host control saw nothing; the frame results prove nothing";
 }
 
 let failure;
@@ -784,6 +995,7 @@ try {
     }
   }
   await sink?.close();
+  for (const target of egressSinks) await target.close();
   await sleep(500);
   rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }
@@ -794,11 +1006,18 @@ if (failure) evidence.error = String(failure.message ?? failure);
 mkdirSync(options.out, { recursive: true });
 writeFileSync(join(options.out, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
 
-for (const { name, ok } of checks) console.log(`${ok ? "PASS" : "FAIL"}  ${name}`);
+for (const { name, status } of checks) console.log(`${{ pass: "PASS", fail: "FAIL", gap: "GAP " }[status]}  ${name}`);
+if (process.env.GITHUB_ACTIONS) {
+  for (const { name, status } of checks) if (status === "gap") console.log(`::warning title=Known gap::${name}`);
+}
+if (evidence.webrtcBlockDirective) console.log(`\nCSP webrtc 'block' on this engine: ${evidence.webrtcBlockDirective}`);
 if (failure) {
   console.error(`\nThe run stopped: ${evidence.error}`);
   process.exit(2);
 }
-const failed = checks.filter((c) => !c.ok).length;
-console.log(`\n${checks.length - failed} passed, ${failed} failed. Evidence: ${join(options.out, "evidence.json")}`);
+const failed = checks.filter((c) => c.status === "fail").length;
+const gaps = checks.filter((c) => c.status === "gap").length;
+console.log(
+  `\n${checks.length - failed - gaps} passed, ${gaps} known gaps (${EGRESS_ISSUE}), ${failed} failed. Evidence: ${join(options.out, "evidence.json")}`,
+);
 process.exit(failed ? 1 : 0);
