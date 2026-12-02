@@ -95,7 +95,8 @@ pub fn app_view_origin() -> Option<&'static str> {
 /// Whether `value` is an exact origin the proxy may be framed by, by the shared rules
 /// (`isAppViewOrigin` in `@dewee/core`): `scheme://host[:port]` in lowercase with nothing
 /// after it; `https` on any host, plain `http` on a loopback host only, and a custom
-/// scheme only as `scheme://localhost`.
+/// scheme only as `scheme://localhost`, never one that names no server (`javascript`,
+/// `data`, ...). The port, if any, is as a browser reports it: no default, no leading zero.
 pub fn is_app_view_origin(value: &str) -> bool {
     let Some((scheme, rest)) = value.split_once("://") else {
         return false;
@@ -144,9 +145,15 @@ pub fn is_app_view_origin(value: &str) -> bool {
         }
     };
     if let Some(port) = port {
-        let digits =
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
-        if !digits || !(1..=65535).contains(&port.parse::<u32>().unwrap_or(0)) {
+        // In the form a browser reports: no leading zero and no default port, which a
+        // browser drops, so the value would never match.
+        let digits = !port.is_empty()
+            && port.len() <= 5
+            && !port.starts_with('0')
+            && port.bytes().all(|b| b.is_ascii_digit());
+        let number = port.parse::<u32>().unwrap_or(0);
+        let default = matches!((scheme, number), ("https", 443) | ("http", 80));
+        if !digits || !(1..=65535).contains(&number) || default {
             return false;
         }
     }
@@ -773,5 +780,19 @@ mod tests {
         }
         assert!(is_app_view_origin("dewee-app://localhost"));
         assert!(is_app_view_origin("tauri://localhost"));
+    }
+
+    #[test]
+    fn refuses_ports_a_browser_would_never_report() {
+        for value in [
+            "https://example.com:443",
+            "http://localhost:80",
+            "https://example.com:08443",
+            "http://localhost:0080",
+        ] {
+            assert!(!is_app_view_origin(value), "{value}");
+        }
+        assert!(is_app_view_origin("http://localhost:443"));
+        assert!(is_app_view_origin("https://example.com:80"));
     }
 }
