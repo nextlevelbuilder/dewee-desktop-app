@@ -45,7 +45,7 @@ PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DE
 | --- | --- | --- | --- | --- |
 | `tls-server-trust` | dark | #112 | `tls_server_trust` (read after a pinned connect; local policy first) | dewee#3404 |
 | `apps-isolated` | dark | #113 | `packages.entry` | dewee#3390 |
-| `apps-community` | dark | #117 | `packages.catalog` | dewee#3417, dewee#3416 |
+| `apps-community` | dark | #117 (packages; also published compositions once the [mini-app direction](../../docs/PRD.md#mini-app-direction-generative-ui) gates close) | `packages.catalog` | dewee#3417, dewee#3416 |
 | `apps-business` | dark | #118 | `connectors.google`, `packages.install` | dewee#3395, dewee#3233 |
 | `widget-refund` | dark | #119 | `work.approvals` and `work.refund_adapter` (both on) | dewee#3367, dewee#3397 |
 | `room-pins`, `room-widgets` | gated | #120 | `chat.pins`, `chat.widgets` | dewee#3230 |

@@ -55,9 +55,14 @@ describe("onboarding screen", () => {
     useSession.getState().setSession(TEST_USER, null);
     const { runtime } = createTestRuntime({ demo: true });
     const { router } = renderScreen(runtime, <OnboardingScreen />, "/onboarding");
+    // The Concierge card is a lazily imported module, so it loads in real time rather than
+    // on the fake clock, and slowly when other test files compete for the module loader.
+    // Wait for that import itself (not a time limit), then for the workspace options.
     await act(async () => {
+      await import("./concierge-card");
       await vi.advanceTimersByTimeAsync(500);
     });
+    expect(screen.getByText("0 / 5 ready")).toBeTruthy();
     fireEvent.click(screen.getByText("Create workspace"));
     expect(screen.getByRole("alert").textContent).toBe("Enter a workspace name.");
     fireEvent.change(screen.getByLabelText("Workspace name"), { target: { value: "Công ty An Phát" } });
@@ -66,7 +71,7 @@ describe("onboarding screen", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(700);
     });
-    expect(await screen.findByText("3 / 5 ready")).toBeTruthy();
+    expect(screen.getByText("3 / 5 ready")).toBeTruthy();
     const connect = screen.getByText("Connect").closest("button") as HTMLButtonElement;
     expect(connect.disabled).toBe(false);
     expect(connect.getAttribute("aria-disabled")).toBe("true");
