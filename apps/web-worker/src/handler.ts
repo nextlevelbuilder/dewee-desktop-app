@@ -6,6 +6,8 @@
  * SameSite=Lax) and the CSRF pair. Tokens and the client secret never leave the Worker
  * and its Durable Objects, and no log line ever contains one.
  */
+
+import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue } from "./account-header";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
 import { type BffConfig, resolveConfig, type WorkerVars } from "./config";
 import {
@@ -29,7 +31,7 @@ import {
 import { authorizeUrl, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
 import { type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
-import type { SessionApi } from "./session-store";
+import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
 
 /** The Workers rate limiting binding's shape (`RateLimit`): one call counts one request against `key`. */
@@ -70,13 +72,47 @@ function sessionId(request: Request): string | null {
   return id && OPAQUE_ID.test(id) ? id : null;
 }
 
-/** Origin check plus double-submit token (header equals cookie equals the session's token). */
-function csrfValid(request: Request, config: BffConfig, sessionCsrf: string): boolean {
-  if (request.headers.get("origin") !== config.appOrigin) return false;
-  if (fromAnotherSite(request, false)) return false;
+/** Origin check: the exact app origin, and not a cross-site fetch. */
+function fromThisApp(request: Request, config: BffConfig): boolean {
+  return request.headers.get("origin") === config.appOrigin && !fromAnotherSite(request, false);
+}
+
+/** Double-submit token: header equals cookie equals the session's token. */
+function csrfTokenValid(request: Request, sessionCsrf: string): boolean {
   const header = request.headers.get(CSRF_HEADER) ?? "";
   const cookie = readCookies(request).get(CSRF_COOKIE) ?? "";
   return header.length > 0 && safeEqual(header, cookie) && safeEqual(header, sessionCsrf);
+}
+
+/** True when the request names the session's own account; a missing header never does. */
+function actsFor(request: Request, accountId: string): boolean {
+  const named = request.headers.get(ACCOUNT_HEADER) ?? "";
+  return named.length > 0 && safeEqual(named, accountHeaderValue(accountId));
+}
+
+const csrfFailed = () => errorResponse(403, "csrf_failed", "This request was refused. Reload the page.");
+
+/**
+ * The checks every state-changing request passes before anything else happens: same origin,
+ * then the account the page acts for, then the CSRF token. The account is checked before the
+ * token, so a tab still showing an earlier account (which also holds that account's token) is
+ * told the account changed rather than that its token is stale. Neither account id is logged.
+ */
+function refuseStateChange(request: Request, config: BffConfig, view: SessionView, op: string): Response | null {
+  if (!fromThisApp(request, config)) return csrfFailed();
+  if (!actsFor(request, view.user.id)) {
+    console.warn(JSON.stringify({ event: "bff.account_changed", op }));
+    return errorResponse(409, ACCOUNT_CHANGED_CODE, "This page is signed in as another account. Reload the page.");
+  }
+  if (!csrfTokenValid(request, view.csrf)) return csrfFailed();
+  return null;
+}
+
+/** Marks a relay answer with the account it belongs to, so a page acting for another account can discard it. */
+function forAccount(response: Response, accountId: string): Response {
+  const out = new Response(response.body, response);
+  out.headers.set(ACCOUNT_HEADER, accountHeaderValue(accountId));
+  return out;
 }
 
 /**
@@ -298,7 +334,8 @@ async function logout(request: Request, config: BffConfig, deps: Deps): Promise<
   const session = deps.session(id);
   const view = await session.view();
   if (!view) return withCookies(jsonResponse({ signedOut: true, revoked: false }), clearSessionCookies());
-  if (!csrfValid(request, config, view.csrf)) return errorResponse(403, "csrf_failed", "This request was refused. Reload the page.");
+  const refused = refuseStateChange(request, config, view, "logout");
+  if (refused) return refused;
   const { revoked } = await session.signOut();
   return withCookies(jsonResponse({ signedOut: true, revoked }), clearSessionCookies());
 }
@@ -388,10 +425,14 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
 
   if (!(await sessionReadAllowed(request, deps))) return sessionLimited();
   const session = deps.session(id);
+  // Every answer that carries account data names the session's account, so it is read for reads too.
+  const view = await session.view();
+  if (!view) return sessionEnded();
+  const account = view.user.id;
   if (unsafe) {
-    const view = await session.view();
-    if (!view) return sessionEnded();
-    if (!csrfValid(request, config, view.csrf)) return errorResponse(403, "csrf_failed", "This request was refused. Reload the page.");
+    // Refused before a token is loaded or refreshed: nothing reaches the upstream.
+    const refused = refuseStateChange(request, config, view, op.name);
+    if (refused) return refused;
   }
 
   let access = await session.accessToken();
@@ -402,7 +443,8 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
     if (op.fresh) await session.forgetWorkspaces();
     else {
       const cached = await session.cachedEmptyWorkspaces();
-      if (cached !== null) return new Response(cached, { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+      if (cached !== null)
+        return forAccount(new Response(cached, { headers: { "content-type": "application/json", "cache-control": "no-store" } }), account);
     }
   }
   let upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
@@ -421,5 +463,5 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   }
   if (!upstream) return errorResponse(503, "upstream_unavailable", "Dewee is not reachable. Try again.");
   if (upstream.status >= 500) console.warn(JSON.stringify({ event: "bff.relay", op: op.name, status: upstream.status }));
-  return op.name === "workspaces" ? workspacesResponse(upstream, session) : relayResponse(upstream);
+  return forAccount(op.name === "workspaces" ? await workspacesResponse(upstream, session) : relayResponse(upstream), account);
 }
