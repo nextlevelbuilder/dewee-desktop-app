@@ -1,6 +1,6 @@
 # Mini-app ↔ host bridge: agent control, chat output, tools and media
 
-> **ON HOLD.** The mini-app direction is decided (docs/PRD.md "Mini-app direction", and the D23 amendment in DECISIONS.md, whose item 2 records the bridge's shared-room consents). Gate 5, the independent QA re-read of this note, **closed on 2026-12-02** with the approval of revision `b71cd7c`. The round-3 follow-ups (§13) land in this note. The bridge stays on hold until all the PRD's other pre-build gates close, including gate 2 (#158, which closes the frame's network egress) and gate 4 (the lane-3 security QA). This note is a design only: it may sit in a draft PR for review, but do not merge it without the coordinator's approval, and do not open implementation issues from it. Nothing here is implemented, and every upstream route, event, field and author-kind name is a **proposal**, not an existing contract.
+> **ON HOLD.** The mini-app direction is decided (docs/PRD.md "Mini-app direction", and the D23 amendment in DECISIONS.md, whose item 2 records the bridge's shared-room consents). Gate 5, the independent QA re-read of this note, **closed on 2026-12-02** with the approval of revision `b71cd7c`. The round-3 follow-ups (§13) land in this note. Gate 4, the lane-3 security QA, is closed for personal-DM beta (#165). The bridge stays on hold until gate 2 (#158) closes. This note is a design only: it is merged into dev as `29dd3d9` (#169), and no implementation issue opens from it while the bridge is on hold. Nothing here is implemented, and every upstream route, event, field and author-kind name is a **proposal**, not an existing contract.
 
 Date: 2026-12-02 (Asia/Saigon). It was revised five times that day:
 - after the first security QA of this design (8 BLOCKER, 11 SHOULD, 6 NIT; §13);
@@ -51,10 +51,11 @@ None of these can be blocked per origin or per frame in WebView2, and no engine 
 **Desktop target (#158, decided 2026-12-02 under the owner's delegation, reversible by the owner).**
 - Lane-4 views render in a dedicated WebView2 environment with its own data folder.
 - That environment is a **separate window by default**, because a separate window needs only stable Tauri APIs. A child webview is used only if the #158 spike shows it closes every channel and the `unstable` feature can be confined.
-- The environment's traffic goes through a host-run egress proxy (Tauri `proxy_url`). The proxy denies by default and allows only the origins the reviewed manifest declares, and the Gateway checks those origins.
-- The environment runs with `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
+- The environment's traffic goes through a host-run egress proxy, set with `--proxy-server` in the WebView2 browser arguments (not Tauri's `proxy_url`), together with `--proxy-bypass-list=<-loopback>`, which is required. The proxy denies by default and allows only the origins the reviewed manifest declares, and the Gateway checks those origins.
+- The environment runs with `--webrtc-ip-handling-policy=disable_non_proxied_udp` (not the `force-` form).
 - The host window keeps its own environment, unchanged.
 - This depends on #158 and its escape-test spike. The spike covers every channel above with loopback and non-loopback sinks and a DNS sink, and checks that the view and the bridge still work with the proxy on.
+- **Spike result.** The #158 spike (#173) chose the separate-window shape. It corrected the WebView2 configuration, and the settings above follow that correction. The corrections and the open platform items are recorded on #158 (issuecomment-7336009530). No third-party lane-4 view renders until #173 passes independent QA and merges.
 - WKWebView and WebKitGTK get bridge data only once an equivalent control passes the same checks there.
 - **The broker in the separate-window layout is settled with the #158 spike.** This note assumes the host page parents the proxy frame and renders prompts next to it, but a separate window moves the view into a different WebView2 environment, where `postMessage` from the host window cannot reach it. The spike and #158 decide three things:
   - which page parents the proxy frame: a trusted host page in the lane-4 window that the app cannot script;
@@ -191,7 +192,7 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
     - binds it to `(verified requester, install, version_digest, tool, SHA-256 of the canonical arguments, call_id)`;
     - makes it single-use;
     - expires it after 60 s (proposal).
-  - **No standing consent.** There is no "allow for this session": every read asks again, and a `write` asks too, in the same prompt as its approval. A bridge "always allow" grant, if one exists at all, is Gateway-held and keyed on `(principal, install, version_digest, tool, schema digest)`. That is the same key as the reviewed approval, so a package update invalidates it. It can skip only the personal-room write approval. It never satisfies a shared-room consent, and it never skips the confirmation of a sensitive call (§4.D). A lane-3 per-control grant (keyed on the control's binding digest, #165) never applies to a lane-4 app tool.
+  - **No standing consent.** There is no "allow for this session": every read asks again, and a `write` asks too, in the same prompt as its approval. A bridge "always allow" grant, if one exists at all, is Gateway-held and keyed on `(principal, install, version_digest, tool, schema digest)`. The reviewed approval has a different key, `(package, version_digest, tool, class, schema digest)`. Because the grant includes the version digest, a package update invalidates it. It can skip only the personal-room write approval. It never satisfies a shared-room consent, and it never skips the confirmation of a sensitive call (§4.D). A lane-3 per-control grant (keyed on the control's binding digest, #165) never applies to a lane-4 app tool.
   - **Refusals.** Denial returns `consent_declined` to the agent, and expiry returns `consent_timeout`. Both are typed refusals, and the app is never called.
   - **What other members see.** Only the non-sensitive status "Waiting for {requester}", then the agent's reply. They receive no app tool event, and no event carries the arguments, the summary or the raw result to them. Stored records follow §4.1, and that section is why shared rooms wait on the read scope of stored records.
 - **Personal rooms.** Reads need no consent. Writes follow the approval policy, where the "always allow" grant applies.
@@ -591,11 +592,11 @@ Acceptable under these conditions, and not approved for shipping until each has 
   - (a) field names: closed; lane 4 keeps the ext-apps `2026-01-26` `ui/*` names (§1);
   - (b) WebView2 egress: answered, and the fix is #158 and its spike (§1.1);
   - (c) upstream facts: closed (§11);
-  - gate 4 (lane-3 security QA): open;
-  - gate 5 (re-read of this note): open until a re-QA of this revision.
+  - gate 4 (lane-3 security QA): closed for personal-DM beta (#165); shared rooms need a separate re-QA;
+  - gate 5 (re-read of this note): closed at `b71cd7c`.
 
-  Per the PRD, no bridge implementation issue opens and no build lane starts until **all five** gates close, including gate 4, and #158 is resolved. Passing gate 5 closes only the design re-read.
-- **Client dependency:** #158, a dedicated lane-4 WebView2 environment, a separate window by default, its own data folder, a deny-by-default egress proxy and `disable_non_proxied_udp`. It is required before any bridge id leaves `dark`.
+  Per the PRD, no bridge implementation issue opens and no build lane starts until **all five** gates close and #158 is resolved. Passing gate 5 closes only the design re-read.
+- **Client dependency:** #158 (spike in #173, which chose the separate-window shape; configuration record on #158, issuecomment-7336009530), a dedicated lane-4 WebView2 environment, a separate window, its own data folder, a deny-by-default egress proxy and `disable_non_proxied_udp`. It is required before any bridge id leaves `dark`.
 - **Server dependencies:**
   - dewee#3232 for flow A;
   - dewee#3419 for B–E, including consent, grants, reconcile, run-liveness cancellation, requester-addressed delivery, metadata-only projection of app tool events, and the inert `app_output` kind;
