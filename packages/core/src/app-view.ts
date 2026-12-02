@@ -3,8 +3,10 @@
  * shared by every host. The proxy document itself is `contracts/app-view/proxy.html`; a
  * host serves it, with its placeholder filled by `fillAppViewProxy`, as the only document
  * of a separate origin, with `appViewProxyHeaders` as its response headers. Every host
- * serves the same bytes: today only the web dev server does; the web Worker and the
- * desktop app are pending, and supply no sandbox origin until they do. See `contracts/app-view/README.md` for
+ * serves the same bytes: the web dev server (`apps/web/dev/app-view-sandbox.ts`), the
+ * chat web Worker (on `DEWEE_CHAT_APP_VIEW_ORIGIN`, when an environment sets it) and, on
+ * Windows, the desktop app (`apps/desktop/src-tauri/src/app_view_scheme.rs`, landing with
+ * #134). A host that does not serve it supplies no sandbox origin and its views stay off. See `contracts/app-view/README.md` for
  * the wire protocol between the host page and the proxy.
  */
 
@@ -18,8 +20,10 @@ export const APP_VIEW_HOST_PLACEHOLDER = "__DEWEE_APP_VIEW_HOST_ORIGIN__";
 
 /**
  * The view's content policy, without `frame-ancestors`. Inline script and style, and
- * `data:` images, media and fonts only: no network, no frames and no navigation of
- * frames (so a view cannot navigate itself to carry data out), no workers, plugins, base
+ * `data:` images, media and fonts only: no fetch, subresource or navigation requests
+ * (WebRTC and preconnect are outside CSP; see #158), no frames and no navigation of
+ * frames (a view that navigates itself sends no HTTP request, though the refused navigation
+ * can still open a connection and a DNS lookup; see #158), no workers, plugins, base
  * URL or form targets. `'self'` appears nowhere, so the view cannot load from the proxy's
  * origin either. A view's own policy can only narrow this.
  */
@@ -43,31 +47,45 @@ export const APP_VIEW_CSP = [
 // scheme://host[:port], lowercase, with nothing after it.
 const ORIGIN = /^([a-z][a-z0-9+.-]*):\/\/([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::(\d{1,5}))?$/;
 const LOOPBACK = /^(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])$/;
+/** One DNS label: letters, digits and inner hyphens, never empty. */
+const LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+/** Schemes that name no server a frame could be served from, refused even as `scheme://localhost`. */
+const DENIED_SCHEMES = new Set(["javascript", "data", "vbscript", "blob", "file", "about"]);
 
 /**
  * Whether `value` is an exact origin a view proxy may be served from or framed by:
  * `https://host[:port]`; plain `http` only on a loopback host (`localhost`, `*.localhost`,
  * `127.0.0.1`, `[::1]`), as the desktop app's own schemes are on Windows; and a custom
  * scheme only as `scheme://localhost`, as they are on macOS and Linux. Compared as exact
- * strings, so it must already be in this form.
+ * strings, so it must already be in the form a browser reports: no default port (443 for
+ * `https`, 80 for `http`) and no leading zero, which a browser drops and the value would
+ * then never match. A host name is dot-separated labels, none empty and none starting or
+ * ending with a hyphen, so no trailing dot either.
  */
 export function isAppViewOrigin(value: string): boolean {
   const m = ORIGIN.exec(value);
   if (!m) return false;
   const [, scheme, host, port] = m;
-  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) return false;
+  if (!(host as string).startsWith("[") && !(host as string).split(".").every((label) => LABEL.test(label))) return false;
+  if (port !== undefined) {
+    const n = Number(port);
+    if (port.startsWith("0") || n < 1 || n > 65535) return false;
+    if ((scheme === "https" && n === 443) || (scheme === "http" && n === 80)) return false;
+  }
   if (scheme === "https") return true;
   if (scheme === "http") return LOOPBACK.test(host as string);
+  if (DENIED_SCHEMES.has(scheme as string)) return false;
   return host === "localhost" && port === undefined;
 }
 
 /**
  * The sandbox origin to frame views from, or null when views are off: `raw` must be an
  * exact origin (`isAppViewOrigin`) and must differ from the app's own origin, or the proxy,
- * and every message it relays, would sit inside the app.
+ * and every message it relays, would sit inside the app. The app's origin must be one the
+ * proxy can name as its host (`isAppViewOrigin`) too.
  */
 export function appViewOrigin(raw: string | undefined, appOrigin: string): string | null {
-  if (!raw || !isAppViewOrigin(raw) || raw === appOrigin) return null;
+  if (!raw || !isAppViewOrigin(raw) || !isAppViewOrigin(appOrigin) || raw === appOrigin) return null;
   return raw;
 }
 
@@ -118,6 +136,11 @@ const REFUSED_HEADERS = {
   "referrer-policy": "no-referrer",
 };
 
+/** The sandbox origin's refusal: 404 with no body for HEAD, and none of the proxy's headers. */
+export function appViewRefusal(method: string): AppViewSandboxResponse {
+  return { status: 404, headers: { ...REFUSED_HEADERS }, body: method === "HEAD" ? null : "Not found" };
+}
+
 /**
  * The sandbox origin's whole surface, for every host that serves it: `GET` or `HEAD` of `/`
  * returns `proxyDocument` (from `fillAppViewProxy`) with `appViewProxyHeaders`; any other
@@ -130,7 +153,7 @@ export function appViewSandboxResponse(
   proxyDocument: string,
   hostOrigin: string,
 ): AppViewSandboxResponse {
-  if (pathname !== "/") return { status: 404, headers: { ...REFUSED_HEADERS }, body: method === "HEAD" ? null : "Not found" };
+  if (pathname !== "/") return appViewRefusal(method);
   if (method !== "GET" && method !== "HEAD") {
     return { status: 405, headers: { ...REFUSED_HEADERS, allow: "GET, HEAD" }, body: "Method not allowed" };
   }

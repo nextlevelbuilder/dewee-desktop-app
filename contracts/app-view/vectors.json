@@ -61,6 +61,38 @@
       "valid": false
     },
     {
+      "value": "https://.",
+      "valid": false
+    },
+    {
+      "value": "https://a..b",
+      "valid": false
+    },
+    {
+      "value": "https://.example",
+      "valid": false
+    },
+    {
+      "value": "https://-a.example",
+      "valid": false
+    },
+    {
+      "value": "https://a-.example",
+      "valid": false
+    },
+    {
+      "value": "https://apps.example.",
+      "valid": false
+    },
+    {
+      "value": "http://dewee-app.localhost.",
+      "valid": false
+    },
+    {
+      "value": "https://xn--bcher-kva.example",
+      "valid": true
+    },
+    {
       "value": "https://example.com/",
       "valid": false
     },
@@ -85,6 +117,22 @@
       "valid": false
     },
     {
+      "value": "https://example.com:443",
+      "valid": false
+    },
+    {
+      "value": "http://localhost:80",
+      "valid": false
+    },
+    {
+      "value": "https://example.com:08443",
+      "valid": false
+    },
+    {
+      "value": "http://localhost:443",
+      "valid": true
+    },
+    {
       "value": "https://example.com:70000",
       "valid": false
     },
@@ -94,6 +142,30 @@
     },
     {
       "value": "javascript://localhost:1",
+      "valid": false
+    },
+    {
+      "value": "javascript://localhost",
+      "valid": false
+    },
+    {
+      "value": "data://localhost",
+      "valid": false
+    },
+    {
+      "value": "vbscript://localhost",
+      "valid": false
+    },
+    {
+      "value": "blob://localhost",
+      "valid": false
+    },
+    {
+      "value": "file://localhost",
+      "valid": false
+    },
+    {
+      "value": "about://localhost",
       "valid": false
     },
     {

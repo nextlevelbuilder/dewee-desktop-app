@@ -26,6 +26,8 @@ export interface BffSessionInfo {
   issuer: string | null;
   session: { user: BffUser; expiresAt: string } | null;
   csrfToken: string | null;
+  /** The origin this deployment serves mini-app views from; null while views are off. The panel validates it again. */
+  appViewOrigin: string | null;
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -33,7 +35,8 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 
 /** Reads `/bff/session`; anything malformed reads as "sign-in unavailable", never as signed in. */
 export function parseSessionInfo(v: unknown): BffSessionInfo {
-  const unavailable: BffSessionInfo = { signIn: "unavailable", issuer: null, session: null, csrfToken: null };
+  const appViewOrigin = (isRec(v) && str(v.appViewOrigin)) || null;
+  const unavailable: BffSessionInfo = { signIn: "unavailable", issuer: null, session: null, csrfToken: null, appViewOrigin };
   if (!isRec(v) || v.signIn !== "available") return unavailable;
   const issuer = str(v.issuer);
   if (!issuer || !/^https?:\/\/[^/]+$/.test(issuer)) return unavailable;
@@ -45,7 +48,7 @@ export function parseSessionInfo(v: unknown): BffSessionInfo {
     u && id && csrf
       ? { user: { id, email: str(u.email) ?? "", displayName: str(u.displayName) ?? "" }, expiresAt: str(s?.expiresAt) ?? "" }
       : null;
-  return { signIn: "available", issuer, session, csrfToken: session ? (csrf ?? null) : null };
+  return { signIn: "available", issuer, session, csrfToken: session ? (csrf ?? null) : null, appViewOrigin };
 }
 
 /**

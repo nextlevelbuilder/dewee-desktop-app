@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
+import { type AppViewSandboxResponse, appViewRefusal, appViewSandboxResponse, fillAppViewProxy } from "@dewee/core/app-view";
 import type { Plugin } from "vite";
-import { appViewSandboxResponse, fillAppViewProxy } from "../../../packages/core/src/app-view";
 
 /** The host name the development sandbox origin answers on, beside the app's own `localhost`. */
 export const DEV_APP_VIEW_HOST = "dewee-app-view.localhost";
@@ -19,22 +19,32 @@ export interface SandboxResponse {
 
 /**
  * Connect middleware that answers every request for `sandboxHost` (`host:port`) with the
- * sandbox origin's one response, and hands any other request on. A request for the
- * sandbox host never reaches the rest of the dev server, so that origin serves no app code.
+ * sandbox origin's one response, refuses its host name in any other form (another port, a
+ * trailing dot), and hands any other request on. A request for the sandbox host name never
+ * reaches the rest of the dev server, so it serves no app code.
  */
 export function appViewSandboxMiddleware(sandboxHost: string, proxyDocument: string, hostOrigin: string) {
   return (req: SandboxRequest, res: SandboxResponse, next: () => void): void => {
-    if (req.headers.host?.toLowerCase() !== sandboxHost) {
-      next();
+    const host = req.headers.host?.toLowerCase();
+    const method = req.method ?? "GET";
+    if (host !== sandboxHost) {
+      if (host !== undefined && hostName(host) === hostName(sandboxHost)) send(res, appViewRefusal(method));
+      else next();
       return;
     }
     // The raw path, not a parsed URL: "//other/" must not turn into "/".
     const pathname = (req.url ?? "/").split("?")[0] ?? "";
-    const reply = appViewSandboxResponse(req.method ?? "GET", pathname, proxyDocument, hostOrigin);
-    res.statusCode = reply.status;
-    for (const [name, value] of Object.entries(reply.headers)) res.setHeader(name, value);
-    res.end(reply.body ?? undefined);
+    send(res, appViewSandboxResponse(method, pathname, proxyDocument, hostOrigin));
   };
+}
+
+/** A Host header's name as DNS compares it: without its port or a trailing dot. */
+const hostName = (host: string) => host.replace(/:\d*$/, "").replace(/\.$/, "");
+
+function send(res: SandboxResponse, reply: AppViewSandboxResponse): void {
+  res.statusCode = reply.status;
+  for (const [name, value] of Object.entries(reply.headers)) res.setHeader(name, value);
+  res.end(reply.body ?? undefined);
 }
 
 /**
