@@ -19,23 +19,26 @@ export function useAgents() {
   const { transport } = useRuntime();
   const ws = useScope();
   const queryKey = [ws, "agents.list"];
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     queryFn: async () => parseAgentList(await transport.request("agents.list")),
   });
+  // The key goes with the result so a Try again held in place belongs to this workspace's read.
+  return { ...query, queryKey };
 }
 
 export function useAgentProfile(agentId: string | undefined) {
   const { transport } = useRuntime();
   const ws = useScope();
   const queryKey = [ws, "agent.identity.get", agentId];
-  return useQuery({
+  const query = useQuery({
     queryKey,
     enabled: Boolean(agentId),
     ...useReadRetry(queryKey),
     queryFn: async () => parseAgentProfile(await transport.request("agent.identity.get", { agentId }), agentId ?? ""),
   });
+  return { ...query, queryKey };
 }
 
 /**

@@ -21,9 +21,13 @@ export interface TimelineProps {
   steps: RunStep[];
   planned?: { title: string; detail: string }[];
   loading: boolean;
-  /** The failed read, if any; its kind decides whether Retry is offered. */
+  /** The read failed, or its failure is held in place while a retry runs. */
+  failed: boolean;
+  /** The failure to explain; its kind decides whether Try again is offered. */
   error: unknown;
   onRetry: () => void;
+  /** A Try again is in flight: its button stays in place, inert, so focus stays on it. */
+  busy: boolean;
   /** Action offered when retrying cannot help. */
   next?: ReactNode;
   note?: string;
@@ -31,7 +35,7 @@ export interface TimelineProps {
 }
 
 /** Run steps: done = success, current = accent and bold, pending = dashed and muted. Each carries a text state. */
-export function RunTimeline({ steps, planned = [], loading, error, onRetry, next, note, empty }: TimelineProps) {
+export function RunTimeline({ steps, planned = [], loading, failed, error, onRetry, busy, next, note, empty }: TimelineProps) {
   const t = useT(mcpTaskMessages);
   const typeLabel = (type: string) => {
     const k = TYPE_KEYS.find((x) => x === type);
@@ -50,9 +54,9 @@ export function RunTimeline({ steps, planned = [], loading, error, onRetry, next
         <div style={{ marginTop: 14 }}>
           <Skeleton lines={4} />
         </div>
-      ) : error ? (
+      ) : failed ? (
         <div style={{ marginTop: 14 }}>
-          <LoadError error={error} onRetry={onRetry} next={next} />
+          <LoadError error={error} onRetry={onRetry} busy={busy} next={next} />
         </div>
       ) : rows.length === 0 ? (
         <p className="small muted">{empty}</p>

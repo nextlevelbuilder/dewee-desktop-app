@@ -60,6 +60,8 @@ export function useErrorText() {
         return t("errSecureStore", { store });
       case "account-limit":
         return t("errAccountLimit");
+      case "local-check":
+        return t("errLocalCheck");
       case "failed":
         return t("errFailed");
     }

@@ -65,6 +65,11 @@ export function HandoffCard({
           <p className="sub s13" style={{ margin: 0 }}>
             {waiting ? t(platform === "desktop" ? "waitingBodyDesktop" : "waitingBodyWeb", { host: shownHost }) : t("starting")}
           </p>
+          {waiting && signIn.hint === "other-account" && (
+            <p className="s13" style={{ margin: 0 }}>
+              {t("hintOtherAccount")}
+            </p>
+          )}
         </div>
         {signIn.simulated && <div className="small muted">{t("demoApproval")}</div>}
         <div className="row wrap">

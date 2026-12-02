@@ -1,7 +1,7 @@
 import { createContext, createElement, type ReactNode, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
-import type { ServerChoice, ServerInfo, SignedInAccount } from "./sign-in-flow";
+import type { ServerChoice, ServerInfo, SignedInAccount, SignInHint } from "./sign-in-flow";
 
 /**
  * Something the person should know about how the last session ended.
@@ -38,11 +38,15 @@ export interface SignInAdapter {
   discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
   /**
    * Start the trusted browser handoff. Call `onWaiting` once the browser step is
-   * pending. Resolve only after the session exists and `getSession()` already reports
+   * pending, and `onHint` (when given) with what the person should know while it is,
+   * or `null` once that no longer applies. Resolve only after the session exists and `getSession()` already reports
    * it as signed in, so screens that follow the session see the user signed in.
    * Must honour `signal` (cancel and expiry) and leave nothing behind when aborted.
    */
-  begin(server: ServerInfo, opts: { signal: AbortSignal; onWaiting: (expiresAt: number) => void }): Promise<SignedInAccount>;
+  begin(
+    server: ServerInfo,
+    opts: { signal: AbortSignal; onWaiting: (expiresAt: number) => void; onHint?: (hint: SignInHint | null) => void },
+  ): Promise<SignedInAccount>;
   /** Re-open the pending browser step, when the platform supports it. */
   reopen?(): void;
   /**
