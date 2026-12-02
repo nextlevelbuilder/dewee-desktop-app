@@ -1,8 +1,10 @@
 //! The session manager against the fake issuer: sign-in through the loopback, refresh
 //! rotation, sign-out, store failures, relay errors and the chat stream.
 
+use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +17,7 @@ use super::api::{Api, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
+use super::peer::{self, SameUser, Unchecked};
 use super::secret::Secret;
 use super::session::{
     AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager, SessionSnapshot,
@@ -30,6 +33,9 @@ enum Browser {
     Deny,
     /// A request with a guessed `state` reaches the loopback before the real callback.
     ForgedThenApprove,
+    /// Another account on the computer approves with the exact sign-in address and its
+    /// browser follows the redirect to the loopback.
+    OtherAccount,
     Ignore,
 }
 
@@ -40,6 +46,10 @@ struct Harness {
     manager: Arc<SessionManager>,
     events: Arc<Mutex<Vec<SessionView>>>,
     opened: Arc<Mutex<Vec<String>>>,
+    /// The system does not let the app look up a connection's account.
+    table_unreadable: Arc<AtomicBool>,
+    /// The browser opens the listener's `/start` instead of the authorization URL.
+    start_page: bool,
 }
 
 impl Harness {
@@ -58,7 +68,19 @@ impl Harness {
         browser: Browser,
         callback_timeout: Duration,
     ) -> Self {
-        Self::build_with(server, store, browser, callback_timeout, test_path())
+        Self::build_with(server, store, browser, callback_timeout, test_path(), false)
+    }
+
+    /// The browser opens the listener's `/start`, as on Linux.
+    async fn with_start_page(browser: Browser) -> Self {
+        Self::build_with(
+            FakeServer::start().await,
+            MemoryStore::default(),
+            browser,
+            Duration::from_secs(10),
+            test_path(),
+            true,
+        )
     }
 
     fn build_with(
@@ -67,16 +89,30 @@ impl Harness {
         browser: Browser,
         callback_timeout: Duration,
         tombstones: PathBuf,
+        start_page: bool,
     ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let opened = Arc::new(Mutex::new(Vec::new()));
+        let table_unreadable = Arc::new(AtomicBool::new(false));
+        // Listener ports whose connections come from another account.
+        let others = Arc::new(Mutex::new(HashSet::new()));
         let port = server.port;
         let (seen, browsed, fake) = (events.clone(), opened.clone(), server.clone());
+        let (unreadable, other_listeners) = (table_unreadable.clone(), others.clone());
+        let same_user: SameUser = Arc::new(move |_peer, local: SocketAddr| {
+            if unreadable.load(Ordering::SeqCst) {
+                return Err(Unchecked);
+            }
+            Ok(!others.lock().unwrap().contains(&local.port()))
+        });
         let host = Host {
             api: Api::new().unwrap(),
             accounts: Accounts::new(Arc::new(store.clone())),
             open_browser: Box::new(move |url: &str| {
                 browsed.lock().unwrap().push(url.to_string());
+                if matches!(browser, Browser::OtherAccount) {
+                    other_listeners.lock().unwrap().insert(listener_port(url));
+                }
                 let (fake, url) = (fake.clone(), url.to_string());
                 tokio::spawn(async move { visit(&fake, &url, browser).await });
                 Ok(())
@@ -87,6 +123,8 @@ impl Harness {
             resolve_issuer: Box::new(move |_, _| Ok(Issuer::local_for_tests(port))),
             callback_timeout,
             tombstones: Tombstones::new(Some(tombstones.clone())),
+            owner_lookups: vec![peer::fixed(same_user)],
+            start_page,
         };
         Self {
             server,
@@ -95,6 +133,8 @@ impl Harness {
             manager: Arc::new(SessionManager::new(host)),
             events,
             opened,
+            table_unreadable,
+            start_page,
         }
     }
 
@@ -111,12 +151,13 @@ impl Harness {
             browser,
             Duration::from_secs(10),
             self.tombstones.clone(),
+            self.start_page,
         )
     }
 
     async fn sign_in(&self) -> AccountView {
         self.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_or_else(|e| panic!("sign-in failed: {e:?}"))
     }
@@ -141,18 +182,26 @@ async fn visit(server: &FakeServer, url: &str, browser: Browser) {
     let approve = match browser {
         Browser::Ignore => return,
         Browser::Deny => false,
-        Browser::Approve | Browser::ForgedThenApprove => true,
+        Browser::Approve | Browser::ForgedThenApprove | Browser::OtherAccount => true,
     };
+    // A start page answers with a redirect to the authorization URL, or not at all.
+    let authorize = if is_start_page(url) {
+        let answer = get(listener_port(url), "/start").await;
+        let Some(location) = answer
+            .lines()
+            .find_map(|line| line.strip_prefix("Location: "))
+        else {
+            return;
+        };
+        location.to_string()
+    } else {
+        url.to_string()
+    };
+    let url = authorize.as_str();
     let Some(target) = server.authorize(url, approve) else {
         return;
     };
-    let redirect = url::Url::parse(url)
-        .unwrap()
-        .query_pairs()
-        .find(|(k, _)| k == "redirect_uri")
-        .map(|(_, v)| url::Url::parse(&v).unwrap())
-        .unwrap();
-    let port = redirect.port().unwrap();
+    let port = redirect_port(url);
     if matches!(browser, Browser::ForgedThenApprove) {
         let forged = target.replace("state=", "state=forged");
         assert!(get(port, &forged).await.starts_with("HTTP/1.1 400"));
@@ -160,9 +209,33 @@ async fn visit(server: &FakeServer, url: &str, browser: Browser) {
     get(port, &target).await;
 }
 
+/// Whether `url` is the listener's start page. The fake issuer is on `127.0.0.1` too.
+fn is_start_page(url: &str) -> bool {
+    url::Url::parse(url).unwrap().path() == "/start"
+}
+
+/// The listener's port: the start page's own, or the one in the `redirect_uri`.
+fn listener_port(url: &str) -> u16 {
+    if is_start_page(url) {
+        url::Url::parse(url).unwrap().port().unwrap()
+    } else {
+        redirect_port(url)
+    }
+}
+
+/// The loopback port in a sign-in address's `redirect_uri`.
+fn redirect_port(url: &str) -> u16 {
+    url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .and_then(|(_, v)| url::Url::parse(&v).unwrap().port())
+        .unwrap()
+}
+
 async fn get(port: u16, target: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut page = String::new();
     let _ = stream.read_to_string(&mut page).await;
@@ -219,7 +292,7 @@ async fn a_declined_callback_stores_nothing() {
     let h = Harness::new(Browser::Deny).await;
     let outcome = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {})
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
         .await;
     assert_eq!(outcome.unwrap_err(), AuthFailure::Denied);
     assert_eq!(h.stored_tokens(), 0);
@@ -247,7 +320,7 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -258,9 +331,13 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     let (manager, signal) = (h.manager.clone(), waiting.clone());
     let task = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, move |_| {
-                signal.notify_one()
-            })
+            .begin(
+                "",
+                "self-hosted",
+                PageLocale::En,
+                move |_| signal.notify_one(),
+                |_| {},
+            )
             .await
     });
     waiting.notified().await;
@@ -307,7 +384,7 @@ async fn refuses_to_start_without_the_secure_store() {
     h.store.broken.store(true, Ordering::SeqCst);
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::SecureStore
@@ -316,6 +393,119 @@ async fn refuses_to_start_without_the_secure_store() {
         h.opened.lock().unwrap().is_empty(),
         "the browser must not open"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refuses_to_start_when_the_system_blocks_the_account_check() {
+    let h = Harness::new(Browser::Approve).await;
+    h.table_unreadable.store(true, Ordering::SeqCst);
+    let failure = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failure, AuthFailure::LocalCheck);
+    assert_eq!(
+        serde_json::to_value(AuthError::from(failure)).unwrap(),
+        json!({ "reason": "local-check" })
+    );
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser must not open"
+    );
+    assert_eq!(h.stored_tokens(), 0);
+
+    // Once the system allows the check again, sign-in works.
+    h.table_unreadable.store(false, Ordering::SeqCst);
+    assert_eq!(h.sign_in().await.user.name, "lan");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callback_from_another_account_does_not_sign_in() {
+    let server = FakeServer::start().await;
+    let h = Harness::build(
+        server,
+        MemoryStore::default(),
+        Browser::OtherAccount,
+        Duration::from_secs(1),
+    );
+    assert_eq!(
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .await
+            .unwrap_err(),
+        AuthFailure::Expired
+    );
+    assert_eq!(h.opened.lock().unwrap().len(), 1);
+    assert!(!matches!(h.manager.session(), SessionView::SignedIn { .. }));
+    assert_eq!(h.stored_tokens(), 0);
+    assert_eq!(h.server.with(|s| s.live_families()), 0);
+}
+
+/// The address is the listener's own `/start`, with nothing secret in it.
+fn assert_start_page(opened: &str) {
+    let parsed = url::Url::parse(opened).unwrap();
+    assert_eq!(
+        (
+            parsed.scheme(),
+            parsed.host_str(),
+            parsed.path(),
+            parsed.query()
+        ),
+        ("http", Some("127.0.0.1"), "/start", None),
+        "{opened}"
+    );
+    assert!(
+        !opened.contains("state") && !opened.contains("code_challenge"),
+        "{opened}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_opens_a_start_page_without_the_secrets() {
+    let h = Harness::with_start_page(Browser::Approve).await;
+    assert_eq!(h.sign_in().await.user.name, "lan");
+    let opened = h.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_start_page(&opened[0]);
+    assert_eq!(h.stored_tokens(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_sign_in_page_again_opens_the_same_start_page() {
+    let h = Harness::with_start_page(Browser::Ignore).await;
+    let waiting = Arc::new(Notify::new());
+    let (manager, signal) = (h.manager.clone(), waiting.clone());
+    let task = tokio::spawn(async move {
+        manager
+            .begin(
+                "",
+                "self-hosted",
+                PageLocale::En,
+                move |_| signal.notify_one(),
+                |_| {},
+            )
+            .await
+    });
+    waiting.notified().await;
+    h.manager.reopen().unwrap();
+    let opened = h.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[0], opened[1]);
+    assert_start_page(&opened[0]);
+    // Both lead to the same authorization URL, with this sign-in's secrets.
+    let port = url::Url::parse(&opened[0]).unwrap().port().unwrap();
+    for _ in 0..2 {
+        let answer = get(port, "/start").await;
+        let location = answer
+            .lines()
+            .find_map(|line| line.strip_prefix("Location: "))
+            .unwrap_or_else(|| panic!("{answer}"));
+        assert!(location.contains("code_challenge=") && location.contains("state="));
+        assert_eq!(redirect_port(location), port);
+    }
+    h.manager.cancel();
+    assert_eq!(task.await.unwrap().unwrap_err(), AuthFailure::Cancelled);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -852,6 +1042,7 @@ async fn sign_out_says_so_when_the_device_may_still_hold_the_sign_in() {
         Browser::Approve,
         Duration::from_secs(10),
         blocker.join("signed-out-accounts.json"),
+        false,
     );
     let account = h.sign_in().await;
     h.store.broken.store(true, Ordering::SeqCst);
@@ -1284,7 +1475,7 @@ async fn a_cancel_that_arrives_during_the_exchange_keeps_nothing() {
     let manager = h.manager.clone();
     let attempt = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
     });
     h.server.arrived.notified().await;
@@ -1309,7 +1500,7 @@ async fn a_full_device_is_explained_before_the_browser_opens() {
     }
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {})
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::AccountLimit

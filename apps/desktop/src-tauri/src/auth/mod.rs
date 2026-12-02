@@ -7,6 +7,7 @@
 pub mod api;
 pub mod issuer;
 pub mod loopback;
+pub mod peer;
 pub mod secret;
 pub mod session;
 pub mod store;

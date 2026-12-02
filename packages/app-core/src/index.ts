@@ -6,7 +6,7 @@ export {
   SignInAdapterProvider,
   type SignInSession,
 } from "./features/start/sign-in-adapter";
-export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure } from "./features/start/sign-in-flow";
+export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure, type SignInHint } from "./features/start/sign-in-flow";
 export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
 export { type Platform, type Runtime, RuntimeProvider, useAvailability, useConnectionState, useLocale, useRuntime, useT } from "./runtime";
 export { type DockApp, useDock } from "./shell/mini-app-dock";
