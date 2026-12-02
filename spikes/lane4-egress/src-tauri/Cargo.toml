@@ -1,0 +1,28 @@
+# Lane-4 egress isolation spike (#158). A throwaway Windows test app, never shipped and
+# not part of the Dewee Desktop build. It mirrors the app's command ACL (an app manifest
+# plus a capability for the main window) and adds a lane-4 view in its own WebView2
+# environment, as a separate window or as a child webview. See ../run.mjs.
+
+[package]
+name = "lane4-egress-spike"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Standalone: not a member of any workspace.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+# Pinned to the versions in apps/desktop/src-tauri/Cargo.lock.
+tauri = { version = "=2.13.0", features = ["custom-protocol"] }
+serde_json = "1"
+
+[features]
+# The child-webview shape needs `Window::add_child`, which Tauri gates behind `unstable`.
+# Cargo unifies features per build, so this switches `unstable` on for the whole tauri
+# and tauri-runtime-wry build, main window included.
+child-webview = ["tauri/unstable"]
