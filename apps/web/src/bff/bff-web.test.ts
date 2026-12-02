@@ -73,7 +73,7 @@ describe("capability gating", () => {
       fakeBff({}).fetch,
       fakeBff({ "GET /bff/session": () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }) }).fetch,
     ]) {
-      expect(await probeBff({ fetch, nav: nav(), timeoutMs: 2_500 })).toEqual({ status: "unavailable" });
+      expect(await probeBff({ fetch, nav: nav(), timeoutMs: 2_500 })).toEqual({ status: "unavailable", appViewOrigin: null });
     }
   });
 
@@ -129,10 +129,31 @@ describe("capability gating", () => {
     expect(parseSessionInfo({ ...SESSION, appViewOrigin: sandbox }).appViewOrigin).toBe(sandbox);
     for (const appViewOrigin of [null, "", 42, { origin: sandbox }])
       expect(parseSessionInfo({ ...SESSION, appViewOrigin }).appViewOrigin).toBeNull();
-    expect((await boot({ "GET /bff/session": () => Response.json({ ...SESSION, appViewOrigin: sandbox }) })).parts.appViewOrigin).toBe(
-      sandbox,
-    );
-    expect((await boot({})).parts.appViewOrigin).toBeNull();
+    const probe = (body: unknown) =>
+      probeBff({
+        fetch: fakeBff({ "GET /bff/session": () => Response.json(body), "GET /bff/api/workspaces": workspaces }).fetch,
+        nav: nav(),
+        timeoutMs: 2_500,
+      });
+    // Signed in: unchanged, and the origin comes along.
+    const ready = await probe({ ...SESSION, appViewOrigin: sandbox });
+    expect([ready.status, ready.status === "ready" && ready.appViewOrigin]).toEqual(["ready", sandbox]);
+    const plain = await probe(SESSION);
+    expect([plain.status, plain.status === "ready" && plain.appViewOrigin]).toEqual(["ready", null]);
+    // No sign-in offered (the signed-out or demo start-up): the origin still comes along.
+    expect(await probe({ signIn: "unavailable", reason: "disabled", appViewOrigin: sandbox })).toEqual({
+      status: "unavailable",
+      appViewOrigin: sandbox,
+    });
+    // The Worker sends none while the setting is unset or unusable, and a missing BFF none at all.
+    expect(await probe({ signIn: "unavailable", reason: "disabled", appViewOrigin: null })).toEqual({
+      status: "unavailable",
+      appViewOrigin: null,
+    });
+    expect(await probeBff({ fetch: fakeBff({}).fetch, nav: nav(), timeoutMs: 2_500 })).toEqual({
+      status: "unavailable",
+      appViewOrigin: null,
+    });
   });
 
   it("restores a signed-in session with the first open workspace and live chat capabilities only", async () => {

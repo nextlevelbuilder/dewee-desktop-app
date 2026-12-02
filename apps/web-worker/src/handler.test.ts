@@ -170,6 +170,19 @@ describe("mini-app view sandbox origin", () => {
     expect(body.appViewOrigin).toBe(SANDBOX);
   });
 
+  it("tells a page where views are served from with sign-in off or unconfigured, as the demo start-up needs", async () => {
+    for (const vars of [
+      { ...WITH_VIEWS, DEWEE_CHAT_SIGN_IN_ENABLED: "0" },
+      { ...WITH_VIEWS, DEWEE_CHAT_WEB_CLIENT_SECRET: undefined },
+    ]) {
+      const h = createHarness(vars);
+      const body = (await (await handle(req("/bff/session"), h.deps)).json()) as { signIn: string; appViewOrigin: string | null };
+      expect(body).toMatchObject({ signIn: "unavailable", appViewOrigin: SANDBOX });
+      expect((await handle(req("/"), h.deps)).headers.get("content-security-policy")).toContain(`frame-src ${SANDBOX};`);
+      expect((await handle(atSandbox("/"), h.deps)).status).toBe(200);
+    }
+  });
+
   it("turns views off when the setting is unset, malformed or the app's own origin", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const value of [

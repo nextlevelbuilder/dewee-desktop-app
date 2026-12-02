@@ -19,13 +19,15 @@ export const BFF_CAPABILITIES = createCapabilities({ chat: "live", agents: "live
 export interface BffParts {
   adapter: BffSignInAdapter & SignInAdapter;
   parts: { transport: Transport; capabilities: Capabilities };
-  /** Where this deployment serves mini-app views from, as `/bff/session` reported it; null while views are off. */
-  appViewOrigin: string | null;
 }
 
+/**
+ * `appViewOrigin` is where this deployment serves mini-app views from, as `/bff/session`
+ * reported it, whether or not sign-in is offered; null while views are off or the BFF is missing.
+ */
 export type BffProbe =
-  | { status: "ready"; bff: BffParts }
-  | { status: "unavailable" }
+  | { status: "ready"; bff: BffParts; appViewOrigin: string | null }
+  | { status: "unavailable"; appViewOrigin: string | null }
   | { status: "unreachable" }
   /** `retryAfterMs` is the wait the answer asked for (`Retry-After`), when it gave one. */
   | { status: "busy"; retryAfterMs?: number };
@@ -44,7 +46,7 @@ export interface BffBootOptions extends BffAdapterOptions {
  */
 function failedProbe(error: unknown): BffProbe {
   if (!(error instanceof RpcError)) return { status: "unreachable" };
-  if (error.code === "NOT_FOUND") return { status: "unavailable" };
+  if (error.code === "NOT_FOUND") return { status: "unavailable", appViewOrigin: null };
   if (error.code === "RATE_LIMITED")
     return error.retryAfterMs === undefined ? { status: "busy" } : { status: "busy", retryAfterMs: error.retryAfterMs };
   return { status: "unreachable" };
@@ -58,7 +60,7 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
   } catch (error) {
     return failedProbe(error);
   }
-  if (info.signIn !== "available" || !info.issuer) return { status: "unavailable" };
+  if (info.signIn !== "available" || !info.issuer) return { status: "unavailable", appViewOrigin: info.appViewOrigin };
   const adapter = new BffSignInAdapter(client, info.issuer, opts.nav, opts);
   const transport = new BffTransport(client, adapter);
   adapter.onChange((session) => transport.sessionChanged(session.status === "signed-in"));
@@ -67,7 +69,7 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
     if (adapter.stopped()?.reason === "account-changed") transport.abortStreams();
   });
   await adapter.restore(info, AbortSignal.timeout(WORKSPACE_READ_MS)).catch(() => undefined);
-  return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES }, appViewOrigin: info.appViewOrigin } };
+  return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES } }, appViewOrigin: info.appViewOrigin };
 }
 
 /**
