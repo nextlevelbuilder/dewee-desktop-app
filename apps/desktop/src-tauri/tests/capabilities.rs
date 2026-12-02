@@ -1,8 +1,7 @@
 //! Every capability file applies to the main webview only.
 //!
-//! Tauri grants a capability to a webview when its label matches `webviews` or when its
-//! window's label matches `windows`. A window entry would reach every webview the window
-//! holds, so capabilities name the main webview by its label and carry no window entry.
+//! Capabilities name the main webview by its label (`webviews`), the field Tauri
+//! recommends for fine-grained access control, and carry no `windows` entry.
 
 use serde_json::{json, Value};
 use std::fs;
