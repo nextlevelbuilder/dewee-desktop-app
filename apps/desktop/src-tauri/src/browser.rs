@@ -110,6 +110,30 @@ mod tests {
         assert_eq!((SIGN_IN, START_PAGE), (Handoff::System, false));
     }
 
+    /// The real `NSWorkspace` hand-off, off the main thread as the sign-in command calls
+    /// it, with addresses that open nothing: no address at all, and a scheme no app
+    /// handles. Opening a real address would start a browser, so that is not run here.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reports_an_address_the_system_cannot_open() {
+        let (empty, unhandled) = std::thread::spawn(|| {
+            (
+                open_with_system(""),
+                open_with_system("dewee-no-handler-test:start"),
+            )
+        })
+        .join()
+        .expect("the hand-off works off the main thread");
+        assert_eq!(
+            empty,
+            Err("the sign-in address is not a valid URL".to_string())
+        );
+        assert_eq!(
+            unhandled,
+            Err("the system could not open the browser".to_string())
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_opens_the_start_page_through_the_opener() {
