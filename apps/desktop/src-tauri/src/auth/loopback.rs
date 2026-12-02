@@ -1436,3 +1436,129 @@ mod tests {
         ));
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod qa_linux_probe {
+    use super::*;
+    use crate::auth::peer;
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+    use tokio::io::AsyncReadExt;
+
+    fn dir() -> String {
+        std::env::var("QA_DIR").unwrap()
+    }
+
+    /// The lookup each mode uses, and its name.
+    fn check() -> (SameUser, &'static str) {
+        let all = peer::for_this_platform();
+        match std::env::var("QA_MODE").as_deref() {
+            Ok("control") => (Arc::new(|_, _| Ok(true)), "accept-all"),
+            Ok("proc") => (peer::choose(&all[1..]).expect("table lookup"), "table"),
+            _ => {
+                let name = if peer::choose(&all[..1]).is_ok() { "sock_diag" } else { "table" };
+                (peer::choose(&all).expect("lookup"), name)
+            }
+        }
+    }
+
+    fn put(name: &str, text: &str) {
+        let tmp = format!("{}/{name}.tmp", dir());
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::rename(&tmp, format!("{}/{name}", dir())).unwrap();
+    }
+
+    /// One sign-in wait, opened through the real opener with the start address.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn qa_linux_listener() {
+        let state = std::fs::read_to_string(format!("{}/state", dir())).unwrap();
+        let state = state.trim().to_string();
+        let authorize = format!(
+            "https://issuer.example/oauth/client/authorize?code_challenge=qa&state={state}"
+        );
+        let (check, name) = check();
+        put("backend", name);
+        let mut loopback = Loopback::bind(check).await.unwrap();
+        let start = loopback.serve_start(&authorize);
+        put("start-url", &start);
+        put("port", &loopback.port.to_string());
+        let opened = tauri_plugin_opener::open_url(&start, None::<&str>);
+        put("opener", &format!("{opened:?}"));
+        let (_cancel, rx) = oneshot::channel();
+        let outcome = loopback
+            .wait(&state, Duration::from_secs(150), rx, PageLocale::En)
+            .await;
+        put(
+            "outcome",
+            &match outcome {
+                Ok(code) => format!("ok:{}", code.expose()),
+                Err(e) => format!("err:{e:?}"),
+            },
+        );
+    }
+
+    /// The browser's one request while the flood runs, many times over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn qa_linux_flood() {
+        let (check, name) = check();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let local = listener.local_addr().unwrap();
+        let _client = std::net::TcpStream::connect(local).unwrap();
+        let (_accepted, me) = listener.accept().unwrap();
+        let started = Instant::now();
+        for _ in 0..10 {
+            assert_eq!(check(me, local), Ok(true));
+        }
+        let lookup = started.elapsed() / 10;
+        let trials = 20;
+        let mut kinds: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut worst = Duration::ZERO;
+        for _ in 0..trials {
+            let start = std::env::var("QA_TARGET").as_deref() == Ok("start");
+            let mut loopback = Loopback::bind(check.clone()).await.unwrap();
+            if start {
+                loopback.serve_start("https://issuer.example/oauth/client/authorize?state=dummy-state");
+            }
+            let port = loopback.port;
+            put("port", &port.to_string());
+            let (_cancel, rx) = oneshot::channel();
+            let waiter = tokio::spawn(loopback.wait(
+                "dummy-state",
+                Duration::from_secs(10),
+                rx,
+                PageLocale::En,
+            ));
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let began = Instant::now();
+            let request = if start {
+                format!("GET /start HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            } else {
+                format!("GET /callback?code=dfc_ok&state=dummy-state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            };
+            let kind = match TcpStream::connect(("127.0.0.1", port)).await {
+                Err(_) => "refused",
+                Ok(mut stream) => {
+                    let _ = stream.write_all(request.as_bytes()).await;
+                    let mut out = Vec::new();
+                    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
+                    if out.starts_with(b"HTTP/1.1 200") || out.starts_with(b"HTTP/1.1 302") {
+                        "ok"
+                    } else if out.is_empty() {
+                        "empty"
+                    } else {
+                        "other"
+                    }
+                }
+            };
+            worst = worst.max(began.elapsed());
+            *kinds.entry(kind).or_default() += 1;
+            waiter.abort();
+        }
+        put(
+            "flood-result",
+            &format!("lookup {name} {lookup:?}; first attempt {kinds:?} of {trials}; worst {worst:?}"),
+        );
+    }
+}
