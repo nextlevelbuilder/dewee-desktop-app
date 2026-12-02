@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import type { Transport } from "@dewee/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -6,6 +7,33 @@ import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, 
 import { retryOnce, sendFailure } from "./errors";
 import { parseAgentEvent, parseHistory } from "./parse";
 import { useConversationScope } from "./scope";
+import type { ChatMessage } from "./types";
+import {
+  checksInFlight,
+  forgetUnkept,
+  isUnsettled,
+  keptUnsettled,
+  onSendSettled,
+  recordUnsettled,
+  sendsInFlight,
+  settleSend,
+} from "./unsettled";
+import { signOutsSettled, useVerifiedKey } from "./verified-key";
+
+/** One conversation's history query, the same for the screen's observer and for a "Check and retry". */
+function historyQuery(
+  transport: Transport,
+  c: { scope: string; agentId?: string; sessionKey?: string; meId?: string; ownSession: boolean },
+) {
+  return {
+    queryKey: ["conversation", c.scope, "chat.history", c.agentId, c.sessionKey],
+    queryFn: async () =>
+      parseHistory(await transport.request("chat.history", { agentId: c.agentId, sessionKey: c.sessionKey }), {
+        meId: c.meId,
+        ownSession: c.ownSession,
+      }),
+  };
+}
 
 export interface ChatTarget {
   agentId: string;
@@ -25,6 +53,8 @@ export interface ChatTarget {
    */
   routing?: boolean;
 }
+
+const NO_MESSAGES: ChatMessage[] = [];
 
 function newClientId(): string {
   return `c-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -58,34 +88,92 @@ export function useChatSession(target: ChatTarget | null) {
   const [stopError, setStopError] = useState(false);
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
-  const inflight = useRef(new Set<string>());
   /** What the user last asked and of whom, so "Ask again" reaches the same agent. */
   const lastAsk = useRef<{ text: string; to: string } | null>(null);
   const agentId = target?.agentId;
   const sessionKey = target?.sessionKey;
   const ownSession = !!target?.ownSession;
   const routing = !!target?.routing;
+  const conversation = agentId && sessionKey ? JSON.stringify([agentId, sessionKey]) : null;
+  // Unsettled messages are kept across switches only under a verified identity key.
+  const keepKey = useVerifiedKey(conversation);
+  const owner = keepKey ?? (conversation ? JSON.stringify(["unverified", scope, conversation]) : undefined);
+  /** The owner on screen now, read after an await to tell whether the user switched away meanwhile. */
+  const ownerNow = useRef(owner);
+  ownerNow.current = owner;
+  const queryClient = useQueryClient();
+  /** The conversation under the shell's account and workspace; the owner may change within it as verification does. */
+  const base = conversation ? JSON.stringify([scope, conversation]) : undefined;
+  const lastBase = useRef<string | undefined>(undefined);
+  /** Earlier owners of the conversation on screen, so a send outcome under one still reaches it. */
+  const aliases = useRef(new Set<string>());
+  /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
+  const current = state.owner === owner;
 
   const history = useQuery({
-    queryKey: ["conversation", scope, "chat.history", agentId, sessionKey],
-    queryFn: async () => parseHistory(await transport.request("chat.history", { agentId, sessionKey }), { meId: me?.id, ownSession }),
+    ...historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession }),
     enabled: !!agentId && !!sessionKey,
     retry: retryOnce,
     // The transport, not the browser's online flag, knows whether the Gateway is reachable.
     networkMode: "always",
   });
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new conversation or account starts from a clean slate
+  // A new conversation or identity starts clean, apart from its own kept unsettled messages.
+  // When only verification changed (the sign-in adapter finished loading, say), the same
+  // conversation under the same account keeps what it shows and moves to the new owner.
+  // Without a conversation (its entry is gone from the list, say) the state is held, not
+  // shown, so nothing unverified is dropped without the leave prompt.
   useEffect(() => {
-    dispatch({ type: "reset" });
-    setStopError(false);
-    inflight.current.clear();
-    lastAsk.current = null;
-  }, [scope, agentId, sessionKey]);
+    if (!owner) return;
+    const keep = !!keepKey && keepKey === owner;
+    const local = keep ? keptUnsettled(owner) : [];
+    const prev = stateRef.current;
+    if (prev.owner && prev.owner !== owner) {
+      // Without a verified key nothing is kept: leaving the conversation ends its messages
+      // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
+      if (!prev.keep) forgetUnkept(prev.owner);
+      else if (base === lastBase.current) recordUnsettled(prev.owner, [], true);
+    }
+    if (base === lastBase.current) {
+      if (prev.owner && prev.owner !== owner) aliases.current.add(prev.owner);
+      dispatch({ type: "retag", owner, keep, local });
+    } else {
+      aliases.current.clear();
+      dispatch({ type: "reset", owner, keep, local });
+      setStopError(false);
+      lastAsk.current = null;
+    }
+    lastBase.current = base;
+  }, [owner, keepKey, base]);
 
+  // Closing the screen ends a conversation without a verified key; a kept one stays.
+  useEffect(
+    () => () => {
+      const s = stateRef.current;
+      if (s.owner && !s.keep) forgetUnkept(s.owner);
+    },
+    [],
+  );
+
+  // Keep the store in step with this conversation, under the owner the state belongs to.
   useEffect(() => {
-    if (history.data) dispatch({ type: "history", messages: history.data });
-  }, [history.data]);
+    if (state.owner) recordUnsettled(state.owner, state.local, !!state.keep);
+  }, [state.owner, state.keep, state.local]);
+
+  // A send or check outcome reaches the conversation it belongs to, even after a switch and back.
+  useEffect(
+    () =>
+      onSendSettled((from, id, outcome) => {
+        if (from !== stateRef.current.owner && !aliases.current.has(from)) return;
+        dispatch("retired" in outcome ? { type: "remove", id } : { type: "delivery", id, ...outcome });
+      }),
+    [],
+  );
+
+  // Re-applied after every reset too: the query key may not change when the owner does.
+  useEffect(() => {
+    if (history.data && state.owner) dispatch({ type: "history", messages: history.data });
+  }, [history.data, state.owner]);
 
   /** Asks the server whether a run is in flight: resume it, or clear one that lost its end event. */
   const checkRun = useCallback(async () => {
@@ -102,9 +190,10 @@ export function useChatSession(target: ChatTarget | null) {
     }
   }, [transport, agentId, sessionKey, history.refetch]);
 
+  // Also after every reset, which clears the run.
   useEffect(() => {
-    void checkRun();
-  }, [checkRun]);
+    if (state.owner) void checkRun();
+  }, [checkRun, state.owner]);
 
   const nameFor = useRef<(id?: string) => string>(() => "");
   nameFor.current = (id?: string) => {
@@ -121,21 +210,29 @@ export function useChatSession(target: ChatTarget | null) {
     });
   }, [transport, sessionKey]);
 
+  /**
+   * Sends one message of the conversation this callback was made for. `from` is the owner
+   * the message belongs to, captured by the caller before any await; every outcome is
+   * applied under it, never under whatever is open by then.
+   */
   const dispatchSend = useCallback(
-    async (id: string, text: string, toAgentId?: string) => {
+    async (from: string | undefined, id: string, text: string, toAgentId?: string) => {
       const to = (routing && toAgentId) || agentId;
-      if (!to || !sessionKey || inflight.current.has(id)) return;
-      inflight.current.add(id);
+      if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
+      sendsInFlight.add(id);
       lastAsk.current = { text, to };
-      dispatch({ type: "delivery", id, delivery: "sending" });
+      settleSend(from, id, { delivery: "sending" });
       try {
         await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true });
-        dispatch({ type: "delivery", id, delivery: "sent" });
+        settleSend(from, id, { delivery: "sent" });
       } catch (err) {
         const f = sendFailure(err, transport.state() === "connected");
-        dispatch({ type: "delivery", id, delivery: f.delivery, failure: f.delivery === "failed" ? f : undefined });
+        settleSend(from, id, {
+          delivery: f.delivery,
+          failure: f.delivery === "failed" ? { retryable: f.retryable, reason: f.reason } : undefined,
+        });
       } finally {
-        inflight.current.delete(id);
+        sendsInFlight.delete(id);
       }
     },
     [transport, agentId, sessionKey, routing],
@@ -149,10 +246,18 @@ export function useChatSession(target: ChatTarget | null) {
       const to = routing ? toAgentId : undefined;
       const queued = transport.state() !== "connected";
       dispatch({ type: "send", id, text, at: Date.now(), author: { kind: "me", name: me?.name ?? "" }, queued, toAgentId: to });
-      if (!queued) void dispatchSend(id, text, to);
+      if (!queued) void dispatchSend(stateRef.current.owner, id, text, to);
     },
     [transport, agentId, me?.name, dispatchSend, routing],
   );
+
+  // Kept messages that were waiting for a connection go out once their conversation reopens
+  // while connected; only the current identity's messages ever reach this transport.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the restored conversation changes
+  useEffect(() => {
+    if (!state.owner || transport.state() !== "connected") return;
+    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId);
+  }, [state.owner]);
 
   // Back online: re-check the run, refresh history, then send what never left this device.
   const wasConnected = useRef(connection === "connected");
@@ -161,31 +266,54 @@ export function useChatSession(target: ChatTarget | null) {
     if (now && !wasConnected.current) {
       void checkRun();
       void history.refetch();
-      for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(m.id, m.text, m.toAgentId);
+      const s = stateRef.current;
+      for (const m of s.local) if (m.delivery === "queued") void dispatchSend(s.owner, m.id, m.text, m.toAgentId);
     }
     wasConnected.current = now;
   }, [connection, history.refetch, dispatchSend, checkRun]);
 
+  /**
+   * "Retry" for a refused message, "Check and retry" for one whose outcome is unknown.
+   * The check captures the message's owner and conversation first, reads that
+   * conversation's history (never whatever is open once it returns), applies every outcome
+   * under that owner, and never resends once the user has switched away meanwhile.
+   */
   const retry = useCallback(
     async (id: string) => {
+      const from = stateRef.current.owner;
+      const kept = !!stateRef.current.keep;
       const m = stateRef.current.local.find((x) => x.id === id);
-      if (!m) return;
+      if (!m || !from || !agentId || !sessionKey) return;
       if (m.delivery === "failed") {
         if (m.failure?.retryable === false) return;
-        return dispatchSend(id, m.text, m.toAgentId);
+        return dispatchSend(from, id, m.text, m.toAgentId);
       }
-      if (m.delivery !== "unknown") return;
+      if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
-      if (transport.state() !== "connected") return dispatch({ type: "delivery", id, delivery: "unknown", checkFailed: true });
-      dispatch({ type: "delivery", id, delivery: "sending" });
-      const fresh = await history.refetch();
-      if (fresh.status !== "success" || fresh.isError || !fresh.data) {
-        return dispatch({ type: "delivery", id, delivery: "unknown", checkFailed: true });
+      if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      const conversation = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession });
+      checksInFlight.add(id);
+      settleSend(from, id, { delivery: "sending" });
+      let fresh: ChatMessage[] | null = null;
+      try {
+        fresh = await queryClient.fetchQuery({ ...conversation, staleTime: 0, retry: false, networkMode: "always" });
+      } catch {
+        fresh = null;
+      } finally {
+        checksInFlight.delete(id);
       }
-      if (hasLanded(fresh.data, m)) return dispatch({ type: "remove", id });
-      await dispatchSend(id, m.text, m.toAgentId);
+      if (!fresh) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      if (hasLanded(fresh, m)) return settleSend(from, id, { retired: true });
+      // A sign-out being confirmed now (here or heard from another window) may discard it:
+      // let that finish, then check again right before sending.
+      await signOutsSettled();
+      // Switched away while checking: the result stays with its own conversation, unsent.
+      if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.
+      if (kept && !keptUnsettled(from).some((x) => x.id === id)) return;
+      await dispatchSend(from, id, m.text, m.toAgentId);
     },
-    [transport, history.refetch, dispatchSend],
+    [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
   );
 
   const stop = useCallback(async () => {
@@ -210,18 +338,28 @@ export function useChatSession(target: ChatTarget | null) {
     if (text) send(text, to && to !== agentId ? to : undefined);
   }, [send, agentId]);
 
-  const messages = useMemo(() => visibleMessages(state), [state]);
+  const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
+  /** Unsettled messages that leaving this conversation would discard: none once a verified key keeps them. */
+  const unkept = useMemo(() => (state.keep ? 0 : state.local.filter(isUnsettled).length), [state.keep, state.local]);
+  /** The user chose to leave without them ("Discard and leave"): the only path that drops them. */
+  const discardUnkept = useCallback(() => {
+    const s = stateRef.current;
+    if (s.keep) return;
+    for (const m of s.local) if (isUnsettled(m)) dispatch({ type: "remove", id: m.id });
+  }, []);
   const discard = useCallback((id: string) => dispatch({ type: "remove", id }), []);
   const dismissRun = useCallback(() => dispatch({ type: "dismissRun" }), []);
 
   return {
     messages,
-    run: state.run,
+    run: current ? state.run : null,
     connection,
     historyStatus: history.status,
     historyError: history.error,
     reloadHistory: history.refetch,
     stopError,
+    unkept,
+    discardUnkept,
     send,
     retry,
     discard,

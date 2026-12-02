@@ -258,6 +258,23 @@ describe("room header title", () => {
     });
   }
 
+  it("keeps the narrow heading a script-only focus target, apart from the name's own tab stop", () => {
+    setup(LONG, true);
+    const heading = screen.getByRole("heading", { level: 1 });
+    const name = screen.getByRole("button", { name: LONG });
+    // Closing the mini-app sheet without its opener focuses the heading; Tab never stops on it.
+    expect(heading.getAttribute("tabindex")).toBe("-1");
+    expect(name.hasAttribute("tabindex")).toBe(false);
+    act(() => heading.focus());
+    expect(document.activeElement).toBe(heading);
+    expect(popover()).toBeNull();
+    cleanup();
+    layout(false);
+    setup("# kho-hcm", true);
+    expect(screen.getByRole("heading", { level: 1 }).getAttribute("tabindex")).toBe("-1");
+    expect(screen.getByRole("button", { name: "# kho-hcm" }).getAttribute("tabindex")).toBe("-1");
+  });
+
   it("lets the first click on Tasks navigate while the name's popover is open", () => {
     setup(LONG);
     fireEvent.click(screen.getByRole("button", { name: LONG }));

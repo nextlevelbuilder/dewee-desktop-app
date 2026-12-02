@@ -54,7 +54,6 @@ export const settingsMessages = defineMessages({
     updatesNotConfigured: "Updates: not configured in this build",
     releaseNotes: "Release notes",
     signOut: "Sign out of this account",
-    signOutTitle: "Sign out of {account}?",
     signOutBody:
       "You'll be signed out of {workspace} on this device, and this account's sign-in and cached data are removed from it. You can sign in again any time.",
     signingOut: "Signing out…",
@@ -64,7 +63,6 @@ export const settingsMessages = defineMessages({
     signIn: "Sign in",
     cancel: "Cancel",
     confirmClear: "Clear",
-    confirmSignOut: "Sign out",
   },
   vi: {
     eyebrow: "Cài đặt",
@@ -120,7 +118,6 @@ export const settingsMessages = defineMessages({
     updatesNotConfigured: "Cập nhật: chưa được cấu hình trong bản này",
     releaseNotes: "Ghi chú phát hành",
     signOut: "Đăng xuất khỏi tài khoản này",
-    signOutTitle: "Đăng xuất khỏi {account}?",
     signOutBody:
       "Bạn sẽ đăng xuất khỏi {workspace} trên thiết bị này, thông tin đăng nhập và dữ liệu tạm của tài khoản này sẽ bị xóa khỏi thiết bị. Bạn có thể đăng nhập lại bất cứ lúc nào.",
     signingOut: "Đang đăng xuất…",
@@ -130,6 +127,5 @@ export const settingsMessages = defineMessages({
     signIn: "Đăng nhập",
     cancel: "Hủy",
     confirmClear: "Xóa",
-    confirmSignOut: "Đăng xuất",
   },
 });

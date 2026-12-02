@@ -8,8 +8,9 @@ import { safeAppId } from "../apps/panel/panel-link";
 import { isRunActive } from "./chat-reducer";
 import { ConversationView, PinStrip } from "./conversation-view";
 import { useDemoPins, useDemoRooms } from "./demo-store";
+import { LeaveGuard } from "./leave-guard";
 import { convMessages, roomMessages } from "./messages";
-import { MiniAppPanel } from "./mini-app-panel";
+import { MiniAppPanel, markPanelOpener } from "./mini-app-panel";
 import { RoomHeader } from "./room-header";
 import { type ConversationEntry, RoomSidebar } from "./room-sidebar";
 import { useConversationSamples } from "./samples";
@@ -70,14 +71,19 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
         }
       : null;
   const chat = useChatSession(target);
+  // Every view of this screen asks before leaving messages this device cannot keep.
+  const guard = <LeaveGuard count={chat.unkept} onDiscard={chat.discardUnkept} />;
 
   const appId = safeAppId(search.get("app"));
   const openApp = useCallback(
-    (id: string) =>
+    (id: string) => {
+      // Called from the click that opens the panel: focus returns to that control on close.
+      markPanelOpener(id);
       setSearch((p) => {
         p.set("app", id);
         return p;
-      }),
+      });
+    },
     [setSearch],
   );
   const closeApp = useCallback(
@@ -97,6 +103,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   if (demo && samplesStatus !== "ready") {
     return (
       <div className="cv-room">
+        {guard}
         <SamplesNotice status={samplesStatus === "pending" ? "pending" : "error"} />
       </div>
     );
@@ -122,9 +129,17 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   // Wide windows open the first conversation; narrow windows show the list first.
   if (!selectedId) {
     const first = entries[0];
-    if (!compact && first) return <Navigate replace to={`/chat/${encodeURIComponent(first.id)}${appId ? `?app=${appId}` : ""}`} />;
+    if (!compact && first) {
+      return (
+        <>
+          {guard}
+          <Navigate replace to={`/chat/${encodeURIComponent(first.id)}${appId ? `?app=${appId}` : ""}`} />
+        </>
+      );
+    }
     return (
       <div className="cv-room">
+        {guard}
         {sidebar(true)}
         {!compact && listStatus === "success" && (
           <div className="cv-main" style={{ padding: 28 }}>
@@ -143,6 +158,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
 
   return (
     <div className={appId && !compact ? "cv-room has-panel" : "cv-room"}>
+      {guard}
       {!compact && sidebar()}
       {missing || !target ? (
         <div className="cv-main" style={{ padding: 28 }}>

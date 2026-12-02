@@ -7,7 +7,8 @@ import { SessionScoped } from "../start/session-observer";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter, createTestRuntime, renderScreen, stubMatchMedia, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { Composer } from "./composer";
-import { announceSignOut } from "./verified-key";
+import { draftCount, MAX_DRAFT_CHARS, MAX_DRAFTS, peekDraft, writeDraft } from "./drafts";
+import { announceSignOut, signOutsSettled } from "./verified-key";
 
 const OTHER_WORKSPACE: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other Workspace" } };
 const OTHER_ACCOUNT: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } };
@@ -30,15 +31,29 @@ function setup(initial: SignedInAccount | null = TEST_ACCOUNT) {
   return { router, signIn, end };
 }
 
+/** The message another window of the app sends when `account` signs out there on purpose. */
+const closing: (() => void)[] = [];
+async function otherWindowSignsOut(account: SignedInAccount) {
+  const heard: unknown[] = [];
+  const peer = new BroadcastChannel("dewee:sign-out");
+  peer.onmessage = (e) => heard.push(e.data);
+  closing.push(() => peer.close());
+  // Nothing is kept yet, so announcing here only captures the message on the wire.
+  await announceSignOut(account);
+  await waitFor(() => expect(heard).toHaveLength(1));
+  return () => peer.postMessage(heard[0]);
+}
+
 const box = () => screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } });
 
 beforeAll(stubMatchMedia);
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  for (const close of closing.splice(0)) close();
   // Each test starts without drafts: the sign-out path is the only one that drops them.
-  announceSignOut(TEST_ACCOUNT);
-  announceSignOut(OTHER_ACCOUNT);
+  await announceSignOut(TEST_ACCOUNT);
+  await announceSignOut(OTHER_ACCOUNT);
   useSession.getState().setSession(null, null);
   vi.restoreAllMocks();
 });
@@ -130,5 +145,103 @@ describe("composer drafts per workspace", () => {
     signIn(TEST_ACCOUNT);
     await waitFor(() => expect(box().value).toBe("không ghi xuống máy"));
     expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it("never pair the adapter's identity with another workspace the shell moved to", async () => {
+    const { signIn } = setup();
+    type("nháp ở workspace cũ");
+    // Onboarding opens a workspace it just created on the shell before the adapter reports it.
+    act(() => useSession.getState().setSession(TEST_ACCOUNT.user, { id: "ws-new", name: "New" }));
+    await waitFor(() => expect(box().value).toBe(""));
+    type("gõ ở workspace mới");
+
+    act(() => useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace));
+    await waitFor(() => expect(box().value).toBe("nháp ở workspace cũ"));
+    // Text typed while the identities disagreed was never kept under the old workspace.
+    signIn(OTHER_WORKSPACE);
+    signIn(TEST_ACCOUNT);
+    await waitFor(() => expect(box().value).toBe("nháp ở workspace cũ"));
+  });
+
+  it("are cleared from an open composer when their account is signed out on purpose", async () => {
+    setup();
+    type("nháp đang mở");
+    await act(() => announceSignOut(TEST_ACCOUNT));
+    expect(box().value).toBe("");
+  });
+
+  it("are discarded once this window sees the sign-out another window announced while this composer was open", async () => {
+    const signOutThere = await otherWindowSignsOut(TEST_ACCOUNT);
+    const { router, signIn, end } = setup();
+    type("nháp sẽ bị bỏ");
+    // The message alone discards nothing while the account is still signed in here.
+    signOutThere();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await act(() => signOutsSettled());
+    expect(box().value).toBe("nháp sẽ bị bỏ");
+
+    // This window then sees the session end, which confirms it; the same account signing in again gets nothing back.
+    end();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    await waitFor(() => expect(draftCount(TEST_ACCOUNT)).toBe(0));
+    signIn(TEST_ACCOUNT);
+    await act(() => router.navigate("/chat/s-1"));
+    await waitFor(() => expect(useSession.getState().user?.id).toBe(TEST_ACCOUNT.user.id));
+    expect(box().value).toBe("");
+  });
+
+  it("are discarded when another window's sign-out arrives after this window saw the session end", async () => {
+    const signOutThere = await otherWindowSignsOut(TEST_ACCOUNT);
+    const { router, signIn, end } = setup();
+    type("nháp bị bỏ sau");
+    signIn(OTHER_ACCOUNT);
+    await waitFor(() => expect(useSession.getState().user?.id).toBe("u-other"));
+    type("nháp của Minh vẫn còn");
+    end();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    signOutThere();
+    // Nobody is signed in here, which confirms the sign-out: Lan's draft goes before anyone signs in again.
+    await waitFor(() => expect(draftCount(TEST_ACCOUNT)).toBe(0));
+
+    signIn(OTHER_ACCOUNT);
+    await act(() => router.navigate("/chat/s-1"));
+    await waitFor(() => expect(box().value).toBe("nháp của Minh vẫn còn"));
+    signIn(TEST_ACCOUNT);
+    await waitFor(() => expect(useSession.getState().user?.id).toBe(TEST_ACCOUNT.user.id));
+    await waitFor(() => expect(box().value).toBe(""));
+  });
+});
+
+describe("draft limits", () => {
+  const keys: string[] = [];
+  const write = (key: string, text: string) => {
+    keys.push(key);
+    writeDraft(null, key, text);
+  };
+  afterEach(() => {
+    for (const key of keys.splice(0)) writeDraft(null, key, "");
+  });
+
+  it("keep the drafts written most recently, by count", () => {
+    for (let i = 0; i <= MAX_DRAFTS; i++) write(`limit|${i}`, `draft ${i}`);
+    expect(peekDraft(null, "limit|0")).toBe("");
+    expect(peekDraft(null, "limit|1")).toBe("draft 1");
+    // Writing a draft again makes it the newest.
+    write("limit|1", "draft 1 again");
+    write("limit|extra", "one more");
+    expect(peekDraft(null, "limit|1")).toBe("draft 1 again");
+    expect(peekDraft(null, "limit|2")).toBe("");
+  });
+
+  it("keep the drafts written most recently, by size, and never drop the one written last", () => {
+    const half = "a".repeat(MAX_DRAFT_CHARS / 2 + 1);
+    write("size|1", half);
+    write("size|2", half);
+    expect(peekDraft(null, "size|1")).toBe("");
+    expect(peekDraft(null, "size|2")).toBe(half);
+    const huge = "b".repeat(MAX_DRAFT_CHARS * 2);
+    write("size|3", huge);
+    expect(peekDraft(null, "size|2")).toBe("");
+    expect(peekDraft(null, "size|3")).toBe(huge);
   });
 });

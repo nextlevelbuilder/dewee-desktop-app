@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createDesktopSession, type DesktopSession } from "./desktop-session";
 import { hostBridge, openUrl } from "./native";
+import { onCloseRequested } from "./window-close";
 
 const storage: PreferenceStorage = {
   get: (k) => window.localStorage.getItem(k),
@@ -38,6 +39,7 @@ async function boot(): Promise<void> {
     ...parts,
     preferences,
     openExternal: (url) => void openUrl(url),
+    onCloseRequested,
     // No `pwa`: the desktop app is installed and updated natively, so install and
     // service-worker prompts stay hidden.
   };
