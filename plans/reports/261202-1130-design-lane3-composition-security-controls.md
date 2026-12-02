@@ -1,8 +1,8 @@
 # Lane 3 (declarative composition): security controls for gate 4
 
-> **Design only.** Nothing here is implemented. Gate 4 is scoped to **personal-DM beta only**. Round 3 found no blockers; rounds 4 and 5 found three (R4-B1, R4-B2, R5-B1) and two conditions (R4-S1, R5-S1), all addressed in this revision, which awaits a delta check. The conditions must be recorded in the dewee#3419 Gateway contract before any implementation issue is opened. Shared rooms stay closed until a separate independent re-QA. Only the names fixed on dewee#3419 are final: the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay` (each `requiresUserActivation`), the A2UI 1.0 messages, and an outer Gateway envelope that carries `textFallback`, the revision and the catalog pin. Every other route, key, reason code, placeholder and number is a **proposal**.
+> **Design only.** Nothing here is implemented. Gate 4 is scoped to **personal-DM beta only**. Round 3 found no blockers; rounds 4 and 5 found three (R4-B1, R4-B2, R5-B1) and two conditions (R4-S1, R5-S1), all addressed in this revision. Round 6 approved it on 2026-12-02 with one condition, R6-S1 (renderer errors, B1), which is added here, and gate 4 closed for personal-DM beta. The conditions must be recorded in the dewee#3419 Gateway contract before any implementation issue is opened. Shared rooms stay closed until a separate independent re-QA. Only the names fixed on dewee#3419 are final: the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay` (each `requiresUserActivation`), the A2UI 1.0 messages, and an outer Gateway envelope that carries `textFallback`, the revision and the catalog pin. Every other route, key, reason code, placeholder and number is a **proposal**.
 
-Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It was revised the same day for the round-2 re-QA (2 BLOCKER, 9 SHOULD, 3 NIT) the round-3 re-QA (no BLOCKER, 8 SHOULD, 3 NIT) the round-4 delta (2 BLOCKER, 1 SHOULD, 2 NIT) and the round-5 delta (1 BLOCKER, 1 SHOULD, 1 NIT). Appendix A maps each finding from rounds 2 to 5. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
+Date: 2026-12-02 (Asia/Saigon). Client issue #151; Gateway issue dewee#3419. This note answers the gate-4 security QA of lane 3, which found 10 BLOCKER, 11 SHOULD and 4 NIT findings plus two open questions. It was revised the same day for the round-2 re-QA (2 BLOCKER, 9 SHOULD, 3 NIT) the round-3 re-QA (no BLOCKER, 8 SHOULD, 3 NIT) the round-4 delta (2 BLOCKER, 1 SHOULD, 2 NIT) and the round-5 delta (1 BLOCKER, 1 SHOULD, 1 NIT). The round-6 delta approved it with one SHOULD. Appendix A maps each finding from rounds 2 to 6. It follows the consent model of the host bridge design (`fdb3bc6`, on hold). The A2UI baseline is `a2ui-project/a2ui@9319ced`, the v1.0 specification and the basic catalog.
 
 **Threat model, as in the QA.** The attackers are a prompt-injected agent, a publisher, a room member who writes shared keys, and replayed client messages. Lane 3 has no sandbox: it renders in the trusted main WebView. Every control below therefore has a **Gateway** half that is the authority, and a **host** half that is defence in depth and UX. A client check is never authorization.
 
@@ -82,6 +82,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   - It rejects effect functions anywhere except `action.functionCall` on a component the catalog marks actionable. Passive bindings may call only the catalog's pure functions (formatting, comparison, `regex` checks).
   - Agent↔renderer function calls are off in both directions in v1. The Gateway refuses `callRendererFunction` from the agent and drops `callAgentFunction` from a client. The host never emits either.
   - The host function table is compiled code. An unknown name fails closed: the control renders disabled and the surface reports `INVALID_FUNCTION_CALL`. There is no fallback to the agent.
+  - **Renderer errors carry no free text (R6-S1).** An A2UI `error` that the renderer sends toward the agent carries only the error code, the `surfaceId`, the `componentId` and the data path. The Gateway drops every other field, including any free-text message, before the error reaches the agent, so an error cannot carry model values or rendered text.
 - *Enforced at:* Gateway contract (compile; message routing), host runtime (renderer), signed catalog (function table).
 - *Denial:*
   - A composition that fails compile never renders. The agent gets the structured `error` so it can repair the composition.
@@ -90,6 +91,7 @@ Provenance and scope come only from the Gateway's own record. A label or value t
   - Fixtures with `sendDataModel:true`, an undeclared `@call` in a passive `Text` binding, `toolCall` inside a display binding, and both function-call message types. Each is refused, and a spy on the agent channel receives zero bytes.
   - An expression (an `@call` or a `formatString`) in an effect argument or in action context fails compile, and so does an actionable control inside a nested list template; a display-only nested template compiles.
   - Host unit test: an unknown function never produces an outbound message.
+  - Gateway test: a renderer `error` whose message, or an extra field, holds a `viewer_only` value reaches the agent as code, surface, control and path only, and the agent channel spy finds none of that value's bytes.
 
 **B2. Data beyond the agent's delegation in `action.context` and `agent.message`.**
 - *Control:*
@@ -287,7 +289,7 @@ Each finding gives the control, where it is enforced, the denial and the test, i
 ## 5. NITs, flags, dependencies, rollback and follow-ups
 
 These are in the companion appendix, `261202-1130-design-lane3-composition-security-controls-appendix.md`:
-- A: the re-QA resolution maps for rounds 2 to 5;
+- A: the re-QA resolution maps for rounds 2 to 6;
 - B: dependencies wired as flag prerequisites, release checks or compile-time refusals (dewee#3434, dewee#3234, dewee#3435, dewee#3439, #158);
 - C: the NITs;
 - D: flags, rollback, order and test layers;

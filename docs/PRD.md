@@ -110,13 +110,13 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 | 4. Code widget | Sandboxed HTML/JS in an isolated origin, through the MCP Apps bridge (#133, #134) | A package publisher (reviewed package), or a third-party MCP server's `ui://` app, which is admin-enabled per server, labelled "Unverified" and limited to that server's own tools (R44) |
 
 **One instance, state and action model, held by the host.**
-- Each open mini-app is one host-held instance with one data model (JSON addressed by JSON Pointer, updated by snapshot or patch). The A2UI 1.0 `updateDataModel` path-and-value wording waits on gate 4 (round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only).
+- Each open mini-app is one host-held instance with one data model (JSON addressed by JSON Pointer, updated by snapshot or patch). The A2UI 1.0 `updateDataModel` path-and-value wording follows in a later docs change. Gate 4: closed for personal-DM beta (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA.
 - Widgets communicate only through that data model: one widget writes a path and another reads it. There is no direct channel between widgets and no free-form event bus.
 - Lane-4 widgets join the same model through the bridge and may read or write only the data paths their manifest declares. The bridge is the transport for this model, not a second protocol. **Not for lane-3 surfaces in beta:** a lane-3 surface accepts no lane-4 widget as a reader or writer of its data model (dewee#3419, decided 2026-12-02 under the owner's authorization, reversible by the owner). The lane-4 data-model wiring is out of scope for the host bridge design and waits for a separate design.
 - The agent edits a composition by patching nodes by id rather than regenerating it. The host validates each patch and returns structured errors so the agent can correct it. Each edit is a revision that can be undone.
 - A saved mini-app is its composition, the schema of its data model and its catalog pins, and it can be pinned to the Dock. A template is the same with empty data.
 
-**A closed set of effect kinds (proposal):** `tool.call`, `data.set`, `agent.message`, `nav.open`, `media.play`. (Gate (a) on dewee#3419 fixed them as the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay`; this text changes once gate 4 closes. Gate 4: round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only.)
+**A closed set of effect kinds (proposal):** `tool.call`, `data.set`, `agent.message`, `nav.open`, `media.play`. (Gate (a) on dewee#3419 fixed them as the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay`; this text changes in a later docs change. Gate 4: closed for personal-DM beta (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA.)
 - An effect runs only on a user gesture; the agent cannot fire one by itself.
 - Bindings are compiled and checked on the server.
 - Each action is checked against the acting user's permissions, intersected with the agent delegation where an agent is involved, the resource ACL, workspace policy and the mini-app's granted tools, as defined for effective authority in [extensions](EXTENSIONS.md). It is rechecked at the side effect and never gains authority.
@@ -128,18 +128,18 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
     - A grant applies only after the version check: an agent write between render and click returns `stale`, never a silent run.
   - **Lane 4 (host bridge).** A grant, if one exists, is keyed on `(principal, install, version digest, tool, schema digest)` (#169 §4.B). The reviewed approval has a different key, `(package, version digest, tool, class, schema digest)`. Because the grant includes the version digest, a package update invalidates it. It can skip only a personal-room write approval. A lane-3 grant never covers a lane-4 app tool.
 - Each confirmation is minted by the server, bound to the tool, its definition digest and the exact arguments or content, and is single-use.
-- Lane-3 controls are designed in #165. Gate 4: round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only. Shared rooms need a separate independent re-QA. Lane-4 controls are in the host bridge design (#169).
+- Lane-3 controls are designed in #165. Gate 4: closed for personal-DM beta (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA. Lane-4 controls are in the host bridge design (#169).
 - The effect engine audits every effect, including refusals, with bounded, redacted metadata and the same trace correlation as other agent activity.
 
 **The contract is owned by the Gateway**, not only by the client UI package, because agents run on the Gateway and Dewee has several clients and chat channels.
 - The Gateway owns the catalog and composition schemas, with versioned catalog ids that a composition pins.
 - Each client reports what it can render. A client or channel that cannot render a composition receives its `textFallback`, which every composition must carry, plus a link to open it in Dewee. Unknown widget versions also show the text.
-- The message shape follows A2UI for lane 3 and MCP Apps for lane 4. Field names are **not fixed** until the A2UI 1.0 and latest ext-apps specifications are read (gate 1 below). Gate (a) on dewee#3419 recorded the final names on 2026-12-02; this text is updated once gate 4 closes (round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only).
+- The message shape follows A2UI for lane 3 and MCP Apps for lane 4. Field names are **not fixed** until the A2UI 1.0 and latest ext-apps specifications are read (gate 1 below). Gate (a) on dewee#3419 recorded the final names on 2026-12-02; this text is updated in a later docs change. Gate 4: closed for personal-DM beta (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA.
 
 **Lane-3 trust rules.** Lane 3 has no sandbox, so:
 - strings from an agent or a tool are data: no HTML is rendered, and no remote media or link loads by itself;
 - the catalog has no widget that can imitate approval or credential UI;
-- compositions have size and node-count limits. Their values stay proposals until staging measurements (gate 4: round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only).
+- compositions have size and node-count limits. Their values stay proposals until staging measurements. Gate 4: closed for personal-DM beta (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA.
 
 **Security rules for every lane.**
 - **Ship dark and switches.** Lanes 2 and 3 ship dark behind their own capability flags. Their client capability ids, and one for third-party `ui://` apps, are still to be proposed; none exists today (the current Apps ids are `apps`, `apps-isolated`, `apps-community`, `apps-business` and `apps-host`). A workspace admin has switches for lane 3, lane 4, third-party `ui://` apps per MCP server, publish rights, and revoke per package.
@@ -172,7 +172,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
   - on Dewee's hosted deployment, community compositions are signed with a separate Dewee composition-publishing key;
   - every signature carries a `purpose` field (`catalog`, `composition` or `denylist`), and a key is accepted only for its own purpose, so a composition signature never verifies as a catalog. The denylist is signed with the catalog key under purpose `denylist`.
 
-  The mechanism is a proposal in #165 (gate 4: round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only).
+  The mechanism is a proposal in #165. Gate 4: closed for personal-DM beta (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA.
 
 **Beta DONE (option A, P2):**
 - lane 3 with a minimal core catalog (text, table, chart, form, list, media and button), in personal DMs only (point 5 of the D23 amendment);
@@ -198,7 +198,7 @@ Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox c
    - navigations the content policy blocks;
    - DNS lookups for hostname targets.
 3. The two upstream facts on dewee#3419 are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
-4. Independent security QA of lane 3. **Status:** round-3 conditions written into #165; final delta re-QA pending; personal-DM beta only. Shared rooms need a separate independent re-QA.
+4. Independent security QA of lane 3. **Closed for personal-DM beta** (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA.
 5. An independent QA re-read of the host bridge design (`plans/reports/261202-0950-design-mini-app-host-bridge.md`). **Closed on 2026-12-02**: revision `b71cd7c` was approved with no blockers, and the note with its follow-ups is merged into dev as `29dd3d9` (#169). The bridge stays on hold until the other gates close.
 
 Third-party `ui://` apps, including official MCP App samples, wait only on the gates that apply to them: the ext-apps part of gate 1 (the ext-apps specification read), gate 2 (#158, every egress channel listed in gate 2) and gate 5 (the bridge re-read). They do not wait on the lane-3 security QA or the other gates. R44's official sample and the MVP alpha MCP gate (G5a in the [MVP roadmap](../plans/MVP.md)) therefore wait on those three gates, because #158 allows no third-party or untrusted view to render until it is resolved.
