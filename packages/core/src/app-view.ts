@@ -50,13 +50,19 @@ const LOOPBACK = /^(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])$/;
  * `https://host[:port]`; plain `http` only on a loopback host (`localhost`, `*.localhost`,
  * `127.0.0.1`, `[::1]`), as the desktop app's own schemes are on Windows; and a custom
  * scheme only as `scheme://localhost`, as they are on macOS and Linux. Compared as exact
- * strings, so it must already be in this form.
+ * strings, so it must already be in the form a browser reports: no default port (443 for
+ * `https`, 80 for `http`) and no leading zero, which a browser drops and the value would
+ * then never match.
  */
 export function isAppViewOrigin(value: string): boolean {
   const m = ORIGIN.exec(value);
   if (!m) return false;
   const [, scheme, host, port] = m;
-  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) return false;
+  if (port !== undefined) {
+    const n = Number(port);
+    if (port.startsWith("0") || n < 1 || n > 65535) return false;
+    if ((scheme === "https" && n === 443) || (scheme === "http" && n === 80)) return false;
+  }
   if (scheme === "https") return true;
   if (scheme === "http") return LOOPBACK.test(host as string);
   return host === "localhost" && port === undefined;
@@ -65,10 +71,11 @@ export function isAppViewOrigin(value: string): boolean {
 /**
  * The sandbox origin to frame views from, or null when views are off: `raw` must be an
  * exact origin (`isAppViewOrigin`) and must differ from the app's own origin, or the proxy,
- * and every message it relays, would sit inside the app.
+ * and every message it relays, would sit inside the app. The app's origin must be one the
+ * proxy can name as its host (`isAppViewOrigin`) too.
  */
 export function appViewOrigin(raw: string | undefined, appOrigin: string): string | null {
-  if (!raw || !isAppViewOrigin(raw) || raw === appOrigin) return null;
+  if (!raw || !isAppViewOrigin(raw) || !isAppViewOrigin(appOrigin) || raw === appOrigin) return null;
   return raw;
 }
 

@@ -45,6 +45,9 @@ describe("MCP Apps view proxy contract", () => {
     expect(appViewOrigin("http://apps.example.com", "https://chat.dewee.sh")).toBeNull();
     expect(appViewOrigin("https://apps-sandbox.chat.dewee.sh", "https://chat.dewee.sh")).toBe("https://apps-sandbox.chat.dewee.sh");
     expect(appViewOrigin("http://dewee-app.localhost", "http://tauri.localhost")).toBe("http://dewee-app.localhost");
+    // The proxy must be able to name the app as its host.
+    expect(appViewOrigin("https://apps-sandbox.chat.dewee.sh", "https://my_host.example")).toBeNull();
+    expect(appViewOrigin("https://apps-sandbox.chat.dewee.sh", "http://192.168.1.5:5173")).toBeNull();
   });
 
   it("sends the policy as a header with no framing veto other than its own, and stores nothing", () => {

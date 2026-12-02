@@ -179,6 +179,8 @@ describe("mini-app view sandbox origin", () => {
       "https://apps.example/",
       "http://apps.example",
       "https://a.example https://b.example",
+      // A browser reports this origin without its default port, so it could never match.
+      "https://apps.example:443",
       APP,
     ]) {
       const { h, assets } = watched({ ...VARS, DEWEE_CHAT_APP_VIEW_ORIGIN: value });
@@ -194,9 +196,21 @@ describe("mini-app view sandbox origin", () => {
     }
     const logged = error.mock.calls.map(([line]) => String(line));
     // Each set but unusable value is reported, by setting name only; unset is not an error.
-    expect(logged.filter((line) => line.includes("DEWEE_CHAT_APP_VIEW_ORIGIN"))).toHaveLength(5);
+    expect(logged.filter((line) => line.includes("DEWEE_CHAT_APP_VIEW_ORIGIN"))).toHaveLength(6);
     expect(logged.join("\n")).not.toContain("apps.example");
     error.mockRestore();
+  });
+
+  it("turns views off for an app origin the proxy cannot name as its host", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = "https://my_app.example";
+    const h = createHarness({ ...VARS, APP_ORIGIN: app, DEWEE_CHAT_APP_VIEW_ORIGIN: SANDBOX });
+    const sandbox = await handle(atSandbox("/"), h.deps);
+    expect(await sandbox.text()).toBe(INDEX_HTML);
+    expect(sandbox.headers.get("content-security-policy")).toContain("frame-src 'none';");
+    const body = (await (await handle(new Request(`${app}/bff/session`), h.deps)).json()) as { appViewOrigin: string | null };
+    expect(body.appViewOrigin).toBeNull();
+    vi.restoreAllMocks();
   });
 });
 describe("session endpoint and capability", () => {

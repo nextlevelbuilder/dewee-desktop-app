@@ -85,6 +85,22 @@
       "valid": false
     },
     {
+      "value": "https://example.com:443",
+      "valid": false
+    },
+    {
+      "value": "http://localhost:80",
+      "valid": false
+    },
+    {
+      "value": "https://example.com:08443",
+      "valid": false
+    },
+    {
+      "value": "http://localhost:443",
+      "valid": true
+    },
+    {
       "value": "https://example.com:70000",
       "valid": false
     },
