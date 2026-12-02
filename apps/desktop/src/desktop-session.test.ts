@@ -111,12 +111,15 @@ describe("desktop session", () => {
       auth_session: () => (generation === 0 ? signedOut(0) : signedIn(generation)),
       auth_begin: (args) => {
         channelArg<number>(args, "onWaiting").send(1234);
+        const hint = channelArg<unknown>(args, "onHint");
+        for (const value of ["other-account", "something-new", 7, "cleared"]) hint.send(value);
         generation = 1;
         return LAN;
       },
     });
     const { adapter } = await createDesktopSession(host.bridge);
     const onWaiting = vi.fn();
+    const onHint = vi.fn();
     const server = {
       origin: "https://dewee.acme.example",
       host: "dewee.acme.example",
@@ -127,9 +130,11 @@ describe("desktop session", () => {
       signInMethod: "",
       privateCa: false,
     };
-    const account = await adapter.begin(server, { signal: new AbortController().signal, onWaiting });
+    const account = await adapter.begin(server, { signal: new AbortController().signal, onWaiting, onHint });
     expect(account).toEqual(LAN);
     expect(onWaiting).toHaveBeenCalledWith(1234);
+    // Only hints the app knows reach it; "cleared" withdraws the hint.
+    expect(onHint.mock.calls).toEqual([["other-account"], [null]]);
     expect(adapter.getSession()).toEqual({ status: "signed-in", account: LAN });
     expect(host.calls.find((c) => c.command === "auth_begin")?.args).toMatchObject({ origin: server.origin, kind: "self-hosted" });
   });
@@ -231,6 +236,7 @@ describe("desktop session", () => {
     ["not-offered", "not-offered"],
     ["secure-store", "secure-store"],
     ["account-limit", "account-limit"],
+    ["local-check", "local-check"],
     ["unreachable", "unreachable"],
     ["something-new", "failed"],
   ])("explains a host failure %s as %s", async (reason, expected) => {

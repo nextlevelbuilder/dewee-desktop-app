@@ -9,6 +9,7 @@ use tauri_plugin_opener::OpenerExt;
 mod app_menu;
 mod auth;
 mod auth_commands;
+mod browser;
 
 use app_menu::QUIT_MENU_ID;
 
