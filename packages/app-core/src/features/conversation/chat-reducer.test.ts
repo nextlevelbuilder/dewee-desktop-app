@@ -289,8 +289,16 @@ describe("sendFailure", () => {
     });
     // A signed-out answer took nothing.
     expect(sendFailure(rpc("IDENTITY_REQUIRED"), "connected")).toMatchObject({ delivery: "failed" });
-    // A rate limit refused it before doing anything, so it may be sent again after the wait.
-    expect(sendFailure(rpc("RATE_LIMITED"), "connected")).toEqual({ delivery: "failed", retryable: true, reason: "RATE_LIMITED reason" });
+    // A rate limit the server flagged retryable did nothing, so it may be sent again after the wait.
+    expect(sendFailure(rpc("RATE_LIMITED", { retryable: true }), "connected")).toEqual({
+      delivery: "failed",
+      retryable: true,
+      reason: "RATE_LIMITED reason",
+    });
+    // Without that flag nothing says the message was not taken: reconcile it before any resend.
+    expect(sendFailure(rpc("RATE_LIMITED"), "connected")).toEqual({ delivery: "unknown", retryable: true });
+    expect(sendFailure(rpc("RESOURCE_EXHAUSTED"), "connected")).toEqual({ delivery: "unknown", retryable: true });
+    expect(sendFailure(rpc("RESOURCE_EXHAUSTED", { retryable: true }), "connected").delivery).toBe("failed");
     // A code that cannot say the message was not taken stays unknown, whatever its kind or flag.
     for (const code of ["IDEMPOTENCY_KEY_REUSED", "AGENT_TIMEOUT", "TENANT_NOT_FOUND"]) {
       expect(sendFailure(rpc(code, { retryable: false }), "connected"), code).toEqual({ delivery: "unknown", retryable: true });

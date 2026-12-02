@@ -34,13 +34,16 @@ function withoutDetails(err: unknown): unknown {
  * transport's state when the failure is handled. A reauthenticate remediation counts only
  * on an identity refusal (`IDENTITY_REFUSALS`).
  * - `held`: refused by this client before anything was sent (`WORKSPACE_UNCONFIRMED`).
- * - `mayHaveRun`: a code that can never say the effect did not run (`UNKNOWN_ON_EFFECT`);
- *   checked before the kind, so no flag or remediation turns one into a final answer.
+ * - `mayHaveRun`: a code that can never say the effect did not run (`UNKNOWN_ON_EFFECT`), or
+ *   a rate limit (RATE_LIMITED, RESOURCE_EXHAUSTED) the server did not flag retryable: only
+ *   that flag says nothing happened, so without it the outcome is reconciled before any
+ *   retry. Checked before the kind, so no flag or remediation turns one into a final answer.
  */
 export function classifyEffect(err: unknown, connection: ConnectionState): ClassifiedError & { held: boolean; mayHaveRun: boolean } {
   const context = { connection, operation: "effect" } as const;
   const classified = classifyError(err, context);
   const own = classified.kind === "signed-out" ? classifyError(withoutDetails(err), context) : classified;
   const c = IDENTITY_REFUSALS.has(own.kind) ? classified : own;
-  return { ...c, held: c.code === WORKSPACE_UNCONFIRMED, mayHaveRun: c.code !== undefined && UNKNOWN_ON_EFFECT.has(c.code) };
+  const mayHaveRun = (c.code !== undefined && UNKNOWN_ON_EFFECT.has(c.code)) || (c.kind === "rate-limited" && !c.serverRetryable);
+  return { ...c, held: c.code === WORKSPACE_UNCONFIRMED, mayHaveRun };
 }
