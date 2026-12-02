@@ -54,10 +54,14 @@ jobs:
           workspaces: apps/desktop/src-tauri
           key: desktop-escape
       - run: pnpm install --frozen-lockfile
-      - name: Build the debug demo app
+      # The test build carries a loopback DevTools port in its WebView2 arguments; the
+      # runner's WebView2 ignores the environment variable for them. Never shipped.
+      - name: Build the debug demo app with a DevTools port
         env:
           VITE_DEWEE_DEMO: "1"
-        run: pnpm --filter @dewee/desktop tauri build --debug --no-bundle
+        run: |
+          node tests/e2e/desktop-escape/debug-port-config.mjs 9333 > "$RUNNER_TEMP/escape-overlay.json"
+          pnpm --filter @dewee/desktop tauri build --debug --no-bundle --config "$RUNNER_TEMP/escape-overlay.json"
       - name: Install the escape test
         working-directory: tests/e2e/desktop-escape
         run: pnpm install --frozen-lockfile --ignore-workspace
@@ -76,7 +80,7 @@ jobs:
           Get-ChildItem env: | Where-Object Name -like 'WEBVIEW2*' | ForEach-Object { "env $($_.Name)" }
       - name: Run the escape test
         working-directory: tests/e2e/desktop-escape
-        run: node run.mjs --out "$RUNNER_TEMP/desktop-escape"
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-escape"
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

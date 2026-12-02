@@ -1,13 +1,16 @@
 // Escape test for mini-app frames in a real WebView2 (Windows only).
 //
-// Launches a debug build of Dewee Desktop with a loopback DevTools port and a throwaway
-// WebView2 profile, attaches Playwright over CDP, mounts the sandbox proxy from the
+// Launches a debug build of Dewee Desktop, built with the loopback DevTools port from
+// `debug-port-config.mjs`, with a throwaway WebView2 profile, attaches Playwright over CDP, mounts the sandbox proxy from the
 // `dewee-app` scheme in the main window, and lets the proxy render a sandboxed view.
 // Every probe runs from the view and from the proxy, and the same probe runs from the
 // host page as a control. A loopback sink counts every request that reaches it, so a
 // probe that leaks shows up as a hit even when the page cannot see the result.
 //
-// Usage: node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
+// Build:  node debug-port-config.mjs 9333 > overlay.json, then from apps/desktop:
+//         VITE_DEWEE_DEMO=1 pnpm tauri build --debug --no-bundle --config <absolute path to overlay.json>
+// Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
+//         --port must match the port the build was given.
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
 
 import { execFileSync, spawn } from "node:child_process";
@@ -318,7 +321,6 @@ async function main() {
     stdio: ["ignore", appLog, appLog],
     env: {
       ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --remote-debugging-address=127.0.0.1`,
       WEBVIEW2_USER_DATA_FOLDER: profile,
     },
   });
