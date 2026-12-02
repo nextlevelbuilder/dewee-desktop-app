@@ -977,6 +977,44 @@ body {
   background: var(--rule);
   margin: 6px 4px;
 }
+/* OverflowText: one line with an ellipsis; the full text appears below it on hover, focus or tap. */
+.ovt {
+  position: relative;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+}
+.ovt-text {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  cursor: default;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ovt-pop {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 60;
+  width: max-content;
+  max-width: min(480px, calc(100vw - 24px));
+  padding: 8px 12px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: normal;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .av-btn {
   border: 0;
   background: transparent;

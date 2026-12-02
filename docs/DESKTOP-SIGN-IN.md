@@ -21,18 +21,29 @@ calls the client API. The WebView sees display identity and server answers only.
    browser at `<issuer>/oauth/client/authorize` with PKCE S256, a random `state`, and
    `redirect_uri=http://127.0.0.1:<port>/callback`.
 5. Each connection to the listener is served on its own task with a 2-second read deadline, at
-   most 16 at a time. A new connection beyond that closes the oldest idle one, meaning one that
-   has not sent a complete request line; a connection that has is never closed for a newcomer.
-   When all 16 have sent a request line and stall, a newcomer is closed instead, until their
-   2-second deadline ends. So an idle or speculative connection, or a flood of them, never holds
-   up the callback, and nothing delays a cancel or the timeout. Known limit: a local program that
-   keeps all 16 connections stalled just after their request lines, and renews them every two
-   seconds, can keep the browser's callback out until the sign-in times out or is cancelled. It
-   cannot read the code or make the app accept another one. Only `GET /callback` with the exact `state` (compared in constant time, no
-   repeated parameters) ends the wait. Any other request, including a wrong or missing `state`,
-   gets a 400 page and the listener keeps waiting. The listener closes on the valid callback,
-   the timeout (5 minutes) or a cancel. The result page follows the app language (English or
-   Vietnamese).
+   most 16 at a time. The listener decides on the request line alone:
+   - Only `GET /callback` with the exact `state` (compared in constant time, no repeated
+     parameters) is this sign-in's callback. It marks the connection busy, its head is read in
+     full, and it ends the wait.
+   - Any other request line, including a bare line break, another path or method, and a callback
+     with a wrong or missing `state`, gets a 400 page at once and its connection is closed,
+     without waiting for the rest of its head. The listener keeps waiting.
+   - A new connection beyond 16 closes the oldest idle one, meaning one that has not sent a
+     complete request line yet. A busy connection is never closed for a newcomer; when all 16
+     are busy, the newcomer is closed instead.
+
+   Only a request that already carries the exact `state` can hold a slot, so idle or
+   speculative connections, or a flood of requests without that `state`, never keep the
+   browser's callback out, and nothing delays a cancel or the timeout. The listener closes on
+   the valid callback, the timeout (5 minutes) or a cancel. The result page follows the app
+   language (English or Vietnamese).
+
+   Known limit: the listener trusts any request that carries the exact `state`, and `state` is
+   part of the sign-in address the app hands to the system browser. On Linux, and possibly on
+   macOS, that address is passed on the process command line, which other local accounts on the
+   same computer may be able to read unless the system hides other users' processes. On a
+   computer shared with other local accounts, such an account could interfere with a sign-in in
+   progress. Removing the sign-in address from the process command line is planned.
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
    `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
    secure store and makes the account active. A cancel that reaches the host before this point
@@ -134,7 +145,9 @@ refused, and revokes the sign-in on the server with the token it held in memory 
   signed out is unknown. The host restores no account and treats every sign-in stored before
   this run as signed out: once the store can list them, it tombstones the exact sign-in of each,
   replaces the file, and then revokes and deletes them as above. A sign-in made in this run is
-  never marked. The signed-out session carries `record-unreadable`, and the sign-in screen
+  never marked, even when the store could list accounts only after it was stored (a store that
+  failed briefly while the person signed in); otherwise the app would show a sign-in it had
+  already revoked and deleted. The signed-out session carries `record-unreadable`, and the sign-in screen
   explains why the person was signed out. The damaged file is replaced only once every stored
   sign-in is marked, and the host retries the rewrite at each later store access.
 - Known limit: when the file is damaged and also cannot be replaced or removed across restarts,

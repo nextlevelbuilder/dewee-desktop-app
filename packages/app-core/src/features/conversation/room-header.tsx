@@ -1,6 +1,7 @@
-import { DemoBadge, Icon } from "@dewee/ui";
+import { DemoBadge, Icon, OverflowText } from "@dewee/ui";
 import { Link } from "react-router";
 import { useRuntime, useT } from "../../runtime";
+import { useDocumentTitle } from "../../shared/use-document-title";
 import { shellMessages } from "../../shell/messages";
 import type { DemoRoom } from "./demo-store";
 import { roomMessages } from "./messages";
@@ -23,6 +24,7 @@ export function RoomHeader({
   const t = useT(roomMessages);
   const ts = useT(shellMessages);
   const { demo } = useRuntime();
+  useDocumentTitle(title);
   if (compact) {
     return (
       <div className="row cv-head">
@@ -30,12 +32,8 @@ export function RoomHeader({
           <Icon name="back" size={18} />
         </Link>
         {/* Focusable from script only: closing the mini-app sheet without its opener lands here. */}
-        <h1
-          tabIndex={-1}
-          className="grow s13"
-          style={{ margin: 0, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-        >
-          {title}
+        <h1 tabIndex={-1} className="grow s13 cv-title cv-title-sm" style={{ margin: 0, fontSize: 15 }}>
+          <OverflowText text={title} below=".cv-head" />
         </h1>
         {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
         {onOpenApps && (
@@ -48,10 +46,10 @@ export function RoomHeader({
   }
   return (
     <div className="row wrap cv-head">
-      <div className="grow" style={{ minWidth: 0 }}>
-        <div className="row" style={{ gap: 8 }}>
-          <h1 className="h2" style={{ fontSize: 22, margin: 0 }}>
-            {title}
+      <div className="grow cv-head-main">
+        <div className="row cv-title-row" style={{ gap: 8 }}>
+          <h1 className="h2 cv-title" style={{ fontSize: 22, margin: 0 }}>
+            <OverflowText text={title} below=".cv-head" />
           </h1>
           {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
         </div>
@@ -65,13 +63,16 @@ export function RoomHeader({
           </div>
         )}
       </div>
-      <Link className="btn btn-sm" to="/tasks">
-        {t("tasks", { n: taskCount })}
-      </Link>
-      <OffButton reason={t("filesOff")}>{t("files")}</OffButton>
-      <Link className="btn btn-sm" to="/workbench">
-        {t("workbench")}
-      </Link>
+      {/* One group, so the actions move below the name together; inside it they wrap only when even a line of their own is too narrow. */}
+      <div className="row wrap cv-head-actions">
+        <Link className="btn btn-sm" to="/tasks">
+          {t("tasks", { n: taskCount })}
+        </Link>
+        <OffButton reason={t("filesOff")}>{t("files")}</OffButton>
+        <Link className="btn btn-sm" to="/workbench">
+          {t("workbench")}
+        </Link>
+      </div>
     </div>
   );
 }
