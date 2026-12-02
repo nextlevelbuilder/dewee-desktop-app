@@ -58,6 +58,21 @@ browser's `Origin`, cookies or headers.
 
   Reads refuse a cross-site `Sec-Fetch-Site`. The page gets the token from `/bff/session`, and the
   Worker sends no CORS headers.
+- **Account.** Every tab of a browser shares the one session cookie, so another tab can sign the
+  account out and another one in while a page still shows the first.
+  - Every state-changing request (the `POST` relay routes and `POST /bff/auth/logout`) names the
+    account it acts for in `x-dewee-account`: the `session.user.id` from `/bff/session`,
+    percent-encoded (`src/account-header.ts`, shared with the web app).
+  - A missing or different account is refused with `409 account_changed`. The check runs after the
+    origin check and before the CSRF token compare, so a stale page is told the account changed
+    rather than that its token is stale. It also runs before any token is loaded or refreshed, so
+    nothing reaches the upstream and the session is left as it is.
+  - The refusal is logged as `bff.account_changed` with the operation name only, never an account
+    id.
+  - Every relay answer carries the session's account in the same `x-dewee-account` header, so a
+    page acting for another account can discard it unread.
+  - Sign-in itself (`/bff/auth/login`, `/bff/auth/callback`) is a top-level navigation and is not
+    part of this check.
 - **Session lifecycle.**
   - A new session id is minted at sign-in, and a previous session in the same browser is signed
     out.
@@ -210,6 +225,19 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 - **Session ended.** When a request finds the session gone without the user signing out (for
   example after a lost refresh answer, which the upstream treats as a replay), the app asks to sign
   in again and returns to the same page afterwards.
+- **Account changed in another tab.** A page is bound to the account of the first session it read
+  and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
+  for another account. Once it learns the account changed (a session read for another account, a
+  `409 account_changed`, or a relay answer naming another account), it:
+  - sends nothing more and discards answers for the other account (the error is `ACCOUNT_CHANGED`,
+    the desktop host's code for the same outcome);
+  - keeps acting for its own account, so its unsent work stays keyed to that account and is never
+    moved into the other one;
+  - shows "You're now signed in as <name> in another tab" in English or Vietnamese, with one
+    action: continue as that account, which starts the app again from its home page.
+
+  Unsent drafts live only in the page's memory, so continuing drops them; the notice asks the
+  person to copy anything they still need first.
 - **Workspaces.** The shell's workspace menu lists every workspace the member can open and switches
   through the adapter, which reads membership again first (`?fresh=1`). A refusal keeps the current
   workspace; any other failure keeps the shell's hold on side effects until the adapter has read the
