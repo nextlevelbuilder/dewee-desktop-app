@@ -99,20 +99,8 @@ Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 
 5. **Crash reports (M23, #141).** Reports go only to the server's own Gateway (dewee#3415). They are opt-in only and scrubbed on the device before sending. When the server has no intake, the fallback is a local export the person shares by hand. No third-party processor is used.
 6. **Notes and kanban apps (#118).** Notes use Dewee knowledge documents, and the kanban app uses workspace tasks. They are not a Notion or CRM rebuild.
-7. **Google OAuth app (dewee#3395).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup. Its secret lives only in the server-side secret store.
-8. **Google connection confirm step (dewee#3395).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded. The client renders the pending state and the same-user confirm (#118, #128).
-
-Owner request, 2026-12-02 (Asia/Saigon), relayed by the coordinator on #132, verbatim:
-
-- "Mini-app và Tauri app nên có thể giao tiếp được với nhau, vd như cho phép dewee agent điều khiển mini-app, hoặc mini-app trả ngược kết quả phản hồi vào phần chat của Tauri app,..."
-- "Giao tiếp của Mini-app và Tauri app cần hỗ trợ cả multi-media nữa"
-
-9. **Two-way mini-app and host bridge (#151, dewee#3419).** The coordinator fixed the boundaries; the design is [the bridge design note](plans/reports/261202-0950-design-mini-app-host-bridge.md).
-   - The bridge runs on the existing #93 nonce postMessage bridge, aligned with MCP Apps (JSON-RPC over postMessage). There is no Tauri IPC from the frame, and the #134 escape test is unchanged. The host is the only broker; every Gateway or native call happens host-side.
-   - The agent drives an app only through the app's declared tools. App output reaches chat attributed to the app and is never a user or system instruction. An app post never starts an agent run on its own.
-   - App tool calls are limited to the reviewed manifest's tools, checked against the user's own permissions, confirmed in trusted native UI for writes, and audited.
-   - Media goes both ways as MCP content blocks. Large payloads use an `ArrayBuffer` or a short-lived host handle, and uploads use the dewee#3234 attachment contract, which sniffs bytes and strips metadata. The frame never fetches or captures.
-   - Each flow ships dark behind its own id and kill switch. Security QA of the protocol runs before any id leaves `dark`.
+7. **Google OAuth app (dewee#3395).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending the owner's choice of billing account and Google account. Its secret lives only in the server-side secret store.
+8. **Google connection confirm step (dewee#3395).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded.
 
 ## What makes this worth building
 
