@@ -35,6 +35,12 @@ export interface Runtime {
   onCloseRequested?(confirm: () => Promise<boolean>): () => void;
   /** Install and update adapter; the web/PWA host provides one, desktop has none. */
   pwa?: PwaHost;
+  /**
+   * The separate origin that serves the mini-app view proxy (`contracts/app-view/`), as an
+   * exact origin string. Unset keeps mini-app views off: the host sets it only where the
+   * proxy is served and its isolation has passed review for that platform.
+   */
+  appViewOrigin?: string;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);
