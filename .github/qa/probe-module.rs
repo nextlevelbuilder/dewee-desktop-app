@@ -58,7 +58,20 @@ mod qa_linux_probe {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore]
     async fn qa_linux_flood() {
-        let check = check();
+        // The browser connection's own check, timed apart from its wait in the queue.
+        let inner = check();
+        let target = Arc::new(std::sync::atomic::AtomicU16::new(0));
+        let checked = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let (t, c) = (target.clone(), checked.clone());
+        let check: SameUser = Arc::new(move |peer, local| {
+            let began = Instant::now();
+            let answer = inner(peer, local);
+            if peer.port() == t.load(std::sync::atomic::Ordering::SeqCst) {
+                *c.lock().unwrap() = Some(began.elapsed());
+            }
+            answer
+        });
+        let (mut worst_check, mut unfinished) = (Duration::ZERO, 0u32);
         // How long one real lookup takes now.
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let local = listener.local_addr().unwrap();
@@ -95,6 +108,8 @@ mod qa_linux_probe {
             let kind = match TcpStream::connect(("127.0.0.1", port)).await {
                 Err(_) => "refused",
                 Ok(mut stream) => {
+                    *checked.lock().unwrap() = None;
+                    target.store(stream.local_addr().unwrap().port(), std::sync::atomic::Ordering::SeqCst);
                     let _ = stream
                         .write_all(if start { format!("GET /start HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes().leak() } else { b"GET /callback?code=dfc_ok&state=dummy-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".as_slice() })
                         .await;
@@ -113,12 +128,16 @@ mod qa_linux_probe {
                 }
             };
             worst = worst.max(began.elapsed());
+            match checked.lock().unwrap().take() {
+                Some(took) => worst_check = worst_check.max(took),
+                None => unfinished += 1,
+            }
             *kinds.entry(kind).or_default() += 1;
             waiter.abort();
         }
         put(
             "flood-result",
-            &format!("lookup {lookup:?}; first attempt {kinds:?} of {trials}; worst {worst:?}"),
+            &format!("lookup {lookup:?}; first attempt {kinds:?} of {trials}; worst {worst:?}; browser check: slowest {worst_check:?}, unfinished when answered {unfinished}"),
         );
     }
 }
