@@ -2,8 +2,8 @@
 
 One Cloudflare Worker per environment serves the Dewee Chat web/PWA build (`apps/web/dist`) and
 its server-side BFF under `/bff/*`. The BFF is the confidential first-party client
-`dewee-chat-web` of the Dewee first-party client contract (upstream nextlevelbuilder/dewee#3228,
-relay under `/api/client/v1`). The contract is merged upstream; sign-in is switched on for staging
+`dewee-chat-web` of the Dewee first-party client contract (tracked upstream, relay under
+`/api/client/v1`). The contract is merged upstream; sign-in is switched on for staging
 only, where it works once the upstream serves it there.
 
 | Environment | Worker | Hostname | Deployed by |
