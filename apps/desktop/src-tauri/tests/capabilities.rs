@@ -197,26 +197,69 @@ fn sources() -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// The sources the app is built from: `src/` without its `#[cfg(test)] mod tests { .. }`
-/// blocks (written last in each file) and without test-only modules (`#[cfg(test)] mod x;`).
-fn app_sources() -> Vec<(PathBuf, String)> {
-    let all = sources();
-    let mut test_only = Vec::new();
-    for (path, text) in &all {
-        let dir = path.parent().unwrap();
-        for (i, _) in text.match_indices("#[cfg(test)]\n") {
-            let next = text[i..].lines().nth(1).unwrap_or_default().trim();
-            if let Some(name) = next.strip_prefix("mod ").and_then(|n| n.strip_suffix(';')) {
-                test_only.push(dir.join(format!("{name}.rs")));
-            }
-        }
+/// `text` without whitespace, so spacing and line breaks cannot hide a name.
+fn squash(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Test-only files under `src/`, each declared `#[cfg(test)] mod <name>;` in its folder's
+/// `mod.rs`. Any other file is app code.
+const TEST_ONLY_FILES: &[&str] = &["auth/fake_server.rs", "auth/session_tests.rs"];
+
+/// `text` without its `#[cfg(test)] mod <name> { .. }` blocks. Only each block's
+/// brace-balanced body is removed; whatever follows it is kept.
+fn strip_test_modules(text: &str) -> String {
+    const MARK: &str = "#[cfg(test)]";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(MARK) {
+        let after = &rest[i + MARK.len()..];
+        let item = after.trim_start();
+        let open = item.strip_prefix("mod ").and_then(|m| {
+            let name_end = m.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+            m[name_end..]
+                .trim_start()
+                .starts_with('{')
+                .then(|| rest.len() - item.len() + item[4..].find('{').unwrap() + 4)
+        });
+        let Some(open) = open else {
+            out.push_str(&rest[..i + MARK.len()]);
+            rest = after;
+            continue;
+        };
+        let mut depth = 0;
+        let close = rest[open..].char_indices().find_map(|(j, c)| {
+            depth += match c {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            (depth == 0).then_some(open + j + 1)
+        });
+        out.push_str(&rest[..i]);
+        rest = &rest[close.expect("a test module's braces are balanced")..];
     }
-    all.into_iter()
+    out.push_str(rest);
+    out
+}
+
+/// The sources the app is built from: `src/` without test modules and test-only files.
+fn app_sources() -> Vec<(PathBuf, String)> {
+    let src = manifest_dir().join("src");
+    let test_only: Vec<PathBuf> = TEST_ONLY_FILES.iter().map(|f| src.join(f)).collect();
+    for path in &test_only {
+        let module = path.file_stem().unwrap().to_str().unwrap();
+        let parent = fs::read_to_string(path.with_file_name("mod.rs")).unwrap();
+        assert!(
+            squash(&parent).contains(&format!("#[cfg(test)]mod{module};")),
+            "{} is declared test-only",
+            path.display()
+        );
+    }
+    sources()
+        .into_iter()
         .filter(|(path, _)| !test_only.contains(path))
-        .map(|(path, text)| {
-            let end = text.find("\n#[cfg(test)]\nmod ").unwrap_or(text.len());
-            (path, text[..end].to_string())
-        })
+        .map(|(path, text)| (path, strip_test_modules(&text)))
         .collect()
 }
 
@@ -224,41 +267,56 @@ fn app_sources() -> Vec<(PathBuf, String)> {
 fn neither_the_app_nor_its_build_adds_a_capability() {
     for (path, text) in sources() {
         let name = path.display();
-        assert!(!text.contains("add_capability"), "{name} adds a capability");
-        for (i, _) in text.match_indices("generate_context!(") {
-            let call = &text[i..];
-            let args = &call[..call.find(')').unwrap_or(call.len())];
+        let code = squash(&text);
+        assert!(!code.contains("add_capability"), "{name} adds a capability");
+        assert!(
+            !code.contains("generate_contextas"),
+            "{name} renames generate_context!"
+        );
+        for (i, _) in code.match_indices("generate_context!") {
             assert!(
-                !args.contains("capabilities"),
-                "{name} passes capabilities to generate_context!"
+                code[i..].starts_with("generate_context!()"),
+                "{name}: generate_context! takes no arguments"
             );
         }
     }
     let build = fs::read_to_string(manifest_dir().join("build.rs")).unwrap();
-    for call in [".capability(", "capabilities_path_pattern"] {
-        assert!(!build.contains(call), "build.rs uses {call}");
+    let code = squash(&build);
+    for word in ["capability", "capabilities_path_pattern", "include!"] {
+        assert!(!code.contains(word), "build.rs mentions {word}");
     }
+    assert!(
+        !build
+            .lines()
+            .any(|l| l.trim_start().starts_with("mod ") || l.contains(" mod ")),
+        "build.rs declares a module"
+    );
 }
 
 #[test]
 fn the_app_builds_no_unlisted_window_in_code() {
     for (path, code) in app_sources() {
-        for needle in [
-            "WindowBuilder::new",
-            "WindowBuilder::from_config",
+        // Lines naming a reviewed label are allowed; the rest is checked as one squashed text.
+        let listed = |line: &&str| {
+            CODE_WINDOW_LABELS
+                .iter()
+                .any(|label| line.contains(&format!("\"{label}\"")))
+        };
+        let rest = squash(&code.lines().filter(|l| !listed(l)).collect::<String>());
+        for name in [
+            "WebviewWindowBuilder",
+            "WindowBuilder",
+            "WebviewBuilder",
+            "WebviewWindow::builder",
+            "Window::builder",
+            "Webview::builder",
             "add_child",
         ] {
-            for (i, _) in code.match_indices(needle) {
-                let call = &code[i..];
-                let call = &call[..call.find(')').map_or(call.len(), |end| end + 1)];
-                assert!(
-                    CODE_WINDOW_LABELS
-                        .iter()
-                        .any(|label| call.contains(&format!("\"{label}\""))),
-                    "{} builds a window in code (`{call}`); list its label in CODE_WINDOW_LABELS after review",
-                    path.display()
-                );
-            }
+            assert!(
+                !rest.contains(name),
+                "{} names {name}; list the window's label in CODE_WINDOW_LABELS after review",
+                path.display()
+            );
         }
     }
 }
@@ -275,6 +333,13 @@ fn app_sources_leave_out_tests() {
     assert!(!app_sources()
         .iter()
         .any(|(path, _)| path.ends_with("session_tests.rs")));
+
+    let text = "fn before() {}\n#[cfg(test)]\nmod tests {\n    fn t() { if true { 1 } else { 2 }; }\n}\nfn after() {}\n#[cfg(test)]\nmod helper;\nfn last() {}\n";
+    let kept = strip_test_modules(text);
+    assert!(!kept.contains("fn t()"), "the test module is removed");
+    for item in ["fn before", "fn after", "fn last"] {
+        assert!(kept.contains(item), "{item} is still scanned");
+    }
 }
 
 #[test]
