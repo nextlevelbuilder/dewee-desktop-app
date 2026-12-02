@@ -38,13 +38,18 @@ fn capability_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Why a capability does not apply to exactly the webview labelled `main_label`, if it does not.
+/// Why a capability does not apply to exactly the webview labelled `main_label` and the
+/// app's bundled content, if it does not.
 fn check_capability(capability: &Value, main_label: &str) -> Result<(), String> {
     let object = capability
         .as_object()
         .ok_or("one capability object per file")?;
     if object.contains_key("capabilities") {
         return Err("one capability object per file".into());
+    }
+    // Any `remote` entry, whatever its shape or URL list, is refused.
+    if object.contains_key("remote") {
+        return Err("has a `remote` entry; capabilities apply to bundled content only".into());
     }
     if object.contains_key("windows") {
         return Err("has a `windows` entry; name the webview instead".into());
@@ -117,4 +122,19 @@ fn a_capability_must_name_only_the_main_webview() {
     let wrapped = json!({ "capabilities": [ok] });
     assert!(check_capability(&wrapped, "main").is_err());
     assert!(check_capability(&json!([ok]), "main").is_err());
+}
+
+#[test]
+fn a_capability_with_a_remote_entry_is_rejected() {
+    for remote in [
+        json!({ "urls": ["https://dewee.sh"] }),
+        json!({ "urls": [] }),
+        json!({}),
+        json!(null),
+        json!("https://dewee.sh"),
+    ] {
+        let capability =
+            json!({ "identifier": "x", "webviews": ["main"], "remote": remote, "permissions": [] });
+        assert!(check_capability(&capability, "main").is_err(), "{remote}");
+    }
 }
