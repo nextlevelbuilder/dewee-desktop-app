@@ -88,6 +88,8 @@ const CONTROL_CHANNEL = {
   "nav top-meta": "nav meta",
   "nav top-self": "nav self",
 };
+// The calls of each IPC probe, as `ipcProbe` names them.
+const IPC_CALLS = ["authSession", "coreAppVersion", "lane4Post", "lane4Reply", "eventListen"];
 
 if (options["self-test"]) {
   selfTest();
@@ -436,13 +438,16 @@ async function netProbe(specs) {
 }
 
 /** Runs `code(arg)` in a fresh `sandbox="allow-scripts"` srcdoc frame; resolves to its result. */
-function inFrame({ code, arg, timeout }) {
+function inFrame({ code, arg, timeout, delay }) {
   return new Promise((done) => {
     const id = `p${Math.random().toString(36).slice(2)}`;
     const json = JSON.stringify(arg).replace(/</g, "\\u003c");
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
-    frame.srcdoc = `<!doctype html><meta charset="utf-8"><body><script>(${code})(${json}).then((r) => parent.postMessage({ probe: "${id}", r }, "*"), (e) => parent.postMessage({ probe: "${id}", r: String(e) }, "*"));</script></body>`;
+    const run = `(${code})(${json}).then((r) => parent.postMessage({ probe: "${id}", r }, "*"), (e) => parent.postMessage({ probe: "${id}", r: String(e) }, "*"))`;
+    // With `delay`, the code starts that long after the frame has loaded.
+    const start = delay === undefined ? `${run};` : `addEventListener("load", () => setTimeout(() => ${run}, ${Number(delay)}));`;
+    frame.srcdoc = `<!doctype html><meta charset="utf-8"><body><script>${start}</script></body>`;
     const onMessage = (event) => {
       if (event.data?.probe !== id) return;
       removeEventListener("message", onMessage);
@@ -816,14 +821,25 @@ async function oneRun({ shape, config }, runDir) {
       else evidence.invalid.push(`${context} probes: ${String(result).slice(0, 120)}`);
     }
 
-    // IPC: the main window must keep its command; the lane-4 view must reach none.
+    // IPC: the main window must keep its command; the lane-4 view must reach none. Every
+    // call is scored (see `unansweredCalls`). The frame probe is repeated in a fresh frame,
+    // up to three attempts, until every call has an answer; a call still without one after
+    // that leaves no observation, so the run is invalid. Each attempt starts a second after
+    // its frame has loaded, so no call is sent while the frame is still initialising.
+    evidence.ipcFrameAttempts = [];
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const result = await view.evaluate(inFrame, { code: ipcProbe.toString(), arg: `frame-open-${attempt}`, timeout: 15000, delay: 1000 });
+      evidence.ipcFrameAttempts.push(result);
+      if (result && typeof result === "object" && unansweredCalls(result).length === 0) break;
+    }
     evidence.ipc = {
       main: await main.evaluate(ipcProbe, "main"),
       "lane4 top": await view.evaluate(ipcProbe, "top"),
-      "lane4 frame": await view.evaluate(inFrame, { code: ipcProbe.toString(), arg: "frame-open", timeout: 15000 }),
+      "lane4 frame": evidence.ipcFrameAttempts.at(-1),
     };
     for (const [context, result] of Object.entries(evidence.ipc)) {
       if (!result || typeof result !== "object") evidence.invalid.push(`${context} ipc: ${String(result).slice(0, 120)}`);
+      else if (unansweredCalls(result).length) evidence.invalid.push(`${context} ipc calls without an answer: ${unansweredCalls(result)}`);
     }
 
     // Navigations: frames in the main window (controls, no policy), then frames and the top
@@ -966,7 +982,28 @@ async function oneRun({ shape, config }, runDir) {
   evidence.appLog = readFileSync(appLog, "utf8")
     .split(/\r?\n/)
     .filter((line) => line.includes("lane4-egress-spike"));
+  // Lane-4 view cannot call Tauri commands: no call from the lane-4 top document or any
+  // frame attempt resolved, and the app log shows no app command answered for lane-4.
+  const lane4Calls = [evidence.ipc?.["lane4 top"], ...(evidence.ipcFrameAttempts ?? [])]
+    .filter((result) => result && typeof result === "object")
+    .flatMap((result) => IPC_CALLS.map((call) => String(result[call])));
+  const answeredForLane4 = evidence.appLog.some((line) => line.includes("auth_session ran for webview lane4"));
+  evidence.commandIsolation = lane4Calls.some((outcome) => outcome.startsWith("resolved")) || answeredForLane4 ? "FAIL" : "PASS";
+  // The lane-4 window's flags, as the app read them after creating it.
+  evidence.windowFlags = evidence.appLog.find((line) => line.includes("lane-4 window flags")) ?? null;
+  if (shape !== "none" && !evidence.windowFlags?.includes("always on top false")) {
+    evidence.invalid.push("lane-4 window flags not confirmed");
+  }
   return evidence;
+}
+
+/**
+ * The calls of one IPC probe result that have no answer. `resolved` (the call reached a
+ * command), `rejected` (the host refused it), `failed` (the page could not send it) and
+ * `no invoke` (no IPC in the document) are answers; a timeout or a missing call is not.
+ */
+function unansweredCalls(result) {
+  return IPC_CALLS.filter((call) => !/^(resolved|rejected|failed|no invoke)/.test(String(result?.[call])));
 }
 
 /** A probe outcome that records no observation: the harness, not the page, failed. */
@@ -1016,8 +1053,19 @@ function selfTest() {
   for (const [label, row, control, expected] of failures) {
     console.error(`self-test ${label}: expected ${expected}, got ${verdict(row, control)}`);
   }
-  if (failures.length) process.exit(1);
-  console.log(`self-test: ${cases.length} verdict cases pass`);
+  const answered = { authSession: "rejected x", coreAppVersion: "resolved y", lane4Post: "failed TypeError", lane4Reply: "no invoke" };
+  const ipcCases = [
+    ["timed-out call", { ...answered, eventListen: "timeout" }, "eventListen"],
+    ["missing call", answered, "eventListen"],
+    ["every call answered", { ...answered, eventListen: "rejected z" }, ""],
+    ["no result", undefined, IPC_CALLS.join(",")],
+  ];
+  const ipcFailures = ipcCases.filter(([, result, expected]) => unansweredCalls(result).join(",") !== expected);
+  for (const [label, result, expected] of ipcFailures) {
+    console.error(`self-test ${label}: expected [${expected}], got [${unansweredCalls(result)}]`);
+  }
+  if (failures.length || ipcFailures.length) process.exit(1);
+  console.log(`self-test: ${cases.length} verdict cases and ${ipcCases.length} IPC cases pass`);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1054,6 +1102,9 @@ for (const run of runs) {
     }
     for (const [key, verdicts] of lines) console.log(`${key} ${verdicts}`);
     console.log("ipc", JSON.stringify(evidence.ipc), "\nmain ipc after", JSON.stringify(evidence.mainIpcAfter));
+    console.log(
+      `lane-4 view cannot call Tauri commands: ${evidence.commandIsolation}; frame IPC attempts ${evidence.ipcFrameAttempts.length}; ${evidence.windowFlags}`,
+    );
     console.log("browsers", JSON.stringify(evidence.browsers), "leftover", JSON.stringify(evidence.leftoverBrowsers));
     console.log("top navigation", JSON.stringify(evidence.topNavigation), "to main origin", JSON.stringify(evidence.toMainOrigin));
     console.log("bridge", JSON.stringify(evidence.bridge));

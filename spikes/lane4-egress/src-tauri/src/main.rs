@@ -85,7 +85,25 @@ fn bridge_message(raw: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-/// The view mounted in one lane-4 webview, and its reply budget.
+/// A view-controlled label reduced to a bounded, log-safe token: at most 32 characters,
+/// each an ASCII letter, digit, `-` or `_`, others replaced by `_`. A view cannot break a
+/// log line or forge another one with it.
+fn log_token(raw: &str) -> String {
+    raw.chars()
+        .take(32)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The view mounted in one lane-4 webview, and its reply budget. `limited` counts the
+/// replies refused since the budget was last full again, so only sustained overflow ends a
+/// mount.
 struct Mount {
     generation: u64,
     tokens: f64,
@@ -109,6 +127,10 @@ impl Mount {
         let earned = now.duration_since(self.refilled).as_secs_f64() * REPLY_REFILL;
         self.tokens = (self.tokens + earned).min(REPLY_BURST);
         self.refilled = now;
+        if self.tokens >= REPLY_BURST {
+            // The budget recovered completely: earlier overflow has ended.
+            self.limited = 0;
+        }
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
             true
@@ -197,8 +219,8 @@ fn lane4_post(
 
 /// A lane-4 bridge page back to the main window. Granted to the lane-4 webview alone and
 /// answered only for the bridge page, the current mount generation and within the rate
-/// limit. A mount that keeps exceeding the limit is unmounted, and main gets a `blocked`
-/// outcome.
+/// limit. A mount refused `REPLY_LIMITED_MAX` times before its budget is full again is
+/// unmounted, and main gets a `blocked` outcome.
 #[tauri::command]
 fn lane4_reply(
     app: tauri::AppHandle,
@@ -210,15 +232,14 @@ fn lane4_reply(
     let label = webview.label().to_string();
     let on_bridge = on_bridge_page(&webview);
     let value = bridge_message(&message);
-    let kind = value
-        .as_ref()
-        .ok()
-        .and_then(|v| v.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or("?")
-        .chars()
-        .take(32)
-        .collect::<String>();
+    let kind = log_token(
+        value
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("?"),
+    );
     eprintln!(
         "lane4-egress-spike: lane4_reply ran for webview {label} (bridge page {on_bridge}, generation {generation}, kind {kind})"
     );
@@ -302,7 +323,9 @@ fn config() -> Result<Config, String> {
 }
 
 /// Navigation policy of the lane-4 webview: it may stay on its own origin only. This is a
-/// UX and navigation rule, not an egress control; the egress proxy is the egress control.
+/// UX and navigation rule, not an egress control. Egress is controlled by the host proxy,
+/// set in the lane-4 browser arguments with `--proxy-server` and
+/// `--proxy-bypass-list=<-loopback>`.
 fn lane4_navigation_allowed(url: &Url) -> bool {
     url.scheme() == "http" && url.host_str() == Some(LANE4_HOST) && url.port().is_none()
 }
@@ -431,11 +454,21 @@ fn main() {
                     )
                     .title("lane-4 spike: view")
                     .inner_size(720.0, 900.0)
+                    .always_on_top(false)
                     .build()?;
                     Some(window.as_ref().clone())
                 }
                 Shape::Child => Some(add_child_view(&main, &config)?),
             };
+            if let Some(view) = &view {
+                // Lane-4 content must never float above host chrome. Tauri reads back only
+                // this flag; transparency and click-through have no getter to check.
+                let on_top = view.window().is_always_on_top()?;
+                eprintln!("lane4-egress-spike: lane-4 window flags: always on top {on_top}");
+                if on_top {
+                    return Err("the lane-4 window must not be always on top".into());
+                }
+            }
             if let Some(view) = view {
                 locked(&app.state::<Bridge>().views)?.insert(LANE4.to_string(), view);
             }
@@ -465,6 +498,28 @@ mod tests {
         // The whole burst within microseconds: the burst size, plus at most one refill.
         assert!((32..=33).contains(&taken), "took {taken}");
         assert!(mount.limited >= REPLY_LIMITED_MAX);
+    }
+
+    #[test]
+    fn mount_overflow_count_resets_once_the_budget_is_full() {
+        let mut mount = Mount::new(1);
+        while mount.take() {}
+        assert_eq!(mount.limited, 1);
+        // Two seconds later the budget is full again, so the earlier overflow no longer counts.
+        mount.refilled -= std::time::Duration::from_secs(2);
+        assert!(mount.take());
+        assert_eq!(mount.limited, 0);
+    }
+
+    #[test]
+    fn log_token_cannot_break_or_forge_a_log_line() {
+        assert_eq!(log_token("pong"), "pong");
+        assert_eq!(log_token("forged-frame_1"), "forged-frame_1");
+        assert_eq!(
+            log_token("x)\nlane4-egress-spike: auth_session ran"),
+            "x__lane4-egress-spike__auth_sess"
+        );
+        assert_eq!(log_token(&"a".repeat(100)).len(), 32);
     }
 
     #[test]

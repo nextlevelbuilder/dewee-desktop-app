@@ -19,7 +19,7 @@ Date: 2026-12-02 (Asia/Saigon). Windows 11, WebView2 Runtime 158.0.4370.45, Taur
 Each run launches the spike app with a fresh temporary profile: a main window (the control: no proxy, no flags) and a lane-4 environment with the configuration under test. `run.mjs` drives both over raw CDP from the main page, the lane-4 top document (no CSP, so only the network controls act) and a `sandbox="allow-scripts"` srcdoc frame inside it. Navigation probes run under the view policy of PR #134 (`frame-src 'none'`, `connect-src 'none'`, …).
 
 - **Targets per probe:** loopback (127.0.0.1) and LAN IPv4 sinks, one sink per probe, counting TCP connections, HTTP requests, WebSocket upgrades and UDP packets; a `*.l4spike.invalid` name mapped by `--host-resolver-rules` to its own LAN sink; and an **unmapped** `*.l4spike.invalid` name, the DNS check, read from each environment's Chromium NetLog. A lookup is a resolver job for the name.
-- **Fail-closed verdicts:** a probe that timed out, errored or left no record, a missing NetLog, or a navigation probe that did not mount is `invalid`, and the runner exits 1. A lane-4 target is `closed` only when the main-window control reached the same channel and target, otherwise `n/o` (not observable). `node run.mjs --self-test` checks these rules on synthetic rows.
+- **Fail-closed verdicts:** a probe that timed out, errored or left no record, a missing NetLog, or a navigation probe that did not mount is `invalid`, and the runner exits 1. Every IPC call is scored on its own: it must be answered (resolved or refused) within its timeout; the frame probe is retried in a fresh frame up to three times, and a call still unanswered makes the run invalid. A lane-4 target is `closed` only when the main-window control reached the same channel and target, otherwise `n/o` (not observable). `node run.mjs --self-test` checks these rules on synthetic rows.
 
 ```
 cd spikes/lane4-egress/src-tauri
@@ -29,7 +29,7 @@ cd ..
 ak host gate -- node run.mjs --lan <LAN IPv4> --runs window:none   # then window:full, child:full
 ```
 
-Checks: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` with and without `--features child-webview`; `cargo test` (3 unit tests: message validation, the per-mount reply budget, the navigation policy); `biome check spikes`; `node --check run.mjs`; `node run.mjs --self-test` (15 verdict cases). All clean.
+Checks: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` with and without `--features child-webview`; `cargo test` (5 unit tests: message validation, the per-mount reply budget and its reset, log-safe view labels, the navigation policy); `biome check spikes`; `node --check run.mjs`; `node run.mjs --self-test` (15 verdict cases, 4 IPC-scoring cases). All clean.
 
 ## Results: lane-4 environment, per channel and configuration
 
@@ -75,25 +75,26 @@ Notes:
 | Main-window controls reach every sink except STUN names (main unaffected by lane-4 flags) | PASS | PASS |
 | Main window's own command answers before and after the probes | PASS | PASS |
 | Lane-4 view cannot call Tauri commands | PASS | FAIL |
-| View frame's IPC probe completes; no command ran for its attempts (app log) | PASS | PASS |
+| View frame's IPC calls: each answered within its timeout and refused, and no command ran for them (app log) | PASS | PASS |
+| Lane-4 window is not always on top (read back after creation; the app refuses to start otherwise) | PASS | PASS |
 | Lane-4 window stays off the main window's origin (URL unchanged) | PASS | PASS |
 
 ## Bridge for the recommended shape
 
 - **Trusted page.** `/host`, served by the host's lane-4 scheme (`src-tauri/src/bridge.html`), is the lane-4 window's only top-level document. A production scheme should serve `/host` only, so the page check below cannot race a navigation. It holds the view in a `sandbox="allow-scripts"` srcdoc frame and relays a frame message only when it comes from the current frame's `contentWindow`.
 - **Main window to the view.** The main window calls `lane4_post` with the target window and a message; the capability grants it only to `main`, and the command rejects any other caller. Rust checks that the target window is on `/host`, assigns a new mount generation when the message mounts a view (and returns it), and hands the envelope to that page alone.
-- **View to the main window.** The bridge page calls `lane4_reply` with its mount generation. The lane-4 webview is granted this command and nothing else (no event permissions). Rust checks the caller's label, that it is on `/host`, the current generation and a per-mount token bucket (burst 32, 16 per second); after 16 limited replies it unmounts the view and sends main a `blocked` outcome. Main receives `{window, generation, message}`, built by Rust. The page's queue is bounded at 64.
+- **View to the main window.** The bridge page calls `lane4_reply` with its mount generation. The lane-4 webview is granted this command and nothing else (no event permissions). Rust checks the caller's label, that it is on `/host`, the current generation and a per-mount token bucket (burst 32, 16 per second); after 16 limited replies before the budget is full again (the count resets then) it unmounts the view and sends main a `blocked` outcome. The view-chosen `kind` reaches the app log only as a bounded token of letters, digits, `-` and `_`. Main receives `{window, generation, message}`, built by Rust. The page's queue is bounded at 64.
 - **Generation.** A stale-mount marker, not a secret. The source check and the frame's lack of IPC do the isolation. Within one mount the view may repeat any message, so main must treat replies as untrusted and non-idempotent. Messages are JSON objects of 64 KiB or less.
 - **Consent (design, not tested).** Trusted prompts render only in host chrome: the main window or a native dialog, never the lane-4 window. Gate-5 item 3 (Confirm arms only when the prompt is visible and focused) was not tested.
 
 | Bridge check under `full` | window shape | child shape |
 |---|---|---|
-| Round trip: main to bridge page to view and back | PASS, 63 ms | PASS, 63 ms |
+| Round trip: main to bridge page to view and back | PASS, 62 ms | PASS, 62 ms |
 | Flood of 200 view messages in one mount: 32 reach main, then `blocked`, view unmounted, further posts refused | PASS | PASS |
 | Remount gives generation 2 and answers; a reply with generation 1 is refused | PASS | PASS |
 | View's direct calls (the relay with guessed generations 1-3, `auth_session`) ran or reached main (app log) | none | none |
 
-Not done against the gate-5 design: the proxy frame plus view frame layout (the view sits directly under the bridge page); an instance id in the reply envelope (only window and generation); more than one lane-4 window (state is keyed by window label, but only one label was tested); a per-mount `tauri::ipc::Channel` instead of the page call (a proposal, unverified).
+Not done against the gate-5 design: the proxy frame plus view frame layout (the view sits directly under the bridge page); an instance id in the reply envelope (only window and generation); more than one lane-4 window (state is keyed by window label, but only one label was tested); a per-mount `tauri::ipc::Channel` instead of the page call (a proposal, unverified). Open for the implementation: assert that lane-4 windows are never transparent or click-through. Tauri reads back only the always-on-top flag, so those two need a platform check (on Windows, the window's extended styles).
 
 ## Processes and ports
 
@@ -102,9 +103,9 @@ Not done against the gate-5 design: the proxy frame plus view frame layout (the 
 
   | Run | App PID | Main browser PID | Lane-4 browser PID | Proxy port |
   |---|---|---|---|---|
-  | `window:none` | 10764 | 60484 | 57720 | 63031 (unused) |
-  | `window:full` | 56500 | 26828 | 58712 | 61476 |
-  | `child:full` | 29188 | 42600 | 63768 | 62810 |
+  | `window:none` | 57908 | 51980 | 30992 | 58400 (unused) |
+  | `window:full` | 58336 | 44232 | 51000 | 61272 |
+  | `child:full` | 61540 | 22676 | 34000 | 49605 |
 
 ## Limitations
 
