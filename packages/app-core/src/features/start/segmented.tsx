@@ -31,7 +31,7 @@ export function Segmented<T extends string>({
       {options.map((o) => {
         const on = o.value === value;
         return (
-          <label key={o.value} className={on ? "btn btn-sm st-seg-on" : "btn-g btn-sm"}>
+          <label key={o.value} className={on ? "btn btn-sm seg-on" : "btn-g btn-sm"}>
             <input type="radio" className="sr" name={name} value={o.value} checked={on} onChange={() => onChange(o.value)} />
             {o.label}
           </label>

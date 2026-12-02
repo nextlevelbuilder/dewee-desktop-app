@@ -19,11 +19,12 @@ const runtime = {
   openExternal: () => {},
 };
 
-function list(messages: ChatMessage[], handlers: MessageHandlers = {}): ReactNode {
+function list(messages: ChatMessage[], handlers: MessageHandlers = {}, compact = false): ReactNode {
   return (
     <RuntimeProvider runtime={runtime}>
       <MessageList
         messages={messages}
+        compact={compact}
         run={null}
         agentName="Agent"
         names={[]}
@@ -87,6 +88,12 @@ describe("density", () => {
     const view = render(list([{ id: "a", author: { kind: "me", name: "Duy" }, text: "chào" }]));
     const log = view.container.querySelector(".cv-list > ol") as HTMLElement;
     expect(log.style.gap).toBe("var(--space-message)");
+  });
+
+  it("spaces the narrow layout with the tight density token", () => {
+    const view = render(list([{ id: "a", author: { kind: "me", name: "Duy" }, text: "chào" }], {}, true));
+    const log = view.container.querySelector(".cv-list > ol") as HTMLElement;
+    expect(log.style.gap).toBe("var(--space-message-tight)");
   });
 
   it("spaces the conversation column with the same token", () => {

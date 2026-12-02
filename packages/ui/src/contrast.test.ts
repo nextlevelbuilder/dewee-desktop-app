@@ -82,3 +82,22 @@ describe("filled and coloured buttons keep readable text (WCAG AA, 4.5:1)", () =
     expect(rules.join("")).toContain("color: #fff");
   });
 });
+
+describe("selected segment is marked by weight and a 3:1 ring, not colour alone", () => {
+  it("bolds the selected segment and rings it with --ink-3", () => {
+    const rule = block(".seg-on");
+    expect(rule).toContain("font-weight: 600");
+    expect(rule).toMatch(/box-shadow:[^;]*inset 0 0 0 1px var\(--ink-3\)/);
+  });
+
+  // WCAG 1.4.11: the ring is a state indicator, so it needs 3:1 against both its neighbours.
+  const pairs: [string, string, string][] = [
+    ["light ring on the selected fill", LIGHT, "surface"],
+    ["light ring on the track", LIGHT, "paper-2"],
+    ["dark ring on the selected fill", DARK, "surface"],
+    ["dark ring on the track", DARK, "paper-2"],
+  ];
+  it.each(pairs)("%s keeps 3:1", (_name, scope, against) => {
+    expect(contrast(token(scope, "ink-3"), token(scope, against))).toBeGreaterThanOrEqual(3);
+  });
+});

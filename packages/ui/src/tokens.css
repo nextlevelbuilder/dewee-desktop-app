@@ -197,6 +197,15 @@ a {
   padding: 5px 10px;
   font-size: 12px;
 }
+/* Selected option of a segmented control. Its fill sits close to the track, so the state is
+   carried by weight and a ring that keeps 3:1 against both fill and track in either theme. */
+.seg-on {
+  border: 0;
+  box-shadow:
+    var(--shadow-2),
+    inset 0 0 0 1px var(--ink-3);
+  font-weight: 600;
+}
 .eyebrow {
   font-family: "JetBrains Mono", monospace;
   font-size: 11px;
