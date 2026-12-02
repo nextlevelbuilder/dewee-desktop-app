@@ -113,7 +113,7 @@ These seven points change or narrow earlier decisions, by the owner or under the
 3. **No review SLA for community packages in beta.** The reviewer roles in answer 3 are unchanged.
 4. **PRD R32 is widened.** The original D23 text above keeps "Other custom UI outside MCP Apps stays under R32 (Later)". This amendment brings generative-UI lanes 2 (core catalog) and 3 (declarative composition) into scope for beta, with option A as beta DONE; see the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui). The advisor decided it under the owner's authorization, and the coordinator instructed this change to record it.
 5. **Lane 3 runs only in personal DMs in beta** (U1, recorded on [dewee#3419](https://github.com/nextlevelbuilder/dewee/issues/3419), 2026-12-02, with its later `sendDataModel` correction there). This narrows point 4 and PRD R32.
-   - **Personal DM.** A personal DM is a room whose only human member is the requester, with the agent as the other party, all in the same workspace. The Gateway decides this, never the client. A cross-workspace DM is never personal.
+   - **Personal DM** has the meaning in the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui): a room whose only human member is the requester, with the agent as the other party, where the agent, the room and the app all belong to the same workspace. The Gateway decides this, never the client. A cross-workspace DM is never personal.
    - **Shared rooms.** They open for lane 3 only after its security controls (#165) pass an independent re-QA.
    - **Agent output.** When the agent writes paths on its own surface, that is agent output and needs no consent.
    - **Consent in shared rooms**, after that re-QA: consent (a) applies to every effect, and to `action.context`, `agent.message` events and pushed context.
@@ -121,7 +121,7 @@ These seven points change or narrow earlier decisions, by the owner or under the
 6. **Bridge data is desktop-only in beta** (host bridge design §1.1, #169; recorded on #158 and dewee#3419). This narrows D23's shared web/PWA and desktop scope for lane 4.
    - Bridge data reaches lane-4 views only on desktop engines where #158 has closed the egress channels, WebView2 first.
    - On web/PWA, a reviewed package gets only the #133 baseline and no app data, or does not render at all, and untrusted lane-4 views stay off.
-7. **G5a's official MCP App is evidenced on desktop only in beta.** This narrows the PRD rule that G0–G5b and G7 need shared web/PWA and desktop evidence. Web/PWA evidence for that sample is N/A, because lane 4 stays off there until #158 closes the egress channels. The rest of G5a keeps its web/PWA evidence.
+7. **G5a's official MCP App is evidenced on desktop only in beta.** This narrows the PRD rule that G0–G5b and G7 need shared web/PWA and desktop evidence. Web/PWA evidence for that sample is N/A, because third-party `ui://` views, including official MCP App samples, stay off there until #158 closes the egress channels. The rest of G5a keeps its web/PWA evidence.
 
 Published compositions are a package type listed in the same reviewed catalog that D23 describes, reviewed under the reviewer roles in answer 3. Each is signed with a composition-purpose key, never the catalog key (PRD mini-app direction, signing keys). Compositions used only inside a room or workspace, and never published, need no review.
 
