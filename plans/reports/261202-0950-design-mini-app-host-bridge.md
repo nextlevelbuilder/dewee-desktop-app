@@ -171,7 +171,7 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
     - binds it to `(verified requester, install, version_digest, tool, SHA-256 of the canonical arguments, call_id)`;
     - makes it single-use;
     - expires it after 60 s (proposal).
-  - **No standing consent.** There is no "allow for this session": every read asks again, and a `write` asks too, in the same prompt as its approval. The PRD's Gateway-held "always allow this tool in this app" grant can skip only the personal-room write approval. It never satisfies a shared-room consent, and it never skips the confirmation of a sensitive call (§4.D).
+  - **No standing consent.** There is no "allow for this session": every read asks again, and a `write` asks too, in the same prompt as its approval. A Gateway-held "always allow" grant (PRD; for lane 3 it is keyed on the control's binding digest, #165) can skip only the personal-room write approval. It never satisfies a shared-room consent, and it never skips the confirmation of a sensitive call (§4.D).
   - **Refusals.** Denial returns `consent_declined` to the agent, and expiry returns `consent_timeout`. Both are typed refusals, and the app is never called.
   - **What other members see.** Only the non-sensitive status "Waiting for {requester}", then the agent's reply. They receive no app tool event, and no event carries the arguments, the summary or the raw result to them. Stored records follow §4.1, and that section is why shared rooms wait on the read scope of stored records.
 - **Personal rooms.** Reads need no consent. Writes follow the approval policy, where the "always allow" grant applies.
@@ -284,12 +284,8 @@ V = view (app), H = host. Limits are proposals; the two marked † exist in the 
 
 **Stored records and their dependencies.** Event delivery (rules 1 to 4) waits on neither of the items below. Under rule 1, timeline items hold metadata only, but two stored records still matter:
 - **Run timeline (dewee#3435).** dewee#3435 asks for the read scope of run timelines to be confirmed and limited. With metadata-only items this concerns metadata, plus any items stored before this design.
-- **Run transcript (no upstream owner yet).** The app result enters the run as untrusted tool output, so the agent's run transcript holds it in full. Two questions have no upstream issue yet:
-  - who can read a run's transcript in a shared room;
-  - whether app-tool content in it is redacted for everyone except the requester.
-
-  dewee#3435 does not cover them as filed, so a focused issue under dewee#3419 is needed.
-- **Shared rooms wait on both.** Shared-room flow B and shared-room context injection stay off until both are resolved: timeline reads limited by dewee#3435, and transcript reads limited to the requester for app-tool content.
+- **Run transcript (dewee#3439).** The app result enters the run as untrusted tool output, so the agent's run transcript holds it in full. dewee#3439 asks for every transcript read path to be scoped: app-tool content only for the requester, and metadata only for everyone else, including admins and derived summaries or indexes. dewee#3435 does not cover transcripts.
+- **Shared rooms wait on both.** Shared-room flow B and shared-room context injection stay off until both are resolved: timeline reads limited by dewee#3435, and transcript reads limited by dewee#3439.
 - **Personal rooms.** The requester's own transcript follows the existing policy for that DM.
 
 ### 4.2 Stop, run failure and timeout
@@ -351,7 +347,7 @@ A `ui://` app that passes package review and is pinned or published becomes a re
 | --- | --- |
 | Malicious app | Opaque origin; content policy as one layer (it blocks fetches, but not the channels in §1.1); no IPC (#134 proof); method allowlist; manifest-bounded tools; Gateway-side enforcement; per-instance rate and size caps; host-mediated egress methods out of the catalogue |
 | App exfiltrates data it was given (WebRTC STUN/TURN, preconnect, DNS, CSP-blocked navigations) | Data reaches a frame only on an engine where #158 has closed these channels (§1.1): a dedicated WebView2 environment, a deny-by-default egress proxy, `disable_non_proxied_udp`. Bridge ids stay `dark` until then. Web/PWA gets no bridge data in beta. Residual risk: the reviewed, manifest-declared origins, which the catalog review checks and every consent prompt names. Minimal data. Consents and grants decide what an app receives, not where it goes next |
-| App data reaches admins, other members or channels through tool events or stored records | Metadata-only generic events and timeline items, stripped at the source; requester-addressed delivery that fails closed; no app tool names in shared-room channel progress; content readable only through the reconcile read. Shared-room flow B waits on timeline read scope (dewee#3435) and transcript read scope (no upstream owner yet) (§4.1) |
+| App data reaches admins, other members or channels through tool events or stored records | Metadata-only generic events and timeline items, stripped at the source; requester-addressed delivery that fails closed; no app tool names in shared-room channel progress; content readable only through the reconcile read. Shared-room flow B waits on timeline read scope (dewee#3435) and transcript read scope (dewee#3439) (§4.1) |
 | Work continues after the user's Stop, or a stale consent dispatches | Gateway run-liveness check at consent mint, dispatch, ack, result, agent-driven call and resume; CAS to `cancelled` or `outcome_unknown`; consent withdrawn on every device; late results refused and audited (§4.2) |
 | Cross-workspace leakage through a DM with a partner's agent | A cross-workspace DM is never personal; flows B to E are refused in external rooms until a bilateral app policy exists (§4.B) |
 | Unverified third-party `ui://` app | Flow A and its own server's tools only; none of flows B to E; "Unverified" label; admin-enabled per server; desktop only after #158 (§4.3) |
@@ -537,7 +533,7 @@ Acceptable under these conditions, and not approved for shipping until each has 
   - dewee#3419 for B–E, including consent, grants, reconcile, run-liveness cancellation, requester-addressed delivery, metadata-only projection of app tool events, and the inert `app_output` kind;
   - dewee#3434 for the `app` author kind and routing only human senders;
   - dewee#3435 for the read scope of run timelines, which shared-room flow B and shared-room context injection wait on (§4.1);
-  - transcript read scope and redaction of app-tool content for everyone except the requester: no upstream owner yet. A focused issue linked from dewee#3419 is needed, and shared-room flow B and shared-room context injection wait on it too (§4.1);
+  - dewee#3439 for transcript read scope: app-tool content only for the requester and metadata only for others. Shared-room flow B and shared-room context injection wait on it too (§4.1);
   - dewee#3233 for manifest tool scope, version-pinned review and the agent-driven mark;
   - dewee#3234 for the media slice only.
 - **Client files:**
@@ -572,7 +568,7 @@ Acceptable under these conditions, and not approved for shipping until each has 
    - Tool calls and results are stored as run-timeline items, and the read scope of the timeline is unconfirmed.
    - Channels may post tool names as progress.
 
-   The design answers with §4.1. The upstream items are dewee#3419 for delivery and projection, dewee#3435 for timeline read scope, and a transcript read-scope issue that is not filed yet.
+   The design answers with §4.1. The upstream items are dewee#3419 for delivery and projection, dewee#3435 for timeline read scope, and dewee#3439 for transcript read scope.
 
 **Owner questions.** The three questions from the security revision are answered finally in §12.
 
@@ -656,7 +652,7 @@ Each blocker names where it is enforced, the check, and when it is rechecked.
 **BL-2. Requester-only delivery had no enforcement.** *Resolution:*
 - **§4.1.** It defines "app data" and "metadata". The Gateway strips app data from generic tool events and timeline items at the source, so the admin bypass, broadcasts with no user id, the SSE tap and channels all receive metadata only. Shared-room channel progress never names app tools.
 - **Delivery.** App data, consent prompts and "Open {app}" chips travel by requester-addressed delivery, keyed on the verified requester principal and never on the run's user id or group key. It fails closed (proposal, dewee#3419).
-- **Dependencies.** Delivery waits on nothing. Shared-room flow B and context injection wait on timeline read scope (dewee#3435) and on transcript read scope, which has no upstream owner yet (§4.1).
+- **Dependencies.** Delivery waits on nothing. Shared-room flow B and context injection wait on timeline read scope (dewee#3435) and on transcript read scope (dewee#3439) (§4.1).
 - **Checks and tests.** §6 rows for event delivery and the reconcile read; tests in §9.
 
 **BL-3. No stop or cancel path.** *Resolution:*
@@ -688,7 +684,7 @@ The surface-parity tables live on #151 (client) and dewee#3419 (Gateway); this n
 
 | Surface | Addition |
 | --- | --- |
-| Gateway API/RPC | Tool-consent and context-consent mints; reconcile read limited to the requester and the run's own agent; run-liveness checks and run-stop cancellation; requester-addressed delivery; metadata-only projection of app tool events and timeline items (dewee#3419). The `app` author kind and routing by sender kind (dewee#3434). Timeline read scope (dewee#3435). Transcript read scope (no upstream owner yet) |
+| Gateway API/RPC | Tool-consent and context-consent mints; reconcile read limited to the requester and the run's own agent; run-liveness checks and run-stop cancellation; requester-addressed delivery; metadata-only projection of app tool events and timeline items (dewee#3419). The `app` author kind and routing by sender kind (dewee#3434). Timeline read scope (dewee#3435). Transcript read scope (dewee#3439) |
 | CLI | Proposed N/A for the live consent, cancel and delivery transport, because it is an interactive panel flow. The rationale still has to be recorded on dewee#3419. Which CLI surface stops a run, and whether it triggers §4.2, is not verified |
 | MCP | Base MCP `notifications/cancelled` from host to view for app-registered tools (draft spec, flag-gated). Third-party `ui://` apps limited per §4.3 |
 | CCP / RGD / ACP | Metadata-only app tool events; consent, cancel, late-result and refused-delivery spans |
