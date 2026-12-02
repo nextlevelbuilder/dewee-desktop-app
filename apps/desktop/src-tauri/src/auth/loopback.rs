@@ -142,8 +142,29 @@ enum Page {
     NotThisRequest,
 }
 
+/// The listening socket.
+struct Listener {
+    socket: TcpListener,
+    /// Accepts that fail before the socket is asked, as when the process is short of file
+    /// handles.
+    #[cfg(test)]
+    faults: std::sync::atomic::AtomicUsize,
+}
+
+impl Listener {
+    async fn accept(&self) -> std::io::Result<TcpStream> {
+        // Only the wait accepts, one call at a time.
+        #[cfg(test)]
+        if let Some(left) = self.faults.load(Ordering::SeqCst).checked_sub(1) {
+            self.faults.store(left, Ordering::SeqCst);
+            return Err(std::io::Error::other("accept failed"));
+        }
+        Ok(self.socket.accept().await?.0)
+    }
+}
+
 pub struct Loopback {
-    listener: TcpListener,
+    listener: Listener,
     port: u16,
     same_user: SameUser,
     /// Where `GET /start` redirects, when it is served.
@@ -161,7 +182,11 @@ impl Loopback {
         let listener = socket.listen(BACKLOG)?;
         let port = listener.local_addr()?.port();
         Ok(Self {
-            listener,
+            listener: Listener {
+                socket: listener,
+                #[cfg(test)]
+                faults: Default::default(),
+            },
             port,
             same_user,
             start: None,
@@ -283,7 +308,7 @@ impl Loopback {
 /// Accept the next connection once a check is free to look up its owner. Dropping this
 /// future loses nothing: accepting is cancel-safe and the permit goes back.
 async fn accept_one(
-    listener: &TcpListener,
+    listener: &Listener,
     checks_free: &Arc<Semaphore>,
 ) -> std::io::Result<(TcpStream, OwnedSemaphorePermit)> {
     let permit = checks_free
@@ -291,7 +316,7 @@ async fn accept_one(
         .acquire_owned()
         .await
         .map_err(std::io::Error::other)?;
-    let (stream, _) = listener.accept().await?;
+    let stream = listener.accept().await?;
     Ok((stream, permit))
 }
 
@@ -1272,6 +1297,102 @@ mod tests {
             get_as_this_account(port, &ours, "/callback?code=dfc_ok&state=expected-state").await;
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    /// Opens `held` when dropped, so no blocked lookup outlives a failed assertion.
+    struct Release(Arc<AtomicBool>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Poll `count` until it reaches `at_least` or `within` passes, and return it.
+    async fn settled(count: &AtomicUsize, at_least: usize, within: Duration) -> usize {
+        let started = Instant::now();
+        while count.load(Ordering::SeqCst) < at_least && started.elapsed() < within {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        count.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sixteen_owner_checks_run_at_once_and_later_connections_wait_their_turn() {
+        let held = Arc::new(AtomicBool::new(true));
+        let _release = Release(held.clone());
+        let (asked, running) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let ours = Arc::new(Mutex::new(HashSet::new()));
+        let (hold, asks, runs, known) =
+            (held.clone(), asked.clone(), running.clone(), ours.clone());
+        let loopback = Loopback::bind(Arc::new(move |peer: SocketAddr, _| {
+            asks.fetch_add(1, Ordering::SeqCst);
+            runs.fetch_add(1, Ordering::SeqCst);
+            while hold.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            runs.fetch_sub(1, Ordering::SeqCst);
+            Ok(known.lock().unwrap().contains(&peer.port()))
+        }))
+        .await
+        .unwrap();
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        // Far more connections than checks, all of them looked up slowly.
+        let mut others = Vec::new();
+        for _ in 0..40 {
+            others.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        // The documented limit, written out so that changing the constant fails here too.
+        settled(&asked, 16, Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            running.load(Ordering::SeqCst),
+            16,
+            "lookups running at once"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 16, "lookups started");
+
+        // As lookups finish, the connections that waited in the queue are looked up too:
+        // none was closed to make room.
+        held.store(false, Ordering::SeqCst);
+        assert_eq!(settled(&asked, 40, Duration::from_secs(10)).await, 40);
+        let page =
+            get_as_this_account(port, &ours, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_accept_is_retried_after_a_pause_and_the_wait_goes_on() {
+        let loopback = Loopback::bind(anyone()).await.unwrap();
+        loopback.listener.faults.store(3, Ordering::SeqCst);
+        let port = loopback.port;
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let started = Instant::now();
+        let waiter = tokio::spawn(loopback.wait(
+            "expected-state",
+            Duration::from_secs(30),
+            cancel_rx,
+            PageLocale::En,
+        ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished(), "a failed accept ended the sign-in");
+        let page = get(port, "/callback?code=dfc_ok&state=expected-state").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiter.await.unwrap().unwrap().expose(), "dfc_ok");
+        // Each failure was followed by a pause, so the loop did not spin.
+        assert!(
+            started.elapsed() >= 3 * ACCEPT_PAUSE,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// A waiting listener with a start page whose hints are recorded, shown after 100 ms.
