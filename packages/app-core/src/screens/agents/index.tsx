@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router";
 import { useAgents } from "../../features/agents/hooks";
 import { LoadError } from "../../features/agents/ui";
 import { useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
 import { AgentList } from "./agent-list";
 import { agentsMessages } from "./messages";
 import { AgentProfileView } from "./profile";
@@ -40,14 +41,17 @@ export default function AgentsScreen() {
     void refetch();
   }, [missing, agentId, recheckedFor, refetch]);
   const rechecking = missing && (recheckedFor !== agentId || isFetching);
+  // A person's Try again keeps the notice (and the focused button) in place while it runs,
+  // instead of the loading skeleton replacing it.
+  const shown = useRetryInPlace(agents);
   return (
     <div className="ak-screen">
-      <AgentList agents={list} selectedId={selected?.id} loading={agents.isPending} />
+      <AgentList agents={list} selectedId={selected?.id} loading={agents.isPending && !shown.failed} />
       <main className="main ak-page" aria-label={t("title")}>
-        {agents.isPending || rechecking ? (
+        {shown.failed ? (
+          <LoadError error={shown.error} onRetry={shown.retry} busy={shown.busy} />
+        ) : agents.isPending || rechecking ? (
           <Skeleton lines={5} />
-        ) : agents.isError ? (
-          <LoadError error={agents.error} onRetry={() => void agents.refetch()} />
         ) : selected ? (
           <AgentProfileView
             key={selected.id}

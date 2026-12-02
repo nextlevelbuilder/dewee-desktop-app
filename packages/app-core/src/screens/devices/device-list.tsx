@@ -57,17 +57,17 @@ function DeviceRow({ device, reasonId }: { device: DeviceView; reasonId: string 
 
 export function DeviceList({ reasonId }: { reasonId: string }) {
   const t = useT(devicesMessages);
-  const { allowed, enabled, data, error, isError, isFetching, errorUpdateCount, refetch } = useDevices();
+  const { allowed, enabled, data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = useDevices();
   const location = useLocation();
   // A person's Try again keeps this notice (and the focused button) in place while it runs.
-  const shown = useRetryInPlace({ error, isError, isFetching, errorUpdateCount, refetch });
+  const shown = useRetryInPlace({ queryKey, error, isError, isFetching, errorUpdateCount, refetch });
   // Read against the connection on every render, so a sign-out while the notice is shown
   // turns an ambiguous denial into "sign in again", as the query's retry rule does.
   const failure = useReadFailure(shown.error);
   if (!allowed) return <StateNotice title={t("hiddenTitle")} body={t("hiddenBody")} />;
   if (!enabled) return <StateNotice title={t("noSessionTitle")} body={t("noSessionBody")} />;
   if (shown.failed) {
-    const { kind, retryable } = failure;
+    const { kind, retryable, noAnswer } = failure;
     if (kind === "signed-out") {
       // Sign in again, then come back to this exact page (path, query and hash), as long
       // as it is a safe app path; otherwise sign-in falls back to its own default.
@@ -88,13 +88,15 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
     if (kind === "denied") return <StateNotice tone="bad" title={t("deniedTitle")} body={t("deniedBody")} />;
     if (kind === "unreadable") return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
     // Everything else (not found, rate limited, unavailable, unknown): Try again only
-    // when asking again can help, after any wait the server asked for.
+    // when asking again can help, after any wait the server asked for. "Check your
+    // connection" only when no server answer arrived; a server that answered gets words
+    // that do not blame the connection.
     if (!retryable) return <StateNotice tone="bad" title={t("errorTitle")} body={t("errorFinalBody")} />;
     return (
       <StateNotice
         tone="bad"
         title={t("errorTitle")}
-        body={t("errorBody")}
+        body={t(noAnswer ? "errorBody" : "errorAnsweredBody")}
         action={<RetryAction failure={failure} error={shown.error} onRetry={shown.retry} busy={shown.busy} className="btn btn-sm" />}
       />
     );

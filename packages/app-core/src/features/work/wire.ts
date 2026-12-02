@@ -5,9 +5,12 @@
  * timeline items use snake_case with ISO-8601 times.
  */
 
+import { UnreadableReplyError } from "../../shared/read-failure";
+
 export type Rec = Record<string, unknown>;
 
-export class WireError extends Error {
+/** A work-lane reply in a shape this client cannot read; the shared read helpers explain it as unreadable. */
+export class WireError extends UnreadableReplyError {
   constructor(what: string) {
     super(`Unexpected response shape: ${what}`);
     this.name = "WireError";
