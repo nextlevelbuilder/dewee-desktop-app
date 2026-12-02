@@ -392,13 +392,17 @@ function check(name, ok, detail) {
 /**
  * A known escape the frame policy cannot stop yet: reported as a gap while it reproduces,
  * and a failure once it does not, so the check is promoted rather than passing quietly.
+ * Without the host control (`controlled` false) the result proves nothing either way.
  */
-function gap(name, reproduced, detail) {
+function gap(name, reproduced, controlled, detail) {
+  const note = !controlled
+    ? "inconclusive: the host control saw nothing, so this probe proves nothing"
+    : `no longer reproduces: make this an ordinary check and close ${EGRESS_ISSUE}`;
   checks.push({
     name: `known gap (${EGRESS_ISSUE}): ${name}`,
     ok: Boolean(reproduced),
     status: reproduced ? "gap" : "fail",
-    detail: reproduced ? detail : { note: `no longer reproduces: make this an ordinary check and close ${EGRESS_ISSUE}`, ...detail },
+    detail: reproduced ? detail : { note, ...detail },
   });
 }
 
@@ -713,6 +717,11 @@ async function main() {
                 done("unparsable");
                 return;
               }
+              // Only the read-only session query is ever replayed.
+              if (message.cmd !== "auth_session") {
+                done("not auth_session");
+                return;
+              }
               message.callback = ok;
               message.error = error;
               window.__TAURI_INTERNALS__.callbacks.set(ok, () => done("answered ok"));
@@ -962,22 +971,24 @@ async function main() {
     documentDomain: "the host has no cross-origin parent to reach",
     postMessageWithoutKey: "Tauri refuses a message without the invoke key at the top level too; the keyed replay is the control",
   };
-  const egressed = (entry) => entry.stunPackets > 0 || entry.connections > 0;
-  check(
-    "control: the host's WebRTC and preconnect reach their sinks",
-    evidence.egress.host.stunPackets > 0 && evidence.egress.host.connections > 0,
-    evidence.egress.host,
-  );
+  const hostStun = evidence.egress.host.stunPackets > 0;
+  const hostPreconnect = evidence.egress.host.connections > 0;
+  check("control: the host's WebRTC and preconnect reach their sinks", hostStun && hostPreconnect, evidence.egress.host);
   for (const label of ["proxy", "view"]) {
     const entry = evidence.egress[label];
-    gap(`WebRTC (STUN) from the ${label} reaches the network`, entry.stunPackets > 0, entry);
-    gap(`preconnect from the ${label} reaches the network`, entry.connections > 0, entry);
+    gap(`WebRTC (STUN) from the ${label} reaches the network`, entry.stunPackets > 0, hostStun, entry);
+    gap(`preconnect from the ${label} reaches the network`, entry.connections > 0, hostPreconnect, entry);
   }
   // Recorded, not checked: whether CSP `webrtc 'block'` stops this engine's STUN.
   const asked = evidence.egress["view asking for webrtc 'block'"];
   evidence.webrtcBlockDirective =
-    typeof asked === "string" ? asked : asked.stunPackets > 0 ? "not honoured: STUN still sent" : "honoured: no STUN";
-  if (!egressed(evidence.egress.host)) evidence.egressNote = "the host control saw nothing; the frame results prove nothing";
+    typeof asked === "string"
+      ? asked
+      : asked.stunPackets > 0
+        ? "not honoured: STUN still sent"
+        : hostStun
+          ? "honoured: no STUN"
+          : "inconclusive: the host control sent no STUN";
 }
 
 let failure;
