@@ -48,6 +48,33 @@ label.cv-off {
   padding: 12px 22px;
   border-bottom: 1px solid var(--rule);
 }
+/* The room name stays on one line and truncates; OverflowText shows the full name on hover, focus or tap.
+   The actions stay beside the name while it gets its full width or at least 240px, and otherwise move to
+   a line of their own. When the header decides where to break, the title row asks for its own width up
+   to 240px (its percentage minimum does not count there); laid out, it fills the name block. */
+.cv-head .cv-head-main {
+  flex: 1 1 auto;
+}
+.cv-head .cv-title-row {
+  width: max-content;
+  max-width: 240px;
+  min-width: 100%;
+}
+.cv-head .cv-title {
+  min-width: 0;
+}
+/* The narrow header's name is a 24px-tall target. */
+.cv-head .cv-title-sm .ovt-text {
+  line-height: 24px;
+}
+.cv-head .cv-title + .demo {
+  flex: none;
+}
+/* Keeps its width beside the name; on a line of its own it may wrap its buttons rather than their labels. */
+.cv-head .cv-head-actions {
+  flex: none;
+  max-width: 100%;
+}
 .cv-list-wrap {
   flex: 1;
   min-height: 0;
