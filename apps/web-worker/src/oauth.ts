@@ -8,7 +8,7 @@ import { base64url } from "./http";
 export const CLIENT_ID = "dewee-chat-web";
 export const SCOPE = "workspaces chat";
 export const CALLBACK_PATH = "/bff/auth/callback";
-const CLIENT_API = "/api/client/v1";
+export const CLIENT_API = "/api/client/v1";
 /** Upstream token bodies are tiny; anything larger is refused rather than buffered. */
 const MAX_TOKEN_BODY = 16 * 1024;
 const UPSTREAM_TIMEOUT_MS = 15_000;
@@ -74,6 +74,7 @@ const KNOWN_CODES = new Set([
   "run_in_progress",
   // This Worker's own.
   "upstream_unreachable",
+  "upstream_timeout",
   "upstream_invalid",
   "not_configured",
   "account_changed",
@@ -134,7 +135,7 @@ export function authorizeUrl(issuer: string, redirectUri: string, state: string,
 }
 
 /** Reads a small JSON body, or null when it is missing, too large or not JSON. */
-async function readJson(res: Response): Promise<unknown> {
+export async function readJson(res: Response): Promise<unknown> {
   const declared = Number(res.headers.get("content-length") ?? "0");
   if (declared > MAX_TOKEN_BODY) return null;
   const text = await res.text().catch(() => "");
@@ -146,7 +147,8 @@ async function readJson(res: Response): Promise<unknown> {
   }
 }
 
-function errorCode(body: unknown): string {
+/** The error code of a contract error body (`{"error":"code"}` or `{"error":{"code"}}`), or "". */
+export function errorCode(body: unknown): string {
   if (typeof body !== "object" || body === null) return "";
   const raw = body as { error?: unknown };
   if (typeof raw.error === "string") return raw.error;

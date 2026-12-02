@@ -17,7 +17,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 | Route | Purpose |
 | --- | --- |
 | `GET /bff/session` | Whether sign-in is offered, the signed-in display identity, the CSRF token and the mini-app view origin (`appViewOrigin`, null while views are off). Never a token. |
-| `GET /bff/auth/login?return_to=/path` | Starts Authorization Code + PKCE (S256) with a fresh `state`, bound to this browser by a short-lived `__Host-dewee_login` cookie. |
+| `GET /bff/auth/login?return_to=/path` | Checks that the issuer can take the sign-in (see [Sign-in readiness](#sign-in-readiness)), then starts Authorization Code + PKCE (S256) with a fresh `state`, bound to this browser by a short-lived `__Host-dewee_login` cookie. |
 | `GET /bff/auth/callback` | The exact registered redirect URI. Checks the login cookie and `state`, exchanges the code with the client secret and opens a session. |
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
 | `GET /bff/api/me`, `GET /bff/api/workspaces[?fresh=1]` | Relay. A workspace list with no open workspace is reused for 45 seconds per session; `fresh=1` (explicit retry) reads the upstream again. |
@@ -107,11 +107,14 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
   - Every relay answer that carries what the upstream answered has the session's account in the
     same `x-dewee-account` header, so a page acting for another account can discard it unread:
     the relayed answer itself, errors included; the Worker's replacement for an upstream answer it
-    cannot pass on (`502 upstream_invalid`, `404 client_api_unavailable`); and the cached workspace
-    list. The Worker's own fixed answers carry no account data and no header: request
-    validation, the refusals above, a session that ended (`401 session_ended`, also when the
-    upstream refused a token again after a refresh) and an upstream that could not be reached or
-    refreshed (`503 upstream_unavailable`).
+    cannot pass on (`502 upstream_invalid`, `404 client_api_unavailable`, and `upstream_unavailable`
+    with the upstream's own 5xx status); and the cached workspace list. The replacement holds
+    nothing of the upstream body, but it stands for what the upstream answered this account, so it
+    is named like that answer would be. The Worker's own fixed answers carry no account data and
+    no header: request validation, the refusals above, a session that ended (`401
+    session_ended`, also when the upstream refused a token again after a refresh) and an upstream
+    that could not be reached or refreshed (`503 upstream_unavailable`, with no upstream answer
+    behind it).
   - The account check reads the stored session (`identity()`) before the access token is loaded,
     so a relay read makes one more Durable Object call than before. The check needs the stored
     account before anything can refresh a token, and keeping it a separate read keeps the
@@ -145,6 +148,23 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
 - **Workspace list cache.** A list that names no open workspace is kept in the session's Durable
   Object for 45 seconds, so a member without one does not send every app request upstream. It is
   dropped at sign-in, on every token refresh and on `?fresh=1`, and never outlives the session.
+- <a id="sign-in-readiness"></a>**Sign-in readiness.** `/bff/auth/login` sends nobody to an issuer
+  that cannot take the sign-in. After the cross-site refusal and the sign-in rate limits, and
+  before any pending sign-in is created or replaced, it reads `GET <issuer>/api/client/v1/me`
+  without a token (`src/issuer-readiness.ts`), the same discovery read the desktop app makes.
+  - Only `401` with the contract code `unauthenticated` means ready. No answer, a 404 (client
+    API not deployed or switched off), a 5xx, a redirect or any other answer means not ready.
+  - The check sends no token, client secret or cookie, never follows a redirect, and gives up
+    after 3 seconds, body included, so a slow issuer cannot hold sign-in open longer.
+  - Not ready answers `303` to the app's own `/login?sign_in=unavailable`. It creates no pending
+    sign-in, sets no cookie, and leaves a sign-in pending in another tab as it was. It logs
+    `bff.sign_in` with outcome `issuer_unavailable` and a fixed code (`upstream_unreachable`,
+    `upstream_timeout`, `upstream_invalid` or `http_<status>`), never upstream text.
+  - A ready answer is kept for 60 seconds per isolate, so sign-in traffic does not become probe
+    traffic. A failed check is not kept: the next sign-in checks again and goes through as soon
+    as the issuer is back.
+  - From the callback on, an unreachable issuer already ends in `sign_in=failed` or
+    `sign_in=unavailable`; the readiness check does not change that path.
 - **Sign-in failure reasons** live in `src/sign-in-reasons.ts`, which the web app imports
   (`@dewee/web-worker/sign-in-reasons`), so the redirect and the app's copy share one list.
 - **Errors.** A refused access token triggers one compare-and-swap refresh and one retry.
@@ -166,9 +186,15 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
     the upstream treats it as a replay and revokes the sign-in. The app asks to sign in again and
     restores the page. A fix needs the upstream grace window or idempotent refresh that #3377
     proposes.
-  Upstream error envelopes, including `membership_suspended` and `client_unavailable`, pass
-  through unchanged. A plain upstream 404 (client API switched off) becomes
-  `client_api_unavailable`.
+  - Upstream 4xx error envelopes, including `membership_suspended`, `client_unavailable`,
+    `rate_limited` and `run_in_progress`, pass through unchanged, and so do 2xx answers and event
+    streams. A plain upstream 404 (client API switched off) becomes `client_api_unavailable`.
+  - An upstream 5xx never reaches the browser as sent. A JSON or event-stream 5xx keeps its status
+    and gets the Worker's own `upstream_unavailable` envelope ("Dewee is not reachable. Try
+    again."), with the upstream's `Retry-After` only when it is whole seconds (also as
+    `retry_after_seconds`). Any other 5xx stays `502 upstream_invalid`. Either way nothing of the
+    upstream body, such as messages, traces or host names, is passed on; the log line
+    `bff.relay` carries only the operation name and the status.
 - **Logs.** Logs carry only event names, operation names, status and error codes. They never
   contain a token, a code, a cookie or a request body.
 - **Headers.** Every response carries:

@@ -1,10 +1,14 @@
 /** Worker entry: binds the request handler to Cloudflare's assets, Durable Objects and secrets. */
 import type { WorkerVars } from "./config";
 import { handle } from "./handler";
+import { IssuerReadiness } from "./issuer-readiness";
 import type { BffSession } from "./session-object";
 import type { SessionApi } from "./session-store";
 
 export { BffSession } from "./session-object";
+
+/** One per isolate: a ready issuer is checked again only once its answer expires. */
+const readiness = new IssuerReadiness();
 
 export interface Env extends WorkerVars {
   ASSETS: Fetcher;
@@ -45,6 +49,7 @@ export default {
       session: (id) => sessionFor(env, id),
       fetch: (input, init) => fetch(input, init),
       now: Date.now,
+      readiness,
     });
   },
 } satisfies ExportedHandler<Env>;

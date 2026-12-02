@@ -5,6 +5,7 @@ import { ACCOUNT_HEADER } from "./account-header";
 import type { WorkerVars } from "./config";
 import { handle } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
+import { READINESS_TIMEOUT_MS, READY_TTL_MS } from "./issuer-readiness";
 import { loggableCode, pkceChallenge } from "./oauth";
 import { safeReturnPath } from "./return-path";
 import { EMPTY_WORKSPACES_TTL_MS } from "./session-store";
@@ -563,6 +564,152 @@ describe("sign-in rate limits", () => {
   });
 });
 
+describe("issuer readiness before sign-in", () => {
+  /** The readiness checks the Worker made: client API reads without a token. */
+  const checks = (h: Harness) => h.upstream.calls.filter((c) => c.path === "/api/client/v1/me" && !c.headers.has("authorization"));
+
+  /** The answer a person gets when sign-in cannot start: the app's own page, and nothing created. */
+  function expectUnavailable(h: Harness, res: Response, storesBefore = 0): void {
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/login?sign_in=unavailable");
+    expect(new URL(res.headers.get("location")!, APP).origin).toBe(APP);
+    expect(setCookies(res)).toEqual([]);
+    expect(h.stores.size).toBe(storesBefore);
+  }
+
+  const UPSTREAM_TEXT = /db-7|10\.0\.0\.5|stack|Internal/;
+
+  it("checks the issuer without any credential before redirecting, then reuses a ready answer briefly", async () => {
+    const h = createHarness();
+    const first = await handle(req("/bff/auth/login"), h.deps);
+    expect(first.status).toBe(302);
+    expect(new URL(first.headers.get("location")!).origin).toBe(ISSUER);
+    expect(checks(h)).toHaveLength(1);
+    const check = checks(h)[0]!;
+    expect(check.method).toBe("GET");
+    expect(check.body).toBeUndefined();
+    expect([...check.headers.keys()]).toEqual(["accept"]);
+    // Within the window, a sign-in start reaches no upstream at all.
+    expect((await handle(req("/bff/auth/login"), h.deps)).status).toBe(302);
+    expect(checks(h)).toHaveLength(1);
+    h.clock.now += READY_TTL_MS;
+    expect((await handle(req("/bff/auth/login"), h.deps)).status).toBe(302);
+    expect(checks(h)).toHaveLength(2);
+  });
+
+  it.each<[string, () => Response]>([
+    ["is not deployed (404)", () => new Response("Not Found", { status: 404, headers: { "content-type": "text/plain" } })],
+    ["fails (500 JSON)", () => Response.json({ error: { code: "internal", message: "Internal: db-7 at 10.0.0.5" } }, { status: 500 })],
+    ["is overloaded (503)", () => new Response("<h1>Internal stack</h1>", { status: 503, headers: { "content-type": "text/html" } })],
+    ["redirects elsewhere", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example/" } })],
+    ["answers without the client contract (200)", () => Response.json({ ok: true })],
+    ["refuses without the contract's code (401)", () => Response.json({ error: { code: "db-7_down" } }, { status: 401 })],
+  ])("redirects to the app's sign-in unavailable page when the issuer %s", async (_case, answer) => {
+    const h = createHarness();
+    h.upstream.anonymous = answer;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handle(req("/bff/auth/login?return_to=/chat"), h.deps);
+      expectUnavailable(h, res);
+      expect(checks(h)).toHaveLength(1);
+      expect(h.upstream.calls).toHaveLength(1);
+      const lines = warn.mock.calls.map(([line]) => String(line));
+      expect(lines.some((l) => l.includes('"outcome":"issuer_unavailable"'))).toBe(true);
+      expect(lines.join("\n")).not.toMatch(UPSTREAM_TEXT);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("redirects to the app's sign-in unavailable page when the issuer cannot be reached, keeping another tab's sign-in", async () => {
+    const h = createHarness();
+    const earlier = await handle(req("/bff/auth/login?return_to=/a"), h.deps);
+    const earlierId = cookieValue(earlier, LOGIN_COOKIE)!;
+    const state = new URL(earlier.headers.get("location")!).searchParams.get("state")!;
+    // The ready answer has expired and the issuer is gone: the connection is refused.
+    h.clock.now += READY_TTL_MS;
+    const reachable = h.deps.fetch;
+    h.deps.fetch = async () => {
+      throw new TypeError("connect ECONNREFUSED 10.0.0.5:443");
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handle(req("/bff/auth/login?return_to=/b", { cookies: { [LOGIN_COOKIE]: earlierId } }), h.deps);
+      expectUnavailable(h, res, 1);
+      expect(warn.mock.calls.map(([line]) => String(line))).toContain(
+        JSON.stringify({ event: "bff.sign_in", outcome: "issuer_unavailable", code: "upstream_unreachable" }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+    // The pending sign-in from the other tab was not replaced, and still completes.
+    h.deps.fetch = reachable;
+    const back = await handle(req(`/bff/auth/callback?code=dfc_code&state=${state}`, { cookies: { [LOGIN_COOKIE]: earlierId } }), h.deps);
+    expect(back.headers.get("location")).toBe("/a");
+  });
+
+  it("gives up on a slow issuer at the deadline, whether the answer or its body is slow", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const stalls: Array<(signal: AbortSignal) => Promise<Response>> = [
+        // No answer at all.
+        (signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+        // The status arrives, the body never does.
+        async (signal) =>
+          new Response(new ReadableStream({ start: (c) => signal.addEventListener("abort", () => c.error(signal.reason)) }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          }),
+      ];
+      for (const stall of stalls) {
+        const h = createHarness();
+        h.deps.fetch = (_input, init) => stall(init!.signal!);
+        let settled = false;
+        const pending = handle(req("/bff/auth/login"), h.deps).finally(() => {
+          settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(READINESS_TIMEOUT_MS - 1);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expectUnavailable(h, await pending);
+        expect(warn.mock.calls.map(([line]) => String(line))).toContain(
+          JSON.stringify({ event: "bff.sign_in", outcome: "issuer_unavailable", code: "upstream_timeout" }),
+        );
+        warn.mockClear();
+      }
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not remember a failed check: the next sign-in works once the issuer is back", async () => {
+    const h = createHarness();
+    const ready = h.upstream.anonymous;
+    h.upstream.anonymous = () => new Response("Not Found", { status: 404 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expectUnavailable(h, await handle(req("/bff/auth/login"), h.deps));
+    } finally {
+      warn.mockRestore();
+    }
+    h.upstream.anonymous = ready;
+    const c = await signIn(h);
+    expect(c.session).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(checks(h)).toHaveLength(2);
+  });
+
+  it("refuses a cross-site start and a rate-limited one before checking the issuer", async () => {
+    const h = createHarness();
+    expect((await handle(req("/bff/auth/login", { headers: { "sec-fetch-site": "cross-site" } }), h.deps)).status).toBe(403);
+    h.limits.ip.failing = true;
+    const limited = await handle(req("/bff/auth/login"), h.deps);
+    expect(limited.headers.get("location")).toBe("/login?sign_in=rate_limited");
+    expect(h.upstream.calls).toHaveLength(0);
+  });
+});
+
 describe("session read rate limit", () => {
   const madeUp = () => "m".repeat(43);
   const read = (path: string, init: RequestInit = {}) =>
@@ -948,6 +1095,114 @@ describe("relay allowlist", () => {
     // The client API itself switched off answers a plain 404.
     const surfaceOff = await get("/bff/api/workspaces/ws_3/agents");
     expect(((await surfaceOff.json()) as { error: { code: string } }).error.code).toBe("client_api_unavailable");
+  });
+
+  /** Text an upstream failure carried: none of it may reach the browser. */
+  const LEAK = /pq:|db-7|10\.0\.0\.5|goroutine|panic|Internal Server Error/;
+  const UNAVAILABLE = { error: { code: "upstream_unavailable", message: "Dewee is not reachable. Try again." } };
+
+  it.each<[number, string, string]>([
+    [500, "GET /api/client/v1/workspaces/ws_1/agents", "/bff/api/workspaces/ws_1/agents"],
+    [502, "GET /api/client/v1/workspaces/ws_1/sessions", "/bff/api/workspaces/ws_1/sessions"],
+    [503, "GET /api/client/v1/workspaces", "/bff/api/workspaces"],
+  ])("answers an upstream %i JSON body with the BFF's own envelope, keeping the status", async (status, route, path) => {
+    const h = createHarness();
+    h.upstream.routes.set(route, () =>
+      Response.json(
+        { error: { code: "internal", message: "pq: connection refused to db-7 at 10.0.0.5", details: { trace: "goroutine 1 [panic]" } } },
+        { status, headers: { "retry-after": "30", "x-upstream-node": "db-7" } },
+      ),
+    );
+    const c = await signIn(h);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status).toBe(status);
+      const text = `${[...res.headers].map(([k, v]) => `${k}: ${v}`).join("\n")}\n${await res.clone().text()}`;
+      expect(text).not.toMatch(LEAK);
+      expect(await res.json()).toEqual({ error: { ...UNAVAILABLE.error, retry_after_seconds: 30 } });
+      expect(res.headers.get("retry-after")).toBe("30");
+      expect(res.headers.get("content-type")).toMatch(/^application\/json/);
+      // It replaces what the upstream answered for this account, so it names the account as that answer would.
+      expect(res.headers.get(ACCOUNT_HEADER)).toBe(ACCOUNT);
+      expect(warn.mock.calls.map(([line]) => String(line)).join("\n")).not.toMatch(LEAK);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("answers an upstream 5xx labelled JSON but carrying another body, or an event stream, with the BFF's own envelope", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(
+      "GET /api/client/v1/workspaces/ws_1/agents",
+      () =>
+        new Response("<html><body>Internal Server Error: pq: db-7 at 10.0.0.5</body></html>", {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    h.upstream.routes.set(
+      "POST /api/client/v1/workspaces/ws_1/chat/stream",
+      () =>
+        new Response('event: error\ndata: {"message":"panic: db-7"}\n\n', {
+          status: 503,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    );
+    const c = await signIn(h);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mislabelled = await handle(req("/bff/api/workspaces/ws_1/agents", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(mislabelled.status).toBe(500);
+      const mislabelledText = await mislabelled.text();
+      expect(mislabelledText).not.toMatch(LEAK);
+      expect(JSON.parse(mislabelledText)).toEqual(UNAVAILABLE);
+      const stream = await handle(postJson("/bff/api/workspaces/ws_1/chat/stream", { message: "Hi", session_key: "k" }, c), h.deps);
+      expect(stream.status).toBe(503);
+      expect(stream.headers.get("content-type")).toMatch(/^application\/json/);
+      const streamText = await stream.text();
+      expect(streamText).not.toMatch(LEAK);
+      expect(JSON.parse(streamText)).toEqual(UNAVAILABLE);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("still answers an upstream 5xx that is not JSON as an unexpected answer, without its text", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(
+      "GET /api/client/v1/workspaces/ws_1/agents",
+      () => new Response("Internal Server Error: pq: db-7", { status: 500, headers: { "content-type": "text/html" } }),
+    );
+    const c = await signIn(h);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await handle(req("/bff/api/workspaces/ws_1/agents", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status).toBe(502);
+      const text = await res.text();
+      expect(text).not.toMatch(LEAK);
+      expect((JSON.parse(text) as { error: { code: string } }).error.code).toBe("upstream_invalid");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("passes documented 4xx answers through unchanged, with a numeric retry hint", async () => {
+    const h = createHarness();
+    const limited = { error: { code: "rate_limited", message: "Slow down.", retry_after_seconds: 12 } };
+    const busy = { error: { code: "run_in_progress", message: "A run is in progress." } };
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () =>
+      Response.json(limited, { status: 429, headers: { "retry-after": "12" } }),
+    );
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/abort", () => Response.json(busy, { status: 409 }));
+    const c = await signIn(h);
+    const throttled = await handle(req("/bff/api/workspaces/ws_1/agents", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("retry-after")).toBe("12");
+    expect(await throttled.json()).toEqual(limited);
+    const conflict = await handle(postJson("/bff/api/workspaces/ws_1/chat/abort", { session_key: "k" }, c), h.deps);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual(busy);
   });
 
   it("refreshes once after an expired access token and retries", async () => {

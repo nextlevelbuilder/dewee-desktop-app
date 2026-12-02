@@ -4,6 +4,7 @@
  */
 import type { WorkerVars } from "./config";
 import type { Deps, RateLimiter } from "./handler";
+import { IssuerReadiness } from "./issuer-readiness";
 import { createTokenClient, redirectUriFor } from "./oauth";
 import { type SessionStorage, SessionStore } from "./session-store";
 
@@ -75,6 +76,12 @@ export class FakeUpstream {
     );
   }
 
+  /**
+   * How the client API answers a call without a token, before any route runs: the contract's
+   * `401 unauthenticated`, as an enabled client API does. The sign-in readiness check reads it.
+   */
+  anonymous: Route = () => Response.json({ error: { code: "unauthenticated", message: "Sign in to continue." } }, { status: 401 });
+
   /** Issues a new token pair; access tokens live `expiresIn` seconds. */
   expiresIn = 900;
   issue(): Response {
@@ -97,6 +104,8 @@ export class FakeUpstream {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
     const call = { method, path: `${url.pathname}${url.search}`, headers, body };
     this.calls.push(call);
+    if (!headers.has("authorization") && url.pathname.startsWith("/api/client/v1/") && !url.pathname.startsWith("/api/client/v1/auth/"))
+      return this.anonymous(call);
     const route = this.routes.get(`${method} ${url.pathname}`);
     return route ? route(call) : new Response("Not Found", { status: 404, headers: { "content-type": "text/plain" } });
   };
@@ -160,6 +169,7 @@ export function createHarness(vars: WorkerVars = VARS): Harness {
     assets: fakeAssets,
     fetch: upstream.fetch,
     now,
+    readiness: new IssuerReadiness(),
     session(id) {
       let store = stores.get(id);
       if (!store) {
