@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../runtime";
 import { readMessages } from "./messages";
 import { type ReadFailure, useReadFailure } from "./read-failure";
-import { markPressed } from "./read-retry";
+import { refetchPressed } from "./read-retry";
 
 /** When each failed read may be retried, so a re-render never restarts the server's requested wait. */
 const readyAtByError = new WeakMap<object, number>();
@@ -234,8 +234,7 @@ export function useRetryInPlace(query: RetryableRead): { failed: boolean; error:
     // A caller may offer Try again while a retry is still held (one that never answered, say):
     // the notice keeps explaining the failure it showed, not the pending query's empty error.
     setHeld({ error: inFlight ? inFlight.error : query.error, count: query.errorUpdateCount, key, fetched: false });
-    const unmark = markPressed(query.queryKey);
-    void Promise.resolve(query.refetch()).finally(unmark);
+    void refetchPressed(query);
   };
   return { failed: busy || query.isError, error: inFlight ? inFlight.error : query.error, busy, retry };
 }

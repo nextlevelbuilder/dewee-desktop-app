@@ -1,10 +1,14 @@
 import { Button } from "@dewee/ui";
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useT } from "../../runtime";
+import { refetchPressed } from "../../shared/read-retry";
 import { workMessages } from "./messages";
 
 /** The parts of a query result a re-check needs. */
 export interface RecheckQuery {
+  /** The query's key, so a person's Check again asks for a fresh answer (`refetchPressed`). */
+  queryKey: QueryKey;
   fetchStatus: "fetching" | "paused" | "idle";
   isError: boolean;
   refetch: () => unknown;
@@ -23,7 +27,7 @@ export function Recheck({ query, children }: { query: RecheckQuery; children: Re
     return (
       <>
         {t("outcome.recheckFailed")}{" "}
-        <Button small onClick={() => query.refetch()}>
+        <Button small onClick={() => void refetchPressed(query)}>
           {t("checkAgain")}
         </Button>
       </>

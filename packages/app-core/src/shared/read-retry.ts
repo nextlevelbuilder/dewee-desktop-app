@@ -69,6 +69,16 @@ export function markPressed(queryKey: QueryKey): () => void {
 }
 
 /**
+ * Refetches a read because a person pressed Try again or Check again, so its fetch asks
+ * for a `fresh` answer (`markPressed`). The mark is dropped once the refetch settles, in
+ * case the fetch it was meant for never started.
+ */
+export function refetchPressed(query: { queryKey: QueryKey; refetch: () => unknown }): Promise<unknown> {
+  const unmark = markPressed(query.queryKey);
+  return Promise.resolve(query.refetch()).finally(unmark);
+}
+
+/**
  * The request options for one fetch of a read query: the query's `signal`, so a cancelled
  * fetch (a newer Try again, or the screen leaving) cancels its request, and `fresh` when
  * the fetch follows a person's Try again (`markPressed`). The mark is used once.

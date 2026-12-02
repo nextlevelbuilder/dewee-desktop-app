@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useAvailability, useLocale, useRuntime, useT } from "../../../runtime";
 import { useReadFailure } from "../../../shared/read-failure";
+import { refetchPressed } from "../../../shared/read-retry";
 import { useSession } from "../../../shell/session";
 import { canQuery, useApprovals } from "../../work/hooks";
 import { reviewLinkState } from "../../work/return-path";
@@ -151,7 +152,7 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
       <div className="row wrap small" role="alert" style={{ gap: 8 }}>
         <span className="grow">{t("approvalCheckFailed")}</span>
         {canRecheck && (
-          <button type="button" className="btn btn-sm" onClick={() => void q.refetch()}>
+          <button type="button" className="btn btn-sm" onClick={() => void refetchPressed(q)}>
             {t("checkAgain")}
           </button>
         )}

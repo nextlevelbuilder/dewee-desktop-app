@@ -6,6 +6,7 @@ import {
   createPreferences,
   type FixtureHandler,
   memoryStorage,
+  type RequestOptions,
   RpcError,
 } from "@dewee/core";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -124,6 +125,19 @@ describe("live approval card", () => {
       },
     );
     expect(await screen.findByRole("button", { name: "Check again" }, SLOW)).toBeTruthy();
+  }, 10_000);
+
+  it("asks for a fresh answer when a person checks again", async () => {
+    const list = vi.fn((_params: unknown, _emit: unknown, options?: RequestOptions) => {
+      if (list.mock.calls.length <= 2) throw new Error("socket closed");
+      return { pending: [], fresh: options?.fresh === true };
+    });
+    renderCard({ approvalId: "ap-1" }, { "exec.approval.list": list });
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }, SLOW));
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    expect(list.mock.calls[2]?.[2]).toMatchObject({ fresh: true });
+    // The automatic first read and its retry are not fresh.
+    expect(list.mock.calls[0]?.[2]?.fresh).toBeUndefined();
   }, 10_000);
 
   for (const code of ["INTERNAL", "UNAVAILABLE"]) {

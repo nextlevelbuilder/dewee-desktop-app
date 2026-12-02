@@ -1,7 +1,7 @@
 import { type ConnectionState, RpcError } from "@dewee/core";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { markPressed, readRequest, readRetry } from "./read-retry";
+import { markPressed, readRequest, readRetry, refetchPressed } from "./read-retry";
 
 const rpc = (code: string, retryable?: boolean, retryAfterMs?: number) => new RpcError({ code, message: "", retryable, retryAfterMs });
 const queryKey = ["ws", "browser.device.list"];
@@ -66,6 +66,19 @@ describe("readRetry: how long to wait", () => {
     expect(retryDelay(0, rpc("RATE_LIMITED", true, 50))).toBe(1_000);
     expect(retryDelay(0, rpc("UNAVAILABLE"))).toBe(1_000);
     expect(retryDelay(1, rpc("UNAVAILABLE"))).toBe(2_000);
+  });
+});
+
+describe("refetchPressed", () => {
+  it("marks the refetch it starts as fresh, and drops the mark once it settles", async () => {
+    const signal = new AbortController().signal;
+    const queryKey = ["pressed-refetch"];
+    let seen: unknown;
+    await refetchPressed({ queryKey, refetch: () => (seen = readRequest({ signal, queryKey })) });
+    expect(seen).toEqual({ signal, fresh: true });
+    // A refetch that never read the mark leaves none behind.
+    await refetchPressed({ queryKey, refetch: () => Promise.reject(new Error("not started")) }).catch(() => undefined);
+    expect(readRequest({ signal, queryKey })).toEqual({ signal });
   });
 });
 

@@ -68,20 +68,22 @@ export function useUsageSummary(period: UsagePeriod) {
   const ws = useScope();
   const sent: UsagePeriod = demo ? period : "this-month";
   const queryKey = [ws, "usage.summary", sent];
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     queryFn: async (ctx) => parseUsageSummary(await transport.request("usage.summary", demo ? { period } : undefined, readRequest(ctx))),
   });
+  return { ...query, queryKey };
 }
 
 export function useQuotaUsage() {
   const { transport } = useRuntime();
   const ws = useScope();
   const queryKey = [ws, "quota.usage"];
-  return useQuery({
+  const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
     queryFn: async (ctx) => parseQuota(await transport.request("quota.usage", undefined, readRequest(ctx))),
   });
+  return { ...query, queryKey };
 }
