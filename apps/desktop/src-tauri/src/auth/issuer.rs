@@ -4,8 +4,27 @@
 
 use url::Url;
 
-/// Dewee Cloud's sign-in issuer (the console origin).
-pub const CLOUD_ISSUER: &str = "https://app.dewee.sh";
+/// Dewee Cloud's production sign-in issuer (the console origin).
+pub const PRODUCTION_ISSUER: &str = "https://app.dewee.sh";
+
+/// Dewee Cloud's sign-in issuer in this build. Stable builds use production. A beta build
+/// is compiled with the staging issuer as its cloud target (see `build.rs`, which checks it
+/// is a lowercase https origin). It is a constant: nothing at run time, the WebView
+/// included, can point Dewee Cloud anywhere else.
+pub const CLOUD_ISSUER: &str = cloud_issuer(option_env!("VITE_DEWEE_CLOUD_ISSUER"));
+
+/// The cloud issuer for a build's target: none, or empty, means production.
+const fn cloud_issuer(target: Option<&'static str>) -> &'static str {
+    match target {
+        Some(origin) if !origin.is_empty() => origin,
+        _ => PRODUCTION_ISSUER,
+    }
+}
+
+/// Whether this build signs in to a Dewee Cloud other than production (a beta build).
+pub fn targets_staging() -> bool {
+    CLOUD_ISSUER != PRODUCTION_ISSUER
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issuer {
@@ -112,6 +131,19 @@ mod tests {
         ] {
             assert!(Issuer::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn stable_signs_in_to_production_and_beta_to_the_target_it_was_built_with() {
+        assert_eq!(cloud_issuer(None), "https://app.dewee.sh");
+        assert_eq!(cloud_issuer(Some("")), "https://app.dewee.sh");
+        let staging = "https://staging.example";
+        assert_eq!(cloud_issuer(Some(staging)), staging);
+        // This build's issuer is the one its build environment named, fixed at compile time.
+        let built = cloud_issuer(option_env!("VITE_DEWEE_CLOUD_ISSUER"));
+        assert_eq!(CLOUD_ISSUER, built);
+        assert_eq!(targets_staging(), built != PRODUCTION_ISSUER);
+        assert!(Issuer::parse(CLOUD_ISSUER).unwrap().is_cloud());
     }
 
     #[test]

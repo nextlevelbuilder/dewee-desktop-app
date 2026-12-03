@@ -164,6 +164,18 @@ describe("desktop session", () => {
     expect(host.calls.map((c) => c.command)).not.toContain("auth_sign_out");
   });
 
+  it("names the secure-store entries the host keeps, and only a plausible name", async () => {
+    const host = fakeHost({ auth_session: () => ({ ...signedIn(1), secureStore: "keychain", secureStoreEntry: "sh.dewee.desktop.beta" }) });
+    const { adapter } = await createDesktopSession(host.bridge);
+    expect(adapter.secureStoreEntry).toBe("sh.dewee.desktop.beta");
+    for (const odd of ["Sh.Dewee", "a b", "", 7, "x".repeat(101)]) {
+      host.emit({ generation: 2, session: { status: "signed-out" }, secureStore: "keychain", secureStoreEntry: odd });
+      expect(adapter.secureStoreEntry).toBe("sh.dewee.desktop.beta");
+    }
+    const older = fakeHost({ auth_session: () => ({ ...signedIn(1), secureStore: "keychain" }) });
+    expect((await createDesktopSession(older.bridge)).adapter.secureStoreEntry).toBeUndefined();
+  });
+
   it("shows how a session ended and names the platform's secure store", async () => {
     const host = fakeHost({ auth_session: () => ({ ...signedIn(1), secureStore: "keychain" }) });
     const { adapter } = await createDesktopSession(host.bridge);

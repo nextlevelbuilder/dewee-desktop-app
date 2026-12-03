@@ -34,6 +34,8 @@ export type SignInSession = { status: "signed-out"; notice?: SignedOutNotice } |
 export interface SignInAdapter {
   /** Where this adapter keeps sign-ins on the device, when it uses an OS secure store. */
   readonly secureStore?: SecureStoreKind;
+  /** The name of this app's entries in that store, so a message can tell which to delete. */
+  readonly secureStoreEntry?: string;
   /** Check a server: reachable, version and the minimum this app needs, supported sign-in method. */
   discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
   /**

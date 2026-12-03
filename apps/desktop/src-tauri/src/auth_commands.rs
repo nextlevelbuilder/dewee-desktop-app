@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, StreamFrame};
-use crate::auth::issuer::Issuer;
+use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::peer;
 use crate::auth::session::{
@@ -39,12 +39,29 @@ impl Session {
     }
 }
 
-/// Development and beta builds show labelled sample data in the WebView, and they share
-/// this app's identifier and secure-store entries with stable builds. They keep no
-/// session, so they never restore, refresh or use a real stored sign-in. The condition
-/// matches the WebView's: `tauri dev`, or `VITE_DEWEE_DEMO=1` in the build environment.
+/// Development builds, and any build with `VITE_DEWEE_DEMO=1`, show labelled sample data in
+/// the WebView. They keep no session, so they never restore, refresh or use a real stored
+/// sign-in. The condition matches the WebView's: `tauri dev`, or `VITE_DEWEE_DEMO=1` in the
+/// build environment.
 fn demo_build(dev: bool, demo_flag: Option<&str>) -> bool {
     dev || demo_flag == Some("1")
+}
+
+/// The stable app's identifier (`tauri.conf.json`).
+const STABLE_IDENTIFIER: &str = "sh.dewee.desktop";
+/// The beta app's identifier (`tauri.beta.conf.json`), so beta keeps its own secure-store
+/// entries, data folder, WebView profile and single-instance lock.
+const BETA_IDENTIFIER: &str = "sh.dewee.desktop.beta";
+
+/// Whether an app identity may sign in to this build's Dewee Cloud: the stable app only to
+/// production and the beta app only to its staging target. A release that applied one half
+/// of the beta build (the target or the identity) and not the other is refused.
+fn identity_fits_target(identifier: &str, staging: bool) -> bool {
+    match identifier {
+        STABLE_IDENTIFIER => !staging,
+        BETA_IDENTIFIER => staging,
+        _ => true,
+    }
 }
 
 /// The session manager for this app, with its stored session already loaded so the
@@ -53,10 +70,19 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
     if demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO")) {
         return Ok(Session(None));
     }
+    let identifier = app.config().identifier.clone();
+    if !identity_fits_target(&identifier, issuer::targets_staging()) {
+        return Err(format!(
+            "{identifier} was built for another Dewee Cloud; this build is not usable"
+        ));
+    }
+    // The identifier names the secure-store entries. It is leaked once, at start, to give
+    // the store the `'static` name it keeps for the life of the process.
+    let service: &'static str = Box::leak(identifier.into_boxed_str());
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new()?,
-        accounts: Accounts::new(Arc::new(KeyringStore::default())),
+        accounts: Accounts::new(Arc::new(KeyringStore::new(service))),
         open_browser: Box::new(move |url: &str| {
             browser::open(
                 browser::SIGN_IN,
@@ -85,6 +111,7 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
         ),
         owner_lookups: peer::for_this_platform(),
         start_page: browser::START_PAGE,
+        secure_store_entry: service,
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();
@@ -253,7 +280,36 @@ pub async fn client_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::demo_build;
+    use super::{demo_build, identity_fits_target, BETA_IDENTIFIER, STABLE_IDENTIFIER};
+    use serde_json::Value;
+
+    fn config(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// The identifiers the host checks are the ones the configs give each app.
+    #[test]
+    fn stable_and_beta_identities_match_their_configs() {
+        let stable = config(include_str!("../tauri.conf.json"));
+        let beta = config(include_str!("../tauri.beta.conf.json"));
+        assert_eq!(stable["identifier"], STABLE_IDENTIFIER);
+        assert_eq!(beta["identifier"], BETA_IDENTIFIER);
+    }
+
+    #[test]
+    fn signs_in_only_where_the_app_identity_belongs() {
+        assert!(identity_fits_target(STABLE_IDENTIFIER, false));
+        assert!(
+            !identity_fits_target(STABLE_IDENTIFIER, true),
+            "stable on staging"
+        );
+        assert!(identity_fits_target(BETA_IDENTIFIER, true));
+        assert!(
+            !identity_fits_target(BETA_IDENTIFIER, false),
+            "beta on production"
+        );
+        assert!(identity_fits_target("example.fork.desktop", false));
+    }
 
     #[test]
     fn keeps_no_session_in_demo_builds() {

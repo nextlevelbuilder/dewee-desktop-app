@@ -10,7 +10,8 @@ calls the client API. The WebView sees display identity and server answers only.
 
 ## Sign-in
 
-1. The person picks Dewee Cloud (fixed issuer) or a self-hosted `https://` origin.
+1. The person picks Dewee Cloud (the issuer fixed when the app was built, see
+   [Stable and beta builds](#stable-and-beta-builds)) or a self-hosted `https://` origin.
 2. Discovery calls `GET <issuer>/api/client/v1/me` without a token: `401 unauthenticated` means
    the server offers this app's sign-in, `404` means it does not (`not-offered`), no answer means
    `unreachable`. The client API reports no server version, so none is shown.
@@ -187,8 +188,8 @@ WebView input becomes a path segment only after validation.
 ## Tokens
 
 - Access tokens live in process memory only. Refresh tokens live in the OS secure store (macOS
-  Keychain, Windows Credential Manager, Linux Secret Service) under the service
-  `sh.dewee.desktop`. Each value is its own small entry, because Windows caps an entry at
+  Keychain, Windows Credential Manager, Linux Secret Service) under the service named by the
+  app identifier: `sh.dewee.desktop`, or `sh.dewee.desktop.beta` for beta. Each value is its own small entry, because Windows caps an entry at
   2,560 bytes: `accounts` lists short account ids (24 hex characters of SHA-256 over issuer and
   user id) and the active one, `account:<id>` holds display identity (text clipped to 128
   characters), `refresh:<id>` the refresh token. A device keeps at most 20 accounts.
@@ -346,13 +347,44 @@ and the read under that id is then never sent, though it may first finish a toke
 needs (up to the 30-second request limit). Side effects (a stop, a chat turn) never take a
 signal or an id, because one that was sent cannot be withdrawn.
 
-## Demo and beta builds
+## Demo builds
 
-Development (`tauri dev`) and beta builds (`VITE_DEWEE_DEMO=1` in the build environment) show
-labelled sample data, and they share the app identifier and secure-store service with stable
-builds. Their host keeps no session: it never restores, refreshes or uses a stored sign-in.
-`auth_session` answers signed out, sign-in commands fail with `not-offered`, and relay commands
-fail with `NOT_IMPLEMENTED`.
+Development (`tauri dev`) and any build with `VITE_DEWEE_DEMO=1` in the build environment (the
+CI end-to-end checks) show labelled sample data. Their host keeps no session: it never
+restores, refreshes or uses a stored sign-in. `auth_session` answers signed out, sign-in
+commands fail with `not-offered`, and relay commands fail with `NOT_IMPLEMENTED`. Release
+builds, stable and beta, are never demo builds.
+
+## Stable and beta builds
+
+Both are fixed when they are built; nothing at run time changes either.
+
+- **Dewee Cloud target.** `VITE_DEWEE_CLOUD_ISSUER` in the build environment names the issuer
+  Dewee Cloud signs in to. The host reads it at compile time (`auth/issuer.rs`, through
+  `option_env!`), and so does the WebView (`sign-in-flow.ts`, through Vite), for what it
+  shows. The host decides: it ignores the address the WebView sends for Dewee Cloud.
+  - Unset or empty means production, the stable build.
+  - The beta build takes the staging issuer from the repository variable
+    `DEWEE_STAGING_ISSUER` in `release.yml`. A beta release without that variable stops before
+    building.
+  - `build.rs` refuses any value that is not a lowercase `https://` origin with no port, path
+    or trailing slash.
+- **Identity.** The beta build adds the config overlay `src-tauri/tauri.beta.conf.json`. It
+  changes only the identifier (`sh.dewee.desktop.beta`), the product name (`Dewee Beta`) and
+  the binary name. With them, beta has its own:
+  - secure-store entries, data folder, WebView profile and single-instance lock (identifier);
+  - install folder, uninstall entry and macOS app name (product name);
+  - binary on Linux (binary name).
+
+  So beta installs beside stable and never reads stable's sign-in.
+- **Both halves or neither.** At start, the host refuses to run when the stable identity was
+  built for a staging target, or the beta identity for production.
+- **Existing beta installs.** Beta builds before this change were demo builds under the stable
+  identifier. They do not update in place: the app has no updater, and the new beta installs
+  as a separate app (on Windows, a separate install folder). People sign in to beta once. The
+  old demo install can be uninstalled; it holds no sign-in.
+- **macOS.** Beta is not signed, so the Keychain may ask for access to the beta's entries after
+  each new build.
 
 ## Not yet
 

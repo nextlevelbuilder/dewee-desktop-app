@@ -328,19 +328,38 @@ jobs:
             DELIM="EOF_$(openssl rand -hex 16)"
             { echo "$v<<$DELIM"; printf '%s\n' "${!v}"; echo "$DELIM"; } >> "$GITHUB_ENV"
           done
+      - name: Staging target (beta only)
+        # Beta is its own app (tauri.beta.conf.json) and signs in to staging, whose issuer
+        # comes from the repository variable DEWEE_STAGING_ISSUER. Without it a beta release
+        # stops here; the app also refuses to start with one half and not the other.
+        if: needs.version.outputs.channel == 'beta'
+        shell: bash
+        env:
+          STAGING_ISSUER: ${{ vars.DEWEE_STAGING_ISSUER }}
+        run: |
+          if [ -z "$STAGING_ISSUER" ]; then
+            echo "::error::Set the repository variable DEWEE_STAGING_ISSUER before a beta release."
+            exit 1
+          fi
       - name: Build and upload installers
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VITE_APP_VERSION: ${{ needs.version.outputs.version }}
-          VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
+          # Read at compile time by the host (auth/issuer.rs) and the WebView (sign-in-flow.ts).
+          # Empty on stable: production.
+          VITE_DEWEE_CLOUD_ISSUER: ${{ needs.version.outputs.channel == 'beta' && vars.DEWEE_STAGING_ISSUER || '' }}
         with:
           projectPath: apps/desktop
           # The workspace uses pnpm; without this the action runs `npm run tauri`.
           tauriScript: pnpm tauri
           releaseId: ${{ needs.draft.outputs.release_id }}
-          # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only.
-          args: ${{ matrix.args }} ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
+          # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only. Beta
+          # builds take the beta identity, so they install beside stable, never over it.
+          args: >-
+            ${{ matrix.args }}
+            ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
+            ${{ needs.version.outputs.channel == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
 
   publish:
     needs: [version, draft, web, desktop]

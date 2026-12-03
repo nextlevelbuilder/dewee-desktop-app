@@ -1,7 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { formatBytes } from "./build-info";
 import { formatCountdown, secondsLeft } from "./countdown";
-import { initialSignInState, parseServerAddress, type ServerInfo, type SignInState, signInReducer } from "./sign-in-flow";
+import {
+  cloudOriginFor,
+  DEWEE_CLOUD_ORIGIN,
+  initialSignInState,
+  PRODUCTION_CLOUD_ORIGIN,
+  parseServerAddress,
+  resolveServer,
+  type ServerInfo,
+  type SignInState,
+  signInReducer,
+} from "./sign-in-flow";
 
 const server: ServerInfo = {
   origin: "https://dewee.acme.example",
@@ -14,6 +24,39 @@ const server: ServerInfo = {
   privateCa: false,
 };
 const account = { id: "a", user: { id: "u", name: "U" }, workspace: null, server: "self-hosted" as const, where: "dewee.acme.example" };
+
+describe("Dewee Cloud target", () => {
+  it("is production in a build that names no target, and the named target otherwise", () => {
+    expect(PRODUCTION_CLOUD_ORIGIN).toBe("https://dewee.sh");
+    expect(cloudOriginFor(undefined)).toBe("https://dewee.sh");
+    expect(cloudOriginFor("")).toBe("https://dewee.sh");
+    expect(cloudOriginFor("https://staging.example")).toBe("https://staging.example");
+    // These tests are built with no target, as stable is.
+    expect(DEWEE_CLOUD_ORIGIN).toBe("https://dewee.sh");
+  });
+
+  it("is the target the build was given", async () => {
+    vi.stubEnv("VITE_DEWEE_CLOUD_ISSUER", "https://staging.example");
+    vi.resetModules();
+    try {
+      const built = await import("./sign-in-flow");
+      expect(built.DEWEE_CLOUD_ORIGIN).toBe("https://staging.example");
+      expect(built.resolveServer({ kind: "cloud" })).toMatchObject({ ok: true, origin: "https://staging.example" });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
+  it("cannot be changed while the app runs", () => {
+    vi.stubEnv("VITE_DEWEE_CLOUD_ISSUER", "https://elsewhere.example");
+    try {
+      expect(resolveServer({ kind: "cloud" })).toMatchObject({ ok: true, origin: "https://dewee.sh", host: "dewee.sh" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe("parseServerAddress", () => {
   it("defaults to https and keeps only the origin", () => {

@@ -1,0 +1,6 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Dewee Beta",
+  "mainBinaryName": "dewee-desktop-beta",
+  "identifier": "sh.dewee.desktop.beta"
+}

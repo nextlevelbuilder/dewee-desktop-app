@@ -20,12 +20,16 @@ function useStoreName(): string {
 export function useNoticeText() {
   const t = useT(loginMessages);
   const store = useStoreName();
+  const entry = useSignInAdapter().adapter?.secureStoreEntry;
   return (notice: SignedOutNotice): string => {
     switch (notice) {
       case "local-copy-pending":
         return t("noticeLocalCopyPending", { store });
       case "local-copy-kept":
-        return t("noticeLocalCopyKept", { store });
+        // Name the entries only when the host said which: a beta build keeps its own.
+        return entry
+          ? `${t("noticeLocalCopyKept", { store })} ${t("noticeDeleteEntries", { store, entry })}`
+          : t("noticeLocalCopyKept", { store });
       case "record-unreadable":
         return t("noticeRecordUnreadable");
       case "record-unavailable":
