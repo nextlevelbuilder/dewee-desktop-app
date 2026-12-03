@@ -6,12 +6,11 @@
 // Usage: node build.mjs [--out <dir>]
 // Each build is the demo build (VITE_DEWEE_DEMO=1), so the app opens without a sign-in.
 
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { here, VERSIONS } from "./shared.mjs";
+import { entryOf, here, VERSIONS } from "./shared.mjs";
 
 const { values: options } = parseArgs({ options: { out: { type: "string", default: resolve(here, "builds") } } });
 const web = resolve(here, "../../../apps/web");
@@ -38,6 +37,5 @@ for (const version of VERSIONS) {
       },
     ],
   });
-  const entry = /<script type="module"[^>]*src="\/(assets\/[^"]+)"/.exec(readFileSync(join(outDir, "index.html"), "utf8"))?.[1];
-  console.log(`${version}: ${outDir} (entry ${entry})`);
+  console.log(`${version}: ${outDir} (entry ${entryOf(outDir)})`);
 }

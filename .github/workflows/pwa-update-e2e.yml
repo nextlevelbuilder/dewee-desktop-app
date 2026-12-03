@@ -1,0 +1,119 @@
+name: PWA update e2e
+
+# The web app's update flow in real Chromium and WebKit across three local deploys
+# (tests/e2e/pwa-update/run.mjs): Later, a reload onto a newer deploy, Reload now, a second
+# tab that keeps its unsent text, the offline shell's version and the page loads' content
+# policy. Each "deploy" is `wrangler dev` on localhost over another demo build: nothing is
+# deployed, no account is used and the job has no secrets. It runs when the service worker,
+# its update handling, the Worker's headers or the test change, and on demand.
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - "apps/web/src/pwa.ts"
+      - "apps/web/src/sw.ts"
+      - "apps/web/src/precache-repair.ts"
+      - "apps/web/src/pwa-navigation.ts"
+      - "apps/web/vite.config.ts"
+      - "apps/web-worker/src/assets.ts"
+      - "apps/web-worker/wrangler.jsonc"
+      - "tests/e2e/pwa-update/**"
+      - ".github/workflows/pwa-update-e2e.yml"
+  push:
+    branches: [dev]
+    paths:
+      - "apps/web/src/pwa.ts"
+      - "apps/web/src/sw.ts"
+      - "apps/web/src/precache-repair.ts"
+      - "apps/web/src/pwa-navigation.ts"
+      - "apps/web/vite.config.ts"
+      - "apps/web-worker/src/assets.ts"
+      - "apps/web-worker/wrangler.jsonc"
+      - "tests/e2e/pwa-update/**"
+      - ".github/workflows/pwa-update-e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pwa-update-e2e-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  update-flow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The local Worker reports nothing to Cloudflare.
+      WRANGLER_SEND_METRICS: "false"
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the test
+        working-directory: tests/e2e/pwa-update
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      # The browsers follow the pinned playwright-core, so its lockfile keys their cache.
+      - id: browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: pwa-update-browsers-${{ runner.os }}-${{ hashFiles('tests/e2e/pwa-update/pnpm-lock.yaml') }}
+      - name: Install Chromium and WebKit
+        working-directory: tests/e2e/pwa-update
+        env:
+          CACHED: ${{ steps.browsers.outputs.cache-hit }}
+        run: |
+          if [ "$CACHED" != "true" ]; then
+            pnpm exec playwright-core install chromium webkit
+          fi
+          # System libraries are not cached; WebKit needs them on every runner.
+          pnpm exec playwright-core install-deps chromium webkit
+      - name: Build v1, v2 and v3
+        working-directory: tests/e2e/pwa-update
+        run: node build.mjs
+      - name: Update flow at /
+        working-directory: tests/e2e/pwa-update
+        run: node run.mjs --path / --out "$RUNNER_TEMP/pwa-update/root"
+      - name: Update flow at /inbox
+        working-directory: tests/e2e/pwa-update
+        run: node run.mjs --path /inbox --out "$RUNNER_TEMP/pwa-update/inbox"
+      # An interrupted run must stop its Worker (its own process group) and remove its folders.
+      - name: Interrupted run cleans up
+        working-directory: tests/e2e/pwa-update
+        run: |
+          # Job control, so the background run gets SIGINT as from Ctrl+C rather than ignoring it.
+          set -m
+          node run.mjs --browsers chromium --out "$RUNNER_TEMP/pwa-update/interrupted" &
+          run=$!
+          for _ in $(seq 1 120); do
+            if (exec 3<>/dev/tcp/127.0.0.1/5173) 2>/dev/null; then break; fi
+            sleep 1
+          done
+          sleep 3
+          kill -INT "$run"
+          code=0
+          wait "$run" || code=$?
+          echo "exit code after SIGINT: $code"
+          test "$code" -eq 130
+          if (exec 3<>/dev/tcp/127.0.0.1/5173) 2>/dev/null; then echo "port 5173 is still in use"; exit 1; fi
+          if pgrep -f workerd; then echo "workerd is still running"; exit 1; fi
+          leftovers=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'dewee-pwa-*' | wc -l)
+          echo "folders left: $leftovers"
+          test "$leftovers" -eq 0
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pwa-update-evidence
+          path: ${{ runner.temp }}/pwa-update
+          if-no-files-found: warn
+          retention-days: 30

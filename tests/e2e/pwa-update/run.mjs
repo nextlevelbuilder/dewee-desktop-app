@@ -7,20 +7,28 @@
 //
 // The case (issue #168):
 //   1. Deploy v1 and open the app in two tabs: A, and B with unsent text in a composer.
-//   2. Deploy v2; A is asked to update and presses Later.
-//   3. Deploy v3; A reloads while online.
+//   2. Deploy v2; A is asked to update and presses Later: the prompt goes, v2's worker keeps
+//      waiting and A is not reloaded.
+//   3. Deploy v3; the browser finds v3's worker (as its own update check would), then A
+//      reloads while online and loads v3 from the network.
 //   4. A never shows the "updated in another tab" notice, which belongs to tabs that did not
-//      take the update themselves.
-//   5. A ends on v3, controlled by a service worker that is still registered after the
-//      10 s activation fallback. When A is asked to update, it presses Reload now first.
+//      take the update themselves. It is watched in every document A loads, from first paint.
+//   5. A is asked to update and presses Reload now, then runs v3, controlled by a service
+//      worker that is still registered after the activation fallback window (pwa.ts).
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
 //
-//   It also checks that A's precached index.html (the offline shell) ends up v3's.
+//   It also checks that A's precached index.html (the offline shell) ends up v3's, and that
+//   A's page loads carry the Worker's current content policy rather than a stored one.
+//   Because v3's worker is already waiting when A reloads, A is always asked (pwa.ts asks
+//   whenever the waiting worker was there at load), so a pass means Reload now was taken.
 //
 // Setup:  pnpm install at the repo root (web app and web-worker), then in this folder
 //         pnpm install --ignore-workspace && pnpm exec playwright-core install chromium webkit
 // Build:  node build.mjs            (three demo builds in ./builds)
 // Usage:  node run.mjs [--browsers chromium,webkit] [--path /] [--port 5173] [--headed] [--out <dir>]
+//         From Git Bash on Windows, set MSYS_NO_PATHCONV=1, or `--path /inbox` is rewritten
+//         into a Windows path and the page load fails with "invalid URL".
+// CI:     .github/workflows/pwa-update-e2e.yml runs it on Linux with both browsers.
 // Everything runs on this machine: a local Worker on localhost serves the builds in turn;
 // nothing is deployed anywhere. WebKit gets the Worker over local https (see SCHEME).
 // Exits 0 when every check passes in every browser, 1 when one fails, 2 when the run cannot start.
@@ -34,7 +42,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, webkit } from "playwright-core";
-import { entryOf, here, VERSIONS } from "./shared.mjs";
+import { activationTimeoutMs, entryOf, here, VERSIONS } from "./shared.mjs";
 
 const { values: options } = parseArgs({
   options: {
@@ -65,16 +73,23 @@ const WRANGLER = join(WORKER, "node_modules", "wrangler", "bin", "wrangler.js");
 const ROOM = "/chat/ops-don-hang";
 const DRAFT = "unsent text that must survive";
 /** `ACTIVATION_TIMEOUT_MS` in apps/web/src/pwa.ts, plus a margin. */
-const PAST_FALLBACK_MS = 12_000;
+let PAST_FALLBACK_MS;
+try {
+  PAST_FALLBACK_MS = activationTimeoutMs() + 2_000;
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(2);
+}
 const STEP_TIMEOUT = 30_000;
+/** How long the Worker gets to exit after SIGTERM before it is killed. */
+const STOP_GRACE_MS = 5_000;
 const FIRST_INSTALL_TIMEOUT = 90_000;
 
-const TEXT = {
+const NOTICES = {
   updateReady: "A new version of Dewee Chat is ready",
   updatedElsewhere: "Dewee Chat was updated in another tab",
-  later: "Later",
-  reloadNow: "Reload now",
 };
+const TEXT = { ...NOTICES, later: "Later", reloadNow: "Reload now" };
 
 const BROWSERS = { chromium, webkit };
 const chosen = options.browsers.split(",").map((b) => b.trim());
@@ -102,6 +117,37 @@ if (new Set(Object.values(entries)).size !== VERSIONS.length) {
 
 let worker = null;
 const state = mkdtempSync(join(tmpdir(), "dewee-pwa-update-"));
+/** Browser profiles still on disk, and the open browser, for the cleanup below. */
+const profiles = new Set();
+let openContext = null;
+
+/** Removes this run's folders; a browser that has just exited may hold files for a moment. */
+function removeFolders() {
+  for (const dir of [...profiles, state]) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    profiles.delete(dir);
+  }
+}
+
+// Interrupted (Ctrl+C, or the CI job's cancel): close the browser, stop the Worker, which
+// runs in its own process group and would not get the signal, and remove the folders.
+let stopping = false;
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+]) {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    console.error(`\n${signal}: stopping the local Worker and removing this run's folders`);
+    void (async () => {
+      await openContext?.close().catch(() => undefined);
+      await stopWorker();
+      removeFolders();
+      process.exit(code);
+    })();
+  });
+}
 
 /**
  * True when anything accepts a connection on the test port. A TCP connect, not a request:
@@ -122,17 +168,31 @@ async function portInUse() {
   return (await Promise.all(["127.0.0.1", "::1"].map(accepts))).some(Boolean);
 }
 
-/** Stops the Worker this run started, and waits until its port is free. */
+/** Signals the Worker's whole process group (it runs detached outside Windows). */
+function signalGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    /* already gone */
+  }
+}
+
+/**
+ * Stops the Worker this run started, and waits until its port is free. Outside Windows it
+ * asks the process group to stop, and kills it if it has not exited within a few seconds.
+ */
 async function stopWorker() {
   if (!worker) return;
-  const pid = worker.pid;
+  const child = worker;
   worker = null;
-  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
-  else {
-    try {
-      process.kill(-pid, "SIGTERM");
-    } catch {
-      /* already gone */
+  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  else if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((done) => child.once("exit", () => done(true)));
+    signalGroup(child.pid, "SIGTERM");
+    const stopped = await Promise.race([exited, new Promise((done) => setTimeout(() => done(false), STOP_GRACE_MS))]);
+    if (!stopped) {
+      console.error(`[worker] still running ${STOP_GRACE_MS / 1000} s after SIGTERM; killing it`);
+      signalGroup(child.pid, "SIGKILL");
     }
   }
   const deadline = Date.now() + 15_000;
@@ -282,25 +342,65 @@ const checkForUpdate = (page) =>
     "the update check",
   );
 
-/** Watches a page for a text from now on, so a notice that comes and goes is still seen. */
-async function watchFor(page, text) {
-  await page.evaluate((t) => {
-    globalThis.__seen ??= {};
-    globalThis.__seen[t] = false;
+/** The notices each page has shown, in any document it loaded, as the watcher below reports them. */
+const shown = new WeakMap();
+const hasShown = (page, text) => shown.get(page)?.has(text) === true;
+
+/**
+ * Watches every document of every page from its first paint, so a notice that flashes while
+ * a page loads, or in a document a reload replaced, is still seen.
+ */
+async function watchNotices(context) {
+  await context.exposeBinding("__deweeTestNotice", ({ page }, text) => {
+    if (!shown.has(page)) shown.set(page, new Set());
+    shown.get(page).add(text);
+  });
+  await context.addInitScript((texts) => {
+    const reported = new Set();
     const look = () => {
       // biome-ignore lint/performance/useDomNodeTextContent: only text a person can see counts as shown.
-      if (document.body?.innerText.includes(t)) globalThis.__seen[t] = true;
+      const seen = document.body?.innerText ?? "";
+      for (const text of texts) {
+        if (!reported.has(text) && seen.includes(text)) {
+          reported.add(text);
+          globalThis.__deweeTestNotice?.(text);
+        }
+      }
     };
-    look();
     new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true });
-  }, text);
-  return () => page.evaluate((t) => globalThis.__seen?.[t] === true, text);
+    document.addEventListener("DOMContentLoaded", look);
+  }, Object.values(NOTICES));
 }
+
+/** The content policy the local Worker serves for `path` now. */
+function livePolicy(path) {
+  return new Promise((done, fail) => {
+    const url = `${ORIGIN}${path}`;
+    const req = (url.startsWith("https:") ? https : http).get(url, { rejectUnauthorized: false, timeout: 5_000 }, (res) => {
+      res.resume();
+      done(res.headers["content-security-policy"] ?? null);
+    });
+    req.on("timeout", () => req.destroy(new Error("timed out")));
+    req.on("error", fail);
+  });
+}
+
+/** Checks that a page load got the Worker's current content policy, not a stored one. */
+async function checkPolicy(what, response) {
+  const got = (await response?.allHeaders().catch(() => undefined))?.["content-security-policy"] ?? null;
+  const want = await livePolicy(options.path);
+  check(`${what} has the Worker's current content policy`, got !== null && got === want, got === want ? "" : `got ${got}, want ${want}`);
+}
+
+/** Resolves with the next top-level page load response of `page`. */
+const nextPageLoad = (page) =>
+  page.waitForResponse((r) => r.request().isNavigationRequest() && r.frame() === page.mainFrame(), { timeout: STEP_TIMEOUT });
 
 async function runIn(name) {
   current = name;
   ORIGIN = `${SCHEME[name]}://localhost:${options.port}`;
   const profile = mkdtempSync(join(tmpdir(), `dewee-pwa-${name}-`));
+  profiles.add(profile);
   const context = await BROWSERS[name].launchPersistentContext(profile, {
     headless: !options.headed,
     serviceWorkers: "allow",
@@ -309,7 +409,9 @@ async function runIn(name) {
   });
   // Page loads that wait on the local Worker or a first install take longer on a busy machine.
   context.setDefaultNavigationTimeout(FIRST_INSTALL_TIMEOUT);
+  openContext = context;
   try {
+    await watchNotices(context);
     // 1. v1 in two tabs; B has unsent text.
     await serveBuild("v1");
     const a = context.pages()[0] ?? (await context.newPage());
@@ -328,31 +430,68 @@ async function runIn(name) {
     await serveBuild("v2");
     await checkForUpdate(a);
     await a.getByText(TEXT.updateReady, { exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+    await markPage(a);
     await a.getByRole("button", { name: TEXT.later }).click();
-    check("Later hides the update prompt", !(await visible(a, TEXT.updateReady)));
-
-    // 3. v3, then A reloads while online.
-    await serveBuild("v3");
-    await a.reload();
-    const sawElsewhere = await watchFor(a, TEXT.updatedElsewhere);
-    check("A loads v3 from the network on reload", (await versionOf(a)) === "v3", `runs ${await versionOf(a)}`);
-    await checkForUpdate(a);
-
-    // 5 (first half). Asked again, A presses Reload now; otherwise v3's worker takes over silently.
-    const asked = await a
+    const hidden = await a
       .getByText(TEXT.updateReady, { exact: true })
-      .waitFor({ timeout: 5_000 })
+      .waitFor({ state: "hidden", timeout: STEP_TIMEOUT })
       .then(() => true)
       .catch(() => false);
-    log(asked ? "A was asked to update after the reload; pressing Reload now" : "A was not asked again: v3's worker took over silently");
+    check("Later hides the update prompt", hidden);
+    // Later postpones: v2's worker keeps waiting, and A keeps its document.
+    const postponed = await a.evaluate(async () => {
+      const waiting = (await navigator.serviceWorker.getRegistration())?.waiting ?? null;
+      globalThis.__postponed = waiting;
+      return waiting?.state ?? null;
+    });
+    check(
+      "after Later, v2's worker still waits and A was not reloaded",
+      postponed === "installed" && (await sameDocument(a)),
+      `waiting: ${postponed}`,
+    );
+
+    // 3. v3: the browser finds v3's worker, which replaces v2's as the waiting one; then A
+    // reloads while online. A's controller is still v1's worker, whose precache lookups use
+    // v1's revisions, so a v3 page can only come from the network.
+    await serveBuild("v3");
+    await checkForUpdate(a);
+    await until(
+      a,
+      "v3's worker is waiting",
+      async () => {
+        const waiting = (await navigator.serviceWorker.getRegistration())?.waiting;
+        return !!waiting && waiting !== globalThis.__postponed && waiting.state === "installed";
+      },
+      FIRST_INSTALL_TIMEOUT,
+    );
+    const reloaded = await a.reload();
+    check("A loads v3 from the network on reload", (await versionOf(a)) === "v3", `runs ${await versionOf(a)}`);
+    await checkPolicy("A's reload", reloaded);
+
+    // 5 (first half). v3's worker was waiting when A loaded, so A is asked; it presses Reload now.
+    const asked = await a
+      .getByText(TEXT.updateReady, { exact: true })
+      .waitFor({ timeout: STEP_TIMEOUT })
+      .then(() => true)
+      .catch(() => false);
+    check("A is asked to update after its reload", asked);
     if (asked) {
-      await Promise.all([a.waitForEvent("load", { timeout: STEP_TIMEOUT }), a.getByRole("button", { name: TEXT.reloadNow }).click()]);
+      const [load] = await Promise.all([
+        nextPageLoad(a),
+        a.waitForEvent("load", { timeout: STEP_TIMEOUT }),
+        a.getByRole("button", { name: TEXT.reloadNow }).click(),
+      ]);
+      log("pressed Reload now");
+      await checkPolicy("Reload now's page load", load);
     }
     await markPage(a);
     await a.waitForTimeout(PAST_FALLBACK_MS);
 
     // 4. No false notice in A.
-    check("A never shows the updated-in-another-tab notice", !(await sawElsewhere()) && !(await visible(a, TEXT.updatedElsewhere)));
+    check(
+      "A never shows the updated-in-another-tab notice",
+      !hasShown(a, TEXT.updatedElsewhere) && !(await visible(a, TEXT.updatedElsewhere)),
+    );
 
     // 5. A runs v3 under v3's worker, which the 10 s fallback did not remove.
     check("A runs v3", (await versionOf(a)) === "v3", `runs ${await versionOf(a)}`);
@@ -372,36 +511,19 @@ async function runIn(name) {
       sw.registrations === 1 && sw.controlled && sw.active === "activated",
       JSON.stringify(sw),
     );
-    // 5 (second half). The offline shell follows the version A runs. If Reload now activated the
-    // worker that was waiting since before the reload (v2), v3's worker installs on the next
-    // update check and takes over without asking A, which already runs v3.
-    const firstShells = await precachedShells(a);
-    log(`precached shells after the fallback window: ${JSON.stringify(firstShells)}`);
-    let shells = firstShells;
-    if (JSON.stringify(shells) !== '["v3"]') {
-      await checkForUpdate(a);
-      const deadline = Date.now() + FIRST_INSTALL_TIMEOUT;
-      while (JSON.stringify(shells) !== '["v3"]' && Date.now() < deadline) {
-        await a.waitForTimeout(500);
-        shells = await precachedShells(a);
-      }
-    }
-    check(
-      "the offline shell is v3's",
-      JSON.stringify(shells) === '["v3"]',
-      `precached shells: ${JSON.stringify(firstShells)} then ${JSON.stringify(shells)}`,
-    );
-    check(
-      "A is not asked again or reloaded while its offline shell catches up",
-      !(await visible(a, TEXT.updateReady)) && (await sameDocument(a)),
-    );
+    // 5 (second half). The offline shell is the version A runs: v3's worker, now active,
+    // precached it and keeps it (apps/web/src/precache-repair.ts).
+    const shells = await precachedShells(a);
+    log(`precached shells after the fallback window: ${JSON.stringify(shells)}`);
+    check("the offline shell is v3's", JSON.stringify(shells) === '["v3"]', `precached shells: ${JSON.stringify(shells)}`);
+    check("A is not asked again after Reload now", !(await visible(a, TEXT.updateReady)) && (await sameDocument(a)));
 
     // 6. B: told, text kept, never reloaded.
     await b
       .getByText(TEXT.updatedElsewhere, { exact: true })
       .waitFor({ timeout: STEP_TIMEOUT })
       .catch(() => undefined);
-    check("B is told the app was updated in another tab", await visible(b, TEXT.updatedElsewhere));
+    check("B is told the app was updated in another tab", hasShown(b, TEXT.updatedElsewhere) && (await visible(b, TEXT.updatedElsewhere)));
     check("B is never reloaded", await sameDocument(b));
     check("B keeps its unsent text", (await box.inputValue()) === DRAFT);
     check("B still runs v1 until its person reloads", (await versionOf(b)) === "v1");
@@ -412,9 +534,11 @@ async function runIn(name) {
   } catch (error) {
     check("the run completes", false, error instanceof Error ? error.message : String(error));
   } finally {
+    openContext = null;
     await context.close().catch(() => undefined);
     await stopWorker();
-    rmSync(profile, { recursive: true, force: true });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    profiles.delete(profile);
   }
 }
 
@@ -430,7 +554,7 @@ try {
   }
 } finally {
   await stopWorker();
-  rmSync(state, { recursive: true, force: true });
+  removeFolders();
 }
 mkdirSync(options.out, { recursive: true });
 writeFileSync(join(options.out, "results.json"), `${JSON.stringify({ entries, results }, null, 2)}\n`);
