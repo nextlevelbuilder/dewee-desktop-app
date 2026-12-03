@@ -47,6 +47,32 @@ describe("Tabs keyboard", () => {
   });
 });
 
+describe("Tabs key handling", () => {
+  it("cancels only the keys it handles, so they never scroll the page", () => {
+    render(<RunTabs />);
+    const all = screen.getByRole("tab", { name: "All" });
+    all.focus();
+    // fireEvent returns false when the handler called preventDefault.
+    expect(fireEvent.keyDown(all, { key: "End" })).toBe(false);
+    const done = screen.getByRole("tab", { name: "Done" });
+    expect(fireEvent.keyDown(done, { key: "ArrowLeft" })).toBe(false);
+    expect(fireEvent.keyDown(done, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(done, { key: "ArrowLeft", altKey: true })).toBe(true);
+  });
+
+  it("follows a right-to-left direction set by CSS, not only by the dir attribute", () => {
+    render(
+      <div style={{ direction: "rtl" }}>
+        <RunTabs />
+      </div>,
+    );
+    const all = screen.getByRole("tab", { name: "All" });
+    all.focus();
+    fireEvent.keyDown(all, { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Mine" }).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
 describe("ReasonButton", () => {
   it("stays focusable but never submits", () => {
     const submit = vi.fn((e: SubmitEvent) => e.preventDefault());

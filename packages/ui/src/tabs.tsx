@@ -16,6 +16,29 @@ export function tabPanelProps(prefix: string, id: string) {
 }
 
 /**
+ * The tab a key moves to in a tab list of `count` tabs with `index` selected (WAI-ARIA tabs):
+ * Left/Right wrap, Home/End jump. Left and Right follow the reading direction, so in a
+ * right-to-left list Left moves to the next tab. Undefined for any other key and for keys
+ * pressed with Alt, Ctrl, Meta or Shift, which belong to the browser and the system
+ * (Alt+Left is Back). The caller wraps the index.
+ */
+export function rovingTarget(e: KeyboardEvent<Element>, index: number, count: number): number | undefined {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return undefined;
+  const step = isRightToLeft(e.currentTarget) ? -1 : 1;
+  const keys: Record<string, number> = { ArrowRight: index + step, ArrowLeft: index - step, Home: 0, End: count - 1 };
+  return keys[e.key];
+}
+
+/**
+ * Reading direction of a tab list. The computed `direction` covers `dir="auto"` and CSS
+ * `direction: rtl`; the nearest `dir` attribute is the fallback where no style is computed.
+ */
+function isRightToLeft(el: Element): boolean {
+  if (el.ownerDocument.defaultView?.getComputedStyle(el).direction === "rtl") return true;
+  return el.closest("[dir]")?.getAttribute("dir")?.toLowerCase() === "rtl";
+}
+
+/**
  * Tab list with roving focus (WAI-ARIA tabs, automatic activation): only the selected
  * tab is in the Tab order; Left/Right wrap, Home/End jump, and moving selects.
  */
@@ -40,10 +63,12 @@ export function Tabs<T extends string>({
     onChange(next.id);
     listRef.current?.ownerDocument.getElementById(tabId(idPrefix, next.id))?.focus();
   };
-  const onKey = (e: KeyboardEvent) => {
-    const i = tabs.findIndex((t) => t.id === value);
-    const keys: Record<string, number> = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 };
-    const target = keys[e.key];
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const target = rovingTarget(
+      e,
+      tabs.findIndex((t) => t.id === value),
+      tabs.length,
+    );
     if (target === undefined) return;
     e.preventDefault();
     select(target);

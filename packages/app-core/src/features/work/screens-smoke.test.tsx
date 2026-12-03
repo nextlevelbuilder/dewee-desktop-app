@@ -7,7 +7,7 @@ import {
   DEMO_CAPABILITIES,
   memoryStorage,
 } from "@dewee/core";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
@@ -70,6 +70,66 @@ describe("demo screens render", () => {
       expect(await screen.findByText("Restock quote · 500 copies", undefined, SETTLE)).toBeTruthy();
       expect(await screen.findByText("Weekly bestseller report", undefined, SETTLE)).toBeTruthy();
       expect(await screen.findByRole("heading", { name: "Ready for review" }, SETTLE)).toBeTruthy();
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "inbox filter tabs name the panel they fill, and the panel takes its name from the selected tab",
+    async () => {
+      renderAt("/inbox", "/inbox", InboxScreen, true);
+      const list = await screen.findByRole("tablist", { name: "Inbox filter" }, SETTLE);
+      const panel = screen.getByRole("tabpanel");
+      const tabs = within(list).getAllByRole("tab");
+      expect(tabs).toHaveLength(3);
+      for (const tab of tabs) {
+        expect(tab.id).not.toBe("");
+        expect(tab.getAttribute("aria-controls")).toBe(panel.id);
+      }
+      expect(panel.id).not.toBe("");
+      expect(new Set(tabs.map((t) => t.id)).size).toBe(3);
+      const selected = () => tabs.find((t) => t.getAttribute("aria-selected") === "true");
+      expect(panel.getAttribute("aria-labelledby")).toBe(selected()?.id);
+      expect(screen.getByRole("tabpanel", { name: selected()?.textContent ?? "" })).toBe(panel);
+      fireEvent.click(within(list).getByRole("tab", { name: /^Done/ }));
+      const done = within(list).getByRole("tab", { name: /^Done/ });
+      expect(done.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(done.id);
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "tasks scope and view are pressed-or-not toggle buttons, each its own tab stop",
+    async () => {
+      renderAt("/tasks", "/tasks", TasksScreen, true);
+      await screen.findByText("Restock quote · 500 copies", undefined, SETTLE);
+      const pressed = (group: HTMLElement) =>
+        within(group)
+          .getAllByRole("button")
+          .map((b) => [b.textContent, b.getAttribute("aria-pressed"), b.tabIndex]);
+      const scope = screen.getByRole("group", { name: "Whose work" });
+      const view = screen.getByRole("group", { name: "View" });
+      expect(pressed(scope)).toEqual([
+        ["Mine", "false", 0],
+        ["All rooms", "true", 0],
+      ]);
+      expect(pressed(view)).toEqual([
+        ["Board", "true", 0],
+        ["List", "false", 0],
+      ]);
+      expect(screen.queryAllByRole("tab")).toHaveLength(0);
+      expect(screen.queryAllByRole("radio")).toHaveLength(0);
+      fireEvent.click(within(view).getByRole("button", { name: "List" }));
+      expect(pressed(view)).toEqual([
+        ["Board", "false", 0],
+        ["List", "true", 0],
+      ]);
+      fireEvent.click(within(scope).getByRole("button", { name: "Mine" }));
+      expect(pressed(scope)).toEqual([
+        ["Mine", "true", 0],
+        ["All rooms", "false", 0],
+      ]);
     },
     TEST_TIMEOUT,
   );

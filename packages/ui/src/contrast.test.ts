@@ -112,3 +112,17 @@ describe("selected segment is marked by weight and a 3:1 ring, not colour alone"
     expect(contrast(token(scope, "ink-3"), token(scope, against))).toBeGreaterThanOrEqual(3);
   });
 });
+
+describe("the radio form of the segmented control shows keyboard focus", () => {
+  it("rings the segment whose hidden radio has keyboard focus, as every other control is ringed", () => {
+    const ring = (body: string) => [/outline: ([^;]+);/.exec(body)?.[1], /outline-offset: ([^;]+);/.exec(body)?.[1]];
+    const global = ring(block(":focus-visible"));
+    expect(global).toEqual(["2px solid var(--accent)", "2px"]);
+    expect(ring(block(".seg > label:has(input:focus-visible)"))).toEqual(global);
+  });
+
+  it("clips the hidden radio, so its own outline cannot show and the segment's ring is the only one", () => {
+    expect(block(".sr")).toContain("clip: rect(0 0 0 0)");
+    expect(block(".sr")).toContain("overflow: hidden");
+  });
+});
