@@ -41,6 +41,9 @@ tauri-plugin-dialog = "2"
 # effective uid.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# Linux: holds a logout back while work is unsent, over D-Bus (src/end_session.rs). The
+# version the single-instance plugin already uses.
+zbus = "5"
 
 # macOS: the sign-in address goes to the system's URL handler (NSWorkspace) directly,
 # not through a helper process's arguments. Same versions and features the opener
