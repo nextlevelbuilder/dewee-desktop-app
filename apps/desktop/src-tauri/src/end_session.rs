@@ -705,7 +705,10 @@ mod linux {
     const METHOD_TIMEOUT: Duration = Duration::from_secs(25);
 
     fn connect(builder: Builder<'_>, timeout: Duration) -> zbus::Result<Connection> {
-        builder.method_timeout(timeout).build()
+        {
+            let _ = timeout;
+            builder.build()
+        }
     }
 
     /// `GTK_APPLICATION_INHIBIT_LOGOUT`, which the portal shares.
