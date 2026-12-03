@@ -1,11 +1,12 @@
 import {
   type Availability,
+  applyDocumentPreferences,
   type Capabilities,
   type Catalog,
+  documentPreferences,
   type FeatureId,
   type Locale,
   type PreferencesState,
-  resolveTheme,
   type Transport,
   translate,
   type Vars,
@@ -91,13 +92,13 @@ function DocumentSync({ runtime }: { runtime: Runtime }) {
   const ornaments = runtime.preferences((s) => s.ornaments);
   const reduceMotion = runtime.preferences((s) => s.reduceMotion);
   const prefersDark = usePrefersDark();
+  // The start-up script (`earlyPreferencesScript`) already put the stored values there before
+  // the first paint; this keeps the root current as they change.
   useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.theme = resolveTheme(theme, prefersDark);
-    root.lang = locale;
-    root.dataset.density = density;
-    root.dataset.ornaments = ornaments ? "on" : "off";
-    root.dataset.motion = reduceMotion ? "reduce" : "system";
+    applyDocumentPreferences(
+      document.documentElement,
+      documentPreferences({ theme, locale, density, ornaments, reduceMotion }, prefersDark),
+    );
   }, [theme, locale, prefersDark, density, ornaments, reduceMotion]);
   return null;
 }
