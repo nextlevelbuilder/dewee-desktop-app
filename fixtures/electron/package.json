@@ -1,0 +1,7 @@
+{
+  "name": "cu-p0-electron-fixture",
+  "private": true,
+  "license": "Apache-2.0",
+  "main": "main.js",
+  "description": "Electron fixture for the Computer Use P0 spike (never shipped)"
+}

@@ -148,7 +148,11 @@ mod win {
             } else {
                 self.find(scope, cmd["target"].as_str().unwrap_or("101"))?
             };
-            self.guard(scope, top, &el)?;
+            // `bypass_guard` exists only to measure what raw UI Automation does
+            // under a modal; the harness uses it in that one test.
+            if cmd["bypass_guard"] != true {
+                self.guard(scope, top, &el)?;
+            }
             // SAFETY: UIA pattern call on a live element.
             unsafe {
                 let vp: IUIAutomationValuePattern = el.GetCurrentPatternAs(UIA_ValuePatternId)?;
@@ -160,7 +164,9 @@ mod win {
         fn invoke(&mut self, cmd: &Value) -> R<Value> {
             let scope = self.granted(cmd["window_pid"].as_u64().map(|v| v as u32))?;
             let (top, el) = self.find(scope, cmd["target"].as_str().unwrap_or("102"))?;
-            self.guard(scope, top, &el)?;
+            if cmd["bypass_guard"] != true {
+                self.guard(scope, top, &el)?;
+            }
             // SAFETY: UIA pattern call on a live element.
             unsafe {
                 let ip: IUIAutomationInvokePattern = el.GetCurrentPatternAs(UIA_InvokePatternId)?;
@@ -293,7 +299,8 @@ mod win {
                         hash = (hash ^ *b as u64).wrapping_mul(0x100_0000_01b3);
                     }
                 }
-                Ok(json!({"w": w, "h": h, "hash": format!("{hash:016x}"), "non_uniform_rows": distinct_rows}))
+                Ok(json!({"w": w, "h": h, "hash": format!("{hash:016x}"), "non_uniform_rows": distinct_rows,
+                    "cover_pixels": cu_p0_spike::count_cover_pixels(&px, true), "method": "PrintWindow(PW_RENDERFULLCONTENT)"}))
             }
         }
 

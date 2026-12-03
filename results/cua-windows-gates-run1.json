@@ -1,0 +1,148 @@
+{
+  "desktop": "Default",
+  "env": {
+    "os": "Microsoft Windows [Version 10.0.26300.9974]",
+    "primary_px": [
+      3840,
+      2160
+    ]
+  },
+  "finished_us": 13440761246104249,
+  "kill_path": {
+    "k1_terminate_job": {
+      "latency": {
+        "max_ms": 0.458,
+        "n": 20,
+        "p50_ms": 0.231,
+        "p95_ms": 0.322,
+        "p99_ms": 0.458
+      },
+      "max_processes_in_job": 3,
+      "survivors": 0,
+      "trials": 20
+    },
+    "k2_supervisor_death": {
+      "latency": {
+        "max_ms": 14.503,
+        "n": 40,
+        "p50_ms": 9.245,
+        "p95_ms": 13.076,
+        "p99_ms": 14.503
+      },
+      "max_processes_in_job": 4,
+      "provider_in_dying_job": true,
+      "survivors": 0,
+      "trials": 40,
+      "untracked_children_alive": 0
+    },
+    "k3_stdin_watchdog": {
+      "latency": {
+        "max_ms": 12.281,
+        "n": 10,
+        "p50_ms": 8.535,
+        "p95_ms": 12.281,
+        "p99_ms": 12.281
+      },
+      "max_processes_in_job": 2,
+      "survivors": 0,
+      "trials": 10
+    },
+    "passed": true,
+    "survivor_check": "every process id in the job (JobObjectBasicProcessIdList) after the kill; K2 also counts live children of those processes"
+  },
+  "occlusion": [
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_full",
+      "fixture": "normal",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "screen_control_cover_pixels": 26847,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_top_left_corner",
+      "fixture": "normal",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "screen_control_cover_pixels": 9086,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "clickthrough_full",
+      "fixture": "normal",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "screen_control_cover_pixels": 26847,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": null,
+      "baseline_ok": false,
+      "captures": 0,
+      "captures_equal_to_uncovered_baseline": 0,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_full",
+      "fixture": "all_black",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {
+        "capture_failed": 10
+      },
+      "sample_error": "no screenshot written",
+      "screen_control_cover_pixels": 69599,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": null,
+      "baseline_ok": false,
+      "captures": 0,
+      "captures_equal_to_uncovered_baseline": 0,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_top_left_corner",
+      "fixture": "all_black",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {
+        "capture_failed": 10
+      },
+      "sample_error": "no screenshot written",
+      "screen_control_cover_pixels": 9086,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": null,
+      "baseline_ok": false,
+      "captures": 0,
+      "captures_equal_to_uncovered_baseline": 0,
+      "captures_with_cover_pixels": 0,
+      "cover": "clickthrough_full",
+      "fixture": "all_black",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {
+        "capture_failed": 10
+      },
+      "sample_error": "no screenshot written",
+      "screen_control_cover_pixels": 69595,
+      "trials": 10
+    }
+  ],
+  "provider": "cua",
+  "started_us": 13440761214601959,
+  "suite": "gates"
+}

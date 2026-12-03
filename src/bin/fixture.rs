@@ -29,7 +29,7 @@ mod win {
     use std::io::BufRead;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Gdi::{GetSysColorBrush, COLOR_WINDOW};
+    use windows::Win32::Graphics::Gdi::{GetStockObject, GetSysColorBrush, BLACK_BRUSH, COLOR_WINDOW, HBRUSH};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::HiDpi::{
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -262,6 +262,10 @@ mod win {
         let label = arg("--label").unwrap_or_else(|| "A".into());
         let x: i32 = arg("--x").and_then(|v| v.parse().ok()).unwrap_or(40);
         let y: i32 = arg("--y").and_then(|v| v.parse().ok()).unwrap_or(40);
+        // --dark: an all-black, captionless window with its controls hidden. Its
+        // PrintWindow result is near-black, which is what sends a capture ladder to
+        // its fallbacks; the occlusion test uses it for that reason.
+        let dark = std::env::args().any(|a| a == "--dark");
 
         // SAFETY: Win32 window setup on this thread, which then owns the loop.
         unsafe {
@@ -272,7 +276,7 @@ mod win {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),
                 lpszClassName: class,
-                hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+                hbrBackground: if dark { HBRUSH(GetStockObject(BLACK_BRUSH).0) } else { GetSysColorBrush(COLOR_WINDOW) },
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 ..Default::default()
             };
@@ -282,11 +286,13 @@ mod win {
             let title: Vec<u16> = format!("Dewee CU P0 fixture {label}\0").encode_utf16().collect();
             // WS_EX_NOACTIVATE: the fixture must never take the foreground from the
             // person using this machine.
+            // The dark variant is topmost so that, in the occlusion test, only the
+            // spike's own cover window (created later, also topmost) is above it.
             let main = CreateWindowExW(
-                WS_EX_NOACTIVATE,
+                if dark { WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW } else { WS_EX_NOACTIVATE },
                 class,
                 PCWSTR(title.as_ptr()),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                if dark { WS_POPUP } else { WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU },
                 x,
                 y,
                 440,
@@ -332,6 +338,13 @@ mod win {
                 s.edit = Some(edit);
                 s.check = Some(check);
             });
+            if dark {
+                let mut child = GetWindow(main, GW_CHILD).ok();
+                while let Some(c) = child {
+                    let _ = ShowWindow(c, SW_HIDE);
+                    child = GetWindow(c, GW_HWNDNEXT).ok();
+                }
+            }
             let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
 
             emit(&json!({"ev": "ready", "label": label, "pid": std::process::id(),

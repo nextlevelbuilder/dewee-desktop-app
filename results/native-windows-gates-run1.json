@@ -1,0 +1,162 @@
+{
+  "desktop": "Default",
+  "env": {
+    "os": "Microsoft Windows [Version 10.0.26300.9974]",
+    "primary_px": [
+      3840,
+      2160
+    ]
+  },
+  "finished_us": 13440760993500343,
+  "kill_path": {
+    "k1_terminate_job": {
+      "latency": {
+        "max_ms": 0.166,
+        "n": 20,
+        "p50_ms": 0.043,
+        "p95_ms": 0.154,
+        "p99_ms": 0.166
+      },
+      "max_processes_in_job": 2,
+      "survivors": 0,
+      "trials": 20
+    },
+    "k2_supervisor_death": {
+      "latency": {
+        "max_ms": 7.722,
+        "n": 40,
+        "p50_ms": 4.656,
+        "p95_ms": 5.503,
+        "p99_ms": 7.722
+      },
+      "max_processes_in_job": 3,
+      "provider_in_dying_job": true,
+      "survivors": 0,
+      "trials": 40,
+      "untracked_children_alive": 0
+    },
+    "k3_stdin_watchdog": {
+      "latency": {
+        "max_ms": 2.713,
+        "n": 10,
+        "p50_ms": 1.805,
+        "p95_ms": 2.713,
+        "p99_ms": 2.713
+      },
+      "max_processes_in_job": 1,
+      "survivors": 0,
+      "trials": 10
+    },
+    "passed": true,
+    "survivor_check": "every process id in the job (JobObjectBasicProcessIdList) after the kill; K2 also counts live children of those processes"
+  },
+  "occlusion": [
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_full",
+      "fixture": "normal",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_top_left_corner",
+      "fixture": "normal",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "clickthrough_full",
+      "fixture": "normal",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_full",
+      "fixture": "all_black",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "opaque_top_left_corner",
+      "fixture": "all_black",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "trials": 10
+    },
+    {
+      "baseline_cover_pixels": 0,
+      "baseline_ok": true,
+      "captures": 10,
+      "captures_equal_to_uncovered_baseline": 10,
+      "captures_with_cover_pixels": 0,
+      "cover": "clickthrough_full",
+      "fixture": "all_black",
+      "max_cover_pixels": 0,
+      "refusals_or_errors": {},
+      "sample_error": null,
+      "trials": 10
+    }
+  ],
+  "provider": "native",
+  "raw_uia_under_modal": {
+    "guard": "bypassed (measurement only)",
+    "invoke": {
+      "accepted": 0,
+      "landed": {
+        "n": 20,
+        "ok": 0,
+        "rate": 0.0,
+        "wilson95_high": 0.16112515805281938,
+        "wilson95_low": 0.0
+      },
+      "n": 20
+    },
+    "owner_window_enabled_during_test": false,
+    "set_value": {
+      "accepted": 0,
+      "landed": {
+        "n": 20,
+        "ok": 0,
+        "rate": 0.0,
+        "wilson95_high": 0.16112515805281938,
+        "wilson95_low": 0.0
+      },
+      "n": 20
+    }
+  },
+  "started_us": 13440760944179943,
+  "suite": "gates"
+}

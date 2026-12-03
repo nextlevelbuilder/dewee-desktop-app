@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>CuP0Fixture Electron</title>
+<style>body { font: 14px sans-serif; margin: 8px; } input[type=text] { width: 320px; } div { margin: 6px 0; }</style>
+</head>
+<body>
+<div id="row"><input type="text" id="101" aria-label="Name"></div>
+<div><button id="102" type="button">Submit</button></div>
+<div><input type="checkbox" id="103"><label for="103">Đồng ý (agree)</label></div>
+<dialog id="dlg">Fixture modal</dialog>
+<script>
+'use strict';
+let submits = 0;
+let textEvents = 0;
+// Objects in CustomEvent.detail do not cross into the preload's isolated world; a string does.
+const send = (detail) => window.dispatchEvent(new CustomEvent('fixture-event', { detail: JSON.stringify(detail) }));
+const edit = () => document.getElementById('101');
+const check = document.getElementById('103');
+const dlg = document.getElementById('dlg');
+function wireEdit(el) {
+  el.addEventListener('input', () => { textEvents++; send({ ev: 'text', text: el.value }); });
+}
+wireEdit(edit());
+document.getElementById('102').addEventListener('click', () => {
+  submits++;
+  send({ ev: 'submit', count: submits, text: edit().value, checked: check.checked });
+});
+check.addEventListener('change', () => send({ ev: 'check', checked: check.checked }));
+window.__fixtureState = () => ({ text: edit().value, checked: check.checked, submits, text_events: textEvents, modal: dlg.open });
+window.__fixtureRecreate = () => {
+  const old = edit();
+  const el = document.createElement('input');
+  el.type = 'text'; el.id = '101'; el.setAttribute('aria-label', 'Name'); el.value = old.value;
+  old.replaceWith(el);
+  wireEdit(el);
+};
+// A web-native modal: showModal() makes the rest of the page inert.
+window.__fixtureModal = (open) => { if (open && !dlg.open) dlg.showModal(); else if (!open && dlg.open) dlg.close(); };
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- WPF fixture for the Computer Use P0 spike. Framework-dependent on the
+       .NET 8 Windows Desktop runtime. Never shipped. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>fixture-wpf</AssemblyName>
+    <RootNamespace>CuP0</RootNamespace>
+    <Nullable>disable</Nullable>
+    <StartupObject>CuP0.WpfProgram</StartupObject>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

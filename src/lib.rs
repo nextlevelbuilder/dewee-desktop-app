@@ -73,6 +73,21 @@ pub fn rate_summary(ok: usize, n: usize) -> serde_json::Value {
     })
 }
 
+/// The occlusion test's cover windows are magenta (255, 0, 255); the click-through
+/// one is blended over the target at alpha 200. A captured pixel counts as cover when red
+/// and blue are high and green is far below both, which no fixture pixel is.
+pub fn is_cover_rgb(r: u8, g: u8, b: u8) -> bool {
+    r >= 170 && b >= 170 && (g as u16) + 80 <= (r.min(b) as u16)
+}
+
+/// Counts cover-coloured pixels in a 32-bit buffer. `bgra` selects the byte order
+/// (GDI DIBs are BGRA, decoded PNGs are RGBA).
+pub fn count_cover_pixels(px: &[u8], bgra: bool) -> usize {
+    px.chunks_exact(4)
+        .filter(|p| if bgra { is_cover_rgb(p[2], p[1], p[0]) } else { is_cover_rgb(p[0], p[1], p[2]) })
+        .count()
+}
+
 /// Window and global-UI helpers shared by the native driver and the Cua adapter.
 #[cfg(windows)]
 pub mod winutil {
@@ -80,10 +95,25 @@ pub mod winutil {
     use windows::Win32::Foundation::{HWND, LPARAM, POINT};
     use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
     };
 
     pub const FIXTURE_CLASS: &str = "CuP0Fixture";
+    /// Fixtures built with other toolkits (WPF, WinUI, Electron) cannot choose
+    /// their window class, so they mark their top-level window with this title prefix.
+    pub const FIXTURE_TITLE_PREFIX: &str = "CuP0Fixture";
+
+    pub fn window_title(h: HWND) -> String {
+        let mut buf = [0u16; 256];
+        // SAFETY: buffer valid for its length.
+        let n = unsafe { GetWindowTextW(h, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    /// True for a top-level window of a spike fixture, by class or by title marker.
+    pub fn is_fixture_window(h: HWND) -> bool {
+        class_name(h) == FIXTURE_CLASS || window_title(h).starts_with(FIXTURE_TITLE_PREFIX)
+    }
 
     /// Global UI state sampled around every action: foreground window, cursor
     /// position and clipboard sequence number. Read-only.
@@ -127,7 +157,7 @@ pub mod winutil {
             // SAFETY: lp is the &mut Search passed below, alive for the call.
             let s = unsafe { &mut *(lp.0 as *mut Search) };
             // SAFETY: read-only window query.
-            if window_pid(h) == s.pid && unsafe { IsWindowVisible(h) }.as_bool() && class_name(h) == FIXTURE_CLASS {
+            if window_pid(h) == s.pid && unsafe { IsWindowVisible(h) }.as_bool() && is_fixture_window(h) {
                 s.found = Some(h);
                 return BOOL(0);
             }
@@ -152,6 +182,23 @@ mod tests {
         assert_eq!(percentile(&s, 50.0), Some(50.0));
         assert_eq!(percentile(&[7.0], 95.0), Some(7.0));
         assert_eq!(percentile(&[], 95.0), None);
+    }
+
+    #[test]
+    fn cover_colour_detection() {
+        // Opaque magenta, and magenta at alpha 200 (the click-through cover) over the
+        // fixture's light grey (252, 52, 252) and over black (200, 0, 200).
+        assert!(is_cover_rgb(255, 0, 255));
+        assert!(is_cover_rgb(252, 52, 252));
+        assert!(is_cover_rgb(200, 0, 200));
+        // Fixture colours: window grey, white, black, button face, blue focus rectangle.
+        for (r, g, b) in [(240, 240, 240), (255, 255, 255), (0, 0, 0), (225, 225, 225), (0, 120, 215)] {
+            assert!(!is_cover_rgb(r, g, b), "{r},{g},{b}");
+        }
+        let rgba = [255u8, 0, 255, 255, 240, 240, 240, 255];
+        assert_eq!(count_cover_pixels(&rgba, false), 1);
+        let bgra = [255u8, 0, 255, 255, 0, 0, 0, 255];
+        assert_eq!(count_cover_pixels(&bgra, true), 1);
     }
 
     #[test]

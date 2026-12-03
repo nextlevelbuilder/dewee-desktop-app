@@ -1,0 +1,134 @@
+{
+ "tool": "tools/osv_scan.py against api.osv.dev (crates.io ecosystem, includes RustSec)",
+ "date": "2026-12-03",
+ "scans": [
+  {
+   "lockfile": "spike Cargo.lock",
+   "registry_packages": 34,
+   "packages_with_advisories": 0,
+   "hits": {}
+  },
+  {
+   "lockfile": "trycua/cua libs/cua-driver/rust/Cargo.lock at cd0e16f (whole workspace, all targets and features)",
+   "registry_packages": 614,
+   "packages_with_advisories": 25,
+   "hits": {
+    "anyhow 1.0.102": [
+     "RUSTSEC-2026-0190: Unsoundness in `Error::downcast_mut()`"
+    ],
+    "atomic-polyfill 1.0.3": [
+     "RUSTSEC-2023-0089: atomic-polyfill is unmaintained"
+    ],
+    "basic-toml 0.1.10": [
+     "RUSTSEC-2026-0374: `basic-toml` is unmaintained"
+    ],
+    "chrono 0.4.45": [
+     "RUSTSEC-2026-0543: chrono is unmaintained"
+    ],
+    "chrono-tz 0.10.4": [
+     "RUSTSEC-2026-0555: chrono-tz is unmaintained"
+    ],
+    "cookie 0.18.1": [
+     "GHSA-8wcq-xq25-7fhm: cookie: Private cookie nonces can repeat in processes that fork",
+     "RUSTSEC-2026-0594: Private cookie nonces can repeat in processes that fork"
+    ],
+    "ctutils 0.4.2": [
+     "RUSTSEC-2026-0385: Non-constant-time mask generation and `u128` comparisons"
+    ],
+    "event-listener 5.4.1": [
+     "RUSTSEC-2026-0221: `event-listener` allows `!Send` tags to cross thread boundaries via `StackSlot`"
+    ],
+    "heapless 0.7.17": [
+     "RUSTSEC-2026-0574: `FindMutView::pop` after mutating the value would lead to a use after free",
+     "RUSTSEC-2026-0575: `Spsc::peek` used `Relaxed` ordering where it should have use `Acquire`",
+     "RUSTSEC-2026-0576: `IndexMap::truncate` could lead to an inconsistent state",
+     "RUSTSEC-2026-0577: Panicking `Drop` implementation could lead to UB",
+     "RUSTSEC-2026-0578: `SortedLinkedList::zeroize` lead to an inconsistent state",
+     "RUSTSEC-2026-0579: The `Deque` implementation from `TryFrom` was wrong when the `Deque` ended up full",
+     "RUSTSEC-2026-0580: The treiber stack implementation in heapless had a race condition",
+     "RUSTSEC-2026-0581: `Deque::make_contiguous` could lead to broken invariants",
+     "RUSTSEC-2026-0582: On maps of `u16::MAX` elements, `IndexMap::insert` could lead to a broken invariant"
+    ],
+    "lru 0.18.1": [
+     "RUSTSEC-2026-0253: Potential use-after-free due to lack of panic safety in `LruCache::pop()`"
+    ],
+    "memmap2 0.9.10": [
+     "RUSTSEC-2026-0186: Unchecked pointer offset in crate `memmap2`"
+    ],
+    "quick-xml 0.39.4": [
+     "RUSTSEC-2026-0194: Quadratic run time when checking a start tag for duplicate attribute names",
+     "RUSTSEC-2026-0195: Unbounded namespace-declaration allocation in `NsReader` enables memory-exhaustion denial of service"
+    ],
+    "rustix 1.1.4": [
+     "RUSTSEC-2026-0486: xattr functions mark unwritten bytes as initialized when given a zero-length buffer"
+    ],
+    "rustls 0.23.45": [
+     "GHSA-c8m5-c952-6cm4: Rustls: Session Debug formatting exposes TLS master secrets and resumption PSKs",
+     "GHSA-h2v8-394m-p7vv: Rustls: Brotli certificate decompression can allocate an attacker-controlled amount of memory up to 1 GiB befo",
+     "GHSA-vp88-798v-h67f: rustls: ECH rejection can expose buffered application data to authenticated outer server before `ech_required`",
+     "GHSA-w44r-93j7-qv28: rustls: An unauthenticated ServerHello poisons the per-name key-exchange record, so later ClientHellos carry o",
+     "RUSTSEC-2026-0346: `Debug` impls for client session values expose TLS secrets",
+     "RUSTSEC-2026-0347: Buffered application data sent to outer server after ECH rejection",
+     "RUSTSEC-2026-0348: Brotli certificate decompression can allocate up to 1 GiB before authentication",
+     "RUSTSEC-2026-0349: Unauthenticated ServerHello can downgrade later connections to classical key exchange"
+    ],
+    "tokio 1.52.1": [
+     "RUSTSEC-2026-0386: `AsyncFd::new` and related constructors violate I/O safety"
+    ],
+    "ttf-parser 0.21.1": [
+     "RUSTSEC-2026-0192: `ttf-parser` is unmaintained"
+    ],
+    "unsafe-libyaml 0.2.11": [
+     "RUSTSEC-2024-0449: unsafe-libyaml is unmaintained"
+    ],
+    "url 2.5.8": [
+     "RUSTSEC-2026-0592: Stack overflow in `Url::origin()` on nested `blob:` URLs"
+    ],
+    "zbus_names 4.3.2": [
+     "RUSTSEC-2026-0371: `zbus_names` is unmaintained"
+    ],
+    "zip 8.6.0": [
+     "GHSA-8hxf-qr8p-62x4: zip: AES Entry HMAC Authentication Bypass on Premature EOF",
+     "GHSA-9hj8-73fh-9963: zip: legacy Shrink/Reduce/Implode decoder: denial of service from attacker-controlled ZIP64 uncompressed size",
+     "GHSA-hjqx-j4rw-g7xv: zip: Arbitrary file write outside the extraction directory, because ZipArchive::extract validates symlink targ",
+     "GHSA-m665-v7pm-7grj: zip: Critical Parser Differential & Security Control Bypass via Dual-Header Inconsistencies (Zip Cloaking) Lea",
+     "GHSA-q7v9-x93c-xqv3: zip: Unbounded Symlink-Target Handling Can Abort Or Exhaust Memory During Extraction",
+     "RUSTSEC-2026-0367:  Insecure Preservation of SUID/SGID Bits during ZIP Extraction Leading to Potential Privilege Escalation",
+     "RUSTSEC-2026-0368: zip: `ZipArchive::extract` creates symbolic links whose attacker-controlled targets are outside the destinatio",
+     "RUSTSEC-2026-0369: ZipStreamReader::extract() and ZipArchive::extract() apply Unix permissions through symlinks without confining",
+     "RUSTSEC-2026-0429: zip: `ZipArchive::extract` aborts the process on a symlink entry with a large declared size",
+     "RUSTSEC-2026-0545: AES entries returned without checking their authentication code when the data ends early or is empty",
+     "RUSTSEC-2026-0546: `ZipArchive::extract` can write outside the destination through absolute or chained symlink targets",
+     "RUSTSEC-2026-0547: Legacy Shrink, Reduce and Implode decoders preallocate the declared uncompressed size",
+     "RUSTSEC-2026-0548: `ZipStreamReader` extracts entries under local-header names that can differ from the central directory"
+    ],
+    "zstd 0.13.3": [
+     "RUSTSEC-2026-0391: Data from an abandoned stream leaks into the next stream on a reused context"
+    ],
+    "zstd-safe 7.2.4": [
+     "RUSTSEC-2026-0395: Use-after-free with `CParameter::StableInBuffer`",
+     "RUSTSEC-2026-0396: `Seekable` reads a NULL or out-of-bounds seek table",
+     "RUSTSEC-2026-0397: `OutBuffer::around_pos` exposes uninitialized memory",
+     "RUSTSEC-2026-0398: `Seekable::decompress` sets a `Vec` length beyond its capacity for offsets past the end",
+     "RUSTSEC-2026-0399: Use-after-free through `init_using_cdict` and `init_using_ddict`",
+     "RUSTSEC-2026-0400: Use-after-free of a dictionary after a one-shot call on a context with an open stream",
+     "RUSTSEC-2026-0401: Out-of-bounds read in `train_from_buffer` when sample sizes overflow",
+     "RUSTSEC-2026-0402: Heap buffer overflow in `CCtx::try_clone` on a multithreaded context",
+     "RUSTSEC-2026-0403: Uninitialized memory exposed when streaming decompression of a legacy frame fails",
+     "RUSTSEC-2026-0404: Double free in `DCtx::try_clone`",
+     "RUSTSEC-2026-0405: Out-of-bounds read with an out-of-range `InBuffer::pos`",
+     "RUSTSEC-2026-0406: Use-after-free when changing a multithreaded context with an unfinished frame"
+    ],
+    "zstd-sys 2.0.16+zstd.1.5.7": [
+     "RUSTSEC-2026-0410: WebAssembly allocator shim corrupts memory on allocation failure"
+    ],
+    "zvariant 5.12.0": [
+     "RUSTSEC-2026-0370: `zvariant` is unmaintained"
+    ],
+    "zvariant_derive 5.12.0": [
+     "RUSTSEC-2026-0372: `zvariant_derive` is unmaintained"
+    ]
+   }
+  }
+ ]
+}

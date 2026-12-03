@@ -24,6 +24,26 @@ fn main() {
     }
 }
 
+/// Decodes a PNG into 8-bit RGBA.
+#[cfg(windows)]
+fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(info.buffer_size());
+    let (w, h) = (info.width, info.height);
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+        png::ColorType::Indexed => return Err("indexed png not expanded".into()),
+    };
+    Ok((w, h, rgba))
+}
+
 #[cfg(windows)]
 mod win {
     use cu_p0_spike::winutil::{probe, top_window, window_pid};
@@ -303,14 +323,30 @@ mod win {
                     let hwnd = self.window(scope)?;
                     let file = format!("{}/shot.png", self.home);
                     let _ = std::fs::remove_file(&file);
-                    self.mcp()?.tool("get_window_state", json!({"pid": scope, "window_id": hwnd,
+                    let resp = self.mcp()?.tool("get_window_state", json!({"pid": scope, "window_id": hwnd,
                         "include_accessibility_tree": false, "include_screenshot": true, "screenshot_out_file": file}))?;
-                    let len = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+                    let bytes = std::fs::read(&file).unwrap_or_default();
+                    // Cua must write the image to disk for this tool; the adapter
+                    // deletes it at once. A kill between the two would leave it.
                     let _ = std::fs::remove_file(&file);
-                    if len == 0 {
-                        return Err(Fail("capture_failed", "no screenshot written".into()));
+                    if bytes.is_empty() {
+                        let detail: String = resp.to_string().chars().take(500).collect();
+                        return Err(Fail("capture_failed", format!("no screenshot written; response: {detail}")));
                     }
-                    Ok(json!({"png_bytes": len, "non_uniform_rows": 1}))
+                    let (w, h, rgba) = super::decode_png_rgba(&bytes).map_err(|e| Fail("capture_failed", e))?;
+                    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+                    let mut distinct_rows = 0usize;
+                    for row in rgba.chunks((w as usize * 4).max(1)) {
+                        if row.chunks_exact(4).any(|p| p != &row[..4]) {
+                            distinct_rows += 1;
+                        }
+                        for b in row {
+                            hash = (hash ^ *b as u64).wrapping_mul(0x100_0000_01b3);
+                        }
+                    }
+                    Ok(json!({"png_bytes": bytes.len(), "w": w, "h": h, "hash": format!("{hash:016x}"),
+                        "non_uniform_rows": distinct_rows, "cover_pixels": cu_p0_spike::count_cover_pixels(&rgba, false),
+                        "method": "cua get_window_state screenshot"}))
                 }
                 "set_value" => {
                     let scope = self.granted(req_pid)?;
