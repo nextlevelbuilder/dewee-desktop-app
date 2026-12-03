@@ -5,7 +5,7 @@ import { earlyPreferences } from "../../packages/core/src/early-preferences-plug
 // Tauri expects a fixed dev port and serves the built files from dist.
 export default defineConfig({
   // Stored theme, density, motion and language on <html> before the first paint.
-  plugins: [react(), earlyPreferences()],
+  plugins: [react()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   envPrefix: ["VITE_", "TAURI_ENV_"],
