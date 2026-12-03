@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { lockedServer, parseManagedServer, presetServer } from "./managed-server";
 
-const FACTS = { restoreSkipped: null, excludedAccounts: [], log: null };
+const FACTS = { restoreSkipped: null, excludedAccounts: [], log: null, pinNotEnforced: false };
 const CORP = { origin: "https://chat.corp.example:8443", host: "chat.corp.example:8443", cloud: false };
 
 describe("parseManagedServer", () => {
@@ -24,6 +24,14 @@ describe("parseManagedServer", () => {
     expect(invalid?.state).toBe("invalid");
     expect(lockedServer(invalid ?? undefined)).toBeNull();
     expect(presetServer(invalid ?? undefined)).toBeNull();
+  });
+
+  it("reads that the organization's pin is not enforced only from a literal true", () => {
+    const set = { state: "set", server: CORP, locked: true, ...FACTS };
+    expect(parseManagedServer({ ...set, pinNotEnforced: true })?.pinNotEnforced).toBe(true);
+    expect(parseManagedServer({ ...set, pinNotEnforced: "yes" })?.pinNotEnforced).toBe(false);
+    const { pinNotEnforced: _, ...older } = set;
+    expect(parseManagedServer(older)?.pinNotEnforced).toBe(false);
   });
 
   it("reads an internationalized host in Unicode as its punycode origin's", () => {

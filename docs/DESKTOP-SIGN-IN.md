@@ -312,8 +312,8 @@ The same settings are used everywhere:
 | Setting | Type | Meaning |
 | --- | --- | --- |
 | `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces. It is read as accounts store it: the host in lower case (a Unicode name in its ASCII form), with `:443` dropped |
-| `ServerCertificatePin` | text | 1 to 3 pins separated by `;`. Any one of them matching is enough, so a CA key can be rotated. Each pin is `sha256/` (one slash) and the base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. Pin a CA certificate the server sends in its chain, usually the issuing intermediate: a root the server does not send cannot be matched, and every connection would be refused. Not used yet |
-| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true. Not used yet |
+| `ServerCertificatePin` | text | 1 to 3 pins separated by `;`. Any one of them matching is enough, so a CA key can be rotated. Each pin is `sha256/` (one slash) and the base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. Pin a CA certificate the server sends in its chain, usually the issuing intermediate: a root the server does not send cannot be matched, and every connection would be refused. Applied only by a build with certificate pinning (see [Certificate pins](#certificate-pins)) |
+| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true. With false, pins the person set are not applied |
 | `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device uses only that server. Default false |
 
 **Making a pin** for a CA certificate in `ca.pem`:
@@ -335,12 +335,12 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
   - or it cannot be read.
 
   Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. The sign-in screen shows no server choice, only a message for the administrator: each problem, the source, and the path of the log file. Settings says the same. Stored accounts stay listed, and their Switch is off.
-- **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. The line never includes a pin. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
+- **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. That start-up line never includes a pin; the certificate pin lines below name pin hashes, which are public values, and no screen or command shows them. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
 - **On screen.** The WebView reads what the host read through `auth_managed_server`. It only shows the policy; the host enforces it, and if that answer cannot be read, the screens show no preset while the host still refuses.
   - **Preset, not locked:** the sign-in screen selects the server (Dewee Cloud when the preset is this build's Dewee Cloud) and says "Set by your organization". The person can still choose another server.
   - **Locked:** the server choice and address field are gone, and the screen says the organization set the server. A refused sign-in or switch says which server the organization allows, not the general error. Stored accounts on other servers are marked and their Switch is off.
   - **Restore skipped:** when the start did not restore an account because of the policy, the sign-in screen names that account's server and the allowed one, until a session exists in that run.
-  - **Settings** names the preset server, whether it is locked, or that the policy cannot be used.
+  - **Settings** names the preset server, whether it is locked, or that the policy cannot be used. When the policy sets a certificate pin this build does not apply, Settings and the sign-in screen also say the pin is not enforced by this version (see Certificate pins).
   - **Web and PWA** have no preset: the site's deployment sets the server, and the sign-in screen says so.
 - **Removed.** When the policy is removed, the next start shows the normal server choice.
 - **Verified so far.** In CI, each runner has the policy written in four ways, and the real reader reads each one:
@@ -351,6 +351,21 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
 
   On macOS, the runner writes the device's managed preferences file directly, as an installed profile leaves it; no profile is installed. The per-account managed preferences file has no runner evidence. These are runner results, not a managed device. Each source still has to be checked on a real managed device: a Windows group policy, a macOS configuration profile and a Linux root-owned file.
 
+## Certificate pins
+
+A pin narrows trust for one server origin: its chain must pass the operating system's verifier **and** run through a pinned CA that the server sends. Nothing in the app adds trust. The design is in [the design note](../plans/reports/261203-1530-design-tls-server-pin.md).
+
+- **Built off for now.** The host applies pins only in a build with the Cargo feature `tls-pinning`, which stays off until its security review passes. A build without it applies no pin. If the organization's policy sets `ServerCertificatePin`, that build connects with the operating system's trust alone and says so: a line in the log, and a line under the organization's server on the sign-in screen and in Settings, "Your organization's certificate pin for this server is not enforced by this version of Dewee."
+- **Every connection the host makes to a pinned origin is pinned.** That covers discovery, the token exchange and refresh, revoke, every relay read and write, and the chat stream. Each pinned origin gets its own TLS configuration and connection pool, so a TLS session set up without the pin is never resumed under it. All HTTP clients are built in one factory in `auth/api.rs`; a test in `tests/capabilities.rs` fails if a client is built anywhere else. Other origins keep the default clients.
+- **Mismatch.** A pinned origin whose chain does not run through a pinned CA is refused before any request is sent. Sign-in and switching fail with `certificate-changed`, which the screens show as a general failure until the dedicated message lands, and a relay call fails with `UNAVAILABLE` and the `no_answer` relay code. The stored account is kept. If the pinned clients cannot be built, the origin is refused rather than left unpinned.
+- **The browser leg.** The system browser makes its own connection, which the host cannot pin. Before it opens the browser for a pinned origin, the host makes an unauthenticated request to the origin through its pins. A mismatch, or no answer, stops sign-in, and the browser does not open. This shows only that the host reached the pinned CA a moment earlier; it does not bind what the browser later receives.
+- **Precedence.**
+  - The organization's pins for its `ServerOrigin` win. The person's pins for that server are not applied, and nothing in the app removes the organization's pins.
+  - With `AllowUserCertificateTrust` false, or a policy that cannot be used, none of the person's pins are applied.
+  - When the server's capability read reports `tls_server_trust` as `off`, the person's pins for that server are removed, and its connections are then checked by the operating system alone. An organization's pins stay.
+- **The person's pins** live in `tls-pins.json` in the app data folder, and only the host writes it. The file holds at most 20 origins, each with 1 to 3 pins, a CA subject and the time it was pinned. A file that cannot be read or is not valid applies none of its pins, and the log says so. Editing the file can remove pins, or add a CA the operating system already trusts to an origin's set, which widens that set; it can never add trust beyond the operating system's. Anything that can edit the file can also delete it, so it is not kept in the secure store. This change has no screen that adds a pin yet.
+- **Log.** Each decision (applied, not applied and why, removed, sign-in stopped) is one line in `desktop.log`, naming the origin and the pin hashes (SHA-256 of a CA's public key, a public value). No line holds key material or a certificate, and pin hashes are never shown on screen or returned by a command.
+
 ## Native commands
 
 Each command is declared in `build.rs` and granted to the main webview in
@@ -359,7 +374,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | Command | Purpose |
 |---|---|
 | `auth_session` | Current session snapshot |
-| `auth_managed_server` | The organization's server policy read at start, read-only: `state` (`absent`, `set` with `server` and `locked`, or `invalid` with `source` and `problems`), `restoreSkipped`, `excludedAccounts` and the `log` path. Never a pin |
+| `auth_managed_server` | The organization's server policy read at start, read-only: `state` (`absent`, `set` with `server` and `locked`, or `invalid` with `source` and `problems`), `restoreSkipped`, `excludedAccounts`, the `log` path, and `pinNotEnforced` (true when the policy sets a certificate pin this build does not apply). Never a pin |
 | `auth_discover` | Check a server (`origin`, `kind`) |
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |

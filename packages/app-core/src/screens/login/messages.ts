@@ -93,6 +93,7 @@ export const loginMessages = defineMessages({
     presetLead: "Your organization set up Dewee to use {host}.",
     presetHint: "You can still choose another server.",
     presetLocked: "Your organization set this server. It can't be changed on this computer.",
+    presetPinNotEnforced: "Your organization's certificate pin for this server is not enforced by this version of Dewee.",
     errManagedServer: "Your organization only allows {host} on this computer.",
     errManagedServerNone:
       "Your organization's Dewee settings on this computer can't be used, so Dewee can't sign in to any server. Ask your IT admin.",
@@ -203,6 +204,7 @@ export const loginMessages = defineMessages({
     presetLead: "Tổ chức của bạn đã thiết lập Dewee dùng {host}.",
     presetHint: "Bạn vẫn có thể chọn máy chủ khác.",
     presetLocked: "Tổ chức của bạn đã chọn máy chủ này. Không thể đổi trên máy tính này.",
+    presetPinNotEnforced: "Phiên bản Dewee này chưa áp dụng mã ghim chứng chỉ mà tổ chức của bạn đặt cho máy chủ này.",
     errManagedServer: "Tổ chức của bạn chỉ cho phép dùng {host} trên máy tính này.",
     errManagedServerNone:
       "Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên Dewee không thể đăng nhập vào máy chủ nào. Hãy hỏi quản trị viên IT.",
