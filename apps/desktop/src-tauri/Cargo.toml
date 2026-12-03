@@ -65,6 +65,11 @@ tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros",
 # Tauri's mock runtime, to build the app menu and drive Quit in tests.
 tauri = { version = "2", features = ["test"] }
 
+# Linux: a peer-to-peer D-Bus connection stands in for a desktop that stops answering
+# (src/end_session.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
+
 # AppKit menus can only be built on the main thread, where a test without the standard
 # harness runs its own `main`.
 [[test]]

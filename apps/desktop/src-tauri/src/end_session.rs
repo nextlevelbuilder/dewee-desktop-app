@@ -352,9 +352,18 @@ fn reconcile<H: LogoutHold>(
     let Some(old) = std::mem::replace(held, taken) else {
         return;
     };
-    let released = holder
-        .uninhibit(old.cookie.clone())
-        .or_else(|_| holder.uninhibit(old.cookie));
+    let released = match holder.uninhibit(old.cookie.clone()) {
+        // The connection went, and every hold on it, the one just taken too: a release on
+        // a new connection would only free a cookie that is already gone. Take the wanted
+        // hold again instead.
+        Err(HoldError::Lost(error)) => {
+            eprintln!("End session: the desktop connection was lost ({error}); connecting again");
+            holder.reset();
+            *held = wanted.and_then(|reason| take(holder, reason));
+            return;
+        }
+        first => first.or_else(|_| holder.uninhibit(old.cookie)),
+    };
     if let Err(error) = released {
         eprintln!(
             "End session: could not release the logout hold ({error}); dropping the connection"
@@ -382,7 +391,8 @@ fn take<H: LogoutHold>(holder: &mut H, reason: &str) -> Option<Held<H::Cookie>> 
 /// The desktop file id the app is installed under: the Linux bundle installs
 /// `usr/share/applications/{productName}.desktop` (tauri-bundler 2.13,
 /// `bundle/linux/freedesktop`). GNOME finds the app, and lists it on its log-out screen,
-/// by this id.
+/// by this id. That holds for the .deb and .rpm; the AppImage keeps the file inside itself,
+/// so GNOME counts down without listing the app (#237).
 #[cfg(any(target_os = "linux", test))]
 fn desktop_id(package: &tauri::PackageInfo) -> String {
     package.name.clone()
@@ -667,8 +677,9 @@ mod linux {
     use super::{desktop_id, fail_open, held_reason, reconcile, HoldError, LogoutHold, Unsent};
     use std::collections::HashMap;
     use std::sync::mpsc;
+    use std::time::Duration;
     use tauri::{AppHandle, Manager};
-    use zbus::blocking::Connection;
+    use zbus::blocking::{connection::Builder, Connection};
     use zbus::zvariant::{OwnedObjectPath, Value};
 
     /// The session managers GTK asks, in its order: (bus name, object path, interface).
@@ -686,6 +697,16 @@ mod linux {
     ];
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
+
+    /// How long a call waits for the desktop to answer: GDBus's default, which GTK's own
+    /// inhibit gets. zbus waits forever by default, so a desktop that stops answering would
+    /// stall the worker, and every later change with it. A call that times out counts as a
+    /// lost connection: it is dropped and made again.
+    const METHOD_TIMEOUT: Duration = Duration::from_secs(25);
+
+    fn connect(builder: Builder<'_>, timeout: Duration) -> zbus::Result<Connection> {
+        builder.method_timeout(timeout).build()
+    }
 
     /// `GTK_APPLICATION_INHIBIT_LOGOUT`, which the portal shares.
     const INHIBIT_LOGOUT: u32 = 1;
@@ -707,7 +728,8 @@ mod linux {
             if let Some(connection) = &self.connection {
                 return Ok(connection.clone());
             }
-            let connection = Connection::session()
+            let connection = Builder::session()
+                .and_then(|builder| connect(builder, METHOD_TIMEOUT))
                 .map_err(|error| HoldError::Lost(format!("no session bus: {error}")))?;
             self.connection = Some(connection.clone());
             Ok(connection)
@@ -842,6 +864,51 @@ mod linux {
                 let _ = wake.send(());
             }),
             Err(error) => eprintln!("End session: a logout cannot be held back: {error}"),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{connect, Builder, Bus, HoldError, LogoutHold, METHOD_TIMEOUT};
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        #[test]
+        fn a_desktop_that_never_answers_times_out_and_the_connection_is_dropped() {
+            assert_eq!(METHOD_TIMEOUT, Duration::from_secs(25), "GDBus's default");
+            // A peer that completes the handshake and then answers nothing: it serves no
+            // objects, so zbus never replies to a call on its side.
+            let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+            // `unix_stream` is deprecated only for builds with zbus's `tokio` feature, which
+            // this tree does not enable.
+            #[allow(deprecated)]
+            let desktop = std::thread::spawn(move || {
+                Builder::unix_stream(theirs)
+                    .server(zbus::Guid::generate())
+                    .and_then(|builder| builder.p2p().build())
+            });
+            #[allow(deprecated)]
+            let connection = connect(Builder::unix_stream(ours).p2p(), Duration::from_millis(300))
+                .expect("connected to the peer");
+            let desktop = desktop.join().expect("the peer thread").expect("the peer");
+            let mut bus = Bus {
+                app_id: "Dewee".into(),
+                connection: Some(connection),
+            };
+            // The call runs on its own thread, so a call that never times out fails the test
+            // instead of stalling it.
+            let (done, outcome) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let error = bus.inhibit("Dewee has 1 draft.").err();
+                let _ = done.send((error, bus.connection.is_none()));
+            });
+            let (error, dropped) = outcome
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the call timed out instead of waiting for an answer forever");
+            let error = error.expect("no answer, no hold");
+            assert!(matches!(error, HoldError::Lost(_)), "{error}");
+            assert!(dropped, "the connection is dropped");
+            drop(desktop);
         }
     }
 }
@@ -1125,6 +1192,7 @@ mod tests {
         refuse_next: bool,
         lose_next: bool,
         failing_releases: usize,
+        lose_on_release: bool,
     }
 
     impl Desktop {
@@ -1155,6 +1223,10 @@ mod tests {
 
         fn uninhibit(&mut self, cookie: u32) -> Result<(), HoldError> {
             self.calls.push(format!("uninhibit {cookie}"));
+            if std::mem::take(&mut self.lose_on_release) {
+                self.reset();
+                return Err(HoldError::Lost("the bus went away".into()));
+            }
             if self.failing_releases > 0 {
                 self.failing_releases -= 1;
                 return Err(HoldError::Refused("no such hold".into()));
@@ -1279,6 +1351,45 @@ mod tests {
             Some("Dewee has 1 draft.")
         );
         assert_eq!(desktop.sentences(), ["Dewee has 1 draft."]);
+    }
+
+    #[test]
+    fn a_release_on_a_lost_connection_takes_the_hold_again_rather_than_retrying() {
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
+        // The new sentence is taken, then the connection goes while the old one is released:
+        // both holds went with it, so the new sentence is taken again on a new connection.
+        desktop.lose_on_release = true;
+        reconcile(&mut held, Some("Dewee has 2 drafts."), &mut desktop);
+        assert_eq!(desktop.sentences(), ["Dewee has 2 drafts."]);
+        let cookie = held.as_ref().map(|held| held.cookie);
+        assert!(
+            desktop.holds.iter().any(|(held, _)| Some(*held) == cookie),
+            "the kept cookie {cookie:?} is a live hold: {:?}",
+            desktop.holds
+        );
+        assert_eq!(
+            desktop
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("uninhibit"))
+                .count(),
+            1,
+            "no release on the new connection: {:?}",
+            desktop.calls
+        );
+        // The same sentence again holds without a new call.
+        let calls = desktop.calls.len();
+        reconcile(&mut held, Some("Dewee has 2 drafts."), &mut desktop);
+        assert_eq!(desktop.calls.len(), calls);
+
+        // Lost while releasing with nothing unsent: nothing is held, and nothing is taken.
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
+        desktop.lose_on_release = true;
+        reconcile(&mut held, None, &mut desktop);
+        assert_eq!(held, None);
+        assert!(desktop.holds.is_empty(), "{:?}", desktop.holds);
     }
 
     #[test]
