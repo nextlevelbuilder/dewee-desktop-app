@@ -42,11 +42,11 @@ PY
 start_session held
 holder "Dewee has 1 draft that would be lost."
 sleep 2
-echo "IsInhibited(1): $(sm org.gnome.SessionManager.IsInhibited / 1)"
+echo "IsInhibited(1): $(sm org.gnome.SessionManager.IsInhibited "" 1)"
 for path in $(sm org.gnome.SessionManager.GetInhibitors | grep -o "/org/gnome/SessionManager/Inhibitor[0-9]*"); do
   echo "inhibitor $path: app=$(sm org.gnome.SessionManager.Inhibitor.GetAppId "$path") reason=$(sm org.gnome.SessionManager.Inhibitor.GetReason "$path") flags=$(sm org.gnome.SessionManager.Inhibitor.GetFlags "$path")"
 done
-echo "Logout(1): $(sm org.gnome.SessionManager.Logout / 1 2>&1)"
+echo "Logout(1): $(sm org.gnome.SessionManager.Logout "" 1 2>&1)"
 sleep 10
 kill -0 "$GS" 2>/dev/null && echo "[held] session still running 10s after logout" || echo "[held] session ENDED"
 kill -0 "$HOLDER" 2>/dev/null && echo "[held] holder still running" || echo "[held] holder ended"
@@ -57,9 +57,9 @@ kill "$GS" 2>/dev/null; sleep 2
 
 # 2. Without an inhibitor: logout should end the session.
 start_session clean
-echo "IsInhibited(1): $(sm org.gnome.SessionManager.IsInhibited / 1)"
-echo "Logout(1): $(sm org.gnome.SessionManager.Logout / 1 2>&1)"
+echo "IsInhibited(1): $(sm org.gnome.SessionManager.IsInhibited "" 1)"
+echo "Logout(1): $(sm org.gnome.SessionManager.Logout "" 1 2>&1)"
 for i in $(seq 1 20); do kill -0 "$GS" 2>/dev/null || break; sleep 0.5; done
 kill -0 "$GS" 2>/dev/null && echo "[clean] session still running 10s after logout" || echo "[clean] session ended"
 kill "$GS" 2>/dev/null
-echo "--- logs"; tail -30 "$OUT"/gnome-session-*.log
+echo "--- logs"; tail -n 30 "$OUT"/gnome-session-*.log
