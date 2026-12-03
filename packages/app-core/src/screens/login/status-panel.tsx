@@ -8,6 +8,7 @@ import { SampleBadge } from "../../features/start/page-header";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
+import { RemoveExcludedAccount } from "./remove-excluded-account";
 import { useErrorText } from "./sign-in-text";
 
 /** The handoff card: explains, waits for the browser, or reports the outcome. */
@@ -168,30 +169,35 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
           const label = a.workspace ? `${a.user.name} · ${a.workspace.name}` : a.user.name;
           const isExcluded = allExcluded || excluded.has(a.id);
           return (
-            <div key={a.id} className="row">
+            <div key={a.id} className="row" style={{ alignItems: "flex-start" }}>
               <Avatar name={a.user.name} hue={a.server === "self-hosted" ? "orange" : undefined} />
-              <div className="grow" style={{ minWidth: 0 }}>
+              <div className="grow col" style={{ minWidth: 0, gap: 2 }}>
                 <div style={{ fontWeight: 600 }}>{label}</div>
                 <div className="small muted">
                   {a.server === "cloud" ? `${t("cloud")} · ${a.where}` : `${a.where} · ${t("selfHostedLabel")}`}
                 </div>
                 {isExcluded && (
-                  <div id={`${lockedNoteId}-${a.id}`} className="small muted">
-                    {lockedNote}
-                  </div>
+                  <>
+                    <div id={`${lockedNoteId}-${a.id}`} className="small muted">
+                      {lockedNote}
+                    </div>
+                    {/* Under the note, so a narrow card keeps the text readable. */}
+                    <div className="row wrap" style={{ gap: 8, marginTop: 4 }}>
+                      {/* Off, not disabled: keyboard and screen reader users still reach it and hear why. */}
+                      <Button
+                        small
+                        aria-disabled="true"
+                        aria-label={t("switchTo", { account: label })}
+                        aria-describedby={`${lockedNoteId}-${a.id}`}
+                      >
+                        {t("switch")}
+                      </Button>
+                      <RemoveExcludedAccount account={a} label={label} disabled={busy} onRemoved={signIn.reloadAccounts} />
+                    </div>
+                  </>
                 )}
               </div>
-              {isExcluded ? (
-                // Off, not disabled: keyboard and screen reader users still reach it and hear why.
-                <Button
-                  small
-                  aria-disabled="true"
-                  aria-label={t("switchTo", { account: label })}
-                  aria-describedby={`${lockedNoteId}-${a.id}`}
-                >
-                  {t("switch")}
-                </Button>
-              ) : (
+              {!isExcluded && (
                 <Button small disabled={busy} aria-label={t("switchTo", { account: label })} onClick={() => signIn.switchTo(a.id)}>
                   {t("switch")}
                 </Button>

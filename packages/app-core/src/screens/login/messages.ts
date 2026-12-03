@@ -98,6 +98,12 @@ export const loginMessages = defineMessages({
       "Your organization's Dewee settings on this computer can't be used, so Dewee can't sign in to any server. Ask your IT admin.",
     errManagedServerUnknown: "Your organization doesn't allow this server on this computer.",
     accountLocked: "Set by your organization: this computer only uses {host}.",
+    removeExcluded: "Sign out and remove",
+    removeExcludedFor: "Sign out and remove {account}",
+    removingExcluded: "Removing…",
+    removeExcludedBody:
+      "Your organization doesn't allow this account's server on this computer. Signing out ends the sign-in on that server when it can be reached, and always removes the sign-in and the account's cached data from this device.",
+    removeExcludedFailed: "Couldn't remove {account}. It's still on this device; try again.",
     accountLockedNone: "Set by your organization: this computer can't use any server until your IT admin fixes its Dewee settings.",
     policyInvalidTitle: "Your organization's Dewee settings can't be used",
     policyInvalidBody: "Dewee won't connect to any server until your IT admin fixes them. Nothing was signed out.",
@@ -208,6 +214,12 @@ export const loginMessages = defineMessages({
       "Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên Dewee không thể đăng nhập vào máy chủ nào. Hãy hỏi quản trị viên IT.",
     errManagedServerUnknown: "Tổ chức của bạn không cho phép dùng máy chủ này trên máy tính này.",
     accountLocked: "Do tổ chức của bạn thiết lập: máy tính này chỉ dùng {host}.",
+    removeExcluded: "Đăng xuất và xóa",
+    removeExcludedFor: "Đăng xuất và xóa {account}",
+    removingExcluded: "Đang xóa…",
+    removeExcludedBody:
+      "Tổ chức của bạn không cho phép dùng máy chủ của tài khoản này trên máy tính này. Đăng xuất sẽ kết thúc phiên đăng nhập trên máy chủ đó nếu kết nối được, và luôn xóa thông tin đăng nhập cùng dữ liệu tạm của tài khoản khỏi thiết bị này.",
+    removeExcludedFailed: "Chưa xóa được {account}. Tài khoản vẫn còn trên thiết bị này; hãy thử lại.",
     accountLockedNone:
       "Do tổ chức của bạn thiết lập: máy tính này không dùng được máy chủ nào cho đến khi quản trị viên IT sửa thiết lập Dewee.",
     policyInvalidTitle: "Không dùng được thiết lập Dewee của tổ chức bạn",

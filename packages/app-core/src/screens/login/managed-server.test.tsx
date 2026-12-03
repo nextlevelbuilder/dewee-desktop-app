@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ManagedServer } from "../../features/start/managed-server";
 import type { SignInAdapter } from "../../features/start/sign-in-adapter";
@@ -151,6 +151,90 @@ describe("a locked preset", () => {
     fireEvent.click(screen.getByText(loginMessages.vi.continue));
     await settle();
     expect(screen.getByText("Tổ chức của bạn chỉ cho phép dùng chat.corp.example:8443 trên máy tính này.")).toBeTruthy();
+  });
+});
+
+describe("signing out an account the organization excludes", () => {
+  /** An adapter whose stored list drops an account once its sign-out succeeds. */
+  function storing(accounts: SignedInAccount[], signOut?: SignInAdapter["signOut"]) {
+    let stored = accounts;
+    const out = vi.fn<SignInAdapter["signOut"]>(
+      signOut ??
+        (async (id) => {
+          stored = stored.filter((a) => a.id !== id);
+        }),
+    );
+    const fake = createFakeAdapter({ listAccounts: async () => stored, signOut: out });
+    return { ...fake, signOut: out };
+  }
+
+  async function remove(label: string) {
+    fireEvent.click(await screen.findByRole("button", { name: `Sign out and remove ${label}` }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+  }
+
+  it("removes an excluded account and leaves the allowed one", async () => {
+    const { adapter, signOut } = storing([TEST_ACCOUNT, OTHER]);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    // Only the excluded account offers it.
+    expect(await screen.findByRole("button", { name: "Sign out and remove Minh · Other" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign out and remove Lan · Test Workspace" })).toBeNull();
+    await remove("Minh · Other");
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(signOut.mock.calls[0]?.[0]).toBe(OTHER.id);
+    expect(screen.getByLabelText("Switch to Lan · Test Workspace")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says so when the account is still stored, and keeps it listed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { adapter } = storing([OTHER], async () => {
+        throw new SignInFailure("secure-store");
+      });
+      renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+      await remove("Minh · Other");
+      expect((await screen.findByRole("alert")).textContent).toBe("Couldn't remove Minh · Other. It's still on this device; try again.");
+      expect(screen.getByLabelText("Switch to Minh · Other")).toBeTruthy();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("asks first, and cancelling changes nothing", async () => {
+    const { adapter, signOut } = storing([OTHER]);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out and remove Minh · Other" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain(loginMessages.en.removeExcludedBody);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(signOut).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Switch to Minh · Other")).toBeTruthy();
+  });
+
+  it("is offered for every account when the policy cannot be used", async () => {
+    const { adapter } = storing([OTHER]);
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
+    expect(await screen.findByRole("button", { name: "Sign out and remove Minh · Other" })).toBeTruthy();
+  });
+
+  it("is not offered when no account is excluded", async () => {
+    const { adapter } = storing([TEST_ACCOUNT, OTHER]);
+    renderLogin(undefined, adapter);
+    await screen.findByLabelText("Switch to Minh · Other");
+    expect(screen.queryByRole("button", { name: /Sign out and remove/ })).toBeNull();
+    cleanup();
+    renderLogin(locked(), storing([TEST_ACCOUNT, OTHER]).adapter);
+    await screen.findByLabelText("Switch to Minh · Other");
+    expect(screen.queryByRole("button", { name: /Sign out and remove/ })).toBeNull();
+  });
+
+  it("is shown in Vietnamese", async () => {
+    const { adapter } = storing([OTHER]);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter, { locale: "vi" });
+    const button = await screen.findByRole("button", { name: "Đăng xuất và xóa Minh · Other" });
+    expect(button.textContent).toBe(loginMessages.vi.removeExcluded);
   });
 });
 
