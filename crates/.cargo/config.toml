@@ -1,0 +1,4 @@
+# New dependency resolutions prefer versions whose rust-version fits the
+# workspace minimum (Cargo 1.84 and later; older Cargo ignores this key).
+[resolver]
+incompatible-rust-versions = "fallback"
