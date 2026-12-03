@@ -7,20 +7,22 @@
 # - apt retries each failed download (Acquire::Retries) and gives up on a connection that
 #   stops answering (Acquire::http::Timeout).
 # - A mirror that still answers but crawls is not caught by those options, so each attempt
-#   (update + install together) has one deadline, APT_ATTEMPT_MINUTES (default 7). Within
-#   it, `apt-get update` alone gets at most 2 minutes, and install gets what is left. Normal
-#   installs take 1.5-4 minutes.
+#   (update + install together) has one deadline: APT_FIRST_ATTEMPT_MINUTES (default 5) for
+#   the first, APT_RETRY_MINUTES (default 7) for the retry. Within it, `apt-get update`
+#   alone gets at most 2 minutes, and install gets what is left. A healthy install takes
+#   1.5 to 3.5 minutes (3 min 19 s at the slowest seen); a crawling mirror delivers
+#   0.1-0.4 MB/s and runs out of any deadline, so the first one is kept short.
 # - A timed-out or failed attempt is retried once, without the mirror apt preferred (on
 #   GitHub's Ubuntu images apt reads a list of mirrors and only moves on when one errors,
-#   not when it crawls).
+#   not when it crawls). The retry gets the longer deadline.
 # - Every failure ends with an ::error:: line, including failures of this script's own
 #   steps.
 #
 # Worst case with the defaults, which the callers' 20-minute step limit must exceed:
-#   attempt 1          7 min + 30 s for timeout(1) to kill apt after its TERM
+#   attempt 1          5 min + 30 s for timeout(1) to kill apt after its TERM
 #   dpkg --configure   2 min + 10 s
 #   attempt 2          7 min + 30 s
-#   total              17 min 10 s
+#   total              15 min 10 s
 set -euo pipefail
 
 reported=0
@@ -33,19 +35,19 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-minutes="${APT_ATTEMPT_MINUTES:-7}"
-# A limit of 0 would mean no limit to timeout(1), so it is refused too.
-case "$minutes" in
-  '' | *[!0-9]* | 0*)
-    echo "APT_ATTEMPT_MINUTES must be a whole number of minutes from 1, got '$minutes'" >&2
-    exit 2
-    ;;
-esac
-attempt_seconds=$((minutes * 60))
-update_seconds=120
-if [ "$update_seconds" -gt "$attempt_seconds" ]; then
-  update_seconds=$attempt_seconds
-fi
+# Prints a deadline in whole minutes from 1. A limit of 0 would mean no limit to timeout(1),
+# so it is refused too.
+whole_minutes() {
+  case "$2" in
+    '' | *[!0-9]* | 0*)
+      echo "$1 must be a whole number of minutes from 1, got '$2'" >&2
+      exit 2
+      ;;
+  esac
+  echo "$2"
+}
+first_minutes=$(whole_minutes APT_FIRST_ATTEMPT_MINUTES "${APT_FIRST_ATTEMPT_MINUTES:-5}")
+retry_minutes=$(whole_minutes APT_RETRY_MINUTES "${APT_RETRY_MINUTES:-7}")
 
 options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
 
@@ -65,11 +67,16 @@ skip_preferred_mirror() {
   echo "Retrying without the mirror $(printf '%s\n' "$ordered" | head -n 1 | cut -f1)"
 }
 
-# One attempt: update, then install, under one deadline. Returns 124 or 137 when a limit
-# runs out; `limit` then names that limit.
+# One attempt of <minutes>: update, then install, under one deadline. Returns 124 or 137
+# when a limit runs out; `limit` then names that limit.
 limit=""
 attempt() {
-  local started=$SECONDS left
+  local minutes=$1 started=$SECONDS left attempt_seconds update_seconds=120
+  shift
+  attempt_seconds=$((minutes * 60))
+  if [ "$update_seconds" -gt "$attempt_seconds" ]; then
+    update_seconds=$attempt_seconds
+  fi
   limit="apt-get update ran out of its $((update_seconds / 60))-minute limit"
   sudo timeout --kill-after=30s "${update_seconds}s" apt-get "${options[@]}" update || return
   limit="the attempt ran out of its ${minutes}-minute limit"
@@ -81,13 +88,15 @@ attempt() {
 }
 
 for n in 1 2; do
+  minutes=$first_minutes
   if [ "$n" -gt 1 ]; then
+    minutes=$retry_minutes
     # A limit reached while dpkg was unpacking can leave packages half configured.
     sudo timeout --kill-after=10s 2m dpkg --configure -a || true
     skip_preferred_mirror
   fi
   status=0
-  attempt "$@" || status=$?
+  attempt "$minutes" "$@" || status=$?
   if [ "$status" -eq 0 ]; then
     exit 0
   fi
