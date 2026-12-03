@@ -13,23 +13,27 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use super::api::{Api, ApiError, StreamFrame};
+use super::api::{Api, ApiError, Progress, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
-use super::managed::{ManagedConfig, ManagedPolicy};
+use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
+use super::media::{parse_upload_meta, MediaRef, UploadMeta, MAX_MEDIA_BYTES};
 use super::peer::{self, SameUser, Unchecked};
+use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
     first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, AuthError, AuthFailure,
-    ClientError, HistoryRequest, Host, RunStatusRequest, SessionManager, SessionSnapshot,
-    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, NO_ANSWER, SECURE_STORE,
-    UNEXPECTED_ANSWER,
+    ClientError, HistoryRequest, Host, ManagedServerView, RunStatusRequest, SessionManager,
+    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, NO_ANSWER,
+    SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
+use super::tls_pins::PinStore;
 use super::tombstones::{test_path, Tombstones};
+use bytes::Bytes;
 
 #[derive(Clone, Copy)]
 enum Browser {
@@ -54,6 +58,16 @@ struct Harness {
     table_unreadable: Arc<AtomicBool>,
     /// The browser opens the listener's `/start` instead of the authorization URL.
     start_page: bool,
+    /// Lines the host wrote to its local log.
+    logs: Arc<Mutex<Vec<String>>>,
+}
+
+/// A server other than the fake one, and the clients that reach it.
+struct Elsewhere {
+    api: Api,
+    issuer: Issuer,
+    /// Whether the build applies pins.
+    pinning: bool,
 }
 
 impl Harness {
@@ -103,9 +117,12 @@ impl Harness {
             tombstones,
             start_page,
             ManagedConfig::Absent,
+            None,
         )
     }
 
+    // Every app start in these tests comes through here; each argument is one thing a start reads.
+    #[allow(clippy::too_many_arguments)]
     fn build_managed(
         server: FakeServer,
         store: MemoryStore,
@@ -114,8 +131,10 @@ impl Harness {
         tombstones: PathBuf,
         start_page: bool,
         managed: ManagedConfig,
+        elsewhere: Option<Elsewhere>,
     ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
+        let logs = Arc::new(Mutex::new(Vec::new()));
         let opened = Arc::new(Mutex::new(Vec::new()));
         let table_unreadable = Arc::new(AtomicBool::new(false));
         // Listener ports whose connections come from another account.
@@ -129,8 +148,17 @@ impl Harness {
             }
             Ok(!others.lock().unwrap().contains(&local.port()))
         });
+        let (api, resolved, pinning) = match elsewhere {
+            Some(Elsewhere {
+                api,
+                issuer,
+                pinning,
+            }) => (api, issuer, pinning),
+            None => (Api::new().unwrap(), Issuer::local_for_tests(port), true),
+        };
+        let logged = logs.clone();
         let host = Host {
-            api: Api::new().unwrap(),
+            api,
             accounts: Accounts::new(Arc::new(store.clone())),
             open_browser: Box::new(move |url: &str| {
                 browsed.lock().unwrap().push(url.to_string());
@@ -144,13 +172,16 @@ impl Harness {
             notify: Box::new(move |snapshot: &SessionSnapshot| {
                 seen.lock().unwrap().push(snapshot.session.clone())
             }),
-            resolve_issuer: Box::new(move |_, _| Ok(Issuer::local_for_tests(port))),
+            resolve_issuer: Box::new(move |_, _| Ok(resolved.clone())),
             callback_timeout,
             tombstones: Tombstones::new(Some(tombstones.clone())),
             owner_lookups: vec![peer::fixed(same_user)],
             start_page,
             secure_store_entry: "sh.dewee.desktop.test",
             managed,
+            pins: PinStore::new(None),
+            pinning,
+            log: Box::new(move |line: &str| logged.lock().unwrap().push(line.to_string())),
         };
         Self {
             server,
@@ -161,6 +192,7 @@ impl Harness {
             opened,
             table_unreadable,
             start_page,
+            logs,
         }
     }
 
@@ -191,6 +223,21 @@ impl Harness {
             self.tombstones.clone(),
             self.start_page,
             managed,
+            None,
+        )
+    }
+
+    /// Sign-in against `elsewhere` instead of the fake server.
+    async fn elsewhere(browser: Browser, managed: ManagedConfig, elsewhere: Elsewhere) -> Self {
+        Self::build_managed(
+            FakeServer::start().await,
+            MemoryStore::default(),
+            browser,
+            Duration::from_secs(10),
+            test_path(),
+            false,
+            managed,
+            Some(elsewhere),
         )
     }
 
@@ -823,6 +870,10 @@ async fn a_lock_keeps_the_restored_session_off_a_server_it_does_not_allow() {
     // Kept on this device and still listed.
     assert_eq!(locked.manager.accounts().await.unwrap(), vec![lan.clone()]);
     assert_eq!(h.stored_tokens(), 1, "its sign-in is kept");
+    // The sign-in screen is told which server was skipped and which account it excludes.
+    let view = locked.manager.managed_server().await;
+    assert_eq!(view.restore_skipped.as_deref(), Some(h.origin().as_str()));
+    assert_eq!(view.excluded_accounts, vec![lan.id.clone()]);
 
     // A policy that is present but cannot be used restores nothing either.
     let unusable = h.restart_managed(
@@ -834,13 +885,30 @@ async fn a_lock_keeps_the_restored_session_off_a_server_it_does_not_allow() {
     );
     unusable.manager.restore().await;
     assert_eq!(unusable.manager.session(), SessionView::SIGNED_OUT);
+    let view = unusable.manager.managed_server().await;
+    assert!(matches!(view.policy, PolicyView::Invalid { .. }));
+    assert_eq!(view.restore_skipped.as_deref(), Some(h.origin().as_str()));
+    assert_eq!(view.excluded_accounts, vec![lan.id.clone()]);
 
     // Locked to this account's own server, the session is restored as before.
     let allowed = h.restart_managed(Browser::Ignore, Harness::locked_to(&h.origin()));
     allowed.manager.restore().await;
     assert_eq!(
         allowed.manager.session(),
-        SessionView::SignedIn { account: lan }
+        SessionView::SignedIn {
+            account: lan.clone()
+        }
+    );
+    let view = allowed.manager.managed_server().await;
+    assert_eq!(view.restore_skipped, None);
+    assert!(view.excluded_accounts.is_empty());
+
+    // With no policy, nothing is skipped or excluded, and the store is not read for it.
+    let open = h.restart_with(Browser::Ignore);
+    open.manager.restore().await;
+    assert_eq!(
+        open.manager.managed_server().await,
+        ManagedServerView::absent()
     );
 }
 
@@ -1088,6 +1156,7 @@ fn chat() -> StreamRequest {
         message: "hi".into(),
         agent_key: Some("super-agent".into()),
         session_key: None,
+        media: None,
     }
 }
 
@@ -1116,6 +1185,173 @@ async fn streams_a_chat_turn_and_retries_only_a_refused_token() {
         bodies,
         vec![json!({ "message": "hi", "agent_key": "super-agent" })]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_names_its_files_and_a_plain_turn_names_none() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let file = MediaRef {
+        path: "/uploads/u1/notes.txt".into(),
+        filename: "notes.txt".into(),
+        mime_type: Some("text/plain".into()),
+    };
+    let with_file = StreamRequest {
+        media: Some(vec![file]),
+        ..chat()
+    };
+    let empty = StreamRequest {
+        media: Some(Vec::new()),
+        ..chat()
+    };
+    h.manager.stream(&with_file, &mut |_| {}).await.unwrap();
+    h.manager.stream(&empty, &mut |_| {}).await.unwrap();
+    let too_many = StreamRequest {
+        media: Some(vec![
+            MediaRef {
+                path: "/a".into(),
+                filename: "a".into(),
+                mime_type: None,
+            };
+            11
+        ]),
+        ..chat()
+    };
+    let refused = h.manager.stream(&too_many, &mut |_| {}).await.unwrap_err();
+    assert_eq!(refused.code, "INVALID_REQUEST");
+    let bodies = h.server.with(|s| s.stream_bodies.clone());
+    assert_eq!(
+        bodies,
+        vec![
+            json!({ "message": "hi", "agent_key": "super-agent", "media": [
+                { "path": "/uploads/u1/notes.txt", "filename": "notes.txt", "mime_type": "text/plain" }
+            ] }),
+            json!({ "message": "hi", "agent_key": "super-agent" }),
+        ]
+    );
+}
+
+fn upload_meta() -> UploadMeta {
+    UploadMeta {
+        workspace_id: "ws_acme".into(),
+        file_name: "notes.txt".into(),
+        request_id: "upload-1".into(),
+        progress: "__CHANNEL__:1".into(),
+        mime_type: "text/plain".into(),
+    }
+}
+
+/// The one part of a stored upload: its header lines and its content.
+fn upload_part(body: &str) -> (&str, &str) {
+    let start = body.find("Content-Disposition").expect("a part");
+    let (head, rest) = body[start..].split_once("\r\n\r\n").expect("part headers");
+    let content = rest.rsplit_once("\r\n--").map_or(rest, |(c, _)| c);
+    (head, content)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_a_file_as_one_form_part_and_reports_its_bytes() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.expire_access_tokens());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let progress: Progress = Arc::new(move |sent, total| log.lock().unwrap().push((sent, total)));
+    // Several chunks, so progress moves more than once and restarts with the second attempt.
+    let text = "hello from the desktop ".repeat(10_000);
+    let total = text.len() as u64;
+    let stored = h
+        .manager
+        .upload(&upload_meta(), Bytes::from(text.clone()), progress)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        json!({ "path": "/uploads/u1/notes.txt", "filename": "notes.txt", "mime_type": "text/plain" })
+    );
+    // The refused token's request stored nothing; the same bytes went again with a fresh one.
+    let uploads = h.server.with(|s| s.uploads.clone());
+    assert_eq!(uploads.len(), 1);
+    let (content_type, body) = &uploads[0];
+    assert!(content_type.starts_with("multipart/form-data; boundary="));
+    let (head, content) = upload_part(body);
+    assert!(head.contains("name=\"file\"; filename=\"notes.txt\""));
+    assert!(head.contains("Content-Type: text/plain"));
+    assert_eq!(content, text);
+    assert_eq!(body.matches("Content-Disposition").count(), 1);
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.iter().all(|&(_, t)| t == total));
+    assert_eq!(seen.last(), Some(&(total, total)));
+    // Each attempt counts from nothing: the refused one, then the one stored.
+    assert_eq!(
+        seen.iter().filter(|&&(sent, _)| sent == 0).count(),
+        2,
+        "{seen:?}"
+    );
+    let second = seen.iter().rposition(|&(sent, _)| sent == 0).unwrap();
+    assert!(
+        seen[second..].windows(2).all(|w| w[0].0 < w[1].0),
+        "{seen:?}"
+    );
+    assert!(
+        seen[second..].len() > 3,
+        "progress moves chunk by chunk: {seen:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_keeps_its_own_name_and_type_on_the_wire() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let quiet: Progress = Arc::new(|_, _| {});
+    let meta = parse_upload_meta(
+        "workspace=ws_acme&name=B%C3%A1o%20c%C3%A1o%20%22Q4%22.pdf&request=upload-2&progress=__CHANNEL__%3A2",
+    )
+    .unwrap();
+    h.manager
+        .upload(&meta, Bytes::from_static(b"%PDF-1.7"), quiet)
+        .await
+        .unwrap();
+    let (_, body) = h.server.with(|s| s.uploads[0].clone());
+    let (head, content) = upload_part(&body);
+    // UTF-8 as browsers write it, with the quotes escaped.
+    assert!(
+        head.contains("filename=\"Báo cáo \\\"Q4\\\".pdf\""),
+        "{head}"
+    );
+    assert!(head.contains("Content-Type: application/pdf"), "{head}");
+    assert_eq!(content, "%PDF-1.7");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_outside_the_bounds_never_leaves() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let quiet: Progress = Arc::new(|_, _| {});
+    let empty = h
+        .manager
+        .upload(&upload_meta(), Bytes::new(), quiet.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(empty.code, "INVALID_REQUEST");
+    let large = Bytes::from(vec![0u8; MAX_MEDIA_BYTES + 1]);
+    let too_large = h
+        .manager
+        .upload(&upload_meta(), large, quiet.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(too_large.code, "INVALID_REQUEST");
+    let elsewhere = UploadMeta {
+        workspace_id: "../ws_other".into(),
+        ..upload_meta()
+    };
+    let refused = h
+        .manager
+        .upload(&elsewhere, Bytes::from_static(b"x"), quiet)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "INVALID_REQUEST");
+    assert!(h.server.with(|s| s.uploads.is_empty()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1987,10 +2223,31 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
         code: String::new(),
         message: "busy".to_string(),
         retry_after_seconds: None,
+        reason: None,
     };
     for side_effect in [false, true] {
         assert_ne!(map_api_error(&answered, side_effect).details, marked);
     }
+}
+
+#[test]
+fn a_refused_file_type_is_final_and_carries_the_servers_reason() {
+    let refused = ApiError::Status {
+        status: 415,
+        code: "media_type_refused".to_string(),
+        message: "This file type is not allowed.".to_string(),
+        retry_after_seconds: None,
+        reason: Some("Executables are not allowed".to_string()),
+    };
+    let mapped = map_api_error(&refused, true);
+    assert_eq!(mapped.code, "INVALID_REQUEST");
+    assert_eq!(mapped.retryable, Some(false));
+    assert_eq!(
+        mapped.details,
+        Some(
+            json!({ "relay_code": "media_type_refused", "status": 415, "reason": "Executables are not allowed" })
+        )
+    );
 }
 
 #[test]
@@ -2131,4 +2388,218 @@ fn opens_the_first_workspace_open_now_and_none_still_being_set_up() {
         Some("ws_1")
     );
     assert_eq!(pick(&["suspended", "ready"]).as_deref(), Some("ws_1"));
+}
+
+/// A policy that pins `server`, as an organization sets one.
+fn pinned_by_organization(server: &str) -> ManagedConfig {
+    pinned_by_organization_to(server, CertificatePin([9; 32]))
+}
+
+fn pinned_by_organization_to(server: &str, pin: CertificatePin) -> ManagedConfig {
+    ManagedConfig::Set {
+        source: "test",
+        policy: ManagedPolicy {
+            server: Some(server.to_string()),
+            certificate_pins: vec![pin],
+            allow_user_certificate_trust: true,
+            lock_server: false,
+        },
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capability_read_with_tls_server_trust_off_removes_the_persons_pins_only() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let issuer = Issuer::local_for_tests(h.server.port);
+    h.manager
+        .api()
+        .set_pins(&issuer, &[CertificatePin([1; 32])]);
+    // `on`, or no entry, leaves the pin.
+    h.server.with(|s| s.tls_server_trust = Some("on"));
+    h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert!(h.manager.api().is_pinned(&issuer));
+    h.server.with(|s| s.tls_server_trust = Some("off"));
+    let read = h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert_eq!(read["features"]["tls_server_trust"]["state"], "off");
+    assert!(!h.manager.api().is_pinned(&issuer));
+    assert!(h
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("turned tls_server_trust off")));
+
+    // An organization's pins stay: the server cannot lower the device's policy.
+    let managed = h.restart_managed(Browser::Ignore, pinned_by_organization(&h.origin()));
+    managed.manager.restore().await;
+    managed
+        .manager
+        .api()
+        .set_pins(&issuer, &[CertificatePin([9; 32])]);
+    managed.manager.capabilities("ws_acme", None).await.unwrap();
+    assert!(managed.manager.api().is_pinned(&issuer));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_that_fails_its_preflight_never_opens_the_browser() {
+    let world = World::new();
+    let interceptor = world.interceptor();
+    let api = world.api();
+    let issuer = Issuer::parse(&interceptor.origin()).unwrap();
+    api.set_pins(&issuer, &[world.pin()]);
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api,
+            issuer,
+            pinning: true,
+        },
+    )
+    .await;
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::CertificateChanged);
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
+    assert!(interceptor.requests().is_empty(), "nothing reached it");
+    assert!(h
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("does not match its pins")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
+    let world = World::new();
+    let server = world.server();
+    let api = world.api();
+    let issuer = Issuer::parse(&server.origin()).unwrap();
+    api.set_pins(&issuer, &[world.pin()]);
+    // The browser goes nowhere; the sign-in is cancelled once it has opened.
+    let h = Harness::elsewhere(
+        Browser::Ignore,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api,
+            issuer,
+            pinning: true,
+        },
+    )
+    .await;
+    let manager = h.manager.clone();
+    let begun = tokio::spawn(async move {
+        manager
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .await
+    });
+    for _ in 0..200 {
+        if !h.opened.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(h.opened.lock().unwrap().len(), 1, "the browser opened");
+    assert_eq!(
+        server.requests(),
+        vec!["GET /api/client/v1/me HTTP/1.1".to_string()]
+    );
+    begun.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins() {
+    let world = World::new();
+    let interceptor = world.interceptor();
+    let issuer = Issuer::parse(&interceptor.origin()).unwrap();
+    let policy = || pinned_by_organization_to(issuer.as_str(), world.pin());
+
+    let pinned = Harness::elsewhere(
+        Browser::Approve,
+        policy(),
+        Elsewhere {
+            api: world.api(),
+            issuer: issuer.clone(),
+            pinning: true,
+        },
+    )
+    .await;
+    assert!(pinned.manager.api().is_pinned(&issuer));
+    assert!(pinned
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("pinned by the organization")));
+    let failed = pinned
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::CertificateChanged);
+    assert!(pinned.opened.lock().unwrap().is_empty());
+
+    // Without pinning in the build, nothing is applied, and it is said, not silent.
+    let unpinned = Harness::elsewhere(
+        Browser::Ignore,
+        policy(),
+        Elsewhere {
+            api: world.api(),
+            issuer: issuer.clone(),
+            pinning: false,
+        },
+    )
+    .await;
+    assert!(!unpinned.manager.api().is_pinned(&issuer));
+    // The screens say so too.
+    assert!(unpinned.manager.managed_server().await.pin_not_enforced);
+    assert!(!pinned.manager.managed_server().await.pin_not_enforced);
+    assert!(unpinned
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("not enforced")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() {
+    let world = World::new();
+    // A port nothing listens on: bound, then released.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let api = world.api();
+    let issuer = Issuer::parse(&format!("https://localhost:{port}")).unwrap();
+    api.set_pins(&issuer, &[world.pin()]);
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api,
+            issuer,
+            pinning: true,
+        },
+    )
+    .await;
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::Unreachable);
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
 }

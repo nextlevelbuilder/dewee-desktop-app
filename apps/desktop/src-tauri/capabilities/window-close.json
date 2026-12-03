@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "window-close",
-  "description": "Main webview: close its window once the app has confirmed that nothing unsent would be lost (see src/window-close.ts), and report unsent work so the host can ask before the OS ends the app (src-tauri/src/end_session.rs). Grants window destroy and report_unsent only.",
+  "description": "Main webview: close its window once the app has confirmed that nothing unsent would be lost (see src/window-close.ts), and report unsent work so the host can ask before the OS ends the app (src-tauri/src/end_session.rs). Grants window destroy, open_page and report_unsent only.",
   "webviews": ["main"],
-  "permissions": ["core:window:allow-destroy", "allow-report-unsent"]
+  "permissions": ["core:window:allow-destroy", "allow-open-page", "allow-report-unsent"]
 }

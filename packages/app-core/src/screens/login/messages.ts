@@ -89,6 +89,37 @@ export const loginMessages = defineMessages({
     switchTo: "Switch to {account}",
     helpTitle: "Can't reach your server?",
     helpBody: "Check VPN or office network, then try again.",
+    presetLabel: "Set by your organization",
+    presetLead: "Your organization set up Dewee to use {host}.",
+    presetHint: "You can still choose another server.",
+    presetLocked: "Your organization set this server. It can't be changed on this computer.",
+    presetPinNotEnforced: "Your organization's certificate pin for this server is not enforced by this version of Dewee.",
+    errManagedServer: "Your organization only allows {host} on this computer.",
+    errManagedServerNone:
+      "Your organization's Dewee settings on this computer can't be used, so Dewee can't sign in to any server. Ask your IT admin.",
+    errManagedServerUnknown: "Your organization doesn't allow this server on this computer.",
+    accountLocked: "Set by your organization: this computer only uses {host}.",
+    removeExcluded: "Sign out and remove",
+    removeExcludedFor: "Sign out and remove {account}",
+    removingExcluded: "Removing…",
+    removeExcludedBody:
+      "Your organization doesn't allow this account's server on this computer. Signing out ends the sign-in on that server when it can be reached, and removes the sign-in and the account's cached data from this device.",
+    removeExcludedFailed: "Couldn't remove {account}. It's still on this device; try again.",
+    removedExcluded: "{account} is signed out and removed from this device.",
+    removedExcludedPending:
+      "{account} is signed out, but Dewee couldn't delete its saved sign-in from {store} yet. If it's listed here again, remove it again once {store} is unlocked.",
+    accountLockedNone: "Set by your organization: this computer can't use any server until your IT admin fixes its Dewee settings.",
+    policyInvalidTitle: "Your organization's Dewee settings can't be used",
+    policyInvalidBody: "Dewee won't connect to any server until your IT admin fixes them. Nothing was signed out.",
+    policyInvalidAdmin: "For your IT admin: {reason} (from {source}).",
+    policyInvalidLog: "Details are in {log}.",
+    restoredTitle: "Account not opened",
+    restoredElsewhere:
+      "You were signed in to {host}, which your organization doesn't allow on this computer. That account is kept, but you need to sign in to {allowed}.",
+    restoredElsewhereNone:
+      "You were signed in to {host}. Your organization's Dewee settings on this computer can't be used, so that account is kept but not opened.",
+    webPresetExplain:
+      "In the browser, Dewee uses the server this site belongs to. An organization's preset server applies only to the desktop app.",
   },
   vi: {
     brandHome: "dewee",
@@ -178,5 +209,37 @@ export const loginMessages = defineMessages({
     switchTo: "Chuyển sang {account}",
     helpTitle: "Không kết nối được máy chủ?",
     helpBody: "Kiểm tra VPN hoặc mạng văn phòng rồi thử lại.",
+    presetLabel: "Do tổ chức của bạn thiết lập",
+    presetLead: "Tổ chức của bạn đã thiết lập Dewee dùng {host}.",
+    presetHint: "Bạn vẫn có thể chọn máy chủ khác.",
+    presetLocked: "Tổ chức của bạn đã chọn máy chủ này. Không thể đổi trên máy tính này.",
+    presetPinNotEnforced: "Phiên bản Dewee này chưa áp dụng mã ghim chứng chỉ mà tổ chức của bạn đặt cho máy chủ này.",
+    errManagedServer: "Tổ chức của bạn chỉ cho phép dùng {host} trên máy tính này.",
+    errManagedServerNone:
+      "Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên Dewee không thể đăng nhập vào máy chủ nào. Hãy hỏi quản trị viên IT.",
+    errManagedServerUnknown: "Tổ chức của bạn không cho phép dùng máy chủ này trên máy tính này.",
+    accountLocked: "Do tổ chức của bạn thiết lập: máy tính này chỉ dùng {host}.",
+    removeExcluded: "Đăng xuất và xóa",
+    removeExcludedFor: "Đăng xuất và xóa {account}",
+    removingExcluded: "Đang xóa…",
+    removeExcludedBody:
+      "Tổ chức của bạn không cho phép dùng máy chủ của tài khoản này trên máy tính này. Đăng xuất sẽ kết thúc phiên đăng nhập trên máy chủ đó nếu kết nối được, và xóa thông tin đăng nhập cùng dữ liệu tạm của tài khoản khỏi thiết bị này.",
+    removeExcludedFailed: "Chưa xóa được {account}. Tài khoản vẫn còn trên thiết bị này; hãy thử lại.",
+    removedExcluded: "Đã đăng xuất và xóa {account} khỏi thiết bị này.",
+    removedExcludedPending:
+      "Đã đăng xuất {account}, nhưng Dewee chưa xóa được thông tin đăng nhập đã lưu trong {store}. Nếu tài khoản này xuất hiện lại ở đây, hãy xóa lại khi {store} đã mở khóa.",
+    accountLockedNone:
+      "Do tổ chức của bạn thiết lập: máy tính này không dùng được máy chủ nào cho đến khi quản trị viên IT sửa thiết lập Dewee.",
+    policyInvalidTitle: "Không dùng được thiết lập Dewee của tổ chức bạn",
+    policyInvalidBody: "Dewee sẽ không kết nối tới máy chủ nào cho đến khi quản trị viên IT sửa lại. Không tài khoản nào bị đăng xuất.",
+    policyInvalidAdmin: "Dành cho quản trị viên IT: {reason} (từ {source}).",
+    policyInvalidLog: "Xem chi tiết trong {log}.",
+    restoredTitle: "Tài khoản chưa được mở",
+    restoredElsewhere:
+      "Bạn đã đăng nhập vào {host}, máy chủ mà tổ chức của bạn không cho phép dùng trên máy tính này. Tài khoản đó vẫn được giữ lại, nhưng bạn cần đăng nhập vào {allowed}.",
+    restoredElsewhereNone:
+      "Bạn đã đăng nhập vào {host}. Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên tài khoản đó vẫn được giữ lại nhưng chưa được mở.",
+    webPresetExplain:
+      "Trên trình duyệt, Dewee dùng máy chủ của trang web này. Máy chủ do tổ chức thiết lập chỉ áp dụng cho ứng dụng máy tính.",
   },
 });

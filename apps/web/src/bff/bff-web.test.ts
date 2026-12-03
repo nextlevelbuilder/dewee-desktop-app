@@ -708,6 +708,19 @@ describe("transport", () => {
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
   });
 
+  it("reads a refused file type as final, passing on only a text reason", () => {
+    const refused = toRpcError(415, {
+      error: { code: "media_type_refused", message: "no", details: { reason: "Executables are not allowed", mime: "x" } },
+    });
+    expect(refused).toMatchObject({ code: "INVALID_REQUEST", retryable: false });
+    expect(refused.details).toEqual({ relayCode: "media_type_refused", reason: "Executables are not allowed" });
+    // No reason, or one that is not text: the code alone.
+    expect(toRpcError(415, { error: { code: "media_type_refused", details: { reason: 7 } } }).details).toEqual({
+      relayCode: "media_type_refused",
+    });
+    expect(toRpcError(400, { error: { code: "invalid_request", details: "x" } }).details).toEqual({ relayCode: "invalid_request" });
+  });
+
   it("reads the BFF's outage answer for any upstream 5xx as retryable, with its wait", () => {
     // The Worker answers every upstream 5xx, JSON or not, with its own envelope and the upstream status.
     const outage = toRpcError(503, { error: { code: "upstream_unavailable", message: "", retry_after_seconds: 45 } }, "45");

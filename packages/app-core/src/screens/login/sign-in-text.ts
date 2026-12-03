@@ -1,6 +1,7 @@
+import { lockedServer } from "../../features/start/managed-server";
 import { type SecureStoreKind, type SignedOutNotice, useSignInAdapter } from "../../features/start/sign-in-adapter";
 import type { ServerInfo, SignInError } from "../../features/start/sign-in-flow";
-import { useT } from "../../runtime";
+import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
 
 const STORE_NAME = {
@@ -10,7 +11,7 @@ const STORE_NAME = {
 } as const satisfies Record<SecureStoreKind, keyof (typeof loginMessages)["en"]>;
 
 /** The name of the secure store the current adapter uses, as the person knows it. */
-function useStoreName(): string {
+export function useStoreName(): string {
   const t = useT(loginMessages);
   const kind = useSignInAdapter().adapter?.secureStore;
   return t(kind ? STORE_NAME[kind] : "storeGeneric");
@@ -44,6 +45,9 @@ export function useNoticeText() {
 export function useErrorText() {
   const t = useT(loginMessages);
   const store = useStoreName();
+  const managed = useRuntime().managedServer;
+  // The server the organization allows, not the one the person tried.
+  const allowed = lockedServer(managed);
   return (error: SignInError, host: string | null, server?: ServerInfo | null): string => {
     switch (error) {
       case "invalid-address":
@@ -66,6 +70,10 @@ export function useErrorText() {
         return t("errAccountLimit");
       case "local-check":
         return t("errLocalCheck");
+      case "managed-server":
+        if (allowed) return t("errManagedServer", { host: allowed.host });
+        // Without the host's answer, say only that the server is not allowed.
+        return managed?.state === "invalid" ? t("errManagedServerNone") : t("errManagedServerUnknown");
       case "failed":
         return t("errFailed");
     }

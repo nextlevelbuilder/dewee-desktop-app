@@ -118,6 +118,7 @@ export const MessageItem = memo(function MessageItem({
   handlers: MessageHandlers;
 }) {
   const t = useT(convMessages);
+  const files = m.fileNames ?? m.media?.map((f) => f.filename) ?? [];
   const locale = useLocale();
   const name = m.author.name || (m.author.kind === "me" ? t("you") : m.author.kind === "agent" ? t("agentFallback") : t("unknownMember"));
   const meta = [m.at === undefined ? "" : formatTime(new Date(m.at), locale), m.forName ? t("forName", { name: m.forName }) : ""]
@@ -141,6 +142,14 @@ export const MessageItem = memo(function MessageItem({
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
         {m.text && <MessageText text={m.text} names={names} small={compact} />}
+        {files.length > 0 && (
+          <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
+            {files.map((name, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
+              <li key={i}>{name}</li>
+            ))}
+          </ul>
+        )}
         {m.widget && <WidgetView data={m.widget} />}
         {m.interrupted && <div className="small muted">{m.interrupted === "stopped" ? t("stoppedNote") : t("failedNote")}</div>}
         {m.thread &&

@@ -6,6 +6,7 @@ import { SignOutConfirm } from "../../features/conversation/sign-out-confirm";
 import { signOutAccount } from "../../features/conversation/verified-key";
 import { formatDaysAgo, RELEASE_NOTES_URL } from "../../features/start/build-info";
 import { startDemo } from "../../features/start/demo-registry";
+import { presetServer } from "../../features/start/managed-server";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
@@ -52,7 +53,40 @@ export function SessionsSection({ version }: { version: string }) {
       ) : (
         <div className="s13 sub">{t("sessionsSignedOut")}</div>
       )}
+      <ManagedServerRow />
     </section>
+  );
+}
+
+/** The server the organization set for this device (desktop only; the host enforces it). */
+function ManagedServerRow() {
+  const t = useT(settingsMessages);
+  const { managedServer } = useRuntime();
+  const preset = presetServer(managedServer);
+  if (managedServer?.state === "invalid") {
+    return (
+      <div className="col s13" role="note" style={{ gap: 6, alignItems: "flex-start" }}>
+        <Chip tone="bad">{t("managedBy")}</Chip>
+        <span>{t("managedInvalid")}</span>
+      </div>
+    );
+  }
+  if (!preset || managedServer?.state !== "set") return null;
+  return (
+    <div className="row wrap s13">
+      <span className="grow">
+        {t("managedServer", { host: preset.host })}
+        <span className="small muted" style={{ display: "block" }}>
+          {managedServer.locked ? t("managedLocked") : t("managedChangeable")}
+        </span>
+        {managedServer.pinNotEnforced && (
+          <span className="small muted" style={{ display: "block" }}>
+            {t("managedPinNotEnforced")}
+          </span>
+        )}
+      </span>
+      <Chip tone="neutral">{t("managedBy")}</Chip>
+    </div>
   );
 }
 

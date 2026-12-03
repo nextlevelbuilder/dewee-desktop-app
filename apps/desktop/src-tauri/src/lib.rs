@@ -231,6 +231,7 @@ pub fn run() {
             open_external,
             app_view_scheme::app_view_origin,
             auth_commands::auth_session,
+            auth_commands::auth_managed_server,
             auth_commands::auth_discover,
             auth_commands::auth_begin,
             auth_commands::auth_cancel,
@@ -247,6 +248,8 @@ pub fn run() {
             auth_commands::client_cancel,
             auth_commands::client_abort,
             auth_commands::client_stream,
+            auth_commands::client_upload,
+            end_session::open_page,
             end_session::report_unsent,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
