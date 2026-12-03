@@ -1145,6 +1145,21 @@ describe("relay allowlist", () => {
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_4/capabilities", () =>
       Response.json({ error: { code: "not_found", message: "Not found." } }, { status: 404 }),
     );
+    // A page whose body never ends: only its first chunk is read, never the whole page.
+    let cancelled = false;
+    h.upstream.routes.set(
+      "GET /api/client/v1/workspaces/ws_5/capabilities",
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start: (c) => c.enqueue(new TextEncoder().encode("<!doctype html>")),
+            cancel: () => {
+              cancelled = true;
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/html" } },
+        ),
+    );
     // Other routes keep their own rule: a page there is an unexpected answer.
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", page);
     const c = await signIn(h);
@@ -1160,6 +1175,9 @@ describe("relay allowlist", () => {
     const gone = await get("/bff/api/workspaces/ws_4/capabilities");
     expect(gone.status).toBe(404);
     expect(await codeOf(gone)).toBe("not_found");
+    const endless = await get("/bff/api/workspaces/ws_5/capabilities");
+    expect(await codeOf(endless)).toBe("client_api_unavailable");
+    expect(cancelled).toBe(true);
     expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(502);
   });
 

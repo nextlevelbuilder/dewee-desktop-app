@@ -356,6 +356,8 @@ export function createServerCapabilities(
       const next = source.scope();
       if (next === scope) return;
       stopRead();
+      // A new scope starts its own re-read gap: its first refusal reads again at once.
+      lastRecheckAt = Number.NEGATIVE_INFINITY;
       scope = next;
       if (next === null) {
         set({ kind: "signed-out" });

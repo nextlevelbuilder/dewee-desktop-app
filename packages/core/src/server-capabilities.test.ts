@@ -503,6 +503,35 @@ describe("a route's refusal", () => {
     caps.dispose();
   });
 
+  it("starts a new re-read gap on a switch, so the new workspace's first refusal reads at once", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = source();
+      const caps = createServerCapabilities(s.src);
+      caps.sync();
+      s.reads[0]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      const refuse = () =>
+        recheckOnRefusal(refusingTransport(new RpcError({ code: "PERMISSION_DENIED", message: "" })), caps)
+          .request("agents.list")
+          .catch(() => undefined);
+      await refuse();
+      expect(s.reads).toHaveLength(2);
+      s.reads[1]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      s.setScope("u2|ws1");
+      caps.sync();
+      expect(s.reads).toHaveLength(3);
+      s.reads[2]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      await refuse();
+      expect(s.reads).toHaveLength(4);
+      caps.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("coalesces refusals within the gap into one read, so they cannot spend the read limit", async () => {
     vi.useFakeTimers();
     try {
@@ -528,6 +557,8 @@ describe("a route's refusal", () => {
       s.reads[2]?.resolve(answer({ chat: "on" }));
       await vi.advanceTimersByTimeAsync(0);
       // A queued read is dropped when the scope changes: the new scope's own read answers.
+      // Several refusals queue one read, so no earlier timer outlives the switch.
+      await refuse();
       await refuse();
       s.setScope("u1|ws2");
       caps.sync();

@@ -465,11 +465,33 @@ function relayResponse(upstream: Response): Response {
 async function capabilitiesResponse(upstream: Response): Promise<Response> {
   const type = upstream.headers.get("content-type") ?? "";
   if (upstream.ok && !/^application\/json\b/i.test(type)) {
-    const body = await upstream.text().catch(() => "");
-    if (!body.trim()) return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+    if (!(await startsWithContent(upstream))) {
+      return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+    }
     return errorResponse(404, "client_api_unavailable", "This server does not report what it offers.");
   }
   return relayResponse(upstream);
+}
+
+/**
+ * True when `res` has a body with anything but whitespace. Reads only until the first such byte
+ * (a page shows it in its first chunk) and drops the rest, never the whole page.
+ */
+async function startsWithContent(res: Response): Promise<boolean> {
+  const reader = res.body?.getReader();
+  if (!reader) return false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      const bytes: Uint8Array = value;
+      if (bytes.some((b) => b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d)) return true;
+    }
+  } catch {
+    return false;
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
 }
 
 /** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
