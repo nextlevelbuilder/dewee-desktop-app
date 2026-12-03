@@ -114,13 +114,16 @@ export default function LoginScreen() {
       </main>
       <aside className="st-bare-right st-tinted">
         <div className="col" style={{ width: "100%", maxWidth: 440, gap: 14 }}>
-          <HandoffCard
-            signIn={signIn}
-            host={target.ok ? target.host : null}
-            origin={target.ok ? target.origin : null}
-            noticeRef={noticeRef}
-            noticeBodyId={noticeBodyId}
-          />
+          {managedServer?.state !== "invalid" && (
+            // Nothing to hand off while the policy allows no server.
+            <HandoffCard
+              signIn={signIn}
+              host={target.ok ? target.host : null}
+              origin={target.ok ? target.origin : null}
+              noticeRef={noticeRef}
+              noticeBodyId={noticeBodyId}
+            />
+          )}
           <AccountsCard signIn={signIn} />
           <HelpCard />
         </div>

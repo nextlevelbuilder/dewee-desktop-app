@@ -151,6 +151,7 @@ describe("a policy that cannot be used", () => {
     expect(screen.queryAllByRole("radio")).toEqual([]);
     expect(screen.queryByText("Continue with company SSO")).toBeNull();
     expect(screen.queryByText("Continue with Dewee")).toBeNull();
+    expect(screen.queryByText("Sign-in happens in your browser")).toBeNull();
     const blocked = (await screen.findByLabelText("Switch to Minh · Other")) as HTMLButtonElement;
     expect(blocked.disabled).toBe(true);
     expect(screen.getByText(loginMessages.en.accountLockedNone)).toBeTruthy();
