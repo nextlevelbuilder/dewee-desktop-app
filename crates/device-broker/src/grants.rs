@@ -108,7 +108,8 @@ impl std::error::Error for GrantError {}
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs
-/// only through [`GrantStore::execute`], which rechecks immediately before calling it.
+/// only through [`crate::execute_guarded`], which checks the stop lanes and then
+/// [`GrantStore::execute`] immediately before calling it. `execute` alone skips the lanes.
 #[derive(Debug, Default)]
 pub struct GrantStore {
     grants: HashMap<GrantId, Grant>,
