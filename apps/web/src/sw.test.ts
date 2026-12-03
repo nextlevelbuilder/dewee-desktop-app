@@ -106,6 +106,40 @@ describe("the service worker", () => {
     expect(activate.pending).toHaveLength(1);
   });
 
+  it("sends BFF requests straight to the network where the browser routes them, and never fails the install over it", async () => {
+    const addRoutes = vi.fn(async (_rules: unknown) => {});
+    const install = { ...extendable(), addRoutes };
+    listeners.install?.(install);
+    await Promise.all(install.pending);
+    expect(addRoutes).toHaveBeenCalledTimes(1);
+    const rules = (addRoutes.mock.calls[0]?.[0] ?? []) as { condition: { urlPattern: URLPattern }; source: string }[];
+    expect(rules).toHaveLength(1);
+    const [rule] = rules;
+    expect(rule?.source).toBe("network");
+    const pattern = rule?.condition.urlPattern;
+    expect(pattern?.test("https://chat.example/bff/session")).toBe(true);
+    expect(pattern?.test("https://chat.example/bff/api/workspaces/w1/chat/stream")).toBe(true);
+    expect(pattern?.test("https://chat.example/assets/index-NEW.js")).toBe(false);
+    expect(pattern?.test("https://chat.example/")).toBe(false);
+
+    // A browser that refuses the rule, or throws, still installs with its precache.
+    for (const refuse of [
+      async () => Promise.reject(new TypeError("bad rule")),
+      () => {
+        throw new TypeError("bad rule");
+      },
+    ]) {
+      const refused = { ...extendable(), addRoutes: vi.fn(refuse) };
+      listeners.install?.(refused);
+      await expect(Promise.all(refused.pending)).resolves.toBeTruthy();
+      expect(calls.at(-1)?.name).toBe("install");
+    }
+    // A browser without the API installs as before.
+    const plain = extendable();
+    listeners.install?.(plain);
+    await expect(Promise.all(plain.pending)).resolves.toBeTruthy();
+  });
+
   it("lists the entries it put back in a development build", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     repair.restoreMissingEntries.mockResolvedValueOnce(["https://chat.example/index.html"]);

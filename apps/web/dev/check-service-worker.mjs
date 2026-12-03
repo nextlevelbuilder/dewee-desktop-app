@@ -7,7 +7,8 @@
 // - an update keeps its shell and assets when an older waiting worker activates while it
 //   installs (two builds of the worker replayed over one shared CacheStorage);
 // - a waiting worker answers PRECACHES for its own entry script (true, another URL false)
-//   without activating, which lets a page on the same version activate it silently.
+//   without activating, which lets a page on the same version activate it silently;
+// - its install sends BFF requests straight to the network (static routing), never itself.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
@@ -208,9 +209,14 @@ async function replayUpdateRace() {
       waitUntil(promise) {
         this.pending.push(promise);
       }
+      addRoutes(rules) {
+        routed.push(...rules);
+        return Promise.resolve();
+      }
     }
     const scope = {
       console,
+      URLPattern,
       setTimeout,
       clearTimeout,
       AbortController,
@@ -278,9 +284,17 @@ async function replayUpdateRace() {
     }
     return found;
   };
+  const routed = [];
   const v2 = build("v2");
   const v3 = build("v3");
   await v2.run("install");
+  const bff = routed.filter((r) => r.source === "network" && r.condition?.urlPattern?.test?.(`${ORIGIN}/bff/session`));
+  if (
+    bff.length !== 1 ||
+    routed.some((r) => r.condition?.urlPattern?.test?.(`${ORIGIN}/${entry}`) || r.condition?.urlPattern?.test?.(`${ORIGIN}/`))
+  ) {
+    problems.push(`install should route only /bff/* to the network (got ${routed.length} rules)`);
+  }
   deployed = "v3";
   await v3.run("install");
   await v2.run("activate");
@@ -326,5 +340,5 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; Workbox modules match workbox-build ${build}`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; install routes only /bff/* to the network; Workbox modules match workbox-build ${build}`,
 );
