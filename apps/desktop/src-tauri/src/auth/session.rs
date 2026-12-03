@@ -1380,7 +1380,7 @@ impl SessionManager {
         id: Option<&str>,
     ) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/history")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(cursor) = &request.cursor {
             check_text(cursor, 512, "cursor")?;
@@ -1413,7 +1413,7 @@ impl SessionManager {
 
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(run_id) = &request.run_id {
             check_text(run_id, 256, "run id")?;
@@ -1552,19 +1552,34 @@ fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError>
 /// The longest session key taken in a path, as the web relay takes it.
 const SESSION_KEY_MAX: usize = 512;
 
-/// A session key as one path segment. Keys hold colons, so every byte outside the
-/// unreserved set is percent-encoded; a slash, a backslash, a control character, a dot
-/// segment or an over-long key is refused rather than escaped, because it could only ever
-/// name another path.
-pub(crate) fn session_key_segment(key: &str) -> Result<String, ClientError> {
+/// The one session-key rule, as the web clients and the Worker apply it
+/// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
+/// control character or dot segment; and no `%` that does not begin an escape of two hex
+/// digits. History, stop and the status read all take a key under it.
+fn check_session_key(key: &str) -> Result<(), ClientError> {
+    let bytes = key.as_bytes();
+    let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {
+        b == b'%'
+            && !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    });
     if key.is_empty()
         || key.chars().count() > SESSION_KEY_MAX
         || key == "."
         || key == ".."
+        || bare_percent
         || key.chars().any(|c| c == '/' || c == '\\' || c.is_control())
     {
         return Err(ClientError::invalid("invalid session key"));
     }
+    Ok(())
+}
+
+/// A session key as one path segment. Keys hold colons, so every byte outside the
+/// unreserved set is percent-encoded; a key outside the rule (`check_session_key`) is refused
+/// rather than escaped, because it could only ever name another path.
+pub(crate) fn session_key_segment(key: &str) -> Result<String, ClientError> {
+    check_session_key(key)?;
     let mut segment = String::with_capacity(key.len() * 3);
     for byte in key.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {

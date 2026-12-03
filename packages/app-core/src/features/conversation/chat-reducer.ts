@@ -178,7 +178,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
     }
     case "resume":
-      return state.run ? state : { ...state, run: { ...emptyRun(action.runId), resumed: true } };
+      // A finished run on screen (failed, interrupted, stopped) gives way to the one the server reports.
+      return isRunActive(state.run) ? state : { ...state, run: { ...emptyRun(action.runId), resumed: true } };
     case "history":
       // Agent replies streamed on this device are in history now; own messages follow the rule.
       return {

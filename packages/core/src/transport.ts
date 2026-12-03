@@ -134,6 +134,12 @@ export interface RequestOptions {
    * must not come from a short-lived cache a transport keeps in front of the server.
    */
   fresh?: boolean;
+  /**
+   * A read the client makes on its own in the background (a status re-check): its caller owns
+   * the backoff, so it is never retried for it, and its outcome never raises an app-wide state
+   * (a rate-limit banner, a degraded area) the person did not ask for.
+   */
+  background?: boolean;
 }
 
 /**

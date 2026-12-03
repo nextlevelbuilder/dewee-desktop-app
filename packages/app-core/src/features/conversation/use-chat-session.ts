@@ -203,14 +203,23 @@ export function useChatSession(target: ChatTarget | null) {
   const olderRead = useRef<AbortController | null>(null);
   const [olderFailure, setOlderFailure] = useState<{ error: unknown } | null>(null);
   const [olderBusy, setOlderBusy] = useState(false);
+  /** Conversations (under their account and workspace) whose status read said "not here", while open. */
+  const statusRefused = useRef(new Set<string>());
+  /** Cancels this conversation's status reads that no effect owns (on reconnect, after a stop). */
+  const statusReads = useRef<AbortController | null>(null);
   useEffect(() => {
     // `base` is the dependency: each conversation (under its account and workspace) reads its own pages.
-    void base;
+    const open = base;
+    const reads = new AbortController();
+    statusReads.current = reads;
     return () => {
       olderRead.current?.abort();
       olderRead.current = null;
       setOlderBusy(false);
       setOlderFailure(null);
+      reads.abort();
+      // Reopening the conversation asks again: a refusal holds only while it stays open.
+      if (open) statusRefused.current.delete(open);
     };
   }, [base]);
 
@@ -292,9 +301,6 @@ export function useChatSession(target: ChatTarget | null) {
     void history.refetch();
   }, [floor, history.data, history.isFetching, history.refetch]);
 
-  /** Conversations (under their account and workspace) whose status read said "not here": never asked again. */
-  const statusRefused = useRef(new Set<string>());
-
   /**
    * Once the status read is refused or no longer reported, a run this page did not start can
    * never be seen to end, so its placeholder goes and history shows what the run wrote. A run
@@ -317,62 +323,83 @@ export function useChatSession(target: ChatTarget | null) {
    * conversation and the run it was asked about; one that arrives after either changed, or that
    * cannot be read, changes nothing.
    */
-  const checkRun = useCallback(async (): Promise<RunCheck> => {
-    if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
-    const from = ownerNow.current;
-    const asked = activeRunKey(stateRef.current.run);
-    let raw: unknown;
-    try {
-      raw = await transport.request("chat.session.status", { agentId, sessionKey });
-    } catch (error) {
-      if (statusOff(error)) {
-        statusRefused.current.add(base);
-        if (ownerNow.current === from) dropResumed();
-        return "refused";
+  const checkRun = useCallback(
+    async (signal?: AbortSignal): Promise<RunCheck> => {
+      if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
+      const from = ownerNow.current;
+      const asked = activeRunKey(stateRef.current.run);
+      const cancel = signal ?? statusReads.current?.signal;
+      let raw: unknown;
+      try {
+        // A background read: the backoff here is the only wait, and no app-wide banner follows it.
+        raw = await transport.request("chat.session.status", { agentId, sessionKey }, { signal: cancel, background: true });
+      } catch (error) {
+        if (cancel?.aborted) return "stale";
+        if (statusOff(error)) {
+          statusRefused.current.add(base);
+          if (ownerNow.current === from) dropResumed();
+          return "refused";
+        }
+        if (classifyError(error).kind === "rate-limited")
+          return { waitMs: clampRetryAfter(error instanceof RpcError ? error.retryAfterMs : undefined) };
+        // A failed read never ends a run on screen; a followed run is asked about again later.
+        return "unknown";
       }
-      if (classifyError(error).kind === "rate-limited")
-        return { waitMs: clampRetryAfter(error instanceof RpcError ? error.retryAfterMs : undefined) };
-      // A failed read never ends a run on screen; a followed run is asked about again later.
-      return "unknown";
-    }
-    const run = stateRef.current.run;
-    if (ownerNow.current !== from || activeRunKey(run) !== asked) return "stale";
-    const status = parseRunStatus(raw);
-    // Unknown is never idle.
-    if (!status) return "unknown";
-    if (status.running) {
-      if (!run || !isRunActive(run)) dispatch({ type: "resume", runId: status.runId });
-      else if (run.resumed && status.runId && run.runId && status.runId !== run.runId) {
-        // The run followed here ended and another began: the first one's answer is in history.
+      const run = stateRef.current.run;
+      if (ownerNow.current !== from || activeRunKey(run) !== asked) return "stale";
+      const status = parseRunStatus(raw);
+      // Unknown is never idle.
+      if (!status) return "unknown";
+      if (status.running) {
+        if (!run || !isRunActive(run)) dispatch({ type: "resume", runId: status.runId });
+        else if (run.resumed && status.runId && run.runId && status.runId !== run.runId) {
+          // The run followed here ended and another began: the first one's answer is in history.
+          dispatch({ type: "serverIdle" });
+          dispatch({ type: "resume", runId: status.runId });
+          void history.refetch();
+        }
+        return "running";
+      }
+      if (run && isRunActive(run)) {
         dispatch({ type: "serverIdle" });
-        dispatch({ type: "resume", runId: status.runId });
         void history.refetch();
       }
-      return "running";
-    }
-    if (run && isRunActive(run)) {
-      dispatch({ type: "serverIdle" });
-      void history.refetch();
-    }
-    return "ended";
-  }, [transport, agentId, sessionKey, base, history.refetch, dropResumed]);
+      return "ended";
+    },
+    [transport, agentId, sessionKey, base, history.refetch, dropResumed],
+  );
 
-  // On opening a conversation, after every reset (which clears the run), and once the server
-  // reports the status read. A rate limit's wait is honoured before asking again.
+  // Once per opening of a conversation, and again once the server reports the status read. A
+  // read that could not be had, or whose answer came after a run began here, is asked again
+  // under the follow backoff (5 s, doubling to 30 s) while no run is on screen, and a rate
+  // limit's wait is honoured. Leaving the conversation cancels the read in flight.
+  const openedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!state.owner || !statusOn) return;
-    let stopped = false;
+    if (!statusOn) openedFor.current = null;
+    if (!current || !statusOn || !base || openedFor.current === base) return;
+    openedFor.current = base;
+    const reads = new AbortController();
+    let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const ask = async () => {
-      const result = await checkRun();
-      if (!stopped && typeof result === "object") timer = setTimeout(() => void ask(), result.waitMs);
+    const ask = async (delay: number) => {
+      const result = await checkRun(reads.signal);
+      if (reads.signal.aborted) return;
+      const again = result === "unknown" || result === "stale" || typeof result === "object";
+      if (!again || isRunActive(stateRef.current.run)) {
+        settled = true;
+        return;
+      }
+      const wait = typeof result === "object" ? Math.max(delay, result.waitMs) : delay;
+      timer = setTimeout(() => void ask(Math.min(wait * 2, RUN_RECHECK_MAX_MS)), wait);
     };
-    void ask();
+    void ask(RUN_RECHECK_FIRST_MS);
     return () => {
-      stopped = true;
+      reads.abort();
       clearTimeout(timer);
+      // Cut short (the owner was retagged, say): the next render of this conversation asks again.
+      if (!settled) openedFor.current = null;
     };
-  }, [checkRun, state.owner, statusOn]);
+  }, [current, statusOn, base, checkRun]);
 
   // A run this page did not start sends it no events, so the status read is asked again until
   // it ends: 5 s, then twice as long each time, at most 30 s apart, also after an answer that
@@ -387,9 +414,10 @@ export function useChatSession(target: ChatTarget | null) {
     void owner;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const reads = new AbortController();
     const after = (delay: number) => {
       timer = setTimeout(async () => {
-        const result = await checkRun();
+        const result = await checkRun(reads.signal);
         if (stopped) return;
         if (result === "running" || result === "unknown") after(Math.min(delay * 2, RUN_RECHECK_MAX_MS));
         else if (typeof result === "object") after(Math.max(delay, result.waitMs));
@@ -398,6 +426,7 @@ export function useChatSession(target: ChatTarget | null) {
     after(RUN_RECHECK_FIRST_MS);
     return () => {
       stopped = true;
+      reads.abort();
       clearTimeout(timer);
     };
   }, [followed, owner, checkRun]);
