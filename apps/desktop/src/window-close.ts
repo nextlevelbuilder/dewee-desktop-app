@@ -10,13 +10,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * closing as it would without a guard, and the failure is reported.
  *
  * On macOS, Cmd+Q and the app menu's Quit close the main window too (the app menu in
- * `src-tauri/src/lib.rs`), so this prompt answers them. Known gap (#98): the Dock's Quit and
- * logging out, restarting or shutting down send `NSApplication terminate:` directly. With
- * Tauri 2.13 (tao 0.38) the runtime then reports only the final, non-preventable
- * `RunEvent::Exit`, so nothing asks. The same holds for logging off or shutting down on
- * Windows and Linux. The macOS reading comes from the Tauri and tao sources and is not yet
- * verified on a real Mac. On Windows and Linux, closing the main window is how the app
- * quits, so the prompt covers that.
+ * `src-tauri/src/lib.rs`), so this prompt answers them. On Windows and Linux, closing the
+ * main window is how the app quits, so the prompt covers that.
+ *
+ * When the OS ends the app (the macOS Dock's Quit, logging out, restarting or shutting
+ * down), the host must answer at once and cannot wait for this prompt. It answers from the
+ * last unsent-work report (`createUnsentReporter`): with nothing unsent the app ends; with
+ * unsent work it refuses, then asks the main window to close so this prompt shows
+ * (`src-tauri/src/end_session.rs`). Linux has no such refusal; see that file.
  */
 export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
   let unlisten: (() => void) | null = null;
@@ -42,5 +43,23 @@ export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
   return () => {
     stopped = true;
     unlisten?.();
+  };
+}
+
+/** Calls a native host command (`hostBridge.invoke`). */
+type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
+
+/**
+ * `Runtime.reportUnsent` for the desktop host: hands each report to the `report_unsent`
+ * command. Reports are numbered from the page's start time in microseconds, one more each
+ * time, so the numbers keep growing across page loads: a report that arrives after a newer
+ * one, even from an earlier page, is ignored, and the host never keeps an old answer. A
+ * report that fails is logged; the host then keeps its previous one.
+ */
+export function createUnsentReporter(invoke: Invoke, pageStart: number = performance.timeOrigin): (reason: string | null) => void {
+  let seq = Math.floor(pageStart * 1000);
+  return (reason) => {
+    seq += 1;
+    invoke("report_unsent", { seq, reason }).catch((error: unknown) => console.error("Could not tell the host about unsent work", error));
   };
 }
