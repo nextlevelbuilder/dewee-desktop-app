@@ -19,13 +19,16 @@
 //   5. Back to Comfortable, with the keyboard again, restores the Comfortable tokens.
 //
 // Usage: node wkwebview.mjs --app <path to Dewee.app> [--out <dir>]
-// It changes macOS's appearance and reduce-motion settings and deletes the app's data
-// folders, so it runs only on CI or with DEWEE_E2E_OWN_MACHINE=1. The shell must be allowed
-// to use accessibility. Exits 0 when every check passes, 1 when one fails, 2 when the run
-// cannot start.
+// It turns on macOS's dark mode and reduce motion and starts the app with no data (bundle id
+// sh.dewee.desktop, the same as an installed Dewee), so it runs only on CI or with
+// DEWEE_E2E_OWN_MACHINE=1. On CI the app's data folders are deleted. With
+// DEWEE_E2E_OWN_MACHINE=1 the two settings are saved and the data folders moved aside first,
+// and both are put back when the run ends. The shell must be allowed to use accessibility.
+// Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start or does not
+// finish within its time (results.json and the accessibility dump are written either way).
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +52,13 @@ const SETTINGS_LINK = "=Settings";
 const CHAT_LINK = "=Chat";
 const PROBE = "DEWEE_DENSITY_PROBE ";
 const AX = resolve(here, "../../../apps/desktop/e2e/ax.applescript");
+// One accessibility call walks the window's whole tree, which takes about 10 to 20 s on the
+// hosted runner; a call still running after this long is killed and reads as missing.
+const AX_TIMEOUT = 60_000;
+// The whole run ends here, below the workflow step's 20 minutes, with its evidence written.
+const WATCHDOG = 15 * 60_000;
+// On a machine of its own, what the run changes is put back afterwards; on CI it is not needed.
+const OWN_MACHINE = !process.env.CI;
 
 if (process.platform !== "darwin") {
   console.error("This density test drives WKWebView and runs on macOS only (run.mjs and webkit.mjs cover the others).");
@@ -58,8 +68,8 @@ if (process.platform !== "darwin") {
 // where that is expected. Refused here, before anything is changed.
 if (!process.env.CI && process.env.DEWEE_E2E_OWN_MACHINE !== "1") {
   console.error(
-    "This test changes macOS's appearance and reduce-motion settings and deletes Dewee's data " +
-      "folders. Run it on a machine set aside for it with DEWEE_E2E_OWN_MACHINE=1, as CI does.",
+    "This test turns on macOS's dark mode and reduce motion and clears Dewee's data while it runs. " +
+      "Set DEWEE_E2E_OWN_MACHINE=1 to run it here: it puts both settings and the data back afterwards.",
   );
   process.exit(2);
 }
@@ -70,23 +80,35 @@ const plist = (key) =>
   }).trim();
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const results = [];
+const writeResults = (status, reason) =>
+  writeFileSync(join(options.out, "results.json"), JSON.stringify({ results, status, ...(reason ? { reason } : {}) }, null, 2));
 function check(name, pass, detail = "") {
   results.push({ name, pass: Boolean(pass), detail });
   console.log(`${pass ? "PASS" : "FAIL"} ${name}${detail ? `: ${detail}` : ""}`);
+  // Kept after every check, so a run cut short still says what it saw.
+  writeResults(null, "running");
   if (!pass) {
     shot(`fail-${results.length}`);
     dump(`fail-${results.length}`);
   }
 }
 const log = (line) => console.log(`${new Date().toISOString().slice(11, 19)} ${line}`);
+const run = (command, args) =>
+  execFileSync(command, args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: AX_TIMEOUT,
+    killSignal: "SIGKILL",
+  }).trim();
 const ax = (...args) => {
   try {
-    return execFileSync("osascript", [AX, ...args.map(String)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return run("osascript", [AX, ...args.map(String)]);
   } catch (error) {
+    if (error.signal === "SIGKILL") return `<timeout after ${AX_TIMEOUT / 1000} s: ${args[0]}>`;
     return `<error: ${String(error.stderr ?? error.message).trim()}>`;
   }
 };
-const osa = (script) => execFileSync("osascript", ["-e", script], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const osa = (script) => run("osascript", ["-e", script]);
 
 let app;
 let exe;
@@ -114,9 +136,11 @@ function probe() {
     return null;
   }
 }
+/** Reads until ready or until the deadline passes (wall-clock; a read itself can take 20 s). */
 async function until(read, ready, ms) {
+  const deadline = Date.now() + ms;
   let seen = read();
-  for (let waited = 0; waited < ms && !ready(seen); waited += 250) {
+  while (!ready(seen) && Date.now() < deadline) {
     await sleep(250);
     seen = read();
   }
@@ -138,13 +162,13 @@ async function launch(name) {
   const chat = await until(
     () => ax("count", app.pid, "AXLink", CHAT_LINK),
     (n) => Number(n) >= 1,
-    45_000,
+    120_000,
   );
   if (!(Number(chat) >= 1)) {
     dump(`launch-${name}`);
-    throw new Error(`[${name}] the Chat link never appeared in the accessibility tree`);
+    throw new Error(`[${name}] the Chat link never appeared in the accessibility tree (${chat})`);
   }
-  const seen = await until(probe, (p) => p?.launch?.firstFrame !== undefined, 15_000);
+  const seen = await until(probe, (p) => p?.launch?.firstFrame !== undefined, 90_000);
   if (!seen) {
     dump(`probe-${name}`);
     throw new Error(`[${name}] the probe cannot be read through accessibility`);
@@ -170,11 +194,12 @@ async function openSettings() {
   const radios = await until(
     () => ax("count", app.pid, "AXRadioButton", COMFORTABLE),
     (n) => Number(n) >= 1,
-    30_000,
+    90_000,
   );
   if (!(Number(radios) >= 1)) {
+    shot("settings");
     dump("settings");
-    throw new Error("the Comfortable option never appeared in Settings");
+    throw new Error(`the Comfortable option never appeared in Settings (${radios})`);
   }
 }
 // The control's own state, from accessibility rather than the probe.
@@ -186,28 +211,91 @@ async function arrow(from, key) {
   const focus = ax("focus", app.pid, "AXRadioButton", from);
   const focused = probe()?.focused;
   const sent = ax("keys", app.pid, key);
-  const after = await until(probe, (p) => p && p.density !== before, 5_000);
+  const after = await until(probe, (p) => p && p.density !== before, 60_000);
   return { focus, focused, sent, after };
 }
+
+// What the run changed on this Mac, to put back on a machine of its own.
+const restore = { darkMode: undefined, reduceMotion: undefined, data: [] };
+const DARK_MODE = 'tell application "System Events" to tell appearance preferences to';
+const readReduceMotion = () => {
+  try {
+    return run("defaults", ["read", "com.apple.universalaccess", "reduceMotion"]);
+  } catch {
+    return "absent";
+  }
+};
 
 // macOS's own settings for check 2, set before the app starts so the WebView starts with them.
 function preferDarkAndReducedMotion() {
   const seen = {};
+  if (OWN_MACHINE) {
+    restore.darkMode = osa(`${DARK_MODE} get dark mode`);
+    restore.reduceMotion = readReduceMotion();
+    seen.before = { darkMode: restore.darkMode, reduceMotion: restore.reduceMotion };
+  }
   try {
-    osa('tell application "System Events" to tell appearance preferences to set dark mode to true');
-    seen.darkMode = osa('tell application "System Events" to tell appearance preferences to get dark mode');
+    osa(`${DARK_MODE} set dark mode to true`);
+    seen.darkMode = osa(`${DARK_MODE} get dark mode`);
   } catch (error) {
     seen.darkMode = `not set: ${String(error.stderr ?? error.message).trim()}`;
   }
   try {
-    execFileSync("defaults", ["write", "com.apple.universalaccess", "reduceMotion", "-bool", "true"], { stdio: "pipe" });
-    seen.reduceMotion = execFileSync("defaults", ["read", "com.apple.universalaccess", "reduceMotion"], {
-      encoding: "utf8",
-    }).trim();
+    run("defaults", ["write", "com.apple.universalaccess", "reduceMotion", "-bool", "true"]);
+    seen.reduceMotion = readReduceMotion();
   } catch (error) {
     seen.reduceMotion = `not set: ${String(error.stderr ?? error.message).trim()}`;
   }
   return seen;
+}
+
+// A new device. On CI the app's data folders are deleted; on a machine of its own they are
+// moved aside and moved back afterwards.
+function newDevice(bundleId) {
+  const library = join(homedir(), "Library");
+  const data = ["WebKit", "Application Support", "Caches", "HTTPStorages", "Saved Application State"].map((folder) =>
+    join(library, folder, folder === "Saved Application State" ? `${bundleId}.savedState` : bundleId),
+  );
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  for (const folder of data) {
+    if (!existsSync(folder)) continue;
+    if (OWN_MACHINE) {
+      const backup = `${folder}.dewee-e2e-backup-${stamp}`;
+      renameSync(folder, backup);
+      restore.data.push({ folder, backup });
+    } else {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+  const remaining = data.filter((folder) => existsSync(folder));
+  if (remaining.length > 0) throw new Error(`could not clear the app's data: ${remaining.join(", ")}`);
+  if (OWN_MACHINE) restore.created = data;
+}
+
+// Puts back what the run changed (a machine of its own only). Each step on its own, so one
+// failure does not leave the rest.
+function putBack() {
+  const failed = [];
+  const attempt = (what, step) => {
+    try {
+      step();
+    } catch (error) {
+      failed.push(`${what}: ${error.message}`);
+    }
+  };
+  if (restore.darkMode !== undefined) attempt("dark mode", () => osa(`${DARK_MODE} set dark mode to ${restore.darkMode}`));
+  if (restore.reduceMotion !== undefined) {
+    attempt("reduce motion", () =>
+      restore.reduceMotion === "absent"
+        ? run("defaults", ["delete", "com.apple.universalaccess", "reduceMotion"])
+        : run("defaults", ["write", "com.apple.universalaccess", "reduceMotion", "-bool", restore.reduceMotion === "1" ? "true" : "false"]),
+    );
+  }
+  // The run's own data goes; the saved data comes back where it was.
+  for (const folder of restore.created ?? []) attempt(`remove ${folder}`, () => rmSync(folder, { recursive: true, force: true }));
+  for (const { folder, backup } of restore.data) attempt(`restore ${folder}`, () => renameSync(backup, folder));
+  if (failed.length > 0) console.error(`Could not put everything back: ${failed.join("; ")}`);
+  else if (OWN_MACHINE) log("put back this Mac's appearance, reduce-motion setting and Dewee data");
 }
 
 async function main() {
@@ -217,21 +305,12 @@ async function main() {
   const bundleId = plist("CFBundleIdentifier");
   exe = join(options.app, "Contents", "MacOS", plist("CFBundleExecutable"));
   if (!existsSync(exe)) throw new Error(`no app executable in ${options.app}`);
-  try {
-    execFileSync("pgrep", ["-f", exe]);
-    throw new Error("Dewee is already running and would take over this launch. Quit it first.");
-  } catch (error) {
-    if (error.status !== 1) throw error;
-  }
+  // Any app with this bundle id, the test build or an installed Dewee, would take over the
+  // launch (single instance).
+  const running = osa(`tell application "System Events" to count (processes whose bundle identifier is "${bundleId}")`);
+  if (running !== "0") throw new Error(`an app with the bundle id ${bundleId} is already running (${running}). Quit it first.`);
 
-  // A new device: none of the app's data folders.
-  const library = join(homedir(), "Library");
-  const data = ["WebKit", "Application Support", "Caches", "HTTPStorages", "Saved Application State"].map((folder) =>
-    join(library, folder, folder === "Saved Application State" ? `${bundleId}.savedState` : bundleId),
-  );
-  for (const folder of data) rmSync(folder, { recursive: true, force: true });
-  const remaining = data.filter((folder) => existsSync(folder));
-  if (remaining.length > 0) throw new Error(`could not remove the app's data: ${remaining.join(", ")}`);
+  newDevice(bundleId);
   const settings = preferDarkAndReducedMotion();
   writeFileSync(join(options.out, "macos-settings.json"), `${JSON.stringify(settings, null, 2)}\n`);
   log(`macOS settings: ${JSON.stringify(settings)}`);
@@ -290,19 +369,35 @@ async function main() {
   await quit("last");
 }
 
-let status = 0;
-try {
-  await main();
-  status = results.length === 5 && results.every((r) => r.pass) ? 0 : 1;
-} catch (error) {
-  console.error(`The density test could not run: ${error instanceof Error ? error.message : error}`);
-  status = 2;
-} finally {
+// The one way the run ends, from the checks or from the watchdog: evidence, the app stopped,
+// this Mac put back, results written.
+let finished = false;
+function finish(status, reason) {
+  if (finished) return;
+  finished = true;
   if (app) {
     shot("end");
     dump("end");
-    app.kill();
+    app.kill("SIGKILL");
   }
-  writeFileSync(join(options.out, "results.json"), JSON.stringify({ results, status }, null, 2));
+  putBack();
+  writeResults(status, reason);
+  process.exit(status);
 }
-process.exit(status);
+
+// Stops a run that is stuck (an accessibility call is killed after AX_TIMEOUT, so this fires
+// at most that long after its time).
+setTimeout(() => {
+  console.error(`The density test did not finish within ${WATCHDOG / 60_000} minutes; stopping with what it saw.`);
+  finish(2, `watchdog after ${WATCHDOG / 60_000} minutes`);
+}, WATCHDOG).unref();
+
+try {
+  mkdirSync(options.out, { recursive: true });
+  await main();
+  finish(results.length === 5 && results.every((r) => r.pass) ? 0 : 1);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`The density test could not run: ${message}`);
+  finish(2, message);
+}

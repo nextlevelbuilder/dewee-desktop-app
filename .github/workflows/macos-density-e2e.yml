@@ -7,9 +7,10 @@ name: macOS density e2e
 # plus a read-only probe loaded first in <head> (wkwebview-build.mjs, which checks that the
 # copy differs from the build by the probe alone). Screenshots, accessibility dumps, the
 # probe check and results are kept as an artifact. It runs when the desktop app, the shared
-# packages or the density test change, on pull requests that are ready for review (drafts
-# are skipped). It is not a required check. workflow_dispatch works once this file is on the
-# default branch.
+# packages or the density test change: on pull requests that are ready for review (drafts
+# are skipped), on every push to dev, and through workflow_dispatch once this file is on the
+# default branch. It is not a required check: the macOS job is slow (about 12 minutes), and
+# it already checks every dev commit.
 on:
   pull_request:
     branches: [dev, main]
@@ -64,13 +65,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      # Pull requests restore the dev caches but never save their own: the repository's
-      # cache store is shared with the required ci.yml jobs. The Rust build is the
-      # quit-guard e2e's, so its cache is shared.
+      # rust-cache adds the job id to `key`, so this job's cache is its own, not the
+      # quit-guard e2e's. It is never saved, on any branch: the app built here embeds the
+      # test build's frontend (with the probe), and that build must not get into a cache
+      # another job could restore. So the Rust build here starts cold.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-          key: macos-quit-e2e
+          key: macos-density-e2e
           save-if: false
       - id: pnpm-store
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
