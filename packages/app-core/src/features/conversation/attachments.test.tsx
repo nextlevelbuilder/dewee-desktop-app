@@ -590,6 +590,43 @@ describe("a message's files", () => {
     expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, fileRefusal: "text-encoding" });
   });
 
+  it("refused for a file's type are never retryable, even when the error says so", async () => {
+    const send = vi.fn((_params: unknown) => {
+      throw new RpcError({
+        code: "INVALID_REQUEST",
+        message: "no",
+        details: { relayCode: "media_type_refused", reason: "content_mismatch" },
+        retryable: true,
+      });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("Read this", undefined, [REF]));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    // The same file is refused again on any resend: only a new message can help.
+    expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, fileRefusal: "type-mismatch" });
+  });
+
+  it("refused for a file's type while the connection dropped stay unknown, not explained as refused", async () => {
+    let dropConnection = () => {};
+    const send = vi.fn((_params: unknown) => {
+      dropConnection();
+      throw new RpcError({
+        code: "INVALID_REQUEST",
+        message: "no",
+        details: { relayCode: "media_type_refused", reason: "text_encoding_unsupported" },
+        retryable: false,
+      });
+    });
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    dropConnection = () => setState("reconnecting");
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("Read this", undefined, [REF]));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    // Without a connection the refusal cannot be trusted as final: the outcome is checked, not explained.
+    expect(result.current.messages.at(-1)?.failure?.fileRefusal).toBeUndefined();
+  });
+
   it("refused on a resend without files are not taken as used", async () => {
     let lost = true;
     const send = vi.fn((_params: unknown) => {
