@@ -2188,3 +2188,34 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
         .iter()
         .any(|line| line.contains("not enforced")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() {
+    let world = World::new();
+    // A port nothing listens on: bound, then released.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let api = world.api();
+    let issuer = Issuer::parse(&format!("https://localhost:{port}")).unwrap();
+    api.set_pins(&issuer, &[world.pin()]);
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api,
+            issuer,
+            pinning: true,
+        },
+    )
+    .await;
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::Unreachable);
+    assert!(h.opened.lock().unwrap().is_empty(), "the browser did not open");
+}
