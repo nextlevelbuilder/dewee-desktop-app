@@ -1,37 +1,53 @@
-// Dewee Chat web staging smoke. Staging only; never point it at production.
+// Dewee Chat web staging smoke. Staging only: production origins are refused.
 //
-// Required environment (read by the launcher, never committed):
-//   STAGING_WEB_ORIGIN   https origin of the staging web app
-//   STAGING_IDP_ORIGIN   https origin of the staging sign-in
-//   SMOKE_EMAIL_REF      vault ref that holds the smoke account's email
-//   SMOKE_PASSWORD_REF   vault ref that holds the smoke account's password
+// Required environment, read by the launcher and never committed:
+//   STAGING_WEB_ORIGIN       https origin of the staging web app
+//   STAGING_IDP_ORIGIN       https origin of the staging sign-in
+//   SMOKE_ALLOWED_ORIGINS    comma-separated https origins this run may use (must include both above)
+//   SMOKE_EMAIL_REF          vault ref that holds the smoke account's email
+//   SMOKE_PASSWORD_REF       vault ref that holds the smoke account's password
+//   SMOKE_WORKSPACE          name of the staging workspace to drive
+//   SMOKE_IDP_PASSWORD_PATH  path of the sign-in's password route on the staging sign-in origin
 // Optional: SMOKE_EVIDENCE_DIR, where step lines are saved (default .smoke-evidence/<stamp>).
 //
 // Usage: node tests/smoke/staging-smoke.mjs
 //
-// The launcher re-runs this file under `ak secrets run`, which releases the two refs as
-// SMOKE_EMAIL and SMOKE_PASSWORD. `ak` rebuilds the child environment, so the origins and the
-// evidence dir travel as arguments. Without the environment values, or without the released
-// credentials, the script exits 2 before it sends any request.
+// Only the launcher form is supported. It refuses to start when SMOKE_EMAIL or SMOKE_PASSWORD is
+// already in the environment, then runs `ak secrets run`, which releases the two refs to the child
+// as SMOKE_EMAIL and SMOKE_PASSWORD. The child is marked with --ak-launch. A child started without
+// that marker refuses to run, even when credentials are present. `ak` rebuilds the child
+// environment, so every setting travels as an argument.
+//
+// Operator note on the exec grant: `ak secrets grant` binds the grant to the program, which here
+// is the Node binary. Grant it for this smoke run only, against the staging smoke account, and
+// revoke it right after the run (`ak secrets revoke`). Any script run by a granted Node can read
+// the values while the grant is live.
+//
+// Gates: chat.run_status (features.chat.children.run_status) is served by the run-status change
+// (PR #226). chat.attachments (features.chat.children.attachments) is served by the attachments
+// change (PR #232). Gated steps report "skipped" until the server reports them on.
 //
 // Output is statuses, body shapes, event names and key sets only. Cookies, tokens, passwords,
-// message text and attachment references are never written.
+// message text and attachment references are never written. Staging hosts are written to the
+// evidence directory, which is git-ignored.
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SELF = fileURLToPath(import.meta.url);
+const LAUNCH_MARKER = "--ak-launch";
 const HISTORY_PAGE = 200;
 const HISTORY_PAST_END = "999999999";
-const _STATES = new Set(["on", "off", "scope_required", "forbidden", "unsupported"]);
+const PRODUCTION_ORIGINS = ["https://app.dewee.sh", "https://chat.dewee.sh"];
 const STAMP = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Saigon" }).replace(/[: ]/g, "-");
 
 const fail = (code, message) => {
   console.error(message);
   process.exit(code);
 };
-const httpsOrigin = (value) => {
+// An https origin with no path, or null.
+const originOf = (value) => {
   try {
     const u = new URL(value);
     return u.protocol === "https:" && (u.pathname === "/" || u.pathname === "") ? u.origin : null;
@@ -39,15 +55,50 @@ const httpsOrigin = (value) => {
     return null;
   }
 };
+// Returns a refusal message, or null when the origins may be used.
+function checkOrigins(web, idp, allowed) {
+  if (!web || !idp) return "the web and IdP origins must be https origins";
+  if (PRODUCTION_ORIGINS.includes(web) || PRODUCTION_ORIGINS.includes(idp)) return "refusing a production origin";
+  if (!allowed) return "SMOKE_ALLOWED_ORIGINS must list https origins";
+  if (!allowed.includes(web) || !allowed.includes(idp)) return "the web and IdP origins must both be listed in SMOKE_ALLOWED_ORIGINS";
+  return null;
+}
+const parseAllowed = (list) => {
+  const items = (list ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(originOf);
+  return items.length && items.every(Boolean) ? items : null;
+};
 
-// Launcher: outside ak, with the environment set. Releases the refs through ak and re-runs this file.
-if (!process.env.SMOKE_EMAIL && !process.env.SMOKE_PASSWORD) {
-  const web = httpsOrigin(process.env.STAGING_WEB_ORIGIN ?? "");
-  const idp = httpsOrigin(process.env.STAGING_IDP_ORIGIN ?? "");
-  const emailRef = process.env.SMOKE_EMAIL_REF ?? "";
-  const passwordRef = process.env.SMOKE_PASSWORD_REF ?? "";
-  if (!web || !idp) fail(2, "staging-smoke: STAGING_WEB_ORIGIN and STAGING_IDP_ORIGIN must be https origins. Nothing was sent.");
-  if (!emailRef || !passwordRef) fail(2, "staging-smoke: SMOKE_EMAIL_REF and SMOKE_PASSWORD_REF must name vault refs. Nothing was sent.");
+if (process.argv.includes(LAUNCH_MARKER)) child();
+else launcher();
+
+function launcher() {
+  if (process.env.SMOKE_EMAIL || process.env.SMOKE_PASSWORD) {
+    fail(
+      2,
+      "staging-smoke: SMOKE_EMAIL or SMOKE_PASSWORD is set in the environment. Unset them; the script gets them only through ak secrets run. Nothing was sent.",
+    );
+  }
+  const web = originOf(process.env.STAGING_WEB_ORIGIN ?? "");
+  const idp = originOf(process.env.STAGING_IDP_ORIGIN ?? "");
+  const allowed = parseAllowed(process.env.SMOKE_ALLOWED_ORIGINS);
+  const refusal = checkOrigins(web, idp, allowed);
+  if (refusal) fail(2, `staging-smoke: ${refusal}. Nothing was sent.`);
+  const required = {
+    SMOKE_EMAIL_REF: process.env.SMOKE_EMAIL_REF,
+    SMOKE_PASSWORD_REF: process.env.SMOKE_PASSWORD_REF,
+    SMOKE_WORKSPACE: process.env.SMOKE_WORKSPACE,
+    SMOKE_IDP_PASSWORD_PATH: process.env.SMOKE_IDP_PASSWORD_PATH,
+  };
+  const missing = Object.entries(required)
+    .filter(([, v]) => !v)
+    .map(([k]) => k);
+  if (missing.length) fail(2, `staging-smoke: set ${missing.join(", ")}. Nothing was sent.`);
+  if (!required.SMOKE_IDP_PASSWORD_PATH.startsWith("/"))
+    fail(2, "staging-smoke: SMOKE_IDP_PASSWORD_PATH must start with /. Nothing was sent.");
   const evidence = process.env.SMOKE_EVIDENCE_DIR
     ? resolve(process.env.SMOKE_EVIDENCE_DIR)
     : resolve(dirname(SELF), "..", "..", ".smoke-evidence", STAMP);
@@ -55,39 +106,57 @@ if (!process.env.SMOKE_EMAIL && !process.env.SMOKE_PASSWORD) {
     "secrets",
     "run",
     "--env",
-    `SMOKE_EMAIL=${emailRef}`,
+    `SMOKE_EMAIL=${required.SMOKE_EMAIL_REF}`,
     "--env",
-    `SMOKE_PASSWORD=${passwordRef}`,
+    `SMOKE_PASSWORD=${required.SMOKE_PASSWORD_REF}`,
     "--",
     process.execPath,
     SELF,
+    LAUNCH_MARKER,
     "--web-origin",
     web,
     "--idp-origin",
     idp,
+    "--allowed-origins",
+    allowed.join(","),
+    "--workspace",
+    required.SMOKE_WORKSPACE,
+    "--idp-password-path",
+    required.SMOKE_IDP_PASSWORD_PATH,
     "--out",
     evidence,
   ];
   const child = spawn("ak", args, { stdio: "inherit", shell: false });
   child.on("error", (e) => fail(2, `staging-smoke: could not start ak: ${e.message}`));
   child.on("exit", (code) => process.exit(code ?? 1));
-} else {
-  runSmoke();
 }
 
-async function runSmoke() {
+function child() {
   const argv = process.argv.slice(2);
   const flag = (name) => {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
   };
-  const APP = httpsOrigin(flag("--web-origin") ?? "");
-  const IDP = httpsOrigin(flag("--idp-origin") ?? "");
+  const EMAIL = process.env.SMOKE_EMAIL;
+  const PASSWORD = process.env.SMOKE_PASSWORD;
+  if (!EMAIL || !PASSWORD) fail(2, "staging-smoke: credentials were not released by ak secrets run. Nothing was sent.");
+  const APP = originOf(flag("--web-origin") ?? "");
+  const IDP = originOf(flag("--idp-origin") ?? "");
+  const allowed = parseAllowed(flag("--allowed-origins"));
+  const refusal = checkOrigins(APP, IDP, allowed);
+  if (refusal) fail(2, `staging-smoke: ${refusal}. Nothing was sent.`);
+  const WORKSPACE = flag("--workspace");
+  const IDP_PASSWORD_PATH = flag("--idp-password-path");
   const OUT = flag("--out");
-  const EMAIL = process.env.SMOKE_EMAIL,
-    PASSWORD = process.env.SMOKE_PASSWORD;
-  if (!EMAIL || !PASSWORD) fail(2, "staging-smoke: credentials were not released. Run through the launcher, which uses ak secrets run.");
-  if (!APP || !IDP || !OUT) fail(2, "staging-smoke: missing --web-origin, --idp-origin or --out.");
+  if (!WORKSPACE || !IDP_PASSWORD_PATH || !OUT)
+    fail(2, "staging-smoke: missing --workspace, --idp-password-path or --out. Nothing was sent.");
+  runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PATH, OUT }).catch((e) => {
+    console.error(`staging-smoke: ${e.message}`);
+    process.exit(1);
+  });
+}
+
+async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PATH, OUT }) {
   mkdirSync(OUT, { recursive: true });
 
   const rec = (o) => {
@@ -298,16 +367,20 @@ async function runSmoke() {
     return info;
   }
 
-  // Uploads one small text file to the workspace and returns its reference. The reference is kept
-  // in memory and never logged.
+  // Uploads one small text file and returns its reference, or null. The reference is kept in memory
+  // and never logged. The answer is any 2xx whose shape carries a path and a filename.
   async function uploadFile(label) {
     const form = new FormData();
     form.append("file", new Blob([`staging smoke attachment ${label}\n`], { type: "text/plain" }), "smoke-note.txt");
     const up = await req(`${wsPath}/chat/media`, { method: "POST", headers: Hform(), body: form });
     const ub = await body(up);
-    const ok = up.status === 201 && typeof ub?.path === "string" && typeof ub?.filename === "string";
+    const ok =
+      up.ok &&
+      typeof ub?.path === "string" &&
+      typeof ub?.filename === "string" &&
+      (ub.mime_type === undefined || typeof ub.mime_type === "string");
     rec({ step: `5e.upload.${label}`, status: up.status, shape: shape(ub), ok });
-    return ok ? { path: ub.path, filename: ub.filename, mime_type: typeof ub.mime_type === "string" ? ub.mime_type : undefined } : null;
+    return ok ? { path: ub.path, filename: ub.filename, ...(typeof ub.mime_type === "string" ? { mime_type: ub.mime_type } : {}) } : null;
   }
 
   try {
@@ -323,7 +396,7 @@ async function runSmoke() {
     let pr = await req(signInPage.href);
     await pr.text();
     rec({ step: "idp.page", status: pr.status });
-    pr = await req(`${IDP}/api/auth/password`, {
+    pr = await req(`${IDP}${IDP_PASSWORD_PATH}`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: IDP, referer: signInPage.href, "sec-fetch-site": "same-origin" },
       body: JSON.stringify({ email: EMAIL, password: PASSWORD, returnTo }),
@@ -361,7 +434,7 @@ async function runSmoke() {
     const wb = await body(s);
     rec({ step: "3.workspaces", status: s.status, shape: shape(wb) });
     const list = Array.isArray(wb?.workspaces) ? wb.workspaces : [];
-    const ws = list.find((w) => w && w.name === "Client Smoke") ?? null;
+    const ws = list.find((w) => w && w.name === WORKSPACE) ?? null;
     rec({
       step: "3.smoke-workspace",
       count: list.length,
@@ -369,7 +442,7 @@ async function runSmoke() {
       statusOpen: ws ? ws.status === "active" || ws.status === "ready" : null,
     });
     results.workspaces = s.status === 200 && !!ws;
-    if (!ws) throw new Error("workspace Client Smoke not in list");
+    if (!ws) throw new Error("the SMOKE_WORKSPACE workspace is not in the list");
     wsPath = `${APP}/bff/api/workspaces/${encodeURIComponent(ws.id)}`;
     s = await req(`${wsPath}/capabilities`, { headers: H(false) });
     const cb = await body(s);
@@ -409,10 +482,9 @@ async function runSmoke() {
         break;
       }
     }
-    if (!agentKey) {
-      agentKey = ordered[0].key;
-      rec({ step: "4.no-existing-conversation", note: "sending without session_key" });
-    }
+    // The relay cannot start an empty conversation, so the smoke needs one that already exists.
+    if (!sessionKey) throw new Error("no existing conversation in the smoke workspace: open one with the smoke agent, then re-run");
+    agentKey = agentKey ?? ordered[0].key;
 
     // 5a. history paging: the log length, the newest page, then the page before it
     const historyRead = async (cursor, limit) => {
@@ -424,8 +496,7 @@ async function runSmoke() {
       return { status: hs.status, b: await body(hs) };
     };
     const messagesOf = (b) => (Array.isArray(b?.messages) ? b.messages.length : null);
-    if (!sessionKey) skipped("5a.history", "no existing conversation to page");
-    else {
+    {
       const probe = await historyRead(HISTORY_PAST_END, 1);
       const length = cnt(probe.b?.next_cursor);
       const start = Math.max(0, (length ?? 0) - HISTORY_PAGE);
@@ -453,11 +524,28 @@ async function runSmoke() {
     rec({ step: "5b.chat", ...t1 });
     results.chat = t1.terminal === "message.completed" && (t1.completedChars > 0 || t1.deltaChars > 0);
 
-    // 5c. Stop: a longer answer, Stop after the first delta, expect chat.stopped
+    // 5c. Stop: a longer answer, Stop after the first delta, expect chat.stopped. Right after the
+    // Stop, the outcome is read: the stream must end with an empty chat.stopped {} (clients get no
+    // stop reason), and the run-status read must then report the run as not running (gated).
     const t2 = await turn({ message: "smoke stop check, write a long answer", key: sessionKey, agent: agentKey, abortAfterDelta: true });
     rec({ step: "5c.stop", ...t2 });
     results.stop = t2.firstDelta && t2.abortStatus >= 200 && t2.abortStatus < 300 && t2.terminal === "chat.stopped";
     if (!t2.firstDelta) rec({ step: "5c.stop", note: "no delta before the run ended; Stop not exercised" });
+    if (!gates.runStatus) skipped("5c.stop-outcome", "capability chat.run_status not on");
+    else {
+      let running = null;
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        const ss = await req(`${wsPath}/sessions/${encodeURIComponent(sessionKey)}/status`, { headers: H(false) });
+        const sb3 = await body(ss);
+        running = typeof sb3?.running === "boolean" ? sb3.running : null;
+        if (running !== true) break;
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+      const emptyPayload = Array.isArray(t2.stoppedKeys) && t2.stoppedKeys.length === 0;
+      rec({ step: "5c.stop-outcome", stoppedKeys: t2.stoppedKeys, emptyPayload, runningAfterStop: running });
+      results.stopOutcome = emptyPayload && running === false;
+    }
 
     // 5d. re-attach after a disconnect: drop the reader without abort, poll run status until it
     // ends, then confirm the answer through history (no second send).
@@ -520,26 +608,6 @@ async function runSmoke() {
         !!retried &&
         retried.terminal === "message.completed";
     }
-
-    // 5f. outcome after Stop (gated with run status). The upstream contract ends a stopped stream with
-    // an empty chat.stopped {} and does not expose a stop reason to clients (the reason is only in the
-    // server audit), so this step asserts the documented outcome and does not look for a reason field.
-    // It passes when the payload is empty and the run-status read then reports the run as not running.
-    if (!gates.runStatus) skipped("5f.stop-outcome", "capability chat.run_status not on");
-    else {
-      let running = null;
-      const deadline = Date.now() + 15000;
-      while (Date.now() < deadline) {
-        const ss = await req(`${wsPath}/sessions/${encodeURIComponent(sessionKey)}/status`, { headers: H(false) });
-        const sb3 = await body(ss);
-        running = typeof sb3?.running === "boolean" ? sb3.running : null;
-        if (running !== true) break;
-        await new Promise((res) => setTimeout(res, 1000));
-      }
-      const emptyPayload = Array.isArray(t2.stoppedKeys) && t2.stoppedKeys.length === 0;
-      rec({ step: "5f.stop-outcome", stoppedKeys: t2.stoppedKeys, emptyPayload, runningAfterStop: running });
-      results.stopReason = emptyPayload && running === false;
-    }
   } catch (e) {
     rec({ error: String(e.message).slice(0, 200) });
   } finally {
@@ -572,19 +640,19 @@ async function runSmoke() {
       }
     }
     const gated = (key, on) => (on ? (results[key] ?? false) : "skipped");
-    rec({
-      results: {
-        ...results,
-        reattach: gated("reattach", gates.runStatus),
-        stopReason: gated("stopReason", gates.runStatus),
-        attachments: gated("attachments", gates.attachments),
-      },
-    });
-    const passed = Object.entries({ ...results })
-      .filter(([k]) => !["reattach", "stopReason", "attachments"].includes(k))
+    const summary = {
+      ...results,
+      reattach: gated("reattach", gates.runStatus),
+      stopOutcome: gated("stopOutcome", gates.runStatus),
+      attachments: gated("attachments", gates.attachments),
+    };
+    rec({ results: summary });
+    const gatedKeys = ["reattach", "stopOutcome", "attachments"];
+    const passed = Object.entries(results)
+      .filter(([k]) => !gatedKeys.includes(k))
       .every(([, v]) => v === true);
     const gatedOk =
-      (!gates.runStatus || (results.reattach === true && results.stopReason === true)) &&
+      (!gates.runStatus || (results.reattach === true && results.stopOutcome === true)) &&
       (!gates.attachments || results.attachments === true);
     process.exitCode = passed && gatedOk ? 0 : 1;
   }
