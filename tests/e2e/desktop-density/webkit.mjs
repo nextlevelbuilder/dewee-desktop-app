@@ -30,7 +30,7 @@
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -56,6 +56,16 @@ const KEYS = { ArrowLeft: "\uE012", ArrowRight: "\uE014" };
 
 if (process.platform !== "linux") {
   console.error("This density test drives WebKitGTK and runs on Linux only (run.mjs covers WebView2).");
+  process.exit(2);
+}
+// The run changes desktop settings on its session bus. On CI that bus is the run's own;
+// elsewhere it could be the user's, so the run only goes ahead when asked to. Refused here,
+// before anything is wiped or started.
+if (!process.env.CI && process.env.DEWEE_E2E_OWN_SESSION !== "1") {
+  console.error(
+    "This test changes desktop settings on its session bus. Run it under its own bus " +
+      "(dbus-run-session) and set DEWEE_E2E_OWN_SESSION=1, as CI does.",
+  );
   process.exit(2);
 }
 
@@ -278,19 +288,13 @@ const PROBE = `
 `;
 
 async function main() {
-  // The run changes desktop settings on its session bus. On CI that bus is the run's own;
-  // elsewhere it could be the user's, so the run only goes ahead when asked to.
-  if (!process.env.CI && process.env.DEWEE_E2E_OWN_SESSION !== "1") {
-    console.error(
-      "This test changes desktop settings on its session bus. Run it under its own bus " +
-        "(dbus-run-session) and set DEWEE_E2E_OWN_SESSION=1, as CI does.",
-    );
-    process.exit(2);
-  }
   mkdirSync(options.out, { recursive: true });
   if (running()) throw new Error("A Dewee app is already running and would take over this launch. Quit it first.");
   const colorScheme = preferDark();
-  writeFileSync(join(options.out, "color-scheme.txt"), `${colorScheme}\n`);
+  // Where the setting landed: dconf writes it under the device's config folder when the
+  // isolation holds.
+  const dconf = `device/config/dconf/user ${existsSync(join(device, "config", "dconf", "user")) ? "exists" : "is missing"}`;
+  writeFileSync(join(options.out, "color-scheme.txt"), `${colorScheme}\n${dconf}\n`);
 
   // 1. A new device.
   let page = await launch("first");
@@ -318,6 +322,10 @@ async function main() {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 1;
       const context = canvas.getContext("2d");
+      // White underneath, so a transparent --paper reads as light rather than as the
+      // canvas's transparent black.
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, 1, 1);
       context.fillStyle = "#ff00ff";
       context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
       // The colour could not be read: report it rather than paint magenta.
@@ -338,7 +346,7 @@ async function main() {
       typeof media.paperLightness === "number" &&
       media.paperLightness < 0.2 &&
       media.reducedMotion,
-    `${JSON.stringify(seen)}, ${JSON.stringify(media)}; portal color-scheme ${colorScheme}`,
+    `${JSON.stringify(seen)}, ${JSON.stringify(media)}; portal color-scheme ${colorScheme}; ${dconf}`,
   );
   await page.quit();
 
@@ -379,8 +387,14 @@ const driverLog = [];
 const driver = spawn(options.driver, [], { stdio: ["ignore", "pipe", "pipe"], env });
 driver.stdout.on("data", (chunk) => driverLog.push(chunk));
 driver.stderr.on("data", (chunk) => driverLog.push(chunk));
+// A driver that cannot start (not installed, not executable) is reported, not thrown.
+let driverError;
+driver.on("error", (error) => {
+  driverError = error;
+});
 try {
   for (let i = 0; i < 40; i += 1) {
+    if (driverError) throw new Error(`${options.driver} did not start: ${driverError.message}`);
     if (
       await fetch(`${DRIVER}/status`).then(
         (r) => r.ok,
