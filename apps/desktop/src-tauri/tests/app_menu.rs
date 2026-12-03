@@ -65,10 +65,11 @@ fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
         1
     );
 
-    // Exactly About, separator, Hide, Hide Others, separator and Quit, with no Services
-    // submenu: with Services in this menu, AppKit acted on the first Cmd+Q of each process
-    // about 3 s late. Predefined items expose no kind, so each is matched by the label the
-    // same constructor gives it here (labels differ by platform, not between these kinds).
+    // Exactly About, separator, Hide, Hide Others, Show All, separator and Quit, with no
+    // Services submenu: with Services in this menu, AppKit acted on the first Cmd+Q of each
+    // process about 3 s late. Predefined items expose no kind at run time, so each is matched
+    // by the label the same constructor gives it here (labels differ by platform, not between
+    // these kinds); `the_app_menu_items_come_from_their_predefined_constructors` pins the kind.
     let expected = [
         (
             "About",
@@ -80,19 +81,32 @@ fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
             "Hide Others",
             PredefinedMenuItem::hide_others(handle, None).unwrap(),
         ),
+        // Brings back the apps Hide Others hid.
+        (
+            "Show All",
+            PredefinedMenuItem::show_all(handle, None).unwrap(),
+        ),
         ("separator", PredefinedMenuItem::separator(handle).unwrap()),
     ];
     let expected_texts: Vec<String> = expected.iter().map(|(_, p)| p.text().unwrap()).collect();
     let labelled: Vec<&String> = expected_texts.iter().filter(|t| !t.is_empty()).collect();
-    assert_eq!(labelled.len(), 3, "About, Hide and Hide Others have labels");
-    assert!(
-        labelled[0] != labelled[1] && labelled[0] != labelled[2] && labelled[1] != labelled[2],
-        "About, Hide and Hide Others are told apart by label: {labelled:?}"
+    assert_eq!(
+        labelled.len(),
+        4,
+        "About, Hide, Hide Others and Show All have labels"
+    );
+    let mut distinct = labelled.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        labelled.len(),
+        "About, Hide, Hide Others and Show All are told apart by label: {labelled:?}"
     );
     assert_eq!(
         app_items.len(),
         expected.len() + 1,
-        "five standard items and Quit"
+        "six standard items and Quit"
     );
     for (index, ((what, _), text)) in expected.iter().zip(&expected_texts).enumerate() {
         let item = app_items[index]
@@ -139,8 +153,32 @@ fn the_default_app_menu_and_its_terminating_quit_are_replaced() {
     );
 }
 
+/// Tauri exposes no predefined item's kind (what it does) at run time, and a label can be
+/// given to any kind, so the check above cannot tell Show All from, say, Hide labelled
+/// "Show All". The app menu's source must build each item with its own predefined
+/// constructor and default label, in order, and no other predefined item.
+fn the_app_menu_items_come_from_their_predefined_constructors() {
+    let source = include_str!("../src/app_menu.rs");
+    let code: String = source.split_whitespace().collect();
+    let items = concat!(
+        "&[&PredefinedMenuItem::about(app,None,Some(about))?,",
+        "&PredefinedMenuItem::separator(app)?,",
+        "&PredefinedMenuItem::hide(app,None)?,",
+        "&PredefinedMenuItem::hide_others(app,None)?,",
+        "&PredefinedMenuItem::show_all(app,None)?,",
+        "&PredefinedMenuItem::separator(app)?,",
+        "&quit,],",
+    );
+    assert_eq!(
+        code.matches(items).count(),
+        1,
+        "the app menu items: {items}"
+    );
+    assert_eq!(code.matches("PredefinedMenuItem::").count(), 6);
+}
+
 fn main() -> ExitCode {
-    let checks: [(&str, fn()); 2] = [
+    let checks: [(&str, fn()); 3] = [
         (
             "the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus",
             the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus,
@@ -148,6 +186,10 @@ fn main() -> ExitCode {
         (
             "the_default_app_menu_and_its_terminating_quit_are_replaced",
             the_default_app_menu_and_its_terminating_quit_are_replaced,
+        ),
+        (
+            "the_app_menu_items_come_from_their_predefined_constructors",
+            the_app_menu_items_come_from_their_predefined_constructors,
         ),
     ];
     let mut failed = 0;
