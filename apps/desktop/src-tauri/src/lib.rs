@@ -46,6 +46,10 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
 /// Label of the main window (`tauri.conf.json`).
 const MAIN_WINDOW: &str = "main";
 
+/// Whether the app started. A build that refused to start shows only its message, with the
+/// main window hidden (`refuse_to_start`); the app menu must not bring that window back.
+struct Started(bool);
+
 /// What a menu item asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum MenuAction {
@@ -58,19 +62,23 @@ enum MenuAction {
     OpenSettings,
 }
 
-fn menu_action(menu_id: &str, has_main_window: bool) -> Option<MenuAction> {
+/// `started`: the app started, so its main window may be brought forward. Before that, or
+/// once it refused to start, Quit ends the app and Settings… does nothing.
+fn menu_action(menu_id: &str, has_main_window: bool, started: bool) -> Option<MenuAction> {
+    let window = has_main_window && started;
     match menu_id {
-        QUIT_MENU_ID if has_main_window => Some(MenuAction::CloseMainWindow),
+        QUIT_MENU_ID if window => Some(MenuAction::CloseMainWindow),
         QUIT_MENU_ID => Some(MenuAction::Exit),
-        // With no main window there is no screen to open.
-        SETTINGS_MENU_ID if has_main_window => Some(MenuAction::OpenSettings),
+        // With no main window to show there is no screen to open.
+        SETTINGS_MENU_ID if window => Some(MenuAction::OpenSettings),
         _ => None,
     }
 }
 
 fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
     let window = app.get_webview_window(MAIN_WINDOW);
-    match menu_action(menu_id, window.is_some()) {
+    let started = app.try_state::<Started>().is_some_and(|state| state.0);
+    match menu_action(menu_id, window.is_some(), started) {
         Some(MenuAction::CloseMainWindow) => {
             if let Some(window) = window {
                 request_close(&window);
@@ -88,32 +96,25 @@ fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
 
 /// Bring the main window forward, then ask it to open the Settings screen. A navigation
 /// there goes through the app's router, so unsent work is asked about first.
-fn open_settings<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
-    let steps = [
-        ("restore", window.unminimize()),
-        ("show", window.show()),
-        ("focus", window.set_focus()),
-    ];
-    for (step, result) in steps {
-        if let Err(error) = result {
-            eprintln!("Settings: could not {step} the main window: {error}");
-        }
-    }
-    if let Err(error) = window.emit_to(MAIN_WINDOW, MENU_EVENT, OPEN_SETTINGS) {
+fn open_settings(window: &impl MainWindow) {
+    bring_forward(window, "Settings");
+    if let Err(error) = window.ask_for_settings() {
         eprintln!("Settings: could not ask the main window to open Settings: {error}");
     }
 }
 
-/// What Quit needs from the main window. A trait so tests can record the order of the
-/// calls, which the mock runtime does not keep.
-trait QuitWindow {
+/// What the app menu needs from the main window. A trait so tests can record the order of
+/// the calls, which the mock runtime does not keep.
+trait MainWindow {
     fn unminimize(&self) -> tauri::Result<()>;
     fn show(&self) -> tauri::Result<()>;
     fn set_focus(&self) -> tauri::Result<()>;
     fn close(&self) -> tauri::Result<()>;
+    /// Sends the main window, and only it, the Settings menu action.
+    fn ask_for_settings(&self) -> tauri::Result<()>;
 }
 
-impl<R: tauri::Runtime> QuitWindow for tauri::WebviewWindow<R> {
+impl<R: tauri::Runtime> MainWindow for tauri::WebviewWindow<R> {
     fn unminimize(&self) -> tauri::Result<()> {
         tauri::WebviewWindow::unminimize(self)
     }
@@ -126,12 +127,15 @@ impl<R: tauri::Runtime> QuitWindow for tauri::WebviewWindow<R> {
     fn close(&self) -> tauri::Result<()> {
         tauri::WebviewWindow::close(self)
     }
+    fn ask_for_settings(&self) -> tauri::Result<()> {
+        self.emit_to(MAIN_WINDOW, MENU_EVENT, OPEN_SETTINGS)
+    }
 }
 
-/// Ask the window to close, as its close button does, so the WebView's unsent-work prompt
-/// answers. The window is restored, shown and focused first: a prompt inside a minimized
-/// or hidden window cannot be seen, and Quit would look like it did nothing.
-fn request_close(window: &impl QuitWindow) {
+/// Restore, show and focus the main window, so what the menu item opens in it (Quit's
+/// prompt, the Settings screen) can be seen. A step that fails is logged, and the rest
+/// still run.
+fn bring_forward(window: &impl MainWindow, item: &str) {
     let steps = [
         ("restore", window.unminimize()),
         ("show", window.show()),
@@ -139,9 +143,16 @@ fn request_close(window: &impl QuitWindow) {
     ];
     for (step, result) in steps {
         if let Err(error) = result {
-            eprintln!("Quit: could not {step} the main window: {error}");
+            eprintln!("{item}: could not {step} the main window: {error}");
         }
     }
+}
+
+/// Ask the window to close, as its close button does, so the WebView's unsent-work prompt
+/// answers. The window is brought forward first: a prompt inside a minimized or hidden
+/// window cannot be seen, and Quit would look like it did nothing.
+fn request_close(window: &impl MainWindow) {
+    bring_forward(window, "Quit");
     // Never end the app behind the prompt's back: if the close request cannot be sent,
     // the app stays open and the user can quit again.
     if let Err(error) = window.close() {
@@ -192,6 +203,7 @@ pub fn run() {
                 window.set_title(&app.package_info().name)?;
             }
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
+            app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
@@ -229,8 +241,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        menu_action, on_menu_event, request_close, validate_external_url, MenuAction, QuitWindow,
-        MAIN_WINDOW, MENU_EVENT, OPEN_SETTINGS, QUIT_MENU_ID, SETTINGS_MENU_ID,
+        menu_action, on_menu_event, open_settings, request_close, validate_external_url,
+        MainWindow, MenuAction, Started, MAIN_WINDOW, MENU_EVENT, OPEN_SETTINGS, QUIT_MENU_ID,
+        SETTINGS_MENU_ID,
     };
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -240,6 +253,7 @@ mod tests {
     #[test]
     fn quit_sends_a_close_request_the_prompt_can_refuse_instead_of_destroying_the_window() {
         let app = tauri::test::mock_app();
+        app.manage(Started(true));
         WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
             .build()
             .unwrap();
@@ -282,7 +296,7 @@ mod tests {
             "one close request, and the app stays until the prompt is answered"
         );
     }
-    /// Records the calls Quit makes on the main window; `fail` makes one of them fail.
+    /// Records the calls the app menu makes on the main window; `fail` makes one fail.
     struct Recorder {
         calls: RefCell<Vec<&'static str>>,
         fail: Option<&'static str>,
@@ -305,7 +319,7 @@ mod tests {
         }
     }
 
-    impl QuitWindow for Recorder {
+    impl MainWindow for Recorder {
         fn unminimize(&self) -> tauri::Result<()> {
             self.record("unminimize")
         }
@@ -318,6 +332,22 @@ mod tests {
         fn close(&self) -> tauri::Result<()> {
             self.record("close")
         }
+        fn ask_for_settings(&self) -> tauri::Result<()> {
+            self.record("settings")
+        }
+    }
+
+    #[test]
+    fn settings_brings_the_window_forward_before_it_asks_for_the_screen() {
+        let window = Recorder::new(None);
+        open_settings(&window);
+        assert_eq!(
+            *window.calls.borrow(),
+            vec!["unminimize", "show", "set_focus", "settings"]
+        );
+        let window = Recorder::new(Some("show"));
+        open_settings(&window);
+        assert_eq!(window.calls.borrow().last(), Some(&"settings"));
     }
 
     #[test]
@@ -340,42 +370,89 @@ mod tests {
     #[test]
     fn quit_closes_the_main_window_so_its_prompt_answers() {
         assert_eq!(
-            menu_action(QUIT_MENU_ID, true),
+            menu_action(QUIT_MENU_ID, true, true),
             Some(MenuAction::CloseMainWindow)
         );
     }
 
     #[test]
     fn quit_ends_the_app_when_no_window_is_left_to_ask() {
-        assert_eq!(menu_action(QUIT_MENU_ID, false), Some(MenuAction::Exit));
+        assert_eq!(
+            menu_action(QUIT_MENU_ID, false, true),
+            Some(MenuAction::Exit)
+        );
     }
 
     #[test]
     fn settings_opens_the_settings_screen_in_the_main_window() {
         assert_eq!(
-            menu_action(SETTINGS_MENU_ID, true),
+            menu_action(SETTINGS_MENU_ID, true, true),
             Some(MenuAction::OpenSettings)
         );
-        assert_eq!(menu_action(SETTINGS_MENU_ID, false), None);
+        assert_eq!(menu_action(SETTINGS_MENU_ID, false, true), None);
+    }
+
+    /// A build that refused to start keeps its window hidden behind the message: the menu
+    /// never shows it again. Quit ends the app; Settings… does nothing.
+    #[test]
+    fn the_menu_never_brings_back_the_window_of_a_refused_start() {
+        assert_eq!(
+            menu_action(QUIT_MENU_ID, true, false),
+            Some(MenuAction::Exit)
+        );
+        assert_eq!(menu_action(SETTINGS_MENU_ID, true, false), None);
+    }
+
+    /// The payloads one window heard.
+    type Heard = Arc<Mutex<Vec<String>>>;
+
+    /// Listens for the menu event in the main window and in another webview window.
+    fn listening_windows(
+        started: Option<bool>,
+    ) -> (tauri::App<tauri::test::MockRuntime>, Heard, Heard) {
+        let app = tauri::test::mock_app();
+        if let Some(started) = started {
+            app.manage(Started(started));
+        }
+        let heard = |label: &str| {
+            let window = WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .build()
+                .unwrap();
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let seen = heard.clone();
+            window.listen(MENU_EVENT, move |event| {
+                seen.lock().unwrap().push(event.payload().to_string());
+            });
+            heard
+        };
+        let main = heard(MAIN_WINDOW);
+        let other = heard("other");
+        (app, main, other)
     }
 
     #[test]
-    fn settings_asks_the_main_window_for_the_settings_screen() {
-        let app = tauri::test::mock_app();
-        let window = WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
-            .build()
-            .unwrap();
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let seen = asked.clone();
-        window.listen(MENU_EVENT, move |event| {
-            seen.lock().unwrap().push(event.payload().to_string());
-        });
+    fn settings_asks_only_the_main_window_for_the_settings_screen() {
+        let (app, main, other) = listening_windows(Some(true));
         on_menu_event(app.handle(), SETTINGS_MENU_ID);
         // The WebView follows only the actions it knows (`apps/desktop/src/app-menu.ts`).
-        assert_eq!(*asked.lock().unwrap(), ["\"settings\""]);
-        // Quit's id never asks for Settings.
+        assert_eq!(*main.lock().unwrap(), ["\"settings\""]);
+        assert!(
+            other.lock().unwrap().is_empty(),
+            "sent to the main window only"
+        );
+        // Another menu item's id never asks for Settings.
         on_menu_event(app.handle(), "copy");
-        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(main.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn settings_does_nothing_unless_the_app_started() {
+        for started in [Some(false), None] {
+            let (app, main, other) = listening_windows(started);
+            on_menu_event(app.handle(), SETTINGS_MENU_ID);
+            assert!(main.lock().unwrap().is_empty(), "{started:?}");
+            assert!(other.lock().unwrap().is_empty(), "{started:?}");
+        }
     }
 
     /// The event and action the host sends are the ones the WebView follows.
@@ -389,8 +466,8 @@ mod tests {
 
     #[test]
     fn other_menu_items_are_left_to_the_platform() {
-        assert_eq!(menu_action("copy", true), None);
-        assert_eq!(menu_action("", false), None);
+        assert_eq!(menu_action("copy", true, true), None);
+        assert_eq!(menu_action("", false, false), None);
     }
 
     #[test]

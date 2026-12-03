@@ -163,13 +163,27 @@ fn the_default_app_menu_and_its_terminating_quit_are_replaced() {
     );
 }
 
+/// The code of a Rust source, without whitespace or `//` comment lines, so a comment naming a
+/// constructor neither counts nor matches.
+fn code_of(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect()
+}
+
+fn the_source_check_reads_code_not_comments() {
+    let source = "    // PredefinedMenuItem::hide(app, None)?,\n    /// PredefinedMenuItem::quit\nlet x = 1;\n";
+    assert_eq!(code_of(source), "letx=1;");
+}
+
 /// Tauri exposes no predefined item's kind (what it does) at run time, and a label can be
 /// given to any kind, so the check above cannot tell Show All from, say, Hide labelled
 /// "Show All". The app menu's source must build each item with its own predefined
 /// constructor and default label, in order, and no other predefined item.
 fn the_app_menu_items_come_from_their_predefined_constructors() {
-    let source = include_str!("../src/app_menu.rs");
-    let code: String = source.split_whitespace().collect();
+    let code = code_of(include_str!("../src/app_menu.rs"));
     let items = concat!(
         "&[&PredefinedMenuItem::about(app,None,Some(about))?,",
         "&PredefinedMenuItem::separator(app)?,",
@@ -196,7 +210,7 @@ fn the_app_menu_items_come_from_their_predefined_constructors() {
 }
 
 fn main() -> ExitCode {
-    let checks: [(&str, fn()); 3] = [
+    let checks: [(&str, fn()); 4] = [
         (
             "the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus",
             the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus,
@@ -208,6 +222,10 @@ fn main() -> ExitCode {
         (
             "the_app_menu_items_come_from_their_predefined_constructors",
             the_app_menu_items_come_from_their_predefined_constructors,
+        ),
+        (
+            "the_source_check_reads_code_not_comments",
+            the_source_check_reads_code_not_comments,
         ),
     ];
     let mut failed = 0;
