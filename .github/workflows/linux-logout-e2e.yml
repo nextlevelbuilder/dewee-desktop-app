@@ -98,8 +98,15 @@ jobs:
           ls -l /usr/share/applications/ /usr/bin/dewee-desktop
       - name: Install tauri-driver
         run: cargo install tauri-driver --version 2.2.0 --locked
+      - name: Test the harness's process helpers
+        timeout-minutes: 5
+        working-directory: tests/e2e/desktop-linux-logout
+        run: node --test processes.test.mjs
+      # The test takes about 1.5 minutes. The limit makes a stall fail the step rather than
+      # cancel the job, so the evidence below is still kept.
       - name: Run the logout hold test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
         run: |
           Xvfb :99 -screen 0 1280x800x24 >"$RUNNER_TEMP/xvfb.log" 2>&1 &
           export DISPLAY=:99
@@ -125,10 +132,21 @@ jobs:
       - name: Run the density test (WebKitGTK)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.package == 'deb' }}
         run: |
-          # An app the logout test left running would take over this launch (single
-          # instance); list it, then stop it.
+          # What a failed logout test left running would get in the way: a tauri-driver on the
+          # WebDriver port, a WebKitWebDriver holding its one session, an app that would take
+          # over this launch (single instance). List each, then stop it.
+          leftover=0
+          for name in tauri-driver WebKitWebDriver; do
+            if pgrep -ax "$name"; then
+              pkill -x "$name" || true
+              leftover=1
+            fi
+          done
           if pgrep -af '^/usr/bin/dewee-desktop( |$)'; then
             pkill -f '^/usr/bin/dewee-desktop( |$)' || true
+            leftover=1
+          fi
+          if [ "$leftover" = 1 ]; then
             sleep 2
           fi
           Xvfb :100 -screen 0 1280x800x24 >"$RUNNER_TEMP/xvfb-density.log" 2>&1 &
