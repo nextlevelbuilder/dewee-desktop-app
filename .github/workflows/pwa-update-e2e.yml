@@ -106,7 +106,7 @@ jobs:
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           key: ${{ steps.browsers.outputs.cache-primary-key }}
-      - name: Build v1, v2 and v3
+      - name: Build the four deploys (v1 to v4)
         working-directory: tests/e2e/pwa-update
         run: node build.mjs
       - name: Update flow at /
