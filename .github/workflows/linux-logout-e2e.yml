@@ -21,6 +21,7 @@ on:
       - "tsconfig.base.json"
       - "tests/e2e/desktop-linux-logout/**"
       - ".github/workflows/linux-logout-e2e.yml"
+      - ".github/scripts/apt-install.sh"
   push:
     branches: [dev]
     paths:
@@ -32,6 +33,7 @@ on:
       - "tsconfig.base.json"
       - "tests/e2e/desktop-linux-logout/**"
       - ".github/workflows/linux-logout-e2e.yml"
+      - ".github/scripts/apt-install.sh"
   workflow_dispatch:
 
 permissions:
@@ -46,6 +48,11 @@ jobs:
     # The ci.yml Linux image.
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      # The build and session packages; their list also keys the download cache below.
+      APT_PACKAGES: >-
+        libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+        webkit2gtk-driver gnome-session-bin gnome-shell xvfb dbus-x11
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -65,11 +72,35 @@ jobs:
           workspaces: apps/desktop/src-tauri
           key: linux-logout-e2e
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - name: Install the build and session packages
+      # The package downloads (about 200 MB) are cached like the Rust build: dev saves them,
+      # pull requests restore them. A slow mirror then only delays packages that changed.
+      - name: Package cache key
+        id: apt
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
-            webkit2gtk-driver gnome-session-bin gnome-shell xvfb dbus-x11
+          echo "APT_ARCHIVES=$RUNNER_TEMP/apt-archives" >> "$GITHUB_ENV"
+          echo "prefix=apt-ubuntu-22.04-$(printf '%s\n' $APT_PACKAGES | sort | sha256sum | cut -c1-16)-" >> "$GITHUB_OUTPUT"
+      - name: Restore downloaded packages
+        id: apt-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ steps.apt.outputs.prefix }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+      # Each apt attempt has its own limit and one retry (.github/scripts/apt-install.sh), so
+      # a crawling mirror fails here with a clear message instead of at the job limit.
+      - name: Install the build and session packages
+        timeout-minutes: 20
+        run: .github/scripts/apt-install.sh $APT_PACKAGES
+      - name: Name the downloaded packages
+        id: apt-saved
+        if: github.ref == 'refs/heads/dev'
+        run: echo "key=${{ steps.apt.outputs.prefix }}$(ls "$APT_ARCHIVES" | grep '\.deb$' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Save downloaded packages
+        if: github.ref == 'refs/heads/dev' && steps.apt-saved.outputs.key != steps.apt-restore.outputs.cache-matched-key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ steps.apt-saved.outputs.key }}
       - run: pnpm install --frozen-lockfile
       - name: Build the debug demo app as a .deb
         id: build
