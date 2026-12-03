@@ -145,7 +145,7 @@ describe("the kept design features", () => {
       for (const name of needs) {
         // Not reported, or reported anything but on: gated either way.
         const { [name]: _missing, ...rest } = all;
-        expect(resolveFeature(id, features(rest)).availability, `${id} without ${name}`).toBe("gated");
+        expect(resolveFeature(id, features(rest)), `${id} without ${name}`).toEqual({ availability: "gated", reason: "unsupported" });
         expect(resolveFeature(id, features({ ...all, [name]: "off" })), `${id} with ${name} off`).toEqual({
           availability: "gated",
           reason: "off",
