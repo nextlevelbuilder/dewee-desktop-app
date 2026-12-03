@@ -16,7 +16,8 @@ use crate::auth::managed;
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
-    ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
+    ManagedServerView, ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest,
+    CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -203,6 +204,26 @@ pub fn auth_session(session: State<'_, Session>) -> SessionSnapshot {
         Some(manager) => manager.snapshot(),
         None => SessionSnapshot::signed_out(),
     }
+}
+
+/// The organization's server policy, read once at start, for the sign-in screen: the
+/// preset and lock, or why it cannot be used and where the log is. Read-only; it never
+/// returns a pin.
+#[tauri::command]
+pub async fn auth_managed_server(
+    app: AppHandle,
+    session: State<'_, Session>,
+) -> Result<ManagedServerView, ()> {
+    let Some(manager) = &session.0 else {
+        return Ok(ManagedServerView::absent());
+    };
+    let mut view = manager.managed_server().await;
+    view.log = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join(managed::LOG_FILE).display().to_string());
+    Ok(view)
 }
 
 #[tauri::command]

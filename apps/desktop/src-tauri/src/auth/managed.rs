@@ -7,12 +7,13 @@
 //! `ServerOrigin`, `ServerCertificatePin`, `AllowUserCertificateTrust` and `LockServer`.
 //! A policy that is present but cannot be used fails closed: the device is locked with no
 //! server it may use, and the problems go to the local log (`append_to_log`), so a typo can
-//! never turn a lock off silently. The administrator's message in the sign-in screen comes
-//! with the native command.
+//! never turn a lock off silently. `ManagedConfig::view` is what the sign-in screen
+//! shows: the preset, the lock, or the administrator's message.
 
 use std::collections::BTreeMap;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
 
 use super::issuer::Issuer;
 
@@ -128,6 +129,31 @@ impl ManagedConfig {
         }
     }
 
+    /// Whether this policy can refuse a server: a locked preset, or one that cannot be used.
+    pub fn restricts(&self) -> bool {
+        match self {
+            Self::Absent => false,
+            Self::Set { policy, .. } => policy.lock_server,
+            Self::Invalid { .. } => true,
+        }
+    }
+
+    /// What the WebView is told: the preset server and the lock, or why the policy cannot
+    /// be used. It never holds a pin.
+    pub fn view(&self) -> PolicyView {
+        match self {
+            Self::Absent => PolicyView::Absent,
+            Self::Set { policy, .. } => PolicyView::Set {
+                server: policy.server.as_deref().and_then(ServerPreset::new),
+                locked: policy.lock_server,
+            },
+            Self::Invalid { source, problems } => PolicyView::Invalid {
+                source: source.to_string(),
+                problems: problems.clone(),
+            },
+        }
+    }
+
     /// One line for the local log: which source supplied what, with no secret in it.
     pub fn describe(&self) -> String {
         match self {
@@ -144,6 +170,70 @@ impl ManagedConfig {
                 problems.join("; ")
             ),
         }
+    }
+}
+
+/// The managed policy as the sign-in screen shows it (`auth_managed_server`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum PolicyView {
+    Absent,
+    Set {
+        server: Option<ServerPreset>,
+        locked: bool,
+    },
+    /// Fails closed: no server is allowed. `problems` name settings, never their values'
+    /// secrets (a pin is never repeated).
+    Invalid {
+        source: String,
+        problems: Vec<String>,
+    },
+}
+
+/// The preset server, with what the screen needs to select it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerPreset {
+    /// The origin, as accounts store it.
+    pub origin: String,
+    /// The host and any port, as the person reads it.
+    pub host: String,
+    /// Whether it is this build's Dewee Cloud, so the screen selects Dewee Cloud.
+    pub cloud: bool,
+}
+
+impl ServerPreset {
+    fn new(origin: &str) -> Option<Self> {
+        let issuer = Issuer::parse(origin).ok()?;
+        let host = display_host(issuer.as_str().strip_prefix("https://")?);
+        Some(Self {
+            origin: issuer.as_str().to_string(),
+            host,
+            cloud: issuer.is_cloud(),
+        })
+    }
+}
+
+/// `host[:port]` as the person reads it: an internationalized name in Unicode rather than
+/// punycode. A name that does not convert, and an IP address, stay as they are.
+fn display_host(host_port: &str) -> String {
+    // A bracketed IPv6 address has colons of its own; only a name can be punycode.
+    if host_port.starts_with('[') {
+        return host_port.to_string();
+    }
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (host_port, None),
+    };
+    let (unicode, result) = idna::domain_to_unicode(host);
+    let host = if result.is_ok() {
+        unicode
+    } else {
+        host.to_string()
+    };
+    match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
     }
 }
 
@@ -821,6 +911,109 @@ mod tests {
     }
     fn issuer(origin: &str) -> Issuer {
         Issuer::parse(origin).unwrap()
+    }
+
+    #[test]
+    fn an_internationalized_preset_is_shown_in_unicode_and_stored_in_punycode() {
+        let preset = ServerPreset::new("https://Bücher.example:8443").unwrap();
+        assert_eq!(preset.origin, "https://xn--bcher-kva.example:8443");
+        assert_eq!(preset.host, "bücher.example:8443");
+        let preset = ServerPreset::new("https://xn--bcher-kva.example").unwrap();
+        assert_eq!(preset.host, "bücher.example");
+        // Plain names and addresses are unchanged.
+        assert_eq!(display_host("chat.example.com"), "chat.example.com");
+        assert_eq!(display_host("10.0.0.5:8443"), "10.0.0.5:8443");
+        assert_eq!(display_host("[::1]:8443"), "[::1]:8443");
+    }
+
+    #[test]
+    fn the_screen_sees_the_preset_and_lock_but_never_a_pin() {
+        let locked = ManagedConfig::from_read(
+            "test",
+            Ok(Some(values(&[
+                (SERVER_ORIGIN, text("https://Chat.Example.com:8443")),
+                (SERVER_CERTIFICATE_PIN, text(&format!("{PIN};{NEXT_PIN}"))),
+                (LOCK_SERVER, PolicyValue::Flag(true)),
+            ]))),
+        );
+        assert!(locked.restricts());
+        let view = locked.view();
+        assert_eq!(
+            view,
+            PolicyView::Set {
+                server: Some(ServerPreset {
+                    origin: "https://chat.example.com:8443".into(),
+                    host: "chat.example.com:8443".into(),
+                    cloud: false,
+                }),
+                locked: true,
+            }
+        );
+        let json = serde_json::to_string(&view).unwrap();
+        assert_eq!(
+            json,
+            r#"{"state":"set","server":{"origin":"https://chat.example.com:8443","host":"chat.example.com:8443","cloud":false},"locked":true}"#
+        );
+        for pin in [PIN, NEXT_PIN] {
+            let hash = pin.trim_start_matches("sha256/");
+            assert!(!json.contains(hash), "no pin in {json}");
+        }
+
+        let unlocked =
+            ManagedConfig::from_read("test", Ok(Some(values(&[(SERVER_ORIGIN, text(ORIGIN))]))));
+        assert!(!unlocked.restricts());
+        assert!(matches!(
+            unlocked.view(),
+            PolicyView::Set {
+                server: Some(_),
+                locked: false
+            }
+        ));
+
+        // This build's Dewee Cloud is selected as Dewee Cloud.
+        let cloud = ManagedConfig::from_read(
+            "test",
+            Ok(Some(values(&[(
+                SERVER_ORIGIN,
+                text(crate::auth::issuer::CLOUD_ISSUER),
+            )]))),
+        );
+        assert!(matches!(
+            cloud.view(),
+            PolicyView::Set {
+                server: Some(ServerPreset { cloud: true, .. }),
+                ..
+            }
+        ));
+
+        assert!(!ManagedConfig::Absent.restricts());
+        assert_eq!(
+            serde_json::to_string(&ManagedConfig::Absent.view()).unwrap(),
+            r#"{"state":"absent"}"#
+        );
+    }
+
+    #[test]
+    fn the_screen_sees_why_a_policy_cannot_be_used() {
+        let invalid = ManagedConfig::from_read(
+            "HKLM\\SOFTWARE\\Policies\\Dewee\\Desktop",
+            Ok(Some(values(&[
+                (SERVER_ORIGIN, text(ORIGIN)),
+                (SERVER_CERTIFICATE_PIN, text(&format!("{PIN};{PIN}"))),
+                ("LockSever", PolicyValue::Number(1)),
+            ]))),
+        );
+        assert!(invalid.restricts());
+        let json = serde_json::to_string(&invalid.view()).unwrap();
+        // No lone brace in a pattern: tests/capabilities.rs finds test modules by braces.
+        assert!(json.contains(r#""state":"invalid""#), "{json}");
+        assert!(json.contains(r#""source":"HKLM\\SOFTWARE"#), "{json}");
+        assert!(json.contains(r#"unknown setting \"LockSever\""#), "{json}");
+        assert!(json.contains("names the same pin twice"), "{json}");
+        assert!(
+            !json.contains(PIN.trim_start_matches("sha256/")),
+            "no pin in {json}"
+        );
     }
 
     #[test]

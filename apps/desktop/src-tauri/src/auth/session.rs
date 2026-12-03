@@ -26,7 +26,7 @@ use tokio::sync::{oneshot, Mutex};
 use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
-use super::managed::ManagedConfig;
+use super::managed::{ManagedConfig, PolicyView};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
@@ -159,6 +159,33 @@ pub struct ServerView {
     pub compatible: bool,
     pub sign_in_method: &'static str,
     pub private_ca: bool,
+}
+
+/// The organization's policy as the sign-in screen shows it (`auth_managed_server`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedServerView {
+    #[serde(flatten)]
+    pub policy: PolicyView,
+    /// The server of the account the start did not restore because the policy does not
+    /// allow it, as accounts store it.
+    pub restore_skipped: Option<String>,
+    /// Stored accounts on servers the policy does not allow: listed, never switched to.
+    pub excluded_accounts: Vec<String>,
+    /// The local log file that holds the start-up line, when the app has a log folder.
+    pub log: Option<String>,
+}
+
+impl ManagedServerView {
+    /// No managed policy: a demo build, or a build that could not start a session.
+    pub fn absent() -> Self {
+        Self {
+            policy: PolicyView::Absent,
+            restore_skipped: None,
+            excluded_accounts: Vec::new(),
+            log: None,
+        }
+    }
 }
 
 /// Why a sign-in step failed, as the start screens explain it.
@@ -486,6 +513,9 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
+    /// The server of the stored active account the start did not restore because the
+    /// managed policy does not allow it.
+    restore_skipped: SyncMutex<Option<String>>,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -521,6 +551,37 @@ impl SessionManager {
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
+            restore_skipped: SyncMutex::new(None),
+        }
+    }
+
+    /// The managed policy for the sign-in screen, with the account the start did not
+    /// restore and the stored accounts the policy excludes. The secure store is read only
+    /// when the policy can exclude a server; if it cannot be read, no account is named and
+    /// switching to one is still refused.
+    pub async fn managed_server(&self) -> ManagedServerView {
+        let excluded_accounts = if self.host.managed.restricts() {
+            match self.store(|a| a.index()).await {
+                Ok(index) => index
+                    .accounts
+                    .iter()
+                    .filter(|record| !self.is_withheld(record))
+                    .filter(|record| {
+                        (self.host.resolve_issuer)("self-hosted", &record.issuer)
+                            .map_or(true, |issuer| self.check_server(&issuer).is_err())
+                    })
+                    .map(|record| record.id.clone())
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        ManagedServerView {
+            policy: self.host.managed.view(),
+            restore_skipped: lock(&self.restore_skipped).clone(),
+            excluded_accounts,
+            log: None,
         }
     }
 
@@ -809,6 +870,7 @@ impl SessionManager {
         // a server the policy does not allow is kept on this device, listed and never used
         // or refreshed, and the person starts at sign-in.
         if self.check_server(&issuer).is_err() {
+            *lock(&self.restore_skipped) = Some(issuer.as_str().to_string());
             return;
         }
         *active = Some(Active {

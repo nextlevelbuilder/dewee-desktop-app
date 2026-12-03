@@ -17,16 +17,15 @@ use super::api::{Api, ApiError, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
-use super::managed::CertificatePin;
-use super::managed::{ManagedConfig, ManagedPolicy};
+use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
 use super::peer::{self, SameUser, Unchecked};
 use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
     first_open, map_api_error, unless_cancelled, AccountView, AuthError, AuthFailure, ClientError,
-    Host, SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice,
-    StreamRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    Host, ManagedServerView, SessionManager, SessionSnapshot, SessionView, SessionsRequest,
+    SignedOutNotice, StreamRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -868,6 +867,10 @@ async fn a_lock_keeps_the_restored_session_off_a_server_it_does_not_allow() {
     // Kept on this device and still listed.
     assert_eq!(locked.manager.accounts().await.unwrap(), vec![lan.clone()]);
     assert_eq!(h.stored_tokens(), 1, "its sign-in is kept");
+    // The sign-in screen is told which server was skipped and which account it excludes.
+    let view = locked.manager.managed_server().await;
+    assert_eq!(view.restore_skipped.as_deref(), Some(h.origin().as_str()));
+    assert_eq!(view.excluded_accounts, vec![lan.id.clone()]);
 
     // A policy that is present but cannot be used restores nothing either.
     let unusable = h.restart_managed(
@@ -879,13 +882,30 @@ async fn a_lock_keeps_the_restored_session_off_a_server_it_does_not_allow() {
     );
     unusable.manager.restore().await;
     assert_eq!(unusable.manager.session(), SessionView::SIGNED_OUT);
+    let view = unusable.manager.managed_server().await;
+    assert!(matches!(view.policy, PolicyView::Invalid { .. }));
+    assert_eq!(view.restore_skipped.as_deref(), Some(h.origin().as_str()));
+    assert_eq!(view.excluded_accounts, vec![lan.id.clone()]);
 
     // Locked to this account's own server, the session is restored as before.
     let allowed = h.restart_managed(Browser::Ignore, Harness::locked_to(&h.origin()));
     allowed.manager.restore().await;
     assert_eq!(
         allowed.manager.session(),
-        SessionView::SignedIn { account: lan }
+        SessionView::SignedIn {
+            account: lan.clone()
+        }
+    );
+    let view = allowed.manager.managed_server().await;
+    assert_eq!(view.restore_skipped, None);
+    assert!(view.excluded_accounts.is_empty());
+
+    // With no policy, nothing is skipped or excluded, and the store is not read for it.
+    let open = h.restart_with(Browser::Ignore);
+    open.manager.restore().await;
+    assert_eq!(
+        open.manager.managed_server().await,
+        ManagedServerView::absent()
     );
 }
 

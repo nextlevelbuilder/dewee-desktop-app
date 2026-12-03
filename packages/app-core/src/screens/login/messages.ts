@@ -89,6 +89,27 @@ export const loginMessages = defineMessages({
     switchTo: "Switch to {account}",
     helpTitle: "Can't reach your server?",
     helpBody: "Check VPN or office network, then try again.",
+    presetLabel: "Set by your organization",
+    presetLead: "Your organization set up Dewee to use {host}.",
+    presetHint: "You can still choose another server.",
+    presetLocked: "Your organization set this server. It can't be changed on this computer.",
+    errManagedServer: "Your organization only allows {host} on this computer.",
+    errManagedServerNone:
+      "Your organization's Dewee settings on this computer can't be used, so Dewee can't sign in to any server. Ask your IT admin.",
+    errManagedServerUnknown: "Your organization doesn't allow this server on this computer.",
+    accountLocked: "Set by your organization: this computer only uses {host}.",
+    accountLockedNone: "Set by your organization: this computer can't use any server until your IT admin fixes its Dewee settings.",
+    policyInvalidTitle: "Your organization's Dewee settings can't be used",
+    policyInvalidBody: "Dewee won't connect to any server until your IT admin fixes them. Nothing was signed out.",
+    policyInvalidAdmin: "For your IT admin: {reason} (from {source}).",
+    policyInvalidLog: "Details are in {log}.",
+    restoredTitle: "Account not opened",
+    restoredElsewhere:
+      "You were signed in to {host}, which your organization doesn't allow on this computer. That account is kept, but you need to sign in to {allowed}.",
+    restoredElsewhereNone:
+      "You were signed in to {host}. Your organization's Dewee settings on this computer can't be used, so that account is kept but not opened.",
+    webPresetExplain:
+      "In the browser, Dewee uses the server this site belongs to. An organization's preset server applies only to the desktop app.",
   },
   vi: {
     brandHome: "dewee",
@@ -178,5 +199,27 @@ export const loginMessages = defineMessages({
     switchTo: "Chuyển sang {account}",
     helpTitle: "Không kết nối được máy chủ?",
     helpBody: "Kiểm tra VPN hoặc mạng văn phòng rồi thử lại.",
+    presetLabel: "Do tổ chức của bạn thiết lập",
+    presetLead: "Tổ chức của bạn đã thiết lập Dewee dùng {host}.",
+    presetHint: "Bạn vẫn có thể chọn máy chủ khác.",
+    presetLocked: "Tổ chức của bạn đã chọn máy chủ này. Không thể đổi trên máy tính này.",
+    errManagedServer: "Tổ chức của bạn chỉ cho phép dùng {host} trên máy tính này.",
+    errManagedServerNone:
+      "Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên Dewee không thể đăng nhập vào máy chủ nào. Hãy hỏi quản trị viên IT.",
+    errManagedServerUnknown: "Tổ chức của bạn không cho phép dùng máy chủ này trên máy tính này.",
+    accountLocked: "Do tổ chức của bạn thiết lập: máy tính này chỉ dùng {host}.",
+    accountLockedNone:
+      "Do tổ chức của bạn thiết lập: máy tính này không dùng được máy chủ nào cho đến khi quản trị viên IT sửa thiết lập Dewee.",
+    policyInvalidTitle: "Không dùng được thiết lập Dewee của tổ chức bạn",
+    policyInvalidBody: "Dewee sẽ không kết nối tới máy chủ nào cho đến khi quản trị viên IT sửa lại. Không tài khoản nào bị đăng xuất.",
+    policyInvalidAdmin: "Dành cho quản trị viên IT: {reason} (từ {source}).",
+    policyInvalidLog: "Xem chi tiết trong {log}.",
+    restoredTitle: "Tài khoản chưa được mở",
+    restoredElsewhere:
+      "Bạn đã đăng nhập vào {host}, máy chủ mà tổ chức của bạn không cho phép dùng trên máy tính này. Tài khoản đó vẫn được giữ lại, nhưng bạn cần đăng nhập vào {allowed}.",
+    restoredElsewhereNone:
+      "Bạn đã đăng nhập vào {host}. Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên tài khoản đó vẫn được giữ lại nhưng chưa được mở.",
+    webPresetExplain:
+      "Trên trình duyệt, Dewee dùng máy chủ của trang web này. Máy chủ do tổ chức thiết lập chỉ áp dụng cho ứng dụng máy tính.",
   },
 });
