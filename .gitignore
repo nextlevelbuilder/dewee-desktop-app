@@ -1,2 +1,6 @@
 /target
 /results-local
+bin/
+obj/
+/out
+/results-vm

@@ -96,7 +96,9 @@ class Driver:
             el = self.cached
         else:
             el = self.find(scope, cmd.get("target", "101"))
-        self.guard(scope, el)
+        # `bypass_guard` exists only to measure what raw AT-SPI does under a modal.
+        if cmd.get("bypass_guard") is not True:
+            self.guard(scope, el)
         try:
             ok = Atspi.EditableText.set_text_contents(el, cmd.get("text", ""))
         except Exception as e:  # noqa: BLE001
@@ -117,7 +119,8 @@ class Driver:
     def invoke(self, cmd):
         scope = self.granted(cmd.get("window_pid"))
         el = self.find(scope, cmd.get("target", "102"))
-        self.guard(scope, el)
+        if cmd.get("bypass_guard") is not True:
+            self.guard(scope, el)
         self.action(el, {"click", "press", "activate"})
         return {}
 
@@ -171,8 +174,11 @@ class Driver:
             self.scope = int(cmd["pid"])
             self.xid = int(cmd.get("xid") or 0)
             self.cached = None
-            STOP.clear()
             return {"scope": self.scope}
+        if op == "clear_stop":
+            # Only the supervisor (the stop authority) clears a stop; bind never does.
+            STOP.clear()
+            return {}
         if op == "unbind":
             self.scope = None
             self.cached = None

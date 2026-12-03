@@ -2,6 +2,7 @@
 // the Win32 fixture (src/bin/fixture.rs): events on stdout, commands on stdin.
 // Usage: fixture-winui.exe --label A --x 100 --y 100
 using System;
+using System.IO;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -48,8 +49,10 @@ namespace CuP0
             Label = Arg(args, "--label", "A");
             X = int.Parse(Arg(args, "--x", "100"), CultureInfo.InvariantCulture);
             Y = int.Parse(Arg(args, "--y", "100"), CultureInfo.InvariantCulture);
-            Console.OutputEncoding = new UTF8Encoding(false);
-            Console.InputEncoding = new UTF8Encoding(false);
+            // A WinExe with redirected pipes has no console, so the console encoding
+            // cannot be set; wrap the raw standard streams in UTF-8 instead.
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
+            Console.SetIn(new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)));
             WinRT.ComWrappersSupport.InitializeComWrappers();
             Application.Start(_ =>
             {

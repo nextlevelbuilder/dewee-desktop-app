@@ -3,7 +3,7 @@
 Same JSON-lines protocol as the Win32 fixture: events on stdout, commands on
 stdin (state, recreate_edit, open_modal, close_modal, quit). The three controls
 carry accessible names the drivers look up: "Name", "Submit", "Đồng ý (agree)".
-Usage: python3 fixture_gtk.py --label A --x 100 --y 100
+Usage: python3 fixture_gtk.py --label A --x 100 --y 100 [--focus]
 """
 
 import argparse
@@ -24,6 +24,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--label", default="A")
 ap.add_argument("--x", type=int, default=100)
 ap.add_argument("--y", type=int, default=100)
+ap.add_argument("--focus", action="store_true", help="decoy use, CI only: take the focus when shown")
 args = ap.parse_args()
 label = args.label
 st = {"submits": 0, "text_events": 0, "modal": None}
@@ -39,7 +40,7 @@ win = Gtk.Window(title=f"CuP0Fixture GTK {label}")
 win.set_default_size(440, 200)
 win.move(args.x, args.y)
 # Do not take focus when mapped, the same intent as WS_EX_NOACTIVATE.
-win.set_focus_on_map(False)
+win.set_focus_on_map(args.focus)
 win.set_accept_focus(True)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
 win.add(box)
@@ -76,6 +77,8 @@ box.pack_start(check, False, False, 0)
 win.connect("focus-in-event", lambda *_: ev("activate"))
 win.connect("destroy", lambda *_: Gtk.main_quit())
 win.show_all()
+if args.focus:
+    win.present()
 
 
 def xid():
