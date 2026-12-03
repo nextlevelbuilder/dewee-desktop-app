@@ -109,7 +109,8 @@ describe("earlier pages in the chat state", () => {
 function pagedLog(initial: number, page = 3) {
   let length = initial;
   const calls: Array<Record<string, unknown>> = [];
-  const entry = (i: number) => ({ id: `m${i}`, role: i % 2 ? "assistant" : "user", content: `#${i}` });
+  let words = "#";
+  const entry = (i: number) => ({ id: `m${i}`, role: i % 2 ? "assistant" : "user", content: `${words}${i}` });
   const answer = (start: number, end: number) => ({
     messages: Array.from({ length: Math.max(0, end - start) }, (_, k) => entry(start + k)),
     ...(start > 0 ? { before: String(start) } : {}),
@@ -132,6 +133,10 @@ function pagedLog(initial: number, page = 3) {
   return {
     handler,
     calls,
+    /** The log was cut and grew back: the same positions now hold other words. */
+    rewrite: (prefix: string) => {
+      words = prefix;
+    },
     setLength: (n: number) => {
       length = n;
     },
@@ -141,9 +146,14 @@ function pagedLog(initial: number, page = 3) {
 const T1: ChatTarget = { agentId: "a1", sessionKey: "s1", agentName: "Agent" };
 const T2: ChatTarget = { agentId: "a1", sessionKey: "s2", agentName: "Agent" };
 
-function harness(handlers: Record<string, FixtureHandler>, initial: ChatTarget = T1) {
+function harness(handlers: Record<string, FixtureHandler>, initial: ChatTarget = T1, ignoreSignal = false) {
   const base = createFixtureTransport(handlers);
-  const transport: Transport = { ...base, state: () => "connected" };
+  const transport: Transport = {
+    ...base,
+    state: () => "connected",
+    // A transport that cannot stop a read once sent (it answers anyway).
+    request: (method, params, options) => base.request(method, params, ignoreSignal ? { ...options, signal: undefined } : options),
+  };
   useSession.getState().setSession({ id: "me", name: "Duy" }, { id: "ws-a", name: "A" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <RuntimeProvider
@@ -280,6 +290,50 @@ describe("useChatSession earlier messages", () => {
     expect(log.calls.filter((c) => c.since)).toHaveLength(1);
   });
 
+  it("never applies an answer for a conversation left meanwhile, even from a transport that answers anyway", async () => {
+    const log = pagedLog(7);
+    let release: (() => void) | null = null;
+    const handler: FixtureHandler = (params, emit, options) => {
+      const p = params as { sessionKey: string; before?: string };
+      // The first conversation's earlier page answers late, saying its log was reset.
+      if (p.sessionKey === "s1" && p.before) {
+        return new Promise((resolve) => {
+          release = () => resolve({ messages: [], reset: true });
+        });
+      }
+      return log.handler(params, emit, options);
+    };
+    const { result, rerender } = harness({ "chat.history": handler }, T1, true);
+    await waitFor(() => expect(result.current.older).toBeDefined());
+    act(() => void result.current.older?.load());
+    await waitFor(() => expect(result.current.older?.loading).toBe(true));
+    rerender(T2);
+    await waitFor(() => expect(result.current.older).toMatchObject({ loading: false }));
+    await act(() => result.current.older?.load());
+    expect(texts(result.current.messages)).toEqual(range(1, 6));
+    const reads = log.calls.length;
+    act(() => release?.());
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    // The second conversation keeps its earlier page, and nothing is read again for it.
+    expect(texts(result.current.messages)).toEqual(range(1, 6));
+    expect(log.calls.length).toBe(reads);
+  });
+
+  it("drops earlier pages when the log was cut and grew back past where they end", async () => {
+    const log = pagedLog(7);
+    const { result } = harness({ "chat.history": log.handler });
+    await waitFor(() => expect(result.current.older).toBeDefined());
+    await act(() => result.current.older?.load());
+    expect(texts(result.current.messages)).toEqual(range(1, 6));
+    // Same length and positions, other words: a log that was cut and grew back.
+    log.rewrite("new ");
+    await act(() => result.current.reloadHistory());
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["new 4", "new 5", "new 6"]));
+    // Offered again from the newest read, so earlier pages come from the log as it is now.
+    await act(() => result.current.older?.load());
+    expect(texts(result.current.messages)).toEqual(["new 1", "new 2", "new 3", "new 4", "new 5", "new 6"]);
+  });
+
   it("drops earlier pages when the conversation's log was reset", async () => {
     const log = pagedLog(7);
     const { result } = harness({ "chat.history": log.handler });
@@ -411,9 +465,15 @@ describe("MessageList earlier messages", () => {
     const view = render(list([msg("m4")], older));
     fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
     expect(older.load).toHaveBeenCalledTimes(1);
-    view.rerender(list([msg("m4")], control({ loading: true })));
+    const loading = control({ loading: true });
+    view.rerender(list([msg("m4")], loading));
     const busy = screen.getByRole("button", { name: "Loading earlier messages…" });
-    expect(busy.hasAttribute("disabled")).toBe(true);
+    // Still focusable while loading, and a press then reads nothing more.
+    expect(busy.hasAttribute("disabled")).toBe(false);
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    expect(busy.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(busy);
+    expect(loading.load).not.toHaveBeenCalled();
     const failed = control({ failed: true });
     view.rerender(list([msg("m4")], failed));
     expect(screen.getByRole("alert").textContent).toBe("Couldn't load earlier messages.");
@@ -421,6 +481,49 @@ describe("MessageList earlier messages", () => {
     expect(failed.load).toHaveBeenCalledTimes(1);
     view.rerender(list([msg("m4")]));
     expect(screen.queryByRole("button", { name: /earlier/ })).toBeNull();
+  });
+
+  it("says what arrived above, and keeps focus in the log when the control goes away", () => {
+    const view = render(list([msg("m4", "four")], control()));
+    const button = screen.getByRole("button", { name: "Load earlier messages" });
+    button.focus();
+    view.rerender(list([msg("m2"), msg("m3"), msg("m4", "four")], control()));
+    expect(screen.getByText("2 earlier messages loaded.")).toBeTruthy();
+    expect(document.activeElement).toBe(button);
+    view.rerender(list([msg("m1"), msg("m2"), msg("m3"), msg("m4", "four")]));
+    expect(screen.getByText("1 earlier messages loaded. This is the start of the conversation.")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Messages" }));
+  });
+
+  it("keeps focus in the log in a browser that reports the removed control as blurred", () => {
+    const view = render(list([msg("m4")], control()));
+    const button = screen.getByRole("button", { name: "Load earlier messages" });
+    button.focus();
+    // Removing a focused element blurs it towards nothing.
+    fireEvent.blur(button, { relatedTarget: null });
+    view.rerender(list([msg("m3"), msg("m4")]));
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Messages" }));
+  });
+
+  it("leaves focus alone when the control goes away while focus is elsewhere", () => {
+    const view = render(
+      <>
+        <button type="button">Elsewhere</button>
+        {list([msg("m4")], control())}
+      </>,
+    );
+    const button = screen.getByRole("button", { name: "Load earlier messages" });
+    button.focus();
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    fireEvent.blur(button, { relatedTarget: elsewhere });
+    elsewhere.focus();
+    view.rerender(
+      <>
+        <button type="button">Elsewhere</button>
+        {list([msg("m3"), msg("m4")])}
+      </>,
+    );
+    expect(document.activeElement).toBe(elsewhere);
   });
 
   it("keeps the messages on screen in place when earlier ones are added above", () => {

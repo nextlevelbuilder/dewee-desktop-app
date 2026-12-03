@@ -74,6 +74,12 @@ export interface ChatTarget {
 
 const NO_MESSAGES: ChatMessage[] = [];
 
+/** True when a message read before comes back under the same id with other words. */
+function rewritten(before: ChatMessage[], after: ChatMessage[]): boolean {
+  const text = new Map(before.map((m) => [m.id, m.text]));
+  return after.some((m) => text.has(m.id) && text.get(m.id) !== m.text);
+}
+
 function newClientId(): string {
   return `c-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 }
@@ -213,7 +219,13 @@ export function useChatSession(target: ChatTarget | null) {
 
   // Re-applied after every reset too: the query key may not change when the owner does.
   useEffect(() => {
-    if (history.data && state.owner) dispatch({ type: "history", messages: history.data.messages });
+    const data = history.data;
+    if (!data || !state.owner) return;
+    // A log is only ever added to, so a message at the same position with other words means it
+    // was cut and grew back (a server may keep only its last turns): earlier pages no longer fit.
+    const prev = stateRef.current;
+    if (prev.older && rewritten(prev.history, data.messages)) dispatch({ type: "dropOlder" });
+    dispatch({ type: "history", messages: data.messages });
   }, [history.data, state.owner]);
 
   // A read that says the log started over drops earlier pages, once: pages read after it fit.

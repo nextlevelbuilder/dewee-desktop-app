@@ -102,13 +102,30 @@ export interface OlderMessages {
   load(): unknown;
 }
 
-/** The control above the earliest message shown. */
-function OlderControl({ older }: { older: OlderMessages }) {
+/**
+ * The control above the earliest message shown, on one row so a failure does not move the
+ * log. While loading it stays focusable (`aria-disabled`, the press is ignored), so focus is
+ * never dropped mid-read.
+ */
+function OlderControl({ older, onFocusChange }: { older: OlderMessages; onFocusChange(focused: boolean): void }) {
   const t = useT(convMessages);
   return (
     <div className="cv-older small">
       {older.failed && <span role="alert">{t("olderError")}</span>}
-      <button type="button" className="btn btn-sm" onClick={() => void older.load()} disabled={older.loading} aria-busy={older.loading}>
+      <button
+        type="button"
+        className="btn btn-sm"
+        onFocus={() => onFocusChange(true)}
+        // Only a move to another element ends it: a control removed while focused moves focus nowhere.
+        onBlur={(e) => {
+          if (e.relatedTarget) onFocusChange(false);
+        }}
+        onClick={() => {
+          if (!older.loading) void older.load();
+        }}
+        aria-disabled={older.loading}
+        aria-busy={older.loading}
+      >
         {older.loading ? t("loadingOlder") : older.failed ? t("tryAgain") : t("loadOlder")}
       </button>
     </div>
@@ -155,6 +172,9 @@ export function MessageList({
   const active = isRunActive(run);
   /** Where the log stood after the last render or scroll, to keep it in place when earlier messages arrive. */
   const anchor = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
+  /** Focus is in the earlier-messages control, so it moves to the log when the control goes away. */
+  const olderFocused = useRef(false);
+  const hasOlder = !!older;
 
   // Earlier messages added above keep the ones on screen where they were. Runs after every
   // render, comparing with the one before.
@@ -162,11 +182,22 @@ export function MessageList({
     const el = scroller.current;
     if (!el) return;
     const prev = anchor.current;
-    if (prev.first !== undefined && first?.id !== prev.first && messages.some((m) => m.id === prev.first)) {
+    const kept = prev.first === undefined || first?.id === prev.first ? -1 : messages.findIndex((m) => m.id === prev.first);
+    if (kept > 0) {
       el.scrollTop = prev.top + (el.scrollHeight - prev.height);
+      // The log stays where it was, so say what arrived above it.
+      setAnnounce(t(hasOlder ? "olderLoaded" : "olderStart", { n: kept }));
     }
     anchor.current = { first: first?.id, height: el.scrollHeight, top: el.scrollTop };
   });
+
+  // The control went away (the first message is shown) while focused: focus the log, not the page.
+  useLayoutEffect(() => {
+    if (hasOlder || !olderFocused.current) return;
+    olderFocused.current = false;
+    const focused = document.activeElement;
+    if (!focused || focused === document.body) scroller.current?.focus();
+  }, [hasOlder]);
 
   // Keep the newest message in view unless the reader scrolled up; then offer a jump.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when content grows
@@ -214,7 +245,14 @@ export function MessageList({
           if (atBottom.current) setUnseen(false);
         }}
       >
-        {older && <OlderControl older={older} />}
+        {older && (
+          <OlderControl
+            older={older}
+            onFocusChange={(focused) => {
+              olderFocused.current = focused;
+            }}
+          />
+        )}
         {messages.length === 0 && !run && empty}
         <ol
           className="col"

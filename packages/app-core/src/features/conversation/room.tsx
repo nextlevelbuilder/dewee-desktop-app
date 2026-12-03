@@ -1,5 +1,5 @@
 import { StateNotice } from "@dewee/ui";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
@@ -13,11 +13,15 @@ import { LeaveGuard } from "./leave-guard";
 import { convMessages, roomMessages } from "./messages";
 import { MiniAppPanel, markPanelOpener } from "./mini-app-panel";
 import { RoomHeader } from "./room-header";
-import { type ConversationEntry, RoomSidebar } from "./room-sidebar";
+import { type ConversationEntry, ListFailure, RoomSidebar } from "./room-sidebar";
 import { useConversationSamples } from "./samples";
+import { useConversationScope } from "./scope";
 import { COMPACT_QUERY, mentionedAgent, SamplesNotice, useMediaQuery } from "./ui-helpers";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
 import { useAgents, useSessions } from "./use-directory";
+
+/** Pages past the first read to find a linked conversation before the person is asked. */
+const SEEK_PAGES = 4;
 
 /**
  * Team room (design board 04) and its narrow-window layout (board 31). Demo builds show
@@ -39,6 +43,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const { samples, status: samplesStatus } = useConversationSamples();
   const agentsQ = useAgents();
   const sessionsQ = useSessions(!demo);
+  const scope = useConversationScope();
   const agentsShown = useRetryInPlace(agentsQ);
   const sessionsShown = useRetryInPlace(sessionsQ);
   const agents = agentsQ.data ?? [];
@@ -58,11 +63,24 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const room = demo ? rooms.find((r) => r.id === selectedId) : undefined;
   const session = demo ? undefined : sessionsQ.data?.find((s) => s.key === selectedId);
   // A conversation opened by link (or kept across a reload) may be on a later page of the
-  // list: read on until it is found or the list ends, one page at a time.
+  // list: read on, one page at a time, for a few pages; past that the person decides ("Keep
+  // looking"). A conversation left open across an account or workspace switch is not looked
+  // for in the new list at all: it belongs to the one before.
   const more = demo ? undefined : sessionsQ.more;
-  const seeking = !!selectedId && !session && sessionsQ.status === "success" && !!more && !more.failed;
+  const [seekPages, setSeekPages] = useState(SEEK_PAGES);
+  const opened = useRef({ id: selectedId, scope });
   useEffect(() => {
-    if (seeking && more && !more.loading) void more.load();
+    const prev = opened.current;
+    if (prev.id !== selectedId) setSeekPages(SEEK_PAGES);
+    else if (prev.scope !== scope) setSeekPages(0);
+    opened.current = { id: selectedId, scope };
+  }, [selectedId, scope]);
+  const unlisted = !demo && !!selectedId && !session;
+  const seeking = unlisted && sessionsQ.status === "success" && !!more && !more.failed && seekPages > 0;
+  useEffect(() => {
+    if (!seeking || !more || more.loading) return;
+    setSeekPages((n) => n - 1);
+    void more.load();
   }, [seeking, more]);
   // Never fall back to another agent: a conversation without its agent stays unopened.
   const agentId = room?.agentId ?? session?.agentId;
@@ -164,8 +182,10 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
     );
   }
 
-  // Not found only once the whole list was read; a later page may still hold it.
-  const missing = listStatus === "success" && !room && !session && !more;
+  // Not found once the list was read to its end, or as far as it is looked through.
+  const finding = unlisted && (listStatus === "pending" || seeking);
+  const findFailed = unlisted && !!more?.failed;
+  const missing = listStatus === "success" && !room && !session && !finding && !findFailed;
   const title = room ? `# ${room.name}` : (session?.title ?? "");
   const names = [...agents.map((a) => a.name), ...(samples?.DEMO_PEOPLE ?? []), me?.name ?? ""];
   const taskCount = chat.messages.filter((m) => m.widget?.kind === "task").length;
@@ -177,14 +197,27 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
       {!compact && sidebar()}
       {missing || !target ? (
         <div className="cv-main" style={{ padding: 28 }}>
-          {missing ? (
+          {finding ? (
+            <div role="status" aria-busy="true">
+              <StateNotice title={t("finding")} body={t("findingBody")} />
+            </div>
+          ) : findFailed && more ? (
+            <ListFailure error={more.error} generic={t("moreError")} onRetry={() => void more.load()} busy={more.loading} />
+          ) : missing ? (
             <StateNotice
               title={t("roomNotFound")}
               body={t("roomNotFoundBody")}
               action={
-                <Link className="btn" to="/chat">
-                  {t("yourRooms")}
-                </Link>
+                <span className="row wrap" style={{ gap: 8 }}>
+                  {more && (
+                    <button type="button" className="btn" onClick={() => setSeekPages(SEEK_PAGES)}>
+                      {t("keepLooking")}
+                    </button>
+                  )}
+                  <Link className="btn" to="/chat">
+                    {t("yourRooms")}
+                  </Link>
+                </span>
               }
             />
           ) : (

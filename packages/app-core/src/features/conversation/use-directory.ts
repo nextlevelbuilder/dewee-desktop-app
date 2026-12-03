@@ -1,5 +1,5 @@
-import { type InfiniteData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useRef } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { convMessages } from "./messages";
@@ -71,8 +71,25 @@ export function useSessions(enabled = true) {
     networkMode: "always",
   });
   const moreFailed = query.isFetchNextPageError;
-  const { fetchNextPage } = query;
-  const loadMore = useCallback(() => fetchNextPage(), [fetchNextPage]);
+  const { fetchNextPage, refetch } = query;
+  const queryClient = useQueryClient();
+  const keyNow = useRef(queryKey);
+  keyNow.current = queryKey;
+  // Pages are read by offset, so a list that changed between reads shifts under them. A next
+  // page repeating a conversation already listed shows it moved: every loaded page is read
+  // again from the top, so a conversation moved up is not left out. (One removed between reads
+  // can still be skipped until the list is next read in full.)
+  const loadMore = useCallback(async () => {
+    const key = keyNow.current;
+    await fetchNextPage();
+    // Another account or workspace meanwhile: its list is its own.
+    if (keyNow.current !== key) return;
+    const data = queryClient.getQueryData<InfiniteData<SessionsPage>>(key);
+    const last = data?.pages.at(-1);
+    if (!data || !last || data.pages.length < 2) return;
+    const earlier = new Set(data.pages.slice(0, -1).flatMap((p) => p.sessions.map((s) => s.key)));
+    if (last.sessions.some((s) => earlier.has(s.key))) await refetch();
+  }, [fetchNextPage, refetch, queryClient]);
   return {
     ...query,
     status: moreFailed ? ("success" as const) : query.status,

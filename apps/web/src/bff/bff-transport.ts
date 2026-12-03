@@ -116,13 +116,21 @@ export function mapSessions(raw: unknown): { sessions: Record<string, unknown>[]
 }
 
 /** Server-written turns (`injected`) are never shown as something a person or agent said. */
-export function mapHistory(raw: unknown): { messages: Record<string, unknown>[] } {
+/**
+ * A turn without text (an agent turn that only used tools, say) is dropped here, as the screen
+ * would drop it, so a page counts as showing something only when it does. A row without an id
+ * gets one from its log position (`start` is the position of the page's first row), which
+ * stays the same on every read, so pages never collide.
+ */
+export function mapHistory(raw: unknown, start?: number): { messages: Record<string, unknown>[] } {
   return {
-    messages: list(raw, "messages").flatMap((m) =>
-      isRec(m) && m.injected !== true && (m.role === "user" || m.role === "assistant")
-        ? [{ id: str(m.id), role: m.role, content: str(m.content) ?? "", createdAt: str(m.created_at) }]
-        : [],
-    ),
+    messages: list(raw, "messages").flatMap((m, i) => {
+      if (!isRec(m) || m.injected === true || (m.role !== "user" && m.role !== "assistant")) return [];
+      const content = str(m.content);
+      if (!content) return [];
+      const id = str(m.id) ?? (start === undefined ? undefined : `p${start + i}`);
+      return [{ id, role: m.role, content, createdAt: str(m.created_at) }];
+    }),
   };
 }
 
@@ -325,7 +333,7 @@ export class BffTransport implements Transport {
         const start = Math.max(0, end - HISTORY_PAGE);
         const page = await read(start, end - start);
         if (isRec(page) && page.reset === true) return { messages: [], reset: true };
-        const { messages } = mapHistory(page);
+        const { messages } = mapHistory(page, start);
         if (messages.length || start === 0 || reads >= OLDER_READS) return { messages, ...from(start) };
         end = start;
       }
@@ -335,20 +343,30 @@ export class BffTransport implements Transport {
     // Ask past the end to learn the log length.
     const probe = await read(PAST_END, 1);
     const length = isRec(probe) ? count(probe.next_cursor) : undefined;
-    const reset = since !== undefined ? { reset: true as const } : {};
-    // Without a length the newest page is unknown: read from the start and offer nothing older.
-    if (length === undefined) return { ...mapHistory(await read(0, HISTORY_PAGE)), ...reset };
+    if (length === undefined) {
+      // An unreadable length is a failed read, not a reset: earlier pages shown stay, and
+      // reading again may work.
+      if (since !== undefined)
+        throw new ClientError("unexpected-answer", {
+          code: "UNAVAILABLE",
+          message: "The server gave an unexpected answer.",
+          retryable: true,
+        });
+      // Without a length the newest page is unknown: read from the start and offer nothing older.
+      return mapHistory(await read(0, HISTORY_PAGE), 0);
+    }
     const newest = async (): Promise<HistoryPage> => {
       const start = Math.max(0, length - HISTORY_PAGE);
-      return { ...mapHistory(await read(start, HISTORY_PAGE)), ...from(start) };
+      return { ...mapHistory(await read(start, HISTORY_PAGE), start), ...from(start) };
     };
-    if (since === undefined || since > length) return { ...(await newest()), ...reset };
+    if (since === undefined) return newest();
+    if (since > length) return { ...(await newest()), reset: true };
 
     const messages: Record<string, unknown>[] = [];
     for (let cursor = since; cursor < length; ) {
       const page = await read(cursor, HISTORY_PAGE);
       if (isRec(page) && page.reset === true) return { ...(await newest()), reset: true };
-      messages.push(...mapHistory(page).messages);
+      messages.push(...mapHistory(page, cursor).messages);
       const next = isRec(page) ? count(page.next_cursor) : undefined;
       // Stop on an answer that does not move forward rather than read the same page again.
       if (next === undefined || next <= cursor) break;

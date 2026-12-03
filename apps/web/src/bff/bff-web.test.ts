@@ -1063,7 +1063,52 @@ describe("history paging", () => {
     const t = parts.parts.transport;
     const page = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k" });
     expect(page).toEqual({ messages: [{ id: "m0", role: "user", content: "Hi", createdAt: undefined }] });
-    expect(await t.request("chat.history", { agentId: "super-agent", sessionKey: "k", since: "40" })).toMatchObject({ reset: true });
+    // With earlier pages shown it is a failed read, worth retrying, never a reset that drops them.
+    const kept = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k", since: "40" }).catch((e: unknown) => e);
+    expect(clientReasonOf(kept)).toBe("unexpected-answer");
+    expect(classifyError(kept).retryable).toBe(true);
+  });
+
+  it("does not stop reading back on a page whose turns have no text", async () => {
+    const reads: unknown[] = [];
+    const { parts } = await boot({
+      [HISTORY]: (c) => {
+        const { cursor, limit } = c.body as { cursor: string; limit: number };
+        reads.push(cursor);
+        const start = Number(cursor);
+        // Entries 200 to 399 are agent turns that only used tools: no text to show.
+        const messages = Array.from({ length: limit }, (_, k) => {
+          const i = start + k;
+          return { id: `m${i}`, role: "assistant", content: i >= 200 ? "" : `#${i}` };
+        });
+        return Response.json({ cursor, next_cursor: String(start + limit), messages });
+      },
+    });
+    const page = await parts.parts.transport.request("chat.history", { agentId: "super-agent", sessionKey: "k", before: "400" });
+    expect(reads).toEqual(["200", "0"]);
+    expect(ids(page)).toHaveLength(200);
+    expect(ids(page).at(-1)).toBe("m199");
+  });
+
+  it("names a row without an id by its log position, the same on every read", async () => {
+    const { parts } = await boot({
+      [HISTORY]: (c) => {
+        const { cursor, limit } = c.body as { cursor: string; limit: number };
+        const start = Number(cursor);
+        if (start > 300) return Response.json({ cursor, next_cursor: "300", reset: true, messages: [] });
+        const end = Math.min(start + limit, 300);
+        const messages = Array.from({ length: end - start }, (_, k) => ({ role: "user", content: `#${start + k}` }));
+        return Response.json({ cursor, next_cursor: String(end), messages });
+      },
+    });
+    const t = parts.parts.transport;
+    const newest = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k" });
+    expect(ids(newest)[0]).toBe("p100");
+    const older = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k", before: "100" });
+    expect(ids(older)[0]).toBe("p0");
+    expect(ids(older).at(-1)).toBe("p99");
+    const kept = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k", since: "100" });
+    expect(ids(kept)[0]).toBe("p100");
   });
 
   it("stops a kept-start read that does not move forward", async () => {
@@ -1136,6 +1181,16 @@ describe("conversation list paging", () => {
       const { parts } = await boot({ [`GET ${SESSIONS}?limit=50`]: () => Response.json(answer) });
       expect(await parts.parts.transport.request("sessions.list")).not.toHaveProperty("nextCursor");
     }
+  });
+
+  it("offers a next page only up to the relay's largest offset", async () => {
+    const { parts } = await boot({
+      [`GET ${SESSIONS}?limit=50&offset=999950`]: () => Response.json({ sessions: rows(0, 50), total: 2_000_000 }),
+      [`GET ${SESSIONS}?limit=50&offset=1000000`]: () => Response.json({ sessions: rows(0, 50), total: 2_000_000 }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("sessions.list", { cursor: "999950" })).toHaveProperty("nextCursor", "1000000");
+    expect(await t.request("sessions.list", { cursor: "1000000" })).not.toHaveProperty("nextCursor");
   });
 
   it("counts rows this client drops when telling whether more remain", async () => {
