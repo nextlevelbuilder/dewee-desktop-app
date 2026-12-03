@@ -7,6 +7,8 @@
 //! One exception, pinned below: on Linux, `src/end_session.rs` reads `APPIMAGE`, `HOME`,
 //! `XDG_DATA_HOME` and `XDG_DATA_DIRS`, only to pick the app id it sends with the logout
 //! inhibit (an integrated AppImage's desktop file). Nothing else may read the environment.
+//! clippy.toml refuses `std::env::var`, `var_os`, `vars` and `vars_os` too, however they are
+//! imported; only that function lifts it.
 
 use serde_json::Value;
 use std::fs;
@@ -103,6 +105,50 @@ fn the_cloud_target_is_read_only_when_the_app_is_compiled() {
         reads += compiled;
     }
     assert!(reads >= 1, "the issuer reads {CLOUD_TARGET}");
+}
+
+/// The first layer: clippy (run with -D warnings) refuses every `std::env` read however it is
+/// imported, and only the logout inhibit's `app_id` (and the pinned HTTP client builder) may
+/// lift that. The source scan above is the second layer.
+#[test]
+fn clippy_refuses_environment_reads_outside_the_logout_inhibit() {
+    let config: String = fs::read_to_string(manifest_dir().join("clippy.toml"))
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    for read in ["var", "var_os", "vars", "vars_os"] {
+        assert!(
+            config.contains(&format!("{{path=\"std::env::{read}\",")),
+            "clippy.toml refuses std::env::{read}"
+        );
+    }
+    let mut allowed = Vec::new();
+    for path in rust_sources(&manifest_dir().join("src")) {
+        let text: String = fs::read_to_string(&path)
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let count = text.matches("clippy::disallowed_methods").count();
+        if count > 0 {
+            let relative = path.strip_prefix(manifest_dir().join("src")).unwrap();
+            allowed.push((relative.to_string_lossy().replace('\\', "/"), count));
+        }
+        if path == manifest_dir().join("src").join("end_session.rs") {
+            assert!(
+                text.contains("#[allow(clippy::disallowed_methods)]fnapp_id("),
+                "the allow sits on app_id"
+            );
+        }
+    }
+    allowed.sort();
+    assert_eq!(
+        allowed,
+        [
+            ("auth/api.rs".to_string(), 1),
+            ("end_session.rs".to_string(), 1)
+        ],
+        "only the HTTP client builder and app_id lift clippy's refusals"
+    );
 }
 
 /// The app code outside its tests: each file up to its first `#[cfg(test)]`, without test files.

@@ -1029,6 +1029,9 @@ mod linux {
     }
 
     /// The app id the inhibit names, from this process's environment (`desktop_id`).
+    // The app's one run-time environment read: clippy.toml refuses these reads everywhere
+    // else, and tests/build_target.rs checks that only these four variables are read.
+    #[allow(clippy::disallowed_methods)]
     fn app_id(package: &tauri::PackageInfo) -> String {
         use std::env::var_os;
         // Read here only, to pick this id: the AppImage runtime's path to the AppImage, and
