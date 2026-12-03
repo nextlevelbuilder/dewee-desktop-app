@@ -67,10 +67,16 @@ fn identity_fits_target(identifier: &str, staging: bool) -> bool {
 /// The session a build keeps, decided before anything touches the secure store: none in a
 /// demo build, else one whose secure-store entries are named by the app identifier (its
 /// own for beta), and an error when the identity does not fit the build's Dewee Cloud.
-fn session_service(demo: bool, identifier: &str, staging: bool) -> Result<Option<String>, String> {
+fn session_service(
+    demo: bool,
+    identifier: &str,
+    cloud_issuer: &str,
+) -> Result<Option<String>, String> {
     if demo {
         return Ok(None);
     }
+    // Any Dewee Cloud other than production is staging, which only beta may sign in to.
+    let staging = cloud_issuer != issuer::PRODUCTION_ISSUER;
     if !identity_fits_target(identifier, staging) {
         return Err(format!(
             "{identifier} was built for another Dewee Cloud; this build is not usable"
@@ -79,12 +85,21 @@ fn session_service(demo: bool, identifier: &str, staging: bool) -> Result<Option
     Ok(Some(identifier.to_string()))
 }
 
+/// The session the app starts with. A build that may not sign in at all starts with none,
+/// and the reason to tell the person before it closes.
+pub fn start(created: Result<Session, String>) -> (Session, Option<String>) {
+    match created {
+        Ok(session) => (session, None),
+        Err(reason) => (Session(None), Some(reason)),
+    }
+}
+
 /// The session manager for this app, with its stored session already loaded so the
 /// first `auth_session` answer is the real one.
 pub fn create(app: &AppHandle) -> Result<Session, String> {
     let demo = demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO"));
     let identifier = &app.config().identifier;
-    let Some(service) = session_service(demo, identifier, issuer::targets_staging())? else {
+    let Some(service) = session_service(demo, identifier, issuer::CLOUD_ISSUER)? else {
         return Ok(Session(None));
     };
     // Leaked once, at start, to give the store the `'static` name it keeps for the life of
@@ -332,12 +347,16 @@ pub async fn client_stream(
 #[cfg(test)]
 mod tests {
     use super::{
-        demo_build, forward, from_server, identity_fits_target, relay_turn, session_service,
-        stream_end, ClientError, StreamFrame, StreamRequest, BETA_IDENTIFIER, STABLE_IDENTIFIER,
-        STREAM_END,
+        demo_build, forward, from_server, identity_fits_target, relay_turn, session_service, start,
+        stream_end, ClientError, Session, StreamFrame, StreamRequest, BETA_IDENTIFIER,
+        STABLE_IDENTIFIER, STREAM_END,
     };
+    use crate::auth::issuer::PRODUCTION_ISSUER;
     use serde_json::{json, Value};
     use std::sync::Mutex;
+
+    /// A Dewee Cloud other than production, as a beta build is compiled with.
+    const STAGING: &str = "https://staging.example";
 
     fn config(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
@@ -369,15 +388,29 @@ mod tests {
 
     #[test]
     fn names_the_secure_store_after_the_app_and_keeps_none_in_a_demo_build() {
-        let stable = session_service(false, STABLE_IDENTIFIER, false);
+        let stable = session_service(false, STABLE_IDENTIFIER, PRODUCTION_ISSUER);
         assert_eq!(stable, Ok(Some("sh.dewee.desktop".to_string())));
-        let beta = session_service(false, BETA_IDENTIFIER, true);
+        let beta = session_service(false, BETA_IDENTIFIER, STAGING);
         assert_eq!(beta, Ok(Some("sh.dewee.desktop.beta".to_string())));
-        assert!(session_service(false, STABLE_IDENTIFIER, true).is_err());
-        assert!(session_service(false, BETA_IDENTIFIER, false).is_err());
+        // Stable compiled with a staging target, and beta with production, refuse to start.
+        assert!(session_service(false, STABLE_IDENTIFIER, STAGING).is_err());
+        assert!(session_service(false, BETA_IDENTIFIER, PRODUCTION_ISSUER).is_err());
         // A demo build touches no stored sign-in, whatever it was built as.
-        assert_eq!(session_service(true, STABLE_IDENTIFIER, true), Ok(None));
-        assert_eq!(session_service(true, BETA_IDENTIFIER, false), Ok(None));
+        assert_eq!(session_service(true, STABLE_IDENTIFIER, STAGING), Ok(None));
+        assert_eq!(
+            session_service(true, BETA_IDENTIFIER, PRODUCTION_ISSUER),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_build_that_may_not_sign_in_starts_with_no_session_and_says_why() {
+        let (session, refused) = start(Err("built for another Dewee Cloud".to_string()));
+        assert_eq!(refused.as_deref(), Some("built for another Dewee Cloud"));
+        assert!(session.auth().is_err(), "nothing can sign in");
+        assert!(session.relay().is_err(), "nothing can reach a workspace");
+        let (_, refused) = start(Ok(Session(None)));
+        assert_eq!(refused, None);
     }
 
     fn frame(event: &str) -> StreamFrame {

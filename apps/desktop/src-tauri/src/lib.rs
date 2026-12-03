@@ -3,7 +3,8 @@
 //! The host owns credentials, network and OS integration. The WebView reaches only
 //! the commands registered here, each with typed and validated input.
 
-use tauri::Manager;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 mod app_menu;
@@ -118,6 +119,27 @@ fn request_close(window: &impl QuitWindow) {
     }
 }
 
+/// Say that this build cannot start, then end the app once the message is answered. The
+/// window is hidden rather than closed, so the app stays alive while the message is open.
+/// The session is already none, so nothing can sign in meanwhile.
+fn refuse_to_start(app: &AppHandle, reason: &str) {
+    eprintln!("Dewee cannot start: {reason}");
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        if let Err(error) = window.hide() {
+            eprintln!("Start: could not hide the main window: {error}");
+        }
+    }
+    let name = app.package_info().name.clone();
+    let handle = app.clone();
+    app.dialog()
+        .message(format!(
+            "This copy of {name} was built for a different Dewee Cloud, so it cannot start.              Download {name} again from the Dewee releases page."
+        ))
+        .title(name)
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -130,10 +152,19 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(app_view_scheme::guard())
         .setup(|app| {
-            let session = auth_commands::create(app.handle())?;
+            // The title is the product name, so beta's window reads "Dewee Beta" (a config
+            // overlay cannot change one window's title without restating the whole list).
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                window.set_title(&app.package_info().name)?;
+            }
+            let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
             app.manage(session);
+            if let Some(reason) = refused {
+                refuse_to_start(app.handle(), &reason);
+            }
             Ok(())
         })
         .register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)

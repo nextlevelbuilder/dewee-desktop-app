@@ -56,11 +56,6 @@ const fn cloud_issuer(target: Option<&'static str>) -> &'static str {
     }
 }
 
-/// Whether this build signs in to a Dewee Cloud other than production (a beta build).
-pub fn targets_staging() -> bool {
-    CLOUD_ISSUER != PRODUCTION_ISSUER
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issuer {
     origin: Url,
@@ -177,7 +172,6 @@ mod tests {
         // This build's issuer is the one its build environment named, fixed at compile time.
         let built = cloud_issuer(option_env!("VITE_DEWEE_CLOUD_ISSUER"));
         assert_eq!(CLOUD_ISSUER, built);
-        assert_eq!(targets_staging(), built != PRODUCTION_ISSUER);
         assert!(Issuer::parse(CLOUD_ISSUER).unwrap().is_cloud());
     }
 

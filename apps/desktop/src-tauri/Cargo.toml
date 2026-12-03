@@ -33,6 +33,9 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 getrandom = "0.3"
 sha2 = "0.11"
 base64 = "0.23"
+# Used from Rust only, to say why a build cannot start; the WebView gets no dialog
+# permission.
+tauri-plugin-dialog = "2"
 
 # Linux: the sign-in listener compares each connection's owner with this process's
 # effective uid.

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import workflow from "../../../.github/workflows/release.yml?raw";
 
@@ -69,5 +70,32 @@ describe("desktop release workflow", () => {
     expect(guard).toBeLessThan(build);
     expect(all[guard]).toContain(`if: ${BETA}`);
     expect(all[guard]).toContain('if [ -z "$STAGING_ISSUER" ]');
+    // A failing guard fails the release: bash runs it on every runner, and nothing lets it pass.
+    expect(all[guard]).toContain("shell: bash");
+    expect(all[guard]).not.toContain("continue-on-error");
+  });
+
+  it("lets a beta release build only with a staging issuer in the form the app compiles", () => {
+    const guard = desktop().find((s) => s.includes("name: Staging target")) ?? "";
+    const script = guard.split(/\n {8}run: \|\n/)[1]?.replace(/^ {10}/gm, "");
+    expect(script).toBeTruthy();
+    const passes = (issuer: string) =>
+      spawnSync("bash", ["-c", script ?? ""], { env: { ...process.env, STAGING_ISSUER: issuer } }).status === 0;
+    expect(passes("https://staging.example")).toBe(true);
+    expect(passes("https://app-1.staging.example")).toBe(true);
+    for (const bad of [
+      "",
+      "https://app.dewee.sh",
+      "http://staging.example",
+      "https://staging.example/",
+      "https://Staging.example",
+      "https://staging.example:8443",
+      "https://staging.example/path",
+      "https://staging..example",
+      "https://staging.example.",
+      " https://staging.example",
+    ]) {
+      expect(passes(bad), bad).toBe(false);
+    }
   });
 });

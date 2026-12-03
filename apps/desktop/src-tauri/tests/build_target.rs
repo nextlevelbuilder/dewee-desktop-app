@@ -114,7 +114,7 @@ fn the_start_uses_the_checked_service_for_the_store_and_the_snapshot() {
         .collect();
     for wiring in [
         "letdemo=demo_build(tauri::is_dev(),option_env!(\"VITE_DEWEE_DEMO\"));",
-        "session_service(demo,identifier,issuer::targets_staging())?",
+        "session_service(demo,identifier,issuer::CLOUD_ISSUER)?",
         "KeyringStore::new(service)",
         "secure_store_entry:service,",
     ] {
@@ -143,9 +143,51 @@ fn the_beta_overlay_changes_only_the_app_identity() {
     // Each value differs from stable's, so beta installs beside stable instead of over it:
     // its own install folder and uninstall entry (product name), binary (main binary name),
     // and data folder, WebView profile, secure-store entries and lock (identifier).
-    for key in ["identifier", "mainBinaryName", "productName"] {
+    for key in ["identifier", "productName"] {
         assert!(beta[key].is_string(), "{key}");
         assert_ne!(beta[key], stable[key], "{key}");
     }
+    // Stable names no binary, so its binary is the Cargo package's.
+    assert!(stable.get("mainBinaryName").is_none());
+    let beta_binary = beta["mainBinaryName"].as_str().unwrap();
+    assert_ne!(beta_binary, env!("CARGO_PKG_NAME"));
+    assert_eq!(beta_binary, "dewee-desktop-beta");
     assert_eq!(beta["identifier"], "sh.dewee.desktop.beta");
+}
+
+/// The window's title is the product name, so beta's reads "Dewee Beta" and stable's keeps
+/// the title its config gives it.
+#[test]
+fn the_window_is_titled_with_the_product_name() {
+    let stable = read_json("tauri.conf.json");
+    assert_eq!(stable["app"]["windows"][0]["title"], stable["productName"]);
+    let path = manifest_dir().join("src").join("lib.rs");
+    let text = fs::read_to_string(path).unwrap();
+    let code: String = text.split_whitespace().collect();
+    assert!(code.contains(
+        "ifletSome(window)=app.get_webview_window(MAIN_WINDOW){window.set_title(&app.package_info().name)?;}"
+    ));
+}
+
+/// A build that may not sign in starts with no session, then says why and closes, instead
+/// of failing silently in a windowless process.
+#[test]
+fn a_start_refusal_is_shown_before_the_app_closes() {
+    let path = manifest_dir().join("src").join("lib.rs");
+    let text = fs::read_to_string(path).unwrap();
+    let code: String = text
+        .split("#[cfg(test)]")
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    for wiring in [
+        "let(session,refused)=auth_commands::start(auth_commands::create(app.handle()));",
+        "app.manage(session);ifletSome(reason)=refused{refuse_to_start(app.handle(),&reason);}",
+        ".plugin(tauri_plugin_dialog::init())",
+        ".kind(MessageDialogKind::Error).show(move|_|handle.exit(1));",
+    ] {
+        assert_eq!(code.matches(wiring).count(), 1, "{wiring}");
+    }
+    assert!(!code.contains("auth_commands::create(app.handle())?"));
 }

@@ -189,10 +189,11 @@ WebView input becomes a path segment only after validation.
 
 - Access tokens live in process memory only. Refresh tokens live in the OS secure store (macOS
   Keychain, Windows Credential Manager, Linux Secret Service) under the service named by the
-  app identifier: `sh.dewee.desktop`, or `sh.dewee.desktop.beta` for beta. Each value is its own small entry, because Windows caps an entry at
-  2,560 bytes: `accounts` lists short account ids (24 hex characters of SHA-256 over issuer and
-  user id) and the active one, `account:<id>` holds display identity (text clipped to 128
-  characters), `refresh:<id>` the refresh token. A device keeps at most 20 accounts.
+  app identifier: `sh.dewee.desktop`, or `sh.dewee.desktop.beta` for beta. Each value is its own
+  small entry, because Windows caps an entry at 2,560 bytes: `accounts` lists short account ids
+  (24 hex characters of SHA-256 over issuer and user id) and the active one, `account:<id>`
+  holds display identity (text clipped to 128 characters), `refresh:<id>` the refresh token. A
+  device keeps at most 20 accounts.
 - Secure-store calls run on blocking threads, never on the async runtime or the main thread.
   Listing accounts reads a cached list, refreshed after every store write; the start reads only
   the list, the active account's entry and its token.
@@ -229,14 +230,16 @@ WebView input becomes a path segment only after validation.
 ## Session changes
 
 The host numbers every session change and sends the event `dewee://session` with
-`{generation, session, secureStore}`; `auth_session` returns the same shape. `secureStore` is
-`keychain`, `credential-manager` or `secret-service`, so messages name the store the person
-knows. A signed-out session may carry a `notice`: `local-copy-pending`, `local-copy-kept`,
-`record-unreadable`, `record-unavailable` or `ended-for-safety`;
-the sign-in screen explains it. The WebView applies a snapshot only when its number is newer,
-sets the transport state first, then notifies the app's session observer. The observer is the
-one session-end path: it runs the shell's session-end routine (device control stops first when
-the account leaves), resets account state and opens the sign-in screen.
+`{generation, session, secureStore, secureStoreEntry}`; `auth_session` returns the same shape.
+`secureStore` is `keychain`, `credential-manager` or `secret-service`, so messages name the store
+the person knows. `secureStoreEntry` is the service the entries are kept under (the app
+identifier, see [Tokens](#tokens)), so the sign-out notice can name the entries to delete; it is
+left out when the app keeps none (a demo build). A signed-out session may carry a `notice`:
+`local-copy-pending`, `local-copy-kept`, `record-unreadable`, `record-unavailable` or
+`ended-for-safety`; the sign-in screen explains it. The WebView applies a snapshot only when its
+number is newer, sets the transport state first, then notifies the app's session observer. The
+observer is the one session-end path: it runs the shell's session-end routine (device control
+stops first when the account leaves), resets account state and opens the sign-in screen.
 
 Sign-out of the active account always ends the session, whatever the secure store does. The host
 clears the session and tells the WebView at once, without waiting for the store. It then deletes
@@ -365,8 +368,8 @@ Both are fixed when they are built; nothing at run time changes either.
   shows. The host decides: it ignores the address the WebView sends for Dewee Cloud.
   - Unset or empty means production, the stable build.
   - The beta build takes the staging issuer from the repository variable
-    `DEWEE_STAGING_ISSUER` in `release.yml`. A beta release without that variable stops before
-    building.
+    `DEWEE_STAGING_ISSUER` in `release.yml`. A beta release stops before building when that
+    variable is unset, is not in the form below, or names the production issuer.
   - A value that is not a lowercase `https://` origin with no port, path or trailing slash
     fails the compile (a constant assertion in `auth/issuer.rs`).
 - **Identity.** The beta build adds the config overlay `src-tauri/tauri.beta.conf.json`. It
@@ -376,9 +379,12 @@ Both are fixed when they are built; nothing at run time changes either.
   - install folder, uninstall entry and macOS app name (product name);
   - binary on Linux (binary name).
 
-  So beta installs beside stable and never reads stable's sign-in.
+  So beta installs beside stable and never reads stable's sign-in. The window title is the
+  product name, so the two windows read "Dewee" and "Dewee Beta".
 - **Both halves or neither.** At start, the host refuses to run when the stable identity was
-  built for a staging target, or the beta identity for production.
+  built for a staging target, or the beta identity for production. It starts with no session,
+  hides the window, says in a message box that this copy was built for a different Dewee Cloud,
+  and closes when the message is dismissed.
 - **Existing beta installs.** Beta builds before this change were demo builds under the stable
   identifier. They do not update in place: the app has no updater, and the new beta installs
   as a separate app (on Windows, a separate install folder). People sign in to beta once. The

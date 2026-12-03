@@ -330,8 +330,9 @@ jobs:
           done
       - name: Staging target (beta only)
         # Beta is its own app (tauri.beta.conf.json) and signs in to staging, whose issuer
-        # comes from the repository variable DEWEE_STAGING_ISSUER. Without it a beta release
-        # stops here; the app also refuses to start with one half and not the other.
+        # comes from the repository variable DEWEE_STAGING_ISSUER. Without it, in another form
+        # than the app compiles, or naming production, a beta release stops here; the app
+        # also refuses to start with one half and not the other.
         if: needs.version.outputs.channel == 'beta'
         shell: bash
         env:
@@ -339,6 +340,15 @@ jobs:
         run: |
           if [ -z "$STAGING_ISSUER" ]; then
             echo "::error::Set the repository variable DEWEE_STAGING_ISSUER before a beta release."
+            exit 1
+          fi
+          origin='^https://[a-z0-9-]+(\.[a-z0-9-]+)*$'
+          if ! [[ "$STAGING_ISSUER" =~ $origin ]]; then
+            echo "::error::DEWEE_STAGING_ISSUER must be a lowercase https origin with no port, path or trailing slash."
+            exit 1
+          fi
+          if [ "$STAGING_ISSUER" = "https://app.dewee.sh" ]; then
+            echo "::error::DEWEE_STAGING_ISSUER names the production issuer; beta signs in to staging."
             exit 1
           fi
       - name: Build and upload installers
