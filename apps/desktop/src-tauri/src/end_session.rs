@@ -388,14 +388,139 @@ fn take<H: LogoutHold>(holder: &mut H, reason: &str) -> Option<Held<H::Cookie>> 
     }
 }
 
-/// The desktop file id the app is installed under: the Linux bundle installs
-/// `usr/share/applications/{productName}.desktop` (tauri-bundler 2.13,
-/// `bundle/linux/freedesktop`). GNOME finds the app, and lists it on its log-out screen,
-/// by this id. That holds for the .deb and .rpm; the AppImage keeps the file inside itself,
-/// so GNOME counts down without listing the app (#237).
+/// The desktop file id the app is installed under. GNOME finds the app, and lists it on its
+/// log-out screen, by this id: it looks up exactly `{id}.desktop` in the XDG `applications`
+/// folders (GNOME Shell's `lookup_heuristic_basename` adds only a few vendor prefixes).
+///
+/// The .deb and .rpm install `usr/share/applications/{productName}.desktop` (tauri-bundler
+/// 2.13, `bundle/linux/freedesktop`). The AppImage keeps that file inside itself; the tools
+/// that integrate an AppImage (AppImageLauncher, appimaged, Gear Lever) copy it under a
+/// name of their own, such as `appimagekit_<hash>-Dewee.desktop`, with `Exec` running the
+/// AppImage. So for an AppImage (`appimage`, the path its runtime puts in `APPIMAGE`), the
+/// id is that copy's, found by its `Exec`; with none, GNOME counts down without listing the
+/// app, whatever id is sent.
 #[cfg(any(target_os = "linux", test))]
-fn desktop_id(package: &tauri::PackageInfo) -> String {
-    package.name.clone()
+fn desktop_id(
+    package: &tauri::PackageInfo,
+    appimage: Option<&std::path::Path>,
+    data_dirs: &[std::path::PathBuf],
+) -> String {
+    appimage
+        .and_then(|appimage| integrated_id(appimage, data_dirs))
+        .unwrap_or_else(|| package.name.clone())
+}
+
+/// The id of the first desktop file, in XDG order and then by name, directly in an
+/// `applications` folder, whose entry runs `appimage`.
+#[cfg(any(target_os = "linux", test))]
+fn integrated_id(appimage: &std::path::Path, data_dirs: &[std::path::PathBuf]) -> Option<String> {
+    data_dirs.iter().find_map(|dir| {
+        let mut files: Vec<_> = std::fs::read_dir(dir.join("applications"))
+            .ok()?
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
+            .collect();
+        files.sort();
+        files.into_iter().find_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let program = exec_program(&text)?;
+            same_file(std::path::Path::new(&program), appimage)
+                .then(|| path.file_stem()?.to_str().map(str::to_owned))
+                .flatten()
+        })
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// The program a desktop file's `[Desktop Entry]` runs: the first argument of its `Exec`,
+/// unescaped as the Desktop Entry Specification says (string escapes, then quoting).
+#[cfg(any(target_os = "linux", test))]
+fn exec_program(text: &str) -> Option<String> {
+    let mut in_entry = false;
+    let value = text.lines().find_map(|line| {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            return None;
+        }
+        let value = line.strip_prefix("Exec")?.trim_start().strip_prefix('=')?;
+        in_entry.then_some(value)
+    })?;
+    // String escapes: `\s`, `\n`, `\t`, `\r` and `\\`.
+    let mut unescaped = String::new();
+    let mut chars = value.trim().chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            unescaped.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => unescaped.push(' '),
+            Some('n') => unescaped.push('\n'),
+            Some('t') => unescaped.push('\t'),
+            Some('r') => unescaped.push('\r'),
+            Some('\\') => unescaped.push('\\'),
+            Some(other) => {
+                unescaped.push('\\');
+                unescaped.push(other);
+            }
+            None => unescaped.push('\\'),
+        }
+    }
+    // The first argument: quoted, with `\"`, `\``, `\$` and `\\` escaped inside, or up to a
+    // space.
+    let mut chars = unescaped.chars();
+    let mut program = String::new();
+    match chars.next()? {
+        '"' => loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => program.push(chars.next()?),
+                c => program.push(c),
+            }
+        },
+        first => {
+            program.push(first);
+            program.extend(chars.take_while(|c| *c != ' '));
+        }
+    }
+    Some(program)
+}
+
+/// The folders the XDG Base Directory Specification searches for data, most important
+/// first: `$XDG_DATA_HOME` (else `~/.local/share`), then `$XDG_DATA_DIRS` (else
+/// `/usr/local/share:/usr/share`). Empty values count as unset, and relative paths are
+/// ignored, as the specification says.
+#[cfg(any(target_os = "linux", test))]
+fn xdg_data_dirs(
+    home: Option<&std::ffi::OsStr>,
+    data_home: Option<&std::ffi::OsStr>,
+    data_dirs: Option<&std::ffi::OsStr>,
+) -> Vec<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    fn set(value: Option<&std::ffi::OsStr>) -> Option<&std::ffi::OsStr> {
+        value.filter(|value| !value.is_empty())
+    }
+    let absolute = |path: PathBuf| path.is_absolute().then_some(path);
+    let mut dirs = Vec::new();
+    let home_data = match set(data_home) {
+        Some(data_home) => absolute(PathBuf::from(data_home)),
+        None => set(home).and_then(|home| absolute(Path::new(home).join(".local/share"))),
+    };
+    dirs.extend(home_data);
+    match set(data_dirs) {
+        Some(data_dirs) => dirs.extend(std::env::split_paths(data_dirs).filter_map(absolute)),
+        None => dirs.extend(["/usr/local/share", "/usr/share"].map(PathBuf::from)),
+    }
+    dirs
 }
 
 /// The app the native callbacks answer for; they get no context of their own.
@@ -674,7 +799,9 @@ mod windows {
 /// never the main thread.
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{desktop_id, fail_open, held_reason, reconcile, HoldError, LogoutHold, Unsent};
+    use super::{
+        desktop_id, fail_open, held_reason, reconcile, xdg_data_dirs, HoldError, LogoutHold, Unsent,
+    };
     use std::collections::HashMap;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -850,13 +977,35 @@ mod linux {
         }
     }
 
+    /// The app id the inhibit names, from this process's environment (`desktop_id`).
+    fn app_id(package: &tauri::PackageInfo) -> String {
+        use std::env::var_os;
+        // Set by the AppImage runtime to the AppImage's own path.
+        let appimage = var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute());
+        let dirs = xdg_data_dirs(
+            var_os("HOME").as_deref(),
+            var_os("XDG_DATA_HOME").as_deref(),
+            var_os("XDG_DATA_DIRS").as_deref(),
+        );
+        let id = desktop_id(package, appimage.as_deref(), &dirs);
+        if appimage.is_some() && id == package.name {
+            eprintln!(
+                "End session: no desktop file runs this AppImage, so GNOME's log-out screen \
+                 will not name the app"
+            );
+        }
+        id
+    }
+
     pub(super) fn install(app: &AppHandle) {
         let Some(unsent) = app.try_state::<Unsent>() else {
             return;
         };
         let (wake, woken) = mpsc::channel::<()>();
         let watched = app.clone();
-        let mut bus = Bus::new(desktop_id(app.package_info()));
+        let mut bus = Bus::new(app_id(app.package_info()));
         let spawned = std::thread::Builder::new()
             .name("logout-hold".into())
             .spawn(move || {
@@ -934,9 +1083,9 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::{
-        checked_reason, desktop_id, end_reply, end_request, fail_open, held_reason, open_page,
-        page_started, reconcile, refuse_if_asked, report_unsent, EndReply, Held, HoldError,
-        LogoutHold, Unsent, FALLBACK_REASON, MAX_REASON,
+        checked_reason, desktop_id, end_reply, end_request, exec_program, fail_open, held_reason,
+        open_page, page_started, reconcile, refuse_if_asked, report_unsent, xdg_data_dirs,
+        EndReply, Held, HoldError, LogoutHold, Unsent, FALLBACK_REASON, MAX_REASON,
     };
     use crate::{Started, MAIN_WINDOW};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1469,9 +1618,12 @@ mod tests {
             description: "",
             crate_name: "dewee-desktop",
         };
-        assert_eq!(desktop_id(&package(product("tauri.conf.json"))), "Dewee");
         assert_eq!(
-            desktop_id(&package(product("tauri.beta.conf.json"))),
+            desktop_id(&package(product("tauri.conf.json")), None, &[]),
+            "Dewee"
+        );
+        assert_eq!(
+            desktop_id(&package(product("tauri.beta.conf.json")), None, &[]),
             "Dewee Beta"
         );
         // The bundler that names the desktop file this way; a CLI upgrade forces a review.
@@ -1482,6 +1634,149 @@ mod tests {
         assert!(
             lock.contains("'@tauri-apps/cli@2.13.0':"),
             "@tauri-apps/cli changed: check how its bundler names the Linux desktop file"
+        );
+    }
+
+    /// A fresh folder of its own under the system's temporary folder, removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("dewee-end-session-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn desktop_file(&self, dir: &str, name: &str, text: &str) {
+            let folder = self.0.join(dir).join("applications");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_integrated_appimage_is_named_by_the_desktop_file_that_runs_it() {
+        let package = tauri::PackageInfo {
+            name: "Dewee".into(),
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        let scratch = Scratch::new("appimage");
+        let (home, system) = (scratch.0.join("home"), scratch.0.join("system"));
+        let dirs = [home.clone(), system.clone()];
+        let appimage = std::path::Path::new("/opt/apps/Dewee Beta.AppImage");
+        scratch.desktop_file(
+            "home",
+            "appimagekit_0f3a-Other.desktop",
+            "[Desktop Entry]\nName=Other\nExec=\"/opt/apps/Other.AppImage\" %U\n",
+        );
+        // Another group's Exec does not count.
+        scratch.desktop_file(
+            "home",
+            "appimagekit_1b2c-Actions.desktop",
+            "[Desktop Entry]\nName=Actions\nExec=/usr/bin/true\n\n\
+             [Desktop Action new]\nExec=\"/opt/apps/Dewee Beta.AppImage\" --new\n",
+        );
+        assert_eq!(desktop_id(&package, Some(appimage), &dirs), "Dewee");
+
+        scratch.desktop_file(
+            "system",
+            "dewee-system.desktop",
+            "[Desktop Entry]\nExec=\"/opt/apps/Dewee\\sBeta.AppImage\"\n",
+        );
+        assert_eq!(
+            desktop_id(&package, Some(appimage), &dirs),
+            "dewee-system",
+            "a string-escaped space, quoted"
+        );
+        scratch.desktop_file(
+            "home",
+            "appimagekit_9e8d-Dewee Beta.desktop",
+            "# AppImageLauncher\n[Desktop Entry]\nName=Dewee Beta\n\
+             Exec = \"/opt/apps/Dewee Beta.AppImage\" %U\nIcon=appimagekit_9e8d_dewee\n",
+        );
+        assert_eq!(
+            desktop_id(&package, Some(appimage), &dirs),
+            "appimagekit_9e8d-Dewee Beta",
+            "the user's own folder comes first"
+        );
+        // Not an AppImage: the bundle's id, whatever is integrated.
+        assert_eq!(desktop_id(&package, None, &dirs), "Dewee");
+        // Missing folders are skipped.
+        assert_eq!(
+            desktop_id(&package, Some(appimage), &[scratch.0.join("none")]),
+            "Dewee"
+        );
+    }
+
+    #[test]
+    fn reads_the_program_a_desktop_entry_runs() {
+        let program = |exec: &str| exec_program(&format!("[Desktop Entry]\nExec={exec}\n"));
+        assert_eq!(
+            program("/opt/Dewee.AppImage %U").as_deref(),
+            Some("/opt/Dewee.AppImage")
+        );
+        assert_eq!(
+            program("\"/opt/my apps/Dewee.AppImage\" %U").as_deref(),
+            Some("/opt/my apps/Dewee.AppImage")
+        );
+        // In the file, `\\$` is a string escape for `\$`, which quoting reads as `$`.
+        assert_eq!(
+            program("\"/opt/a\\\\$b.AppImage\"").as_deref(),
+            Some("/opt/a$b.AppImage")
+        );
+        assert_eq!(program("\"/opt/unterminated"), None);
+        assert_eq!(program(""), None);
+        assert_eq!(exec_program("[Desktop Entry]\nName=No Exec\n"), None);
+        assert_eq!(exec_program("Exec=/before/any/group\n"), None);
+        assert_eq!(exec_program("[Desktop Entry]\nExecArgs=/not/exec\n"), None);
+    }
+
+    #[test]
+    fn finds_the_xdg_data_folders() {
+        use std::path::PathBuf;
+        // Absolute on every platform, so the test runs everywhere.
+        let root = std::env::temp_dir();
+        let at = |name: &str| root.join(name);
+        let list = |paths: &[PathBuf]| std::env::join_paths(paths).unwrap();
+        let defaults = [
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ];
+        let home = at("home");
+        let home_data = home.join(".local/share");
+
+        let mut expected = vec![home_data.clone()];
+        expected.extend(defaults.clone());
+        assert_eq!(xdg_data_dirs(Some(home.as_os_str()), None, None), expected);
+        assert_eq!(
+            xdg_data_dirs(Some(home.as_os_str()), Some("".as_ref()), Some("".as_ref())),
+            expected,
+            "empty is unset"
+        );
+        let data_dirs = list(&[at("a"), PathBuf::from("relative"), at("b")]);
+        assert_eq!(
+            xdg_data_dirs(
+                Some(home.as_os_str()),
+                Some(at("data").as_os_str()),
+                Some(&data_dirs)
+            ),
+            [at("data"), at("a"), at("b")],
+            "the user's folder first; relative entries are ignored"
+        );
+        assert_eq!(
+            xdg_data_dirs(None, Some("relative".as_ref()), None),
+            defaults
         );
     }
 
