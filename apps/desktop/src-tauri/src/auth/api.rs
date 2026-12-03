@@ -41,8 +41,8 @@ pub enum ApiError {
         code: String,
         message: String,
         retry_after_seconds: Option<u64>,
-        /// `details.reason` when the server gave one as text (a refused file type says
-        /// why); the app decides whether it is fit to show.
+        /// `details.reason` when it is one of the codes a refused file type says why with
+        /// (`MEDIA_REFUSAL_REASONS`); the server's free text is never kept.
         reason: Option<String>,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
@@ -621,10 +621,21 @@ struct EnvelopeError {
     #[serde(default)]
     message: String,
     retry_after_seconds: Option<u64>,
-    /// Any shape: only a text `reason` in it is kept, and anything else leaves the code intact.
+    /// Any shape: only a known `reason` code in it is kept; anything else leaves the code intact.
     #[serde(default)]
     details: Option<Value>,
 }
+
+/// The codes a refused file type gives as `details.reason`; any other value is dropped.
+/// Keep in step with `MEDIA_REFUSAL_REASONS` in the web client (apps/web/src/bff/bff-client.ts)
+/// and `TYPE_REFUSALS` in app-core
+/// (packages/app-core/src/features/conversation/use-attachments.ts).
+const MEDIA_REFUSAL_REASONS: [&str; 4] = [
+    "type_not_allowed",
+    "declared_type_mismatch",
+    "content_mismatch",
+    "macro_content",
+];
 
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
 /// code made from the status when the body is not one.
@@ -645,6 +656,7 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
                 .as_ref()
                 .and_then(|d| d.get("reason"))
                 .and_then(Value::as_str)
+                .filter(|r| MEDIA_REFUSAL_REASONS.contains(r))
                 .map(str::to_owned),
         },
         // Not the server's envelope (a proxy, or a plain 404): no code to act on.
@@ -747,19 +759,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_keeps_a_text_reason_and_its_code_whatever_the_details_hold() {
-        let refused = error_of(
+    async fn an_error_keeps_a_known_reason_code_and_its_code_whatever_the_details_hold() {
+        // Each known reason code is kept with the refusal.
+        for (body, kept) in [
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"type_not_allowed\"}}}"[..],
+                "type_not_allowed",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"declared_type_mismatch\"}}}"[..],
+                "declared_type_mismatch",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"content_mismatch\"}}}"[..],
+                "content_mismatch",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"macro_content\"}}}"[..],
+                "macro_content",
+            ),
+        ] {
+            let refused = error_of(body).await;
+            assert!(
+                matches!(
+                    refused,
+                    ApiError::Status { status: 415, ref code, reason: Some(ref r), .. }
+                        if code == "media_type_refused" && r == kept
+                ),
+                "{kept} must be kept"
+            );
+        }
+        // Free text, or a code this build does not know: the code still counts, with no reason.
+        let free_text = error_of(
             b"HTTP/1.1 415 Unsupported Media Type
 content-type: application/json
 connection: close
 
-              {\"error\":{\"code\":\"media_type_refused\",\"message\":\"no\",\"details\":{\"reason\":\"Executables are not allowed\"}}}",
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"Executables are not allowed\"}}}",
         )
         .await;
         assert!(matches!(
-            refused,
-            ApiError::Status { status: 415, ref code, reason: Some(ref r), .. }
-                if code == "media_type_refused" && r == "Executables are not allowed"
+            free_text,
+            ApiError::Status { status: 415, ref code, reason: None, .. } if code == "media_type_refused"
+        ));
+        let unknown = error_of(
+            b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"archive_nested\"}}}",
+        )
+        .await;
+        assert!(matches!(
+            unknown,
+            ApiError::Status { status: 415, ref code, reason: None, .. } if code == "media_type_refused"
         ));
         // An older server, or details of another shape: the code still counts, with no reason.
         let other = error_of(
