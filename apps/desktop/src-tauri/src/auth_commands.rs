@@ -171,33 +171,60 @@ pub async fn auth_sign_out(
     Ok(session.auth()?.sign_out(&account_id).await?)
 }
 
+// Reads take an optional `request_id`; `client_cancel` with that id stops the read and
+// closes its request. Side effects (`client_abort`, `client_stream`) take none.
+
 #[tauri::command]
-pub async fn client_workspaces(session: State<'_, Session>) -> Result<Value, ClientError> {
-    session.relay()?.workspaces().await
+pub async fn client_workspaces(
+    session: State<'_, Session>,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session.relay()?.workspaces(request_id.as_deref()).await
 }
 
 #[tauri::command]
 pub async fn client_agents(
     session: State<'_, Session>,
     workspace_id: String,
+    request_id: Option<String>,
 ) -> Result<Value, ClientError> {
-    session.relay()?.agents(&workspace_id).await
+    session
+        .relay()?
+        .agents(&workspace_id, request_id.as_deref())
+        .await
 }
 
 #[tauri::command]
 pub async fn client_sessions(
     session: State<'_, Session>,
     request: SessionsRequest,
+    request_id: Option<String>,
 ) -> Result<Value, ClientError> {
-    session.relay()?.sessions(&request).await
+    session
+        .relay()?
+        .sessions(&request, request_id.as_deref())
+        .await
 }
 
 #[tauri::command]
 pub async fn client_history(
     session: State<'_, Session>,
     request: HistoryRequest,
+    request_id: Option<String>,
 ) -> Result<Value, ClientError> {
-    session.relay()?.history(&request).await
+    session
+        .relay()?
+        .history(&request, request_id.as_deref())
+        .await
+}
+
+/// Stop waiting for the read started with `request_id`, or the one that starts with it
+/// next; its request is closed. Unknown ids are kept for a short while, then forgotten.
+#[tauri::command]
+pub fn client_cancel(session: State<'_, Session>, request_id: String) {
+    if let Ok(manager) = session.relay() {
+        manager.cancel_read(&request_id);
+    }
 }
 
 #[tauri::command]

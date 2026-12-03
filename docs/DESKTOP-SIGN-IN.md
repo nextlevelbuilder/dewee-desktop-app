@@ -306,9 +306,10 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
 | `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts |
-| `client_workspaces`, `client_agents`, `client_sessions` | Client API reads |
-| `client_history`, `client_abort` | Chat history and stop |
+| `client_workspaces`, `client_agents`, `client_sessions` | Client API reads; optional `requestId` |
+| `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
 | `client_stream` | Send a chat turn; events arrive on the `onEvent` channel |
+| `client_cancel` | Cancel the read sent with `requestId` |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
 `cancelled`, `secure-store`, `account-limit`, `local-check` or `failed`. Relay failures use the client error shape
@@ -325,9 +326,20 @@ Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `d
 | 409 `run_in_progress` | `SESSION_CONFLICT` |
 | 429 | `RATE_LIMITED`, retryable, `retryAfterMs` |
 | other 400 | `INVALID_REQUEST` |
-| 5xx or no answer | `UNAVAILABLE` for reads, `INTERNAL` for a chat turn or stop |
+| 5xx | `UNAVAILABLE` for reads, `INTERNAL` for a chat turn or stop |
+| No usable answer (no connection, or an answer that could not be read) | As 5xx, with `details.relay_code` `no_answer`; the WebView turns it into a `NoAnswerError` |
 
-`details.relay_code` keeps the server's code.
+`details.relay_code` keeps the server's code. A failure the host itself never answered also
+reaches the app as a `NoAnswerError`.
+
+A read whose caller stops waiting (its `RequestOptions.signal` aborts: a time limit, the person
+left the screen, Try again) rejects at once with an `AbortError`, and the WebView sends
+`client_cancel` with the read's random `requestId`. The host drops the read's request to the
+client API, which closes its connection, so repeated Try again on a server that never answers
+does not pile up open requests. A token refresh the read started is never dropped: losing a
+rotated refresh answer would end the sign-in. A cancel can reach the host before its read; the
+host keeps the last 64 such cancels and ends the read as soon as it starts. Side effects (a stop,
+a chat turn) never take a signal or an id, because one that was sent cannot be withdrawn.
 
 ## Demo and beta builds
 

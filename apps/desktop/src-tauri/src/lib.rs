@@ -152,6 +152,7 @@ pub fn run() {
             auth_commands::client_agents,
             auth_commands::client_sessions,
             auth_commands::client_history,
+            auth_commands::client_cancel,
             auth_commands::client_abort,
             auth_commands::client_stream,
         ])

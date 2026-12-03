@@ -18,10 +18,15 @@ import {
   Emitter,
   type ErrorShape,
   type Locale,
+  NoAnswerError,
+  type RequestOptions,
   RpcError,
   type Transport,
   translate,
 } from "@dewee/core";
+
+/** The host's relay code for a call that got no usable answer from the server. */
+const NO_ANSWER = "no_answer";
 
 /**
  * What this module needs from the native host. `main.tsx` passes the Tauri functions;
@@ -66,15 +71,20 @@ export interface StreamFrame {
   data: unknown;
 }
 
+/** How a read is asked for: its `signal` stops the wait and cancels the host's request. */
+export type ReadOptions = Pick<RequestOptions, "signal">;
+
 /**
  * The client API relay, run by the native host with the session's credentials. Answers
  * are the server's JSON; failures reject with `RpcError` in the client's error codes.
+ * Reads take a signal; side effects (a stop, a chat turn) take none, because one that
+ * was sent cannot be withdrawn.
  */
 export interface ClientRelay {
-  workspaces(): Promise<unknown>;
-  agents(workspaceId: string): Promise<unknown>;
-  sessions(request: { workspaceId: string; agentKey?: string; limit?: number; offset?: number }): Promise<unknown>;
-  history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }): Promise<unknown>;
+  workspaces(options?: ReadOptions): Promise<unknown>;
+  agents(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  sessions(request: { workspaceId: string; agentKey?: string; limit?: number; offset?: number }, options?: ReadOptions): Promise<unknown>;
+  history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
   /** Send a chat turn; resolves when the turn's stream ends. Never resent on failure. */
   stream(
@@ -141,15 +151,19 @@ function toSignInError(error: unknown): Error {
  * `ACCOUNT_CHANGED` means the active account changed while the request ran: the host
  * sent nothing more and dropped any answer. It classifies as `unknown` with its code
  * kept, so the screen that sent the request decides what to do; its message is shown
- * in the app's language.
+ * in the app's language. A call the host marks `no_answer` (the server sent no usable
+ * answer), and a call the host itself never answered, become a `NoAnswerError` that keeps
+ * the host's code.
  */
 function toRpcError(error: unknown, locale: Locale): RpcError {
   if (typeof error === "object" && error !== null && "code" in error) {
     const shape = error as ErrorShape;
     if (shape.code === "ACCOUNT_CHANGED") return new RpcError({ ...shape, message: translate(messages, locale, "accountChanged") });
-    return new RpcError(shape);
+    const details: unknown = shape.details;
+    const relayCode = typeof details === "object" && details !== null ? (details as { relay_code?: unknown }).relay_code : undefined;
+    return relayCode === NO_ANSWER ? new NoAnswerError(shape) : new RpcError(shape);
   }
-  return new RpcError({ code: "", message: typeof error === "string" ? error : "The app could not reach its native host." });
+  return new NoAnswerError({ code: "", message: typeof error === "string" ? error : "The app could not reach its native host." });
 }
 
 function isSnapshot(value: unknown): value is Snapshot {
@@ -314,16 +328,31 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       throw toRpcError(error, locale());
     });
 
+  /**
+   * A read the caller may stop waiting for. Its signal rejects the wait with an
+   * `AbortError` and asks the host to cancel the request under a fresh id; the host keeps
+   * a cancel that arrives before the read, so the order of the two commands does not
+   * matter. An id is random, so one from before a reload never matches a new read.
+   */
+  const read = <T>(command: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<T> => {
+    if (!signal) return relay<T>(command, args);
+    if (signal.aborted) return Promise.reject(abortError());
+    const requestId = crypto.randomUUID();
+    const cancel = () => void bridge.invoke("client_cancel", { requestId }).catch(() => undefined);
+    signal.addEventListener("abort", cancel, { once: true });
+    return untilAborted(relay<T>(command, { ...args, requestId }), signal).finally(() => signal.removeEventListener("abort", cancel));
+  };
+
   return {
     adapter,
     transport,
     // Every feature stays gated until the client API and its capabilities are verified end to end.
     capabilities: createCapabilities({}, "gated"),
     relay: {
-      workspaces: () => relay("client_workspaces"),
-      agents: (workspaceId) => relay("client_agents", { workspaceId }),
-      sessions: (request) => relay("client_sessions", { request }),
-      history: (request) => relay("client_history", { request }),
+      workspaces: (options) => read("client_workspaces", {}, options?.signal),
+      agents: (workspaceId, options) => read("client_agents", { workspaceId }, options?.signal),
+      sessions: (request, options) => read("client_sessions", { request }, options?.signal),
+      history: (request, options) => read("client_history", { request }, options?.signal),
       abort: (request) => relay("client_abort", { request }),
       stream: (request, onFrame) => relay<void>("client_stream", { request, onEvent: bridge.channel<StreamFrame>(onFrame) }),
     },
