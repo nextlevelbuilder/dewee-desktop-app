@@ -406,7 +406,7 @@ fn desktop_id(
     data_dirs: &[std::path::PathBuf],
 ) -> String {
     appimage
-        .and_then(|appimage| integrated_id(appimage, data_dirs))
+        .and_then(|appimage| integrated_id(appimage, &data_dirs[..0]))
         .unwrap_or_else(|| package.name.clone())
 }
 
