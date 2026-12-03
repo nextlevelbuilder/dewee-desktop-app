@@ -1,6 +1,6 @@
 /**
- * The conversation's copy for a file problem, shared by the composer's file chips and a
- * message's delivery line, so both explain the same problem the same way.
+ * The conversation's copy for a file problem: on a file's chip in the composer, and on the
+ * delivery line of a turn the server refused for a file's type, which adds the next step.
  */
 
 import type { convMessages } from "./messages";

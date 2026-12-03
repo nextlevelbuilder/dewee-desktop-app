@@ -303,9 +303,10 @@ export function useChatSession(target: ChatTarget | null) {
         // whether the message was refused or its outcome is unknown: neither Retry nor
         // "Check and retry" sends it again before then.
         const wait = f.retryAfterMs === undefined ? {} : { retryAt: Date.now() + clampRetryAfter(f.retryAfterMs) };
-        // The server refused the type of a file the turn names: explained by its reason code as
-        // an upload would be, never in the server's words, and sending again cannot help. It is
-        // said first, before the files-used reading below, which also matches an invalid request.
+        // The server refused the type of a file the turn names: explained by its reason code,
+        // never in the server's words, and sending again cannot help. It is only final on a live
+        // connection, like any refusal (`sendFailure`). It is said first, before the files-used
+        // reading below, which also matches an invalid request.
         const fileRefusal = f.delivery === "failed" ? typeRefusal(err) : undefined;
         // A file reference is good for one turn: the server removes the file once a turn used
         // it. Only a resend after an unknown outcome can name files a turn already took, and the
