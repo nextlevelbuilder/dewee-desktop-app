@@ -1,14 +1,15 @@
 import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
-import { type Ref, useId } from "react";
+import { type Ref, useId, useRef } from "react";
 import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
 import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
+import { useSignInAdapter } from "../../features/start/sign-in-adapter";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
-import { RemoveExcludedAccount } from "./remove-excluded-account";
+import { RemoveExcludedAccount, useAccountRemovals } from "./remove-excluded-account";
 import { useErrorText } from "./sign-in-text";
 
 /** The handoff card: explains, waits for the browser, or reports the outcome. */
@@ -147,10 +148,16 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const allowed = lockedServer(managedServer);
   const lockedNote = allowed ? t("accountLocked", { host: allowed.host }) : t("accountLockedNone");
   const lockedNoteId = useId();
+  const heading = useRef<HTMLDivElement>(null);
+  const { adapter } = useSignInAdapter();
+  const removals = useAccountRemovals({ adapter, accounts: signIn.accounts, reload: signIn.reloadAccounts, heading });
   return (
     <div className="card pad col">
       <div className="row">
-        <div className="eyebrow grow">{platform === "desktop" ? t("accounts") : t("accountsBrowser")}</div>
+        {/* Focus lands here once a removed account's row is gone. */}
+        <div ref={heading} tabIndex={-1} className="eyebrow grow">
+          {platform === "desktop" ? t("accounts") : t("accountsBrowser")}
+        </div>
         {signIn.simulated && signIn.accounts && signIn.accounts.length > 0 && <SampleBadge show />}
       </div>
       {signIn.accounts === null ? (
@@ -192,7 +199,7 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
                       >
                         {t("switch")}
                       </Button>
-                      <RemoveExcludedAccount account={a} label={label} disabled={busy} onRemoved={signIn.reloadAccounts} />
+                      <RemoveExcludedAccount account={a} label={label} disabled={busy} removals={removals} />
                     </div>
                   </>
                 )}
@@ -206,6 +213,10 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
           );
         })
       )}
+      {/* Mounted while empty, so a removal's outcome is announced; the rows reload under it. */}
+      <div className="small" aria-live="polite" aria-atomic="true">
+        {removals.said}
+      </div>
       {signIn.status !== "unavailable" && <div className="small muted">{t("accountsNote")}</div>}
     </div>
   );

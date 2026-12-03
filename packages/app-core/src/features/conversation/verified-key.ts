@@ -190,9 +190,24 @@ export async function signOutsSettled(): Promise<void> {
  * that stops waiting on a slow adapter (a time limit) calls it to settle what it can see.
  */
 export function discardIfSignedOut(adapter: SignInAdapter, account: SignedInAccount): Promise<boolean> {
+  return discardOnProof(adapter, account, "session");
+}
+
+/**
+ * The same decision for a stored account this window signed out that was not the active
+ * account, where no session change can prove anything: only once `account` is gone from
+ * the accounts stored here (`isSignedOut` with `"stored"`) does it discard what this
+ * device keeps for it and resolve true.
+ */
+export function discardIfGone(adapter: SignInAdapter, account: SignedInAccount): Promise<boolean> {
+  setSignOutAdapter(adapter);
+  return discardOnProof(adapter, account, "stored");
+}
+
+function discardOnProof(adapter: SignInAdapter, account: SignedInAccount, proof: "session" | "stored"): Promise<boolean> {
   return track(
     (async () => {
-      if (!(await isSignedOut(adapter, accountTag(account), "session"))) return false;
+      if (!(await isSignedOut(adapter, accountTag(account), proof))) return false;
       await announceSignOut(account);
       return true;
     })(),
