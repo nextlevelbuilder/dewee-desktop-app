@@ -1015,6 +1015,13 @@ mod tests {
             held.as_ref().map(|held| held.reason.as_str()),
             Some("Dewee has 1 draft.")
         );
+        desktop.answer = Some(Ok(None));
+        reconcile(&mut held, Some("Dewee has 3 drafts."), &mut desktop);
+        assert_eq!(
+            held.as_ref().map(|held| held.cookie),
+            Some(1),
+            "a refused new sentence keeps the last hold"
+        );
         assert!(!desktop
             .calls
             .iter()
