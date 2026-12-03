@@ -177,6 +177,12 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo test
+      # Certificate pinning is off in release builds until its security review passes;
+      # build, lint and test it on every system so the switch never rots.
+      - name: cargo clippy and test (tls-pinning)
+        run: |
+          cargo clippy --all-targets --features tls-pinning -- -D warnings
+          cargo test --features tls-pinning
       # The managed server policy (auth/managed.rs), written on the runner where a person
       # can, then where only an administrator can (with two pins, as in a rotation), then
       # with a misspelt setting, and read by the real reader. The logs' "VM evidence" lines

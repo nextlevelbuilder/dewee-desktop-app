@@ -43,6 +43,8 @@ pub struct State {
     /// Answer the capability read with a page of this status, as a server without the
     /// route does (its generic 404 page, or a success page).
     pub capabilities_page: Option<u16>,
+    /// The state the capability read reports for `tls_server_trust`, when it reports one.
+    pub tls_server_trust: Option<&'static str>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -153,6 +155,7 @@ impl FakeServer {
                 gateway_on: true,
                 suspended: false,
                 capabilities_page: None,
+                tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
                 run_in_progress: false,
@@ -447,12 +450,11 @@ impl FakeServer {
                 let _ = stream.shutdown().await;
             }
             ("GET", Some("capabilities")) => {
-                respond(
-                    stream,
-                    200,
-                    &json!({ "features": { "chat": { "state": "on" } } }),
-                )
-                .await
+                let mut features = json!({ "chat": { "state": "on" } });
+                if let Some(state) = self.with(|s| s.tls_server_trust) {
+                    features["tls_server_trust"] = json!({ "state": state });
+                }
+                respond(stream, 200, &json!({ "features": features })).await
             }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
             ("POST", Some("chat/history")) => {
