@@ -1,4 +1,4 @@
-import { Button, Dialog, Skeleton, StateNotice } from "@dewee/ui";
+import { Button, Dialog, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
@@ -7,7 +7,7 @@ import { splitInboxTasks } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
-import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { LoadError, WorkDemoBadge } from "../../features/work/parts";
 import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
@@ -269,7 +269,7 @@ export default function InboxScreen() {
             </h1>
           </div>
           <Segmented<Tab>
-            role="tablist"
+            kind="tabs"
             label={t("tabs")}
             value={tab}
             onChange={(v) => setParam("tab", v === "needs-me" ? null : v)}

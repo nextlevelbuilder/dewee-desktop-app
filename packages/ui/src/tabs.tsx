@@ -16,6 +16,15 @@ export function tabPanelProps(prefix: string, id: string) {
 }
 
 /**
+ * The tab a key moves to in a tab list of `count` tabs with `index` selected (WAI-ARIA tabs):
+ * Left/Right wrap, Home/End jump. Undefined for any other key. The caller wraps the index.
+ */
+export function rovingTarget(key: string, index: number, count: number): number | undefined {
+  const keys: Record<string, number> = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: count - 1 };
+  return keys[key];
+}
+
+/**
  * Tab list with roving focus (WAI-ARIA tabs, automatic activation): only the selected
  * tab is in the Tab order; Left/Right wrap, Home/End jump, and moving selects.
  */
@@ -41,9 +50,11 @@ export function Tabs<T extends string>({
     listRef.current?.ownerDocument.getElementById(tabId(idPrefix, next.id))?.focus();
   };
   const onKey = (e: KeyboardEvent) => {
-    const i = tabs.findIndex((t) => t.id === value);
-    const keys: Record<string, number> = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 };
-    const target = keys[e.key];
+    const target = rovingTarget(
+      e.key,
+      tabs.findIndex((t) => t.id === value),
+      tabs.length,
+    );
     if (target === undefined) return;
     e.preventDefault();
     select(target);

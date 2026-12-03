@@ -1,10 +1,10 @@
-import { Chip, Skeleton, StateNotice } from "@dewee/ui";
+import { Chip, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { type Board, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useTeams, useTeamTasks } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
-import { DisabledAction, LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { DisabledAction, LoadError, WorkDemoBadge } from "../../features/work/parts";
 import { useWorkSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
@@ -90,6 +90,7 @@ export default function TasksScreen() {
         </div>
         <div className="row wrap" style={{ alignItems: "flex-start" }}>
           <Segmented<Scope>
+            kind="toggles"
             label={t("scope")}
             value={scope}
             onChange={(v) => set("scope", v === "all" ? null : v)}
@@ -111,6 +112,7 @@ export default function TasksScreen() {
             </label>
           )}
           <Segmented<View>
+            kind="toggles"
             label={t("view")}
             value={view}
             onChange={(v) => set("view", v === "board" ? null : v)}
