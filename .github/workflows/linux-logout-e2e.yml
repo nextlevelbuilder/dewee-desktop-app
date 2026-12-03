@@ -1,10 +1,11 @@
 name: Linux logout hold e2e
 
-# Builds the debug demo app on Ubuntu and runs it under a real GNOME session manager
-# (gnome-session with an empty session, on its own session bus and Xvfb). The WebView is
-# driven through tauri-driver and WebKitWebDriver; the session manager's inhibitors are
-# read over D-Bus, and logouts are requested with and without unsent work
-# (tests/e2e/desktop-linux-logout/run.mjs). Screenshots, logs and results are kept as an
+# Builds the debug demo app on Ubuntu as a .deb and installs it, so its desktop file is
+# where GNOME looks. It then runs the app under a real GNOME desktop on its own session
+# bus: a headless GNOME Shell and gnome-session with an empty session. The WebView is
+# driven through tauri-driver and WebKitWebDriver; the session manager's inhibitors and the
+# shell's log-out screen are read over D-Bus, and logouts are requested with and without
+# unsent work (tests/e2e/desktop-linux-logout/run.mjs). Screenshots, logs and results are kept as an
 # artifact. It runs when the desktop app or the shared packages it is built from change.
 # It is not a required check. workflow_dispatch works once this file is on the default
 # branch.
@@ -41,21 +42,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  shell-spike:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gnome-shell gnome-session-bin python3-gi dbus-x11
-      - run: dbus-run-session -- bash tests/e2e/desktop-linux-logout/shell-spike.sh "$RUNNER_TEMP/shell-spike"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: shell-spike
-          path: ${{ runner.temp }}/shell-spike/*.png
-          if-no-files-found: warn
   logout-hold:
     # The ci.yml Linux image.
     runs-on: ubuntu-22.04
@@ -83,15 +69,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            webkit2gtk-driver gnome-session-bin xvfb dbus-x11
+            webkit2gtk-driver gnome-session-bin gnome-shell xvfb dbus-x11
       - run: pnpm install --frozen-lockfile
-      - name: Build the debug demo app
+      - name: Build the debug demo app as a .deb
         id: build
         env:
           VITE_DEWEE_DEMO: "1"
-        run: pnpm --filter @dewee/desktop tauri build --debug --no-bundle
+        run: pnpm --filter @dewee/desktop tauri build --debug --bundles deb
+      - name: Install the .deb
+        run: |
+          sudo apt-get install -y ./apps/desktop/src-tauri/target/debug/bundle/deb/*.deb
+          ls -l /usr/share/applications/ /usr/bin/dewee-desktop
       - name: Install tauri-driver
-        run: cargo install tauri-driver --locked
+        run: cargo install tauri-driver --version 2.2.0 --locked
       - name: Run the logout hold test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -99,8 +89,7 @@ jobs:
           export DISPLAY=:99
           sleep 2
           dbus-run-session -- node tests/e2e/desktop-linux-logout/run.mjs \
-            --app "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target/debug/dewee-desktop" \
-            --out "$RUNNER_TEMP/linux-logout"
+            --app /usr/bin/dewee-desktop --out "$RUNNER_TEMP/linux-logout"
       - name: Keep the evidence
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

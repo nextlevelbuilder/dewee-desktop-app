@@ -1,23 +1,30 @@
-// Linux logout hold e2e: the desktop app under a real GNOME session manager.
+// Linux logout hold e2e: the installed desktop app under a real GNOME session.
 //
-// Runs inside its own session bus and X server (see linux-logout-e2e.yml):
-//   dbus-run-session -- node run.mjs --app <debug demo build> --out <dir>
-// with DISPLAY set to a running Xvfb. It starts `gnome-session` with an empty session (no
-// shell, no other clients), drives the app's WebView through tauri-driver (W3C WebDriver,
-// WebKitWebDriver underneath) and reads the session manager's inhibitors over D-Bus.
+// Runs inside its own session bus (see linux-logout-e2e.yml):
+//   dbus-run-session -- node run.mjs [--app /usr/bin/dewee-desktop] --out <dir>
+// with DISPLAY set to a running Xvfb for the app. The app is the built .deb, installed, so
+// its desktop file is where GNOME looks for it. For each session the test starts a
+// headless GNOME Shell (Wayland, virtual monitor, unsafe mode so it can be read over
+// D-Bus) and `gnome-session` with an empty session on the shell's display. It drives the
+// app's WebView through tauri-driver (W3C WebDriver, WebKitWebDriver underneath), reads the
+// session manager's inhibitors over D-Bus, and reads what the shell shows (its labels,
+// and a screenshot) when a logout is asked for.
 //
 // Checks:
-//   1. Nothing unsent: the app holds nothing, and the session is not inhibited.
-//   2. A draft: the app holds logouts back with its sentence (flag 1, logout).
-//   3. The draft is gone: the hold is released.
-//   4. A draft again, then a logout: the session stays, the app stays, the hold and its
-//      sentence are still listed.
-//   5. A new session, nothing unsent, then a logout: the session ends.
+//   1. Nothing unsent: the app holds nothing, and logouts are not inhibited.
+//   2. A draft: the app holds logouts with its sentence (flag 1, logout), under the id of
+//      its installed desktop file.
+//   3. The page reloads: the hold that page took is released.
+//   4. The draft is gone: nothing is held.
+//   5. A draft, then a logout: GNOME's log-out screen lists Dewee and its sentence and
+//      counts down; the session waits, the app keeps the draft, and when GNOME's 60-second
+//      countdown runs out the session ends anyway (GNOME's own behaviour).
+//   6. A new session, nothing unsent, then a logout: the session ends at once.
 //
-// Usage: node run.mjs --app <path to dewee-desktop> [--out <dir>] [--driver tauri-driver]
+// Usage: node run.mjs [--app <path>] [--out <dir>] [--driver tauri-driver]
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -25,26 +32,43 @@ import { parseArgs } from "node:util";
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
   options: {
-    app: { type: "string", default: resolve(here, "../../../apps/desktop/src-tauri/target/debug/dewee-desktop") },
+    app: { type: "string", default: "/usr/bin/dewee-desktop" },
     out: { type: "string", default: resolve(here, "out") },
     driver: { type: "string", default: "tauri-driver" },
   },
 });
 
-const APP_ID = "sh.dewee.desktop";
+// The hold's app id is the installed desktop file's id: the bundle names that file after
+// the product name (src-tauri/src/end_session.rs, `desktop_id`).
+const config = JSON.parse(readFileSync(resolve(here, "../../../apps/desktop/src-tauri/tauri.conf.json"), "utf8"));
+const APP_ID = config.productName;
+const DESKTOP_FILE = `/usr/share/applications/${APP_ID}.desktop`;
 const DRAFT = "unsent draft from the linux runner";
 const REASONS = ["Dewee has 1 draft that would be lost.", "Dewee còn 1 bản nháp sẽ bị mất."];
 const DRIVER = "http://127.0.0.1:4444";
 const ELEMENT = "element-6066-11e4-a52f-4a3c4b2c8fa1";
+// W3C WebDriver key codes.
+const KEY = { CONTROL: "", RELEASE_ALL: "", BACKSPACE: "" };
 const SM = ["org.gnome.SessionManager", "/org/gnome/SessionManager"];
+// gnome-session's AUTOMATIC_ACTION_TIMEOUT; the shell's dialog counts it down.
+const GNOME_COUNTDOWN_MS = 60_000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 mkdirSync(options.out, { recursive: true });
 const data = join(options.out, "xdg-data");
+const runtime = join(options.out, "xdg-runtime");
 mkdirSync(join(data, "gnome-session", "sessions"), { recursive: true });
+mkdirSync(runtime, { recursive: true, mode: 0o700 });
 writeFileSync(join(data, "gnome-session", "sessions", "dewee-test.session"), "[GNOME Session]\nName=Dewee test\nRequiredComponents=\n");
-process.env.XDG_DATA_HOME = data;
-process.env.XDG_CONFIG_HOME = join(options.out, "xdg-config");
+// The shell and the session manager share a display of their own; the app stays on Xvfb.
+const desktopEnv = {
+  ...process.env,
+  XDG_DATA_HOME: data,
+  XDG_CONFIG_HOME: join(options.out, "xdg-config"),
+  XDG_RUNTIME_DIR: runtime,
+  DISPLAY: ":0",
+  WAYLAND_DISPLAY: "wayland-0",
+};
 
 const results = [];
 function check(name, ok, detail) {
@@ -52,72 +76,70 @@ function check(name, ok, detail) {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}: ${detail}`);
 }
 
-// --- The session manager, over D-Bus.
+// --- The session manager and the shell, over D-Bus.
 
-function gdbus(method, path = SM[1], ...args) {
+function call(dest, path, method, ...args) {
   try {
-    return execFileSync("gdbus", ["call", "--session", "--dest", SM[0], "--object-path", path, "--method", method, ...args], {
+    return execFileSync("gdbus", ["call", "--session", "--dest", dest, "--object-path", path, "--method", method, ...args], {
       encoding: "utf8",
       timeout: 10_000,
+      stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch (error) {
     return `error: ${String(error.stderr ?? error.message).trim()}`;
   }
 }
 
+const sm = (method, path = SM[1], ...args) => call(SM[0], path, method, ...args);
 const quoted = (reply) => /'((?:[^'\\]|\\.)*)'/.exec(reply)?.[1] ?? reply;
 
 function inhibitors() {
-  const paths = gdbus("org.gnome.SessionManager.GetInhibitors").match(/\/org\/gnome\/SessionManager\/Inhibitor\d+/g) ?? [];
+  const paths = sm("org.gnome.SessionManager.GetInhibitors").match(/\/org\/gnome\/SessionManager\/Inhibitor\d+/g) ?? [];
   return paths.map((path) => ({
-    app: quoted(gdbus("org.gnome.SessionManager.Inhibitor.GetAppId", path)),
-    reason: quoted(gdbus("org.gnome.SessionManager.Inhibitor.GetReason", path)),
-    flags: Number(/uint32 (\d+)/.exec(gdbus("org.gnome.SessionManager.Inhibitor.GetFlags", path))?.[1] ?? -1),
+    path,
+    app: quoted(sm("org.gnome.SessionManager.Inhibitor.GetAppId", path)),
+    reason: quoted(sm("org.gnome.SessionManager.Inhibitor.GetReason", path)),
+    flags: Number(/uint32 (\d+)/.exec(sm("org.gnome.SessionManager.Inhibitor.GetFlags", path))?.[1] ?? -1),
   }));
 }
 
 const ours = () => inhibitors().filter((inhibitor) => inhibitor.app === APP_ID);
-const inhibited = () => gdbus("org.gnome.SessionManager.IsInhibited", SM[1], "1") === "(true,)";
+const inhibited = () => sm("org.gnome.SessionManager.IsInhibited", SM[1], "1") === "(true,)";
+const owned = (name) => call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", name).includes("true");
 
-function owned() {
+/** The text the shell shows: every label on screen, in order. */
+function shellLabels() {
+  const file = join(options.out, "shell-labels.json");
+  const script = `const St = imports.gi.St; const out = [];
+    const walk = (a) => { if (a instanceof St.Label && a.is_mapped() && a.text) out.push(a.text); for (const c of a.get_children()) walk(c); };
+    walk(global.stage);
+    imports.gi.GLib.file_set_contents(${JSON.stringify(file)}, JSON.stringify(out));`;
+  const reply = call("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Eval", script);
   try {
-    return execFileSync(
-      "gdbus",
-      [
-        "call",
-        "--session",
-        "--dest",
-        "org.freedesktop.DBus",
-        "--object-path",
-        "/org/freedesktop/DBus",
-        "--method",
-        "org.freedesktop.DBus.NameHasOwner",
-        SM[0],
-      ],
-      { encoding: "utf8" },
-    ).includes("true");
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    return false;
+    return [`could not read the shell: ${reply}`];
   }
 }
 
-async function startSession(name) {
-  const session = spawn("gnome-session", ["--session=dewee-test", "--builtin", "--disable-acceleration-check"], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const log = [];
-  session.stdout.on("data", (chunk) => log.push(chunk));
-  session.stderr.on("data", (chunk) => log.push(chunk));
-  session.ended = new Promise((done) => session.on("exit", (code, signal) => done(signal ?? code)));
-  session.saveLog = () => writeFileSync(join(options.out, `gnome-session-${name}.log`), Buffer.concat(log));
-  for (let i = 0; i < 40 && !owned(); i += 1) await sleep(500);
-  if (!owned()) throw new Error("gnome-session did not take its bus name");
-  return session;
+function shellScreenshot(name) {
+  call(
+    "org.gnome.Shell.Screenshot",
+    "/org/gnome/Shell/Screenshot",
+    "org.gnome.Shell.Screenshot.Screenshot",
+    "false",
+    "false",
+    join(options.out, `${name}.png`),
+  );
 }
 
-async function ended(session, ms) {
-  const result = await Promise.race([session.ended, sleep(ms).then(() => "running")]);
-  return result !== "running";
+function started(child, name) {
+  const log = [];
+  child.stdout.on("data", (chunk) => log.push(chunk));
+  child.stderr.on("data", (chunk) => log.push(chunk));
+  child.ended = new Promise((done) => child.on("exit", (code, signal) => done(signal ?? code)));
+  child.saveLog = () => writeFileSync(join(options.out, `${name}.log`), Buffer.concat(log));
+  return child;
 }
 
 async function waitFor(test, ms = 10_000) {
@@ -127,6 +149,44 @@ async function waitFor(test, ms = 10_000) {
     if (value || Date.now() > until) return value;
     await sleep(500);
   }
+}
+
+/** A headless GNOME Shell, kept for both sessions. */
+async function startShell() {
+  const shell = started(
+    spawn("gnome-shell", ["--wayland", "--headless", "--unsafe-mode", "--virtual-monitor", "1280x800"], {
+      env: desktopEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+    "gnome-shell",
+  );
+  if (!(await waitFor(() => owned("org.gnome.Shell"), 30_000))) throw new Error("gnome-shell did not start");
+  await sleep(3000);
+  return shell;
+}
+
+/** gnome-session on the shell's display. */
+async function startSession(name) {
+  const session = started(
+    spawn("gnome-session", ["--session=dewee-test", "--builtin", "--disable-acceleration-check"], {
+      env: desktopEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+    `gnome-session-${name}`,
+  );
+  if (!(await waitFor(() => owned(SM[0]), 20_000))) throw new Error("gnome-session did not take its bus name");
+  return session;
+}
+
+async function ended(child, ms) {
+  const result = await Promise.race([child.ended, sleep(ms).then(() => "running")]);
+  return result !== "running";
+}
+
+async function stop(child) {
+  if (child.exitCode === null && child.signalCode === null) child.kill();
+  await ended(child, 5000);
+  child.saveLog();
 }
 
 // --- The app, over WebDriver.
@@ -180,11 +240,15 @@ async function launch() {
       await wd("POST", `${base}/element/${app.composer}/value`, { text });
     },
     async clear() {
-      // Ctrl+A, then Backspace, as a person would (the composer is a React field).
-      await wd("POST", `${base}/element/${app.composer}/value`, { text: "a" });
+      // Select all, then delete, as a person would (the composer is a React field).
+      const keys = `${KEY.CONTROL}a${KEY.RELEASE_ALL}${KEY.BACKSPACE}`;
+      await wd("POST", `${base}/element/${app.composer}/value`, { text: keys });
     },
     async value() {
       return wd("GET", `${base}/element/${app.composer}/property/value`);
+    },
+    async reload() {
+      await wd("POST", `${base}/refresh`, {});
     },
     async screenshot(name) {
       const png = await wd("GET", `${base}/screenshot`).catch(() => null);
@@ -207,23 +271,24 @@ function running() {
 }
 
 async function main() {
+  if (!existsSync(DESKTOP_FILE)) throw new Error(`${DESKTOP_FILE} is not installed; install the built .deb first`);
   const driverLog = [];
   const driver = spawn(options.driver, [], { stdio: ["ignore", "pipe", "pipe"] });
   driver.stdout.on("data", (chunk) => driverLog.push(chunk));
   driver.stderr.on("data", (chunk) => driverLog.push(chunk));
+  let shell;
   try {
+    shell = await startShell();
     for (let i = 0; i < 40; i += 1) {
-      if (
-        await fetch(`${DRIVER}/status`).then(
-          (r) => r.ok,
-          () => false,
-        )
-      )
-        break;
+      const up = await fetch(`${DRIVER}/status`).then(
+        (r) => r.ok,
+        () => false,
+      );
+      if (up) break;
       await sleep(500);
     }
 
-    // Session A: checks 1 to 4.
+    // Session A: checks 1 to 5.
     let session = await startSession("held");
     let app = await launch();
     await app.openChat();
@@ -233,54 +298,74 @@ async function main() {
     await app.type(DRAFT);
     const held = await waitFor(() => ours().find((i) => REASONS.includes(i.reason) && i.flags === 1));
     await app.screenshot("draft");
-    check("2. a draft: logouts are held back, with the app's sentence", Boolean(held) && inhibited(), JSON.stringify(inhibitors()));
+    check(
+      `2. a draft: logouts are held with the app's sentence, as ${APP_ID} (${DESKTOP_FILE})`,
+      Boolean(held) && inhibited(),
+      JSON.stringify(inhibitors()),
+    );
 
+    await app.reload();
+    const gone = await waitFor(() => held && !inhibitors().some((i) => i.path === held.path));
+    check(
+      "3. the page reloads: the hold that page took is released",
+      Boolean(gone),
+      `before ${held?.path}; after ${JSON.stringify(inhibitors())}`,
+    );
+
+    await app.openChat();
+    if (!(await app.value())) {
+      await app.type(DRAFT);
+      await waitFor(() => ours().length > 0);
+    }
     await app.clear();
     const released = await waitFor(() => ours().length === 0);
     check(
-      "3. the draft is gone: the hold is released",
+      "4. the draft is gone: nothing is held",
       released && !inhibited(),
       `value ${JSON.stringify(await app.value())}; ${JSON.stringify(inhibitors())}`,
     );
 
     await app.type(DRAFT);
     await waitFor(() => ours().length > 0);
-    const logout = gdbus("org.gnome.SessionManager.Logout", SM[1], "1");
-    const endedA = await ended(session, 10_000);
-    const stillHeld = ours();
-    await app.screenshot("after-logout");
+    const logout = sm("org.gnome.SessionManager.Logout", SM[1], "1");
+    await sleep(5000);
+    const labels = shellLabels();
+    shellScreenshot("gnome-logout-dialog");
+    const listed = labels.includes(config.productName) && labels.some((label) => REASONS.includes(label));
+    const countdown = labels.some((label) => /60 seconds/.test(label));
+    const waitedA = !(await ended(session, 5000));
+    const keptDraft = running() && (await app.value()) === DRAFT;
+    const endedA = await ended(session, GNOME_COUNTDOWN_MS + 20_000);
     check(
-      "4. a draft, then a logout: the session stays, the app stays and its hold is still listed",
-      !endedA && running() && stillHeld.some((i) => REASONS.includes(i.reason)) && (await app.value()) === DRAFT,
-      `logout ${logout}; session ${endedA ? "ended" : "running"}; app ${running() ? "running" : "gone"}; ${JSON.stringify(stillHeld)}`,
+      "5. a draft, then a logout: GNOME lists Dewee and its sentence and counts down; the session waits with the draft kept, then ends when GNOME's 60 s run out",
+      listed && countdown && waitedA && keptDraft && endedA,
+      `logout ${logout}; shell shows ${JSON.stringify(labels)}; waited ${waitedA}; draft kept ${keptDraft}; ended after the countdown ${endedA}`,
     );
     await app.quit();
-    session.kill();
-    await ended(session, 5000);
-    session.saveLog();
+    await stop(session);
 
-    // Session B: check 5.
+    // Session B: check 6.
     session = await startSession("clean");
     app = await launch();
     await app.openChat();
     await sleep(2000);
     const before = inhibitors();
-    const logoutB = gdbus("org.gnome.SessionManager.Logout", SM[1], "1");
+    const logoutB = sm("org.gnome.SessionManager.Logout", SM[1], "1");
     const endedB = await ended(session, 10_000);
     check(
-      "5. nothing unsent, then a logout: the session ends",
+      "6. nothing unsent, then a logout: the session ends at once",
       endedB && before.length === 0,
       `logout ${logoutB}; inhibitors before ${JSON.stringify(before)}; session ${endedB ? "ended" : "running"}`,
     );
     await app.quit();
-    if (!endedB) session.kill();
-    session.saveLog();
+    await stop(session);
   } finally {
     driver.kill();
+    if (shell) await stop(shell);
     writeFileSync(join(options.out, "tauri-driver.log"), Buffer.concat(driverLog));
     writeFileSync(join(options.out, "results.json"), JSON.stringify(results, null, 2));
   }
-  if (results.length !== 5 || results.some((r) => !r.ok)) process.exit(1);
+  if (results.length !== 6 || results.some((r) => !r.ok)) process.exit(1);
 }
 
 main().catch((error) => {
