@@ -298,6 +298,46 @@ refused, and revokes the sign-in on the server with the token it held in memory 
 Several accounts can be stored; one is active. Switching refreshes the chosen account first; a
 stored account whose sign-in ended is removed.
 
+## Managed server
+
+An organization can preset the server Dewee Desktop signs in to. Only the native host reads it,
+once at start (`auth/managed.rs`), and only from a place a person cannot write. It never comes
+from the WebView, a URL, a deep link or a file the person picks.
+
+| System | Where | Who can write it |
+| --- | --- | --- |
+| Windows | registry key `HKLM\SOFTWARE\Policies\Dewee\Desktop` (64-bit view), values `REG_SZ` and `REG_DWORD` | administrators (group policy). The per-user key under `HKCU` is never read |
+| macOS | managed preferences for the app's identifier (`sh.dewee.desktop`, beta `sh.dewee.desktop.beta`), from a configuration profile | MDM. Only values the system reports as forced are read; a value set with `defaults` is ignored |
+| Linux | `/etc/dewee/desktop-policy.json`, a JSON object | root. The file is refused if it is a symlink, larger than 64 KiB, or if it, `/etc/dewee` or `/etc` is not owned by root or can be written by group or others |
+
+The same settings are used everywhere:
+
+| Setting | Type | Meaning |
+| --- | --- | --- |
+| `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces |
+| `ServerCertificatePin` | text | `sha256/` and the base64 of the SHA-256 of the server's CA certificate or SPKI, for per-server certificate trust (not used yet) |
+| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may trust a certificate for a server in the app. Default true (not used yet) |
+| `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device signs in only to that server. Default false |
+
+- **Locked.** Sign-in, discovery and switching to an account fail with `managed-server` for any
+  other server, before a browser opens. Accounts already on the device for other servers stay
+  listed and can be signed out.
+- **Not usable.** A policy with an unknown setting, a value of the wrong type or form, or
+  `LockServer` or `ServerCertificatePin` without `ServerOrigin`, sets nothing: no server and no
+  lock. The person can still choose a server; nothing falls back to a server the organization
+  did not name.
+- **Log.** At start the host writes one line naming the source and what it set, or why it is not
+  used. It never includes the pin.
+- **Not yet.** The sign-in screen does not show the preset yet: the "set by your organization"
+  states, the locked server choice and the administrator's message for a policy that is not
+  used come with a native command after the shared desktop files are free. Until then a locked
+  device shows the general sign-in error for another server.
+- **Verified so far.** In CI, each runner has the policy written where a person can write it,
+  which is not read, and then where only an administrator can (Linux: also a file anyone can
+  write, which is refused). The real reader then reads it. These are runner results, not a
+  managed device. Each source still has to be checked on a real managed device: a Windows
+  group policy, a macOS configuration profile and a Linux root-owned file.
+
 ## Native commands
 
 Each command is declared in `build.rs` and granted to the main webview in

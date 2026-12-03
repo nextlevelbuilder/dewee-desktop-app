@@ -158,6 +158,15 @@ impl Harness {
         )
     }
 
+    /// The same harness with a managed policy that allows only the servers `rule` accepts.
+    fn with_server_rule(mut self, rule: impl Fn(&Issuer) -> bool + Send + Sync + 'static) -> Self {
+        let manager = Arc::try_unwrap(self.manager)
+            .ok()
+            .expect("no other reference to a new manager");
+        self.manager = Arc::new(manager.with_server_rule(rule));
+        self
+    }
+
     async fn sign_in(&self) -> AccountView {
         self.manager
             .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
@@ -680,6 +689,54 @@ async fn switches_between_stored_accounts() {
         }
     );
     assert_eq!(h.manager.accounts().await.unwrap(), vec![lan]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_managed_server_refuses_other_servers_and_keeps_their_accounts_listed() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    let minh = h.sign_in().await;
+
+    // The next start reads a policy that locks this device to another server.
+    let locked = h.restart_with(Browser::Approve).with_server_rule(|_| false);
+    assert_eq!(
+        locked
+            .manager
+            .discover("", "self-hosted")
+            .await
+            .unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+    let opened = locked.opened.lock().unwrap().len();
+    assert_eq!(
+        locked
+            .manager
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .await
+            .unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+    assert_eq!(
+        locked.opened.lock().unwrap().len(),
+        opened,
+        "no browser opened"
+    );
+    assert_eq!(
+        locked.manager.switch_to(&lan.id).await.unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+    // The accounts stay listed, and can still be signed out.
+    assert_eq!(locked.manager.accounts().await.unwrap().len(), 2);
+    locked.manager.sign_out(&minh.id).await.unwrap();
+    assert_eq!(locked.manager.accounts().await.unwrap(), vec![lan.clone()]);
+
+    // A policy that names this server allows it.
+    let allowed = locked
+        .restart_with(Browser::Approve)
+        .with_server_rule(|_| true);
+    assert!(allowed.manager.discover("", "self-hosted").await.is_ok());
+    assert_eq!(allowed.manager.switch_to(&lan.id).await.unwrap(), lan);
 }
 
 #[tokio::test(flavor = "multi_thread")]

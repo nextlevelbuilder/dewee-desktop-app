@@ -176,6 +176,8 @@ pub enum AuthFailure {
     /// The system does not let the app check which account a connection to its sign-in
     /// listener comes from, so the sign-in does not start.
     LocalCheck,
+    /// The organization's managed policy allows only its own server on this device.
+    ManagedServer,
     Failed,
 }
 
@@ -461,7 +463,12 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
+    /// Which servers this device may sign in to, or switch to an account on; every
+    /// server unless a managed policy locks it (`auth::managed`).
+    server_rule: Option<ServerRule>,
 }
+
+type ServerRule = Box<dyn Fn(&Issuer) -> bool + Send + Sync>;
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
 /// value behind these locks stays valid if a holder panicked.
@@ -488,6 +495,24 @@ impl SessionManager {
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
+            server_rule: None,
+        }
+    }
+
+    /// Allows sign-in and account switching only to the servers `rule` accepts. Accounts
+    /// on other servers stay listed, and can still be signed out.
+    pub fn with_server_rule(
+        mut self,
+        rule: impl Fn(&Issuer) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.server_rule = Some(Box::new(rule));
+        self
+    }
+
+    fn check_server(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        match &self.server_rule {
+            Some(allows) if !allows(issuer) => Err(AuthFailure::ManagedServer),
+            _ => Ok(()),
         }
     }
 
@@ -753,6 +778,7 @@ impl SessionManager {
 
     pub async fn discover(&self, origin: &str, kind: &str) -> Result<ServerView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         match self.host.api.probe(&issuer).await {
             Probe::Available => Ok(ServerView {
                 origin: issuer.as_str().to_string(),
@@ -787,6 +813,7 @@ impl SessionManager {
         on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         // Refuse before the browser opens: a session we could not keep is no session,
         // and a full device is explained before the person consents.
         self.store(|a| a.check_can_add())
@@ -1051,6 +1078,7 @@ impl SessionManager {
         }
         let issuer = (self.host.resolve_issuer)("self-hosted", &record.issuer)
             .map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         let mut candidate = Active {
             record: record.clone(),
             issuer,
