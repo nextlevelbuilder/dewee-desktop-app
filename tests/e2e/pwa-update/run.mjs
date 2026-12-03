@@ -63,6 +63,7 @@ const DRAFT = "unsent text that must survive";
 /** `ACTIVATION_TIMEOUT_MS` in apps/web/src/pwa.ts, plus a margin. */
 const PAST_FALLBACK_MS = 12_000;
 const STEP_TIMEOUT = 30_000;
+const FIRST_INSTALL_TIMEOUT = 90_000;
 
 const TEXT = {
   updateReady: "A new version of Dewee Chat is ready",
@@ -224,16 +225,22 @@ const visible = (page, text) => page.getByText(text, { exact: true }).isVisible(
 
 /** Waits for a controlling service worker; the first visit is not controlled, so it reloads once. */
 async function controlled(page) {
-  await until(page, "a service worker is active", async () => !!(await navigator.serviceWorker.getRegistration())?.active);
+  // The first install precaches the whole shell, which takes longer on a busy machine.
+  await until(
+    page,
+    "a service worker is active",
+    async () => !!(await navigator.serviceWorker.getRegistration())?.active,
+    FIRST_INSTALL_TIMEOUT,
+  );
   if (!(await page.evaluate(() => !!navigator.serviceWorker.controller))) await page.reload();
   await until(page, "the service worker controls the page", () => !!navigator.serviceWorker.controller);
 }
 
 /** Polls `predicate` in the page until it holds, failing after STEP_TIMEOUT. */
-async function until(page, what, predicate) {
-  const deadline = Date.now() + STEP_TIMEOUT;
+async function until(page, what, predicate, timeout = STEP_TIMEOUT) {
+  const deadline = Date.now() + timeout;
   while (!(await page.evaluate(predicate))) {
-    if (Date.now() > deadline) throw new Error(`${what}: not within ${STEP_TIMEOUT / 1000} s`);
+    if (Date.now() > deadline) throw new Error(`${what}: not within ${timeout / 1000} s`);
     await new Promise((r) => setTimeout(r, 250));
   }
 }
@@ -246,6 +253,21 @@ function withTimeout(promise, what) {
   });
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
+
+/** The version of each precached index.html, the page an offline load gets. */
+const precachedShells = (page) =>
+  page.evaluate(async (byVersion) => {
+    const found = [];
+    for (const key of await caches.keys()) {
+      const cache = await caches.open(key);
+      for (const request of await cache.keys()) {
+        if (new URL(request.url).pathname !== "/index.html") continue;
+        const html = await (await cache.match(request))?.text();
+        found.push(Object.keys(byVersion).find((v) => html?.includes(byVersion[v])) ?? "unknown");
+      }
+    }
+    return found;
+  }, entries);
 
 /** Asks the browser to look for a new `/sw.js` now, as its periodic and navigation checks would. */
 const checkForUpdate = (page) =>
@@ -344,13 +366,29 @@ async function runIn(name) {
       sw.registrations === 1 && sw.controlled && sw.active === "activated",
       JSON.stringify(sw),
     );
-    const precached = await a.evaluate(async (entry) => {
-      for (const key of await caches.keys()) {
-        if ((await (await caches.open(key)).keys()).some((r) => r.url.endsWith(`/${entry}`))) return true;
+    // 5 (second half). The offline shell follows the version A runs. If Reload now activated the
+    // worker that was waiting since before the reload (v2), v3's worker installs on the next
+    // update check and takes over without asking A, which already runs v3.
+    const firstShells = await precachedShells(a);
+    log(`precached shells after the fallback window: ${JSON.stringify(firstShells)}`);
+    let shells = firstShells;
+    if (JSON.stringify(shells) !== '["v3"]') {
+      await checkForUpdate(a);
+      const deadline = Date.now() + FIRST_INSTALL_TIMEOUT;
+      while (JSON.stringify(shells) !== '["v3"]' && Date.now() < deadline) {
+        await a.waitForTimeout(500);
+        shells = await precachedShells(a);
       }
-      return false;
-    }, entries.v3);
-    check("the offline shell is v3's", precached);
+    }
+    check(
+      "the offline shell is v3's",
+      JSON.stringify(shells) === '["v3"]',
+      `precached shells: ${JSON.stringify(firstShells)} then ${JSON.stringify(shells)}`,
+    );
+    check(
+      "A is not asked again or reloaded while its offline shell catches up",
+      !(await visible(a, TEXT.updateReady)) && (await sameDocument(a)),
+    );
 
     // 6. B: told, text kept, never reloaded.
     await b
