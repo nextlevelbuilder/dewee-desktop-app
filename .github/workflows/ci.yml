@@ -73,6 +73,17 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'tests/e2e/desktop-escape/**'
               - 'tests/e2e/desktop-end-session/**'
+              # Density: the tokens, the Settings control and the start-up script the density
+              # test checks on the same build.
+              - 'packages/ui/src/tokens.css'
+              - 'packages/ui/src/segmented.tsx'
+              - 'packages/app-core/src/screens/settings/appearance-section.tsx'
+              - 'packages/app-core/src/screens/settings/messages.ts'
+              - 'packages/app-core/src/screens/settings/settings-nav.tsx'
+              - 'packages/app-core/src/screens/settings/index.tsx'
+              - 'packages/core/src/early-preferences*.ts'
+              - 'packages/core/src/preferences.ts'
+              - 'tests/e2e/desktop-density/**'
               - '.github/workflows/desktop-escape.yml'
               - '.github/workflows/ci.yml'
             workflows:
