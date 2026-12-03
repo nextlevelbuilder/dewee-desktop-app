@@ -136,6 +136,8 @@ The checkbox appears only for an origin the operating system trusts. When the pe
 - that CA's subject, SPKI hash and validity;
 - the buttons "Pin this CA" and Cancel.
 
+If the origin already has pins, the probe must also pass them (§4.2), not only the operating system's verifier. The window then offers only another CA on the path the existing pins accepted, for example the root above a pinned intermediate. A CA the existing pins refuse can never be added from this window; that case is a mismatch (§6.3). A person rotates to a new CA by removing the pin in Settings and pinning again (decision 4). An administrator expresses a rotation with the managed set (§3).
+
 Only "Pin this CA" stores the pin. Closing the window or pressing Escape is Cancel. The platform may make "Pin this CA" the default button. That is acceptable, because a pin only narrows trust: the worst case of an unintended pin is a refused server, which the person can undo in Settings.
 
 The first confirmation is **trust on first use**: if the network already intercepts at that moment, the person pins the interceptor. The window says to compare the hash with the one the administrator gave.
@@ -157,7 +159,7 @@ The window shows the origin, the pinned hash and the hash now presented, and it 
 ## 8. Storage
 
 - **File.** Proposal: the app data file `tls-pins.json`, next to the existing tombstones file (`auth_commands.rs`). Only the host writes it.
-- **Entries.** At most 20 origins. Each holds the origin and its set of 1 to 3 pins. Each pin holds the SPKI hash, the CA subject (cleaned as in §6) and the time it was pinned. Confirming a new CA for an origin that already has a pin adds it to the set; removal works per pin or for the whole origin.
+- **Entries.** At most 20 origins. Each holds the origin and its set of 1 to 3 pins. Each pin holds the SPKI hash, the CA subject (cleaned as in §6) and the time it was pinned. A person can add a pin to an origin that already has one only through §6.2, whose probe must pass the existing pins, so the set never gains a CA the current pins refuse. Removal works per pin or for the whole origin.
 - **Tampering.** Editing the file can only remove pins, which returns the server to operating-system trust, or add one. An added pin either refuses connections to that server or, inside a set, accepts one more CA that the operating system already trusts. It can never add trust beyond the operating system's, so the file is not kept in the secure store.
 
 An administrator's pins are never written to the file; they are read from the policy at each start. When both exist for an origin, the administrator's set is used and the person's is not applied.
@@ -174,7 +176,8 @@ Fixtures are a test root, an intermediate and leaves made with `openssl` by a ch
 - A wrong SPKI pin is refused, even though the base verifier accepts.
 - A pinned CA that is expired, or not yet valid, is refused at the given `now`, even when the base verifier accepts.
 - A pin equal to the leaf's own key never matches.
-- In a set of pins, any one matching is accepted, and none matching is refused. Zero pins, four pins, a duplicate, and the `sha256//` form are each refused.
+- In a set of pins, any one matching is accepted, and none matching is refused.
+- Adding a pin to a pinned origin: refused when the probe's chain does not pass the existing pins, even when the operating system trusts it. Zero pins, four pins, a duplicate, and the `sha256//` form are each refused.
 - A host-name mismatch under the pinned CA is refused.
 - A leaf renewal under the same CA is accepted, with no prompt.
 - A pinned CA appended beside an unrelated chain is refused.
