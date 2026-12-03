@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createCapabilities, createPreferences, createSignedOutTransport, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import {
@@ -14,6 +14,7 @@ import {
   stopForSessionEnd,
   useDeviceControl,
 } from "./device-control";
+import { onMac } from "./shortcut-platform.test-utils";
 
 const runtime: Runtime = {
   platform: "desktop",
@@ -88,6 +89,19 @@ describe("device stop lane", () => {
     expect(screen.queryByText("Nothing is running, so there was nothing to stop.")).toBeNull();
   });
 
+  it.each([
+    { name: "Windows, Linux and the web", mac: false, aria: "Control+Shift+.", label: "Ctrl+Shift+.", spoken: "Shortcut Ctrl+Shift+." },
+    { name: "macOS", mac: true, aria: "Meta+Shift+.", label: "⇧⌘.", spoken: "Shortcut Shift+Command+." },
+  ])("labels the Stop button's shortcut on $name", ({ mac, aria, label, spoken }) => {
+    if (mac) onMac();
+    controlStarted(session(async () => {}));
+    renderLane();
+    const button = within(screen.getByRole("region", { name: "Device control" })).getByRole("button", { name: /Stop now/ });
+    expect(button.getAttribute("aria-keyshortcuts")).toBe(aria);
+    expect(button.querySelector('.mono[aria-hidden="true"]')?.textContent).toBe(label);
+    expect(button.querySelector(".sr")?.textContent).toBe(spoken);
+  });
+
   it("shows who controls which device and stops it from the button or the shortcut", async () => {
     const stop = vi.fn(async () => {});
     controlStarted(session(stop));
@@ -95,6 +109,9 @@ describe("device stop lane", () => {
     const bar = screen.getByRole("region", { name: "Device control" });
     expect(bar.textContent).toContain("Mây is using MacBook của Duy");
     expect(bar.textContent).toContain("Safari · 4 min left");
+    const button = within(bar).getByRole("button", { name: /Stop now/ });
+    expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+Shift+.");
+    expect(button.textContent).toContain("Ctrl+Shift+.");
     await act(async () => pressStop());
     expect(stop).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();

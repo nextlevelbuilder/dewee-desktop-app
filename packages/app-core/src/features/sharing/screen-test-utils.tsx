@@ -16,6 +16,7 @@ import type { ComponentType } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
+import { DeviceStopLane, useDeviceControl } from "../../shell/device-control";
 import { useSession } from "../../shell/session";
 import { demoHandlers } from "./demo";
 
@@ -34,6 +35,8 @@ export interface SetupOptions {
   handlers?: Partial<Record<ClientMethod, FixtureHandler>>;
   /** What the transport reports as its state; the fixture transport alone is always connected. */
   connection?: ConnectionState;
+  /** Also mount the app-wide device stop lane beside the router, as the app does. */
+  stopLane?: boolean;
 }
 
 export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
@@ -58,6 +61,7 @@ export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
           <Route path={path} element={<Screen />} />
         </Routes>
       </MemoryRouter>
+      {opts.stopLane && <DeviceStopLane />}
     </RuntimeProvider>,
   );
   return { request };
@@ -84,6 +88,7 @@ export const nativeDisabled = (el: HTMLElement) => (el as HTMLButtonElement).dis
 export function registerScreenTestEnv() {
   beforeEach(() => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener() {}, removeEventListener() {} });
+    useDeviceControl.setState({ session: null, stopping: false, redacted: false, outcome: null });
   });
   afterEach(cleanup);
 }
