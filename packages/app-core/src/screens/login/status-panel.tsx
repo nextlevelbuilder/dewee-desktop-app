@@ -1,5 +1,5 @@
 import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
-import { type Ref, type RefObject, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { type Ref, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
 import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
@@ -142,18 +142,37 @@ export function HandoffCard({
  */
 function useFocusKeptIn(card: RefObject<HTMLElement | null>, heading: RefObject<HTMLElement | null>) {
   const inside = useRef(false);
+  // What lost focus to nowhere and is not yet settled. Settled by the next render or
+  // microtask, whichever comes first, never by a timer a render could overtake.
+  const left = useRef<Node | null>(null);
+  const settle = useCallback(() => {
+    const from = left.current;
+    if (!from) return;
+    left.current = null;
+    // Still attached: the person blurred it. Detached: lost with the element that held it.
+    inside.current = !from.isConnected;
+  }, []);
   useEffect(() => {
     const el = card.current;
     if (!el) return;
     const onIn = () => {
+      left.current = null;
       inside.current = true;
     };
     const onOut = (e: FocusEvent) => {
-      const from = e.target;
-      // Once focus settles: still in the card, or lost with the element that held it.
-      setTimeout(() => {
-        inside.current = el.contains(document.activeElement) || (from instanceof Node && !from.isConnected);
-      });
+      const to = e.relatedTarget;
+      if (to instanceof Node) {
+        left.current = null;
+        inside.current = el.contains(to);
+        return;
+      }
+      // The window lost focus; the card's element keeps it, so nothing changed here.
+      if (!document.hasFocus()) return;
+      // Some engines report removing the focused element as a focusout while it is still
+      // attached, so whether this was a blur is known only after the current render.
+      left.current = e.target instanceof Node ? e.target : null;
+      if (!left.current) inside.current = false;
+      else queueMicrotask(settle);
     };
     el.addEventListener("focusin", onIn);
     el.addEventListener("focusout", onOut);
@@ -161,8 +180,9 @@ function useFocusKeptIn(card: RefObject<HTMLElement | null>, heading: RefObject<
       el.removeEventListener("focusin", onIn);
       el.removeEventListener("focusout", onOut);
     };
-  }, [card]);
+  }, [card, settle]);
   useLayoutEffect(() => {
+    settle();
     if (!inside.current) return;
     const now = document.activeElement;
     if (now && now !== document.body && now.isConnected) return;

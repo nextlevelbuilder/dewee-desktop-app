@@ -564,6 +564,59 @@ describe("signing out an account the organization excludes", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("does not take focus back when the card re-renders right after the person blurred it", async () => {
+    const fake = storing([OTHER], undefined, 20);
+    const list = scripted(fake);
+    const loads = list.getMockImplementation();
+    list.mockImplementation(async () => {
+      throw new Error("store unavailable");
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), fake.adapter);
+    await failedToLoad();
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    await settled();
+    if (loads) list.mockImplementation(loads);
+    // The person clicks an empty part of the page; the card re-renders before any timer runs.
+    retry.blur();
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(document.body);
+    await screen.findByLabelText("Switch to Minh · Other");
+    await settled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("returns focus to the heading when the engine reports removing what held it as a focusout", async () => {
+    const fake = storing([OTHER], undefined, 20);
+    const list = scripted(fake);
+    const loads = list.getMockImplementation();
+    list.mockImplementation(async () => {
+      throw new Error("store unavailable");
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), fake.adapter);
+    await failedToLoad();
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    await settled();
+    if (loads) list.mockImplementation(loads);
+    // Like some engines, report the focused element's removal while it is still attached.
+    const removeChild = Node.prototype.removeChild;
+    const spy = vi.spyOn(Node.prototype, "removeChild").mockImplementation(function <T extends Node>(this: Node, child: T) {
+      const held = document.activeElement;
+      if (held && child.contains(held)) held.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      return removeChild.call(this, child) as T;
+    });
+    try {
+      fireEvent.click(retry);
+      await screen.findByLabelText("Switch to Minh · Other");
+      await settled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement?.textContent).toMatch(/^Accounts (on this computer|in this browser)$/);
+  });
+
   it("leaves focus the person moved out of the accounts card where it is", async () => {
     const out = deferred();
     const fake = storing([OTHER, THIRD], async (id, drop) => {
