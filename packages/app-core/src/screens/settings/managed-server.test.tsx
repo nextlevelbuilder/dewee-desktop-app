@@ -10,7 +10,7 @@ beforeAll(stubMatchMedia);
 afterEach(cleanup);
 
 const CORP = { origin: "https://chat.corp.example", host: "chat.corp.example", cloud: false };
-const FACTS = { restoreSkipped: null, excludedAccounts: [], log: null };
+const FACTS = { restoreSkipped: null, excludedAccounts: [], log: null, pinNotEnforced: false };
 
 function renderSettings(managedServer?: ManagedServer, locale: "en" | "vi" = "en") {
   const { runtime } = createTestRuntime({ demo: false, locale });
@@ -24,6 +24,17 @@ describe("the organization's server in Settings", () => {
     expect(screen.getByText("Server · chat.corp.example")).toBeTruthy();
     expect(screen.getByText("Set by your organization")).toBeTruthy();
     expect(screen.getByText("This computer only uses this server.")).toBeTruthy();
+  });
+
+  it("says when the organization's pin is not enforced by this version, in English and Vietnamese", () => {
+    renderSettings({ state: "set", server: CORP, locked: true, ...FACTS });
+    expect(screen.queryByText(settingsMessages.en.managedPinNotEnforced)).toBeNull();
+    cleanup();
+    renderSettings({ state: "set", server: CORP, locked: true, ...FACTS, pinNotEnforced: true });
+    expect(screen.getByText(settingsMessages.en.managedPinNotEnforced)).toBeTruthy();
+    cleanup();
+    renderSettings({ state: "set", server: CORP, locked: false, ...FACTS, pinNotEnforced: true }, "vi");
+    expect(screen.getByText(settingsMessages.vi.managedPinNotEnforced)).toBeTruthy();
   });
 
   it("says a preselected server can be changed", () => {

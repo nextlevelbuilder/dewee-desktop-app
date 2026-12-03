@@ -22,6 +22,8 @@ interface ManagedServerFacts {
   excludedAccounts: readonly string[];
   /** The local log file that holds the reason, when the host has one. */
   log: string | null;
+  /** The organization set a certificate pin that this version does not enforce. */
+  pinNotEnforced: boolean;
 }
 
 export type ManagedServer = ManagedServerFacts &
@@ -62,7 +64,13 @@ export function parseManagedServer(value: unknown): ManagedServer | null {
   const restoreSkipped = nullableString(v.restoreSkipped);
   const log = nullableString(v.log);
   if (restoreSkipped === undefined || log === undefined || !isStringList(v.excludedAccounts)) return null;
-  const facts: ManagedServerFacts = { restoreSkipped, excludedAccounts: v.excludedAccounts, log };
+  // Shown, never enforced here: anything but `true` shows nothing.
+  const facts: ManagedServerFacts = {
+    restoreSkipped,
+    excludedAccounts: v.excludedAccounts,
+    log,
+    pinNotEnforced: v.pinNotEnforced === true,
+  };
   switch (v.state) {
     case "absent":
       return { state: "absent", ...facts };

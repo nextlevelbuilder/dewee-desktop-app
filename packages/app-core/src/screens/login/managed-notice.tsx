@@ -69,6 +69,7 @@ export function PresetNote({ describedId }: { describedId: string }) {
     <div className="card pad col s13" style={{ gap: 6, alignItems: "flex-start" }}>
       <Chip tone="neutral">{t("presetLabel")}</Chip>
       <span id={describedId}>{locked ? t("presetLocked") : `${t("presetLead", { host: preset.host })} ${t("presetHint")}`}</span>
+      {managedServer?.pinNotEnforced && <span className="small muted">{t("presetPinNotEnforced")}</span>}
     </div>
   );
 }

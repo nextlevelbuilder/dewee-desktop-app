@@ -38,6 +38,14 @@ base64 = "0.23"
 # Used from Rust only, to say why a build cannot start; the WebView gets no dialog
 # permission.
 tauri-plugin-dialog = "2"
+# Pinning a server to a CA (auth/pinning.rs). The same rustls and features reqwest already
+# uses, so `tls_backend_preconfigured` recognises the config and no second crypto provider
+# is built; the platform verifier stays the base check; webpki builds the path through the
+# pinned CA; x509-cert reads that CA's validity. Nothing here adds trust.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+rustls-platform-verifier = "0.7"
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
 # Linux: the sign-in listener compares each connection's owner with this process's
 # effective uid.
@@ -59,10 +67,17 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Shutdown", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
+[features]
+# Applies certificate pins (auth/tls_pins.rs). Off until its security review passes: a
+# build without it applies no pin and logs that an organization's pin is not enforced.
+tls-pinning = []
+
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt-multi-thread"] }
 # Tauri's mock runtime, to build the app menu and drive Quit in tests.
 tauri = { version = "2", features = ["test"] }
+# Test CAs and server keys, made while the tests run; no key is committed.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 
 # AppKit menus can only be built on the main thread, where a test without the standard
 # harness runs its own `main`.

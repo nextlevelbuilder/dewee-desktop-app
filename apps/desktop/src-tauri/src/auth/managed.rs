@@ -48,6 +48,13 @@ pub enum PolicyValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertificatePin(pub [u8; 32]);
 
+impl std::fmt::Display for CertificatePin {
+    /// The pin as policies and the pin file write it: `sha256/` and the base64 hash.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "sha256/{}", STANDARD.encode(self.0))
+    }
+}
+
 /// Most pins one value may hold: the current CA key and the keys it rotates to.
 pub const MAX_PINS: usize = 3;
 /// The app's log file, in its log folder (`PathResolver::app_log_dir`).
@@ -306,7 +313,7 @@ fn server_origin(raw: &str) -> Result<String, String> {
 }
 
 /// 1 to `MAX_PINS` distinct pins separated by `;`, each `sha256/<base64 of 32 bytes>`.
-fn certificate_pins(raw: &str) -> Result<Vec<CertificatePin>, String> {
+pub(crate) fn certificate_pins(raw: &str) -> Result<Vec<CertificatePin>, String> {
     let mut pins = Vec::new();
     for entry in raw.split(';').map(str::trim) {
         if entry.is_empty() {
