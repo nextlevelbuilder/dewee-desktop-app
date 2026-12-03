@@ -1,6 +1,7 @@
+import type { ManagedServer } from "@dewee/app-core";
 import { describe, expect, it, vi } from "vitest";
 import type { HostBridge } from "./desktop-session";
-import { loadManagedServer } from "./managed-server";
+import { loadManagedServer, MANAGED_SERVER_WAIT_MS } from "./managed-server";
 
 function bridge(answer: () => unknown): HostBridge & { commands: string[] } {
   const commands: string[] = [];
@@ -43,6 +44,31 @@ describe("loadManagedServer", () => {
       expect(warn).toHaveBeenCalled();
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it("goes on without a policy when the host does not answer in time", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const host = bridge(() => new Promise(() => {}));
+      let settled: ManagedServer | null | undefined;
+      void loadManagedServer(host).then((value) => {
+        settled = value;
+      });
+      await vi.advanceTimersByTimeAsync(MANAGED_SERVER_WAIT_MS - 1);
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBeNull();
+      expect(warn).toHaveBeenCalled();
+      // An answer just inside the limit is kept.
+      const slow = bridge(() => new Promise((resolve) => setTimeout(() => resolve(LOCKED), MANAGED_SERVER_WAIT_MS - 1)));
+      const kept = loadManagedServer(slow);
+      await vi.advanceTimersByTimeAsync(MANAGED_SERVER_WAIT_MS);
+      expect(await kept).toEqual(LOCKED);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
     }
   });
 
