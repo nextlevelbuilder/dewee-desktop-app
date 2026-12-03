@@ -1,13 +1,15 @@
 import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
-import { type Ref, useId } from "react";
+import { type Ref, useId, useRef } from "react";
 import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
 import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
+import { useSignInAdapter } from "../../features/start/sign-in-adapter";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
+import { RemoveExcludedAccount, useAccountRemovals } from "./remove-excluded-account";
 import { useErrorText } from "./sign-in-text";
 
 /** The handoff card: explains, waits for the browser, or reports the outcome. */
@@ -146,13 +148,27 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const allowed = lockedServer(managedServer);
   const lockedNote = allowed ? t("accountLocked", { host: allowed.host }) : t("accountLockedNone");
   const lockedNoteId = useId();
+  const heading = useRef<HTMLDivElement>(null);
+  const { adapter } = useSignInAdapter();
+  const removals = useAccountRemovals({
+    adapter,
+    accounts: signIn.accounts,
+    failed: signIn.accountsFailed,
+    reload: signIn.reloadAccounts,
+    heading,
+  });
+  // A removed account leaves at once; the reload keeps the other rows until its list arrives.
+  const listed = signIn.accounts?.filter((a) => removals.shown(a.id)) ?? null;
   return (
     <div className="card pad col">
       <div className="row">
-        <div className="eyebrow grow">{platform === "desktop" ? t("accounts") : t("accountsBrowser")}</div>
+        {/* Focus lands here once a removed account's row is gone. */}
+        <div ref={heading} tabIndex={-1} className="eyebrow grow">
+          {platform === "desktop" ? t("accounts") : t("accountsBrowser")}
+        </div>
         {signIn.simulated && signIn.accounts && signIn.accounts.length > 0 && <SampleBadge show />}
       </div>
-      {signIn.accounts === null ? (
+      {listed === null ? (
         <Skeleton lines={2} />
       ) : signIn.accountsFailed ? (
         <div className="row wrap s13" role="alert">
@@ -161,37 +177,42 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
             {ts("retry")}
           </Button>
         </div>
-      ) : signIn.accounts.length === 0 ? (
+      ) : listed.length === 0 ? (
         <div className="s13 sub">{t("accountsEmpty")}</div>
       ) : (
-        signIn.accounts.map((a) => {
+        listed.map((a) => {
           const label = a.workspace ? `${a.user.name} · ${a.workspace.name}` : a.user.name;
           const isExcluded = allExcluded || excluded.has(a.id);
           return (
-            <div key={a.id} className="row">
+            <div key={a.id} className="row" style={{ alignItems: "flex-start" }}>
               <Avatar name={a.user.name} hue={a.server === "self-hosted" ? "orange" : undefined} />
-              <div className="grow" style={{ minWidth: 0 }}>
+              <div className="grow col" style={{ minWidth: 0, gap: 2 }}>
                 <div style={{ fontWeight: 600 }}>{label}</div>
                 <div className="small muted">
                   {a.server === "cloud" ? `${t("cloud")} · ${a.where}` : `${a.where} · ${t("selfHostedLabel")}`}
                 </div>
                 {isExcluded && (
-                  <div id={`${lockedNoteId}-${a.id}`} className="small muted">
-                    {lockedNote}
-                  </div>
+                  <>
+                    <div id={`${lockedNoteId}-${a.id}`} className="small muted">
+                      {lockedNote}
+                    </div>
+                    {/* Under the note, so a narrow card keeps the text readable. */}
+                    <div className="row wrap" style={{ gap: 8, marginTop: 4 }}>
+                      {/* Off, not disabled: keyboard and screen reader users still reach it and hear why. */}
+                      <Button
+                        small
+                        aria-disabled="true"
+                        aria-label={t("switchTo", { account: label })}
+                        aria-describedby={`${lockedNoteId}-${a.id}`}
+                      >
+                        {t("switch")}
+                      </Button>
+                      <RemoveExcludedAccount account={a} label={label} disabled={busy} removals={removals} />
+                    </div>
+                  </>
                 )}
               </div>
-              {isExcluded ? (
-                // Off, not disabled: keyboard and screen reader users still reach it and hear why.
-                <Button
-                  small
-                  aria-disabled="true"
-                  aria-label={t("switchTo", { account: label })}
-                  aria-describedby={`${lockedNoteId}-${a.id}`}
-                >
-                  {t("switch")}
-                </Button>
-              ) : (
+              {!isExcluded && (
                 <Button small disabled={busy} aria-label={t("switchTo", { account: label })} onClick={() => signIn.switchTo(a.id)}>
                   {t("switch")}
                 </Button>
@@ -200,6 +221,10 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
           );
         })
       )}
+      {/* Mounted while empty, so a removal's outcome is announced; the rows reload under it. */}
+      <div className="small" aria-live="polite" aria-atomic="true">
+        {removals.said}
+      </div>
       {signIn.status !== "unavailable" && <div className="small muted">{t("accountsNote")}</div>}
     </div>
   );

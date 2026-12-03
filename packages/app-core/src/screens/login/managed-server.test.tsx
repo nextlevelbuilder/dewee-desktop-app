@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ManagedServer } from "../../features/start/managed-server";
 import type { SignInAdapter } from "../../features/start/sign-in-adapter";
@@ -151,6 +151,431 @@ describe("a locked preset", () => {
     fireEvent.click(screen.getByText(loginMessages.vi.continue));
     await settle();
     expect(screen.getByText("Tổ chức của bạn chỉ cho phép dùng chat.corp.example:8443 trên máy tính này.")).toBeTruthy();
+  });
+});
+
+describe("signing out an account the organization excludes", () => {
+  /**
+   * An adapter whose stored list drops an account once its sign-out succeeds. A custom
+   * `signOut` drops it with `drop`. With `listMs`, the list answers after that long, like
+   * a real IPC round-trip, so a reload shows the placeholder for a moment.
+   */
+  function storing(accounts: SignedInAccount[], signOut?: (id: string, drop: (id: string) => void) => Promise<void>, listMs?: number) {
+    let stored = accounts;
+    const drop = (id: string) => {
+      stored = stored.filter((a) => a.id !== id);
+    };
+    const out = vi.fn<SignInAdapter["signOut"]>((id) => (signOut ? signOut(id, drop) : Promise.resolve(drop(id))));
+    const listAccounts =
+      listMs === undefined
+        ? async () => stored
+        : () => new Promise<SignedInAccount[]>((resolve) => setTimeout(() => resolve(stored), listMs));
+    const fake = createFakeAdapter({ listAccounts, signOut: out });
+    return { ...fake, signOut: out };
+  }
+
+  const THIRD: SignedInAccount = {
+    id: "acc-third",
+    user: { id: "u-third", name: "Hoa" },
+    workspace: null,
+    server: "self-hosted",
+    where: "third.example",
+  };
+
+  /** A promise the test settles. */
+  function deferred() {
+    let resolve!: () => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const removeButton = (label: string) => screen.getByRole("button", { name: `Sign out and remove ${label}` });
+
+  /** Opens the confirmation from the focused button, as a keyboard user does, and confirms. */
+  async function remove(label: string) {
+    const button = await screen.findByRole("button", { name: `Sign out and remove ${label}` });
+    button.focus();
+    fireEvent.click(button);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+  }
+
+  /** Waits until the list reloaded without the removed account, and its effects ran. */
+  async function reloaded() {
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull();
+      expect(screen.getByLabelText("Switch to Hoa")).toBeTruthy();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+  }
+
+  /** The card's live region, which says how the last removal ended. */
+  const said = () => {
+    const card = screen.getByText(/^Accounts (on this computer|in this browser)$/).closest(".card");
+    const region = card?.querySelector('[aria-live="polite"]');
+    if (!region) throw new Error("the accounts card has no live region");
+    return region;
+  };
+
+  it("removes an excluded account and leaves the allowed one", async () => {
+    const { adapter, signOut } = storing([TEST_ACCOUNT, OTHER]);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    // Only the excluded account offers it.
+    expect(await screen.findByRole("button", { name: "Sign out and remove Minh · Other" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign out and remove Lan · Test Workspace" })).toBeNull();
+    await remove("Minh · Other");
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(signOut.mock.calls[0]?.[0]).toBe(OTHER.id);
+    expect(screen.getByLabelText("Switch to Lan · Test Workspace")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps focus on the button while it runs, then moves it to the list heading and says so", async () => {
+    const out = deferred();
+    const { adapter } = storing([TEST_ACCOUNT, OTHER], async (id, drop) => {
+      await out.promise;
+      drop(id);
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    await remove("Minh · Other");
+    expect(said().textContent).toBe("");
+    // Busy, not disabled: the dialog hands focus back to the button, which ignores clicks.
+    const button = removeButton("Minh · Other");
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(button.textContent).toBe("Removing…");
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => out.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    expect(document.activeElement?.textContent).toMatch(/^Accounts (on this computer|in this browser)$/);
+    expect(said().textContent).toBe("Minh · Other is signed out and removed from this device.");
+  });
+
+  it("says so when the account is still stored, keeps it listed, and returns lost focus to its button", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // The host could not read the account's sign-in, so it signed nothing out.
+      const out = deferred();
+      const { adapter } = storing([OTHER], () => out.promise);
+      renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+      await remove("Minh · Other");
+      (document.activeElement as HTMLElement).blur();
+      await act(async () => out.reject(new SignInFailure("secure-store")));
+      expect((await screen.findByRole("alert")).textContent).toBe("Couldn't remove Minh · Other. It's still on this device; try again.");
+      expect(screen.getByLabelText("Switch to Minh · Other")).toBeTruthy();
+      await waitFor(() => expect(document.activeElement).toBe(removeButton("Minh · Other")));
+      expect(removeButton("Minh · Other").getAttribute("aria-disabled")).toBeNull();
+      expect(said().textContent).toBe("");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("says the saved sign-in is waiting for deletion when the secure store refused it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // As the host does: it withholds the account and deletes the copy later, then reports it.
+      const { adapter } = storing([OTHER], async (id, drop) => {
+        drop(id);
+        throw new SignInFailure("secure-store");
+      });
+      renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+      await remove("Minh · Other");
+      await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+      expect(said().textContent).toBe(
+        "Minh · Other is signed out, but Dewee couldn't delete its saved sign-in from this device's secure storage yet. If it's listed here again, remove it again once this device's secure storage is unlocked.",
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps each removal's state when another one reloads the list", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const third = deferred();
+      const { adapter, signOut } = storing([OTHER, THIRD], async (id, drop) => (id === THIRD.id ? third.promise : drop(id)), 20);
+      renderLogin(locked({ excludedAccounts: [OTHER.id, THIRD.id] }), adapter);
+      await remove("Hoa");
+      await remove("Minh · Other");
+      await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+      // Remounted by the reload, still busy, and it sends no second sign-out.
+      await reloaded();
+      const button = removeButton("Hoa");
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button.textContent).toBe("Removing…");
+      fireEvent.click(button);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await act(async () => third.reject(new SignInFailure("failed")));
+      expect((await screen.findByRole("alert")).textContent).toBe("Couldn't remove Hoa. It's still on this device; try again.");
+      expect(signOut.mock.calls.filter(([id]) => id === THIRD.id)).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps saying a removal failed after the list reloads while the account is still stored", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { adapter } = storing(
+        [OTHER, THIRD],
+        async (id, drop) => {
+          if (id === THIRD.id) throw new SignInFailure("failed");
+          drop(id);
+        },
+        20,
+      );
+      renderLogin(locked({ excludedAccounts: [OTHER.id, THIRD.id] }), adapter);
+      await remove("Hoa");
+      await screen.findByRole("alert");
+      await remove("Minh · Other");
+      await reloaded();
+      expect(screen.getByRole("alert").textContent).toBe("Couldn't remove Hoa. It's still on this device; try again.");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  /** Lets a slowed list answer and the effects after it run. */
+  async function settled() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+  }
+
+  it("keeps another account's open confirmation while a removal reloads the list", async () => {
+    const out = deferred();
+    const { adapter, signOut } = storing(
+      [OTHER, THIRD],
+      async (id, drop) => {
+        if (id === OTHER.id) await out.promise;
+        drop(id);
+      },
+      20,
+    );
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
+    await remove("Minh · Other");
+    const next = await screen.findByRole("button", { name: "Sign out and remove Hoa" });
+    next.focus();
+    fireEvent.click(next);
+    const dialog = screen.getByRole("dialog");
+    await act(async () => out.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    await settled();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(signOut.mock.calls.filter(([id]) => id === THIRD.id)).toHaveLength(0);
+    // Still the question it was: confirming it removes Hoa.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Hoa")).toBeNull());
+  });
+
+  it("keeps focus on another control while a removal reloads the list", async () => {
+    const out = deferred();
+    const { adapter } = storing(
+      [TEST_ACCOUNT, OTHER],
+      async (id, drop) => {
+        await out.promise;
+        drop(id);
+      },
+      20,
+    );
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    await remove("Minh · Other");
+    const allowed = screen.getByLabelText("Switch to Lan · Test Workspace");
+    allowed.focus();
+    await act(async () => out.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    await settled();
+    expect(document.activeElement).toBe(allowed);
+    expect(said().textContent).toBe("Minh · Other is signed out and removed from this device.");
+  });
+
+  it("keeps focus on another busy removal while one finishes", async () => {
+    const first = deferred();
+    const second = deferred();
+    const { adapter } = storing(
+      [OTHER, THIRD],
+      async (id, drop) => {
+        await (id === OTHER.id ? first.promise : second.promise);
+        drop(id);
+      },
+      20,
+    );
+    renderLogin(locked({ excludedAccounts: [OTHER.id, THIRD.id] }), adapter);
+    await remove("Minh · Other");
+    await remove("Hoa");
+    const busy = removeButton("Hoa");
+    expect(document.activeElement).toBe(busy);
+    await act(async () => first.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    await settled();
+    expect(document.activeElement).toBe(busy);
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => second.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Hoa")).toBeNull());
+  });
+
+  it("takes a removed account off the list at once, before the reloaded list arrives", async () => {
+    const { adapter } = storing([TEST_ACCOUNT, OTHER], undefined, 100);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    await remove("Minh · Other");
+    await waitFor(() => expect(said().textContent).toBe("Minh · Other is signed out and removed from this device."));
+    // The reload is still under way; the rest of the list stays.
+    expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull();
+    expect(screen.getByLabelText("Switch to Lan · Test Workspace")).toBeTruthy();
+  });
+
+  it("clears the last outcome at the next action, so the same outcome is said again", async () => {
+    const { adapter } = storing([OTHER, THIRD], undefined, 20);
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
+    await remove("Minh · Other");
+    await waitFor(() => expect(said().textContent).toBe("Minh · Other is signed out and removed from this device."));
+    await settled();
+    fireEvent.click(removeButton("Hoa"));
+    expect(said().textContent).toBe("");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(said().textContent).toBe("");
+  });
+
+  /** Lets the test script the stored list's next answers, after the defaults of `storing`. */
+  function scripted(fake: ReturnType<typeof storing>) {
+    const list = vi.fn(fake.adapter.listAccounts);
+    fake.adapter.listAccounts = list;
+    return list;
+  }
+  const failedToLoad = () => screen.findByText("Couldn't load the accounts on this device.");
+
+  it("does not reopen a confirmation by itself after a failed reload and Try again", async () => {
+    const out = deferred();
+    const fake = storing([OTHER, THIRD], async (id, drop) => {
+      if (id === OTHER.id) await out.promise;
+      drop(id);
+    });
+    const list = scripted(fake);
+    renderLogin(invalid({ excludedAccounts: [] }), fake.adapter);
+    await remove("Minh · Other");
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out and remove Hoa" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    // The removal's own check reads the list; the reload after it fails.
+    list
+      .mockImplementationOnce(async () => [THIRD])
+      .mockImplementationOnce(async () => {
+        throw new Error("store unavailable");
+      });
+    await act(async () => out.resolve());
+    await failedToLoad();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByLabelText("Switch to Hoa");
+    await settled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fake.signOut.mock.calls.filter(([id]) => id === THIRD.id)).toHaveLength(0);
+  });
+
+  it("keeps saying a removal failed through a failed reload", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fake = storing([OTHER, THIRD], async (id, drop) => {
+        if (id === THIRD.id) throw new SignInFailure("failed");
+        drop(id);
+      });
+      const list = scripted(fake);
+      renderLogin(invalid({ excludedAccounts: [] }), fake.adapter);
+      await remove("Hoa");
+      await screen.findByText("Couldn't remove Hoa. It's still on this device; try again.");
+      list
+        .mockImplementationOnce(async () => [THIRD])
+        .mockImplementationOnce(async () => {
+          throw new Error("store unavailable");
+        });
+      await remove("Minh · Other");
+      await failedToLoad();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByLabelText("Switch to Hoa");
+      await settled();
+      expect(screen.getByText("Couldn't remove Hoa. It's still on this device; try again.").getAttribute("role")).toBe("alert");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("shows a removed account again when a later list has it", async () => {
+    const fake = storing([TEST_ACCOUNT, OTHER]);
+    const list = scripted(fake);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), fake.adapter);
+    await screen.findByLabelText("Switch to Minh · Other");
+    // Gone when the removal checks; back by the time the list reloads.
+    list.mockImplementationOnce(async () => [TEST_ACCOUNT]).mockImplementationOnce(async () => [TEST_ACCOUNT, OTHER]);
+    await remove("Minh · Other");
+    await waitFor(() => expect(said().textContent).toBe("Minh · Other is signed out and removed from this device."));
+    await settled();
+    expect(screen.getByLabelText("Switch to Minh · Other")).toBeTruthy();
+  });
+
+  it("shows the placeholder while Try again loads the list", async () => {
+    const fake = storing([OTHER], undefined, 20);
+    const loads = fake.adapter.listAccounts;
+    const list = scripted(fake);
+    // Every first load fails (StrictMode runs the load twice); Try again then succeeds.
+    list.mockImplementation(async () => {
+      throw new Error("store unavailable");
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), fake.adapter);
+    await failedToLoad();
+    list.mockImplementation(loads);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const card = screen.getByText(/^Accounts (on this computer|in this browser)$/).closest(".card");
+    expect(card?.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(screen.queryByText("Couldn't load the accounts on this device.")).toBeNull();
+    await screen.findByLabelText("Switch to Minh · Other");
+  });
+
+  it("asks first, and cancelling changes nothing", async () => {
+    const { adapter, signOut } = storing([OTHER]);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out and remove Minh · Other" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain(loginMessages.en.removeExcludedBody);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(signOut).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Switch to Minh · Other")).toBeTruthy();
+  });
+
+  it("is offered for every account when the policy cannot be used", async () => {
+    const { adapter } = storing([TEST_ACCOUNT, OTHER, THIRD]);
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
+    for (const label of ["Lan · Test Workspace", "Minh · Other", "Hoa"]) {
+      expect(await screen.findByRole("button", { name: `Sign out and remove ${label}` })).toBeTruthy();
+      expect(screen.getByLabelText(`Switch to ${label}`).getAttribute("aria-disabled")).toBe("true");
+    }
+  });
+
+  it("is not offered when no account is excluded", async () => {
+    const { adapter } = storing([TEST_ACCOUNT, OTHER]);
+    renderLogin(undefined, adapter);
+    await screen.findByLabelText("Switch to Minh · Other");
+    expect(screen.queryByRole("button", { name: /Sign out and remove/ })).toBeNull();
+    cleanup();
+    renderLogin(locked(), storing([TEST_ACCOUNT, OTHER]).adapter);
+    await screen.findByLabelText("Switch to Minh · Other");
+    expect(screen.queryByRole("button", { name: /Sign out and remove/ })).toBeNull();
+  });
+
+  it("is shown in Vietnamese", async () => {
+    const { adapter } = storing([OTHER]);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter, { locale: "vi" });
+    const button = await screen.findByRole("button", { name: "Đăng xuất và xóa Minh · Other" });
+    expect(button.textContent).toBe(loginMessages.vi.removeExcluded);
   });
 });
 
