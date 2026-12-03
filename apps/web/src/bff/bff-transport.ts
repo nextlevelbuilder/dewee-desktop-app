@@ -83,7 +83,7 @@ function params(v: unknown): Params {
 }
 
 /** Splits a server-sent event stream into frames with JSON data; malformed frames are skipped. */
-export async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<RelayFrame> {
+async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<RelayFrame> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

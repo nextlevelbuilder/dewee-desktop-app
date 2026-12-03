@@ -1,5 +1,5 @@
 import { RpcError } from "@dewee/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BffClient } from "./bff-client";
 import { BffTransport, type WorkspaceSource } from "./bff-transport";
 
@@ -25,13 +25,17 @@ function transport(answer: (path: string) => Response) {
   return { transport: new BffTransport(new BffClient({ fetch }), openWorkspace), paths };
 }
 
+const STREAM = "/bff/api/workspaces/ws_1/chat/stream";
+
+/** Sends one message and collects its `agent` events up to the run's final one. */
 async function follow(frames: [string, unknown][]) {
-  const { transport: t } = transport(() => sse(frames));
+  const { transport: t, paths } = transport(() => sse(frames));
   const events: Record<string, unknown>[] = [];
   t.subscribe("agent", (e) => events.push(e as Record<string, unknown>));
   await t.request("chat.send", { agentId: "super-agent", sessionKey: "k", message: "Hi" });
-  // The stream is read after the send resolves; let it drain.
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  // The stream is read after the send resolves.
+  await vi.waitFor(() => expect(String(events.at(-1)?.type)).toMatch(/^run\.(completed|failed|cancelled)$/));
+  expect(paths).toEqual([STREAM]);
   return events;
 }
 
@@ -58,7 +62,7 @@ describe("web relay wiring", () => {
   });
 
   it("refuses a send whose first frame is an error, with the relay's code and wait", async () => {
-    const { transport: t } = transport(() =>
+    const { transport: t, paths } = transport(() =>
       sse([["chat.error", { code: "rate_limited", message: "Slow down", retry_after_seconds: 3, recovery_action: "wait" }]]),
     );
     const err = await t.request("chat.send", { agentId: "super-agent", sessionKey: "k", message: "Hi" }).catch((e: unknown) => e);
@@ -69,6 +73,7 @@ describe("web relay wiring", () => {
       details: { relayCode: "rate_limited", recoveryAction: "wait" },
       retryAfterMs: 3000,
     });
+    expect(paths).toEqual([STREAM]);
   });
 
   it("refuses a history position it never handed out before reading the workspace", async () => {
