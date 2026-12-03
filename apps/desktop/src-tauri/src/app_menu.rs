@@ -5,6 +5,9 @@
 
 /// Menu id of the app menu's Quit item (Cmd+Q) on macOS.
 pub(crate) const QUIT_MENU_ID: &str = "dewee-quit";
+/// Menu id of the app menu's Settings… item (Cmd+,) on macOS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const SETTINGS_MENU_ID: &str = "dewee-settings";
 /// The standard macOS menu, with the app menu's Quit (Cmd+Q) replaced and no Services
 /// submenu (see `with_quit_app_menu`). The predefined Quit sends `terminate:`, which
 /// ends the app without asking: tao implements no
@@ -39,6 +42,14 @@ pub(crate) fn with_quit_app_menu<R: tauri::Runtime>(
         authors: config.bundle.publisher.clone().map(|p| vec![p]),
         ..Default::default()
     };
+    // Opens the app's Settings screen (`on_menu_event`), as Cmd+, does in a macOS app.
+    let settings = MenuItem::with_id(
+        app,
+        SETTINGS_MENU_ID,
+        "Settings…",
+        true,
+        Some("CmdOrCtrl+,"),
+    )?;
     let quit = MenuItem::with_id(
         app,
         QUIT_MENU_ID,
@@ -46,7 +57,8 @@ pub(crate) fn with_quit_app_menu<R: tauri::Runtime>(
         true,
         Some("CmdOrCtrl+Q"),
     )?;
-    // The standard macOS app menu (About, Hide, Hide Others, Show All, Quit), with this Quit
+    // The standard macOS app menu (About, Settings…, Hide, Hide Others, Show All, Quit), with
+    // this Quit
     // and without the Services submenu. `Menu::default` has no Show All, so without it Hide
     // Others could not be undone from this menu.
     // With Services in this menu, AppKit took about 3 s to act on the first Cmd+Q of each
@@ -58,6 +70,8 @@ pub(crate) fn with_quit_app_menu<R: tauri::Runtime>(
         true,
         &[
             &PredefinedMenuItem::about(app, None, Some(about))?,
+            &PredefinedMenuItem::separator(app)?,
+            &settings,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, None)?,
             &PredefinedMenuItem::hide_others(app, None)?,

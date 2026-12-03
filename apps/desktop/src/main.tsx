@@ -2,6 +2,7 @@ import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterPro
 import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { followAppMenu } from "./app-menu";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
 import { hostBridge, openUrl } from "./native";
 import { onCloseRequested } from "./window-close";
@@ -46,7 +47,13 @@ async function boot(): Promise<void> {
     // No `pwa`: the desktop app is installed and updated natively, so install and
     // service-worker prompts stay hidden.
   };
-  const app = <App runtime={runtime} router={createRouter("hash")} />;
+  const router = createRouter("hash");
+  // Settings… (Cmd+,) in the macOS app menu opens the Settings screen. Without a native host
+  // (a demo page in a plain browser) there is no menu to follow.
+  followAppMenu(hostBridge.listen, (path) => void router.navigate(path)).catch((error: unknown) =>
+    console.warn("Dewee could not follow the app menu", error),
+  );
+  const app = <App runtime={runtime} router={router} />;
   createRoot(document.getElementById("root")!).render(
     <StrictMode>{session ? <SignInAdapterProvider adapter={session.adapter}>{app}</SignInAdapterProvider> : app}</StrictMode>,
   );

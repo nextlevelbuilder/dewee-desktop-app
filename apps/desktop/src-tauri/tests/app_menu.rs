@@ -8,7 +8,7 @@
 #[path = "../src/app_menu.rs"]
 mod app_menu;
 
-use app_menu::{macos_menu, with_quit_app_menu, QUIT_MENU_ID};
+use app_menu::{macos_menu, with_quit_app_menu, QUIT_MENU_ID, SETTINGS_MENU_ID};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::ExitCode;
 use tauri::menu::{Menu, MenuItemKind, PredefinedMenuItem, Submenu};
@@ -65,16 +65,26 @@ fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
         1
     );
 
-    // Exactly About, separator, Hide, Hide Others, Show All, separator and Quit, with no
-    // Services submenu: with Services in this menu, AppKit acted on the first Cmd+Q of each
-    // process about 3 s late. Predefined items expose no kind at run time, so each is matched
-    // by the label the same constructor gives it here (labels differ by platform, not between
-    // these kinds); `the_app_menu_items_come_from_their_predefined_constructors` pins the kind.
+    // Exactly About, separator, Settings…, separator, Hide, Hide Others, Show All, separator
+    // and Quit, with no Services submenu: with Services in this menu, AppKit acted on the
+    // first Cmd+Q of each process about 3 s late. Predefined items expose no kind at run time,
+    // so each is matched by the label the same constructor gives it here (labels differ by
+    // platform, not between these kinds); the constructor check below pins the kind.
+    //
+    // Settings… (third) is this app's own item: Cmd+, opens the Settings screen.
+    let settings = app_items[2]
+        .as_menuitem()
+        .expect("Settings… is a plain item that opens the app's screen");
+    assert_eq!(settings.id().as_ref(), SETTINGS_MENU_ID);
+    assert_eq!(settings.text().unwrap(), "Settings…");
+    let mut app_items = app_items.clone();
+    app_items.remove(2);
     let expected = [
         (
             "About",
             PredefinedMenuItem::about(handle, None, None).unwrap(),
         ),
+        ("separator", PredefinedMenuItem::separator(handle).unwrap()),
         ("separator", PredefinedMenuItem::separator(handle).unwrap()),
         ("Hide", PredefinedMenuItem::hide(handle, None).unwrap()),
         (
@@ -106,7 +116,7 @@ fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
     assert_eq!(
         app_items.len(),
         expected.len() + 1,
-        "six standard items and Quit"
+        "seven standard items and Quit, besides Settings…"
     );
     for (index, ((what, _), text)) in expected.iter().zip(&expected_texts).enumerate() {
         let item = app_items[index]
@@ -163,6 +173,8 @@ fn the_app_menu_items_come_from_their_predefined_constructors() {
     let items = concat!(
         "&[&PredefinedMenuItem::about(app,None,Some(about))?,",
         "&PredefinedMenuItem::separator(app)?,",
+        "&settings,",
+        "&PredefinedMenuItem::separator(app)?,",
         "&PredefinedMenuItem::hide(app,None)?,",
         "&PredefinedMenuItem::hide_others(app,None)?,",
         "&PredefinedMenuItem::show_all(app,None)?,",
@@ -174,7 +186,13 @@ fn the_app_menu_items_come_from_their_predefined_constructors() {
         1,
         "the app menu items: {items}"
     );
-    assert_eq!(code.matches("PredefinedMenuItem::").count(), 6);
+    assert_eq!(code.matches("PredefinedMenuItem::").count(), 7);
+    // Settings… is this app's item, with the standard Cmd+, shortcut.
+    let settings = concat!(
+        "letsettings=MenuItem::with_id(app,SETTINGS_MENU_ID,\"Settings…\",true,",
+        "Some(\"CmdOrCtrl+,\"),)?;",
+    );
+    assert_eq!(code.matches(settings).count(), 1, "{settings}");
 }
 
 fn main() -> ExitCode {

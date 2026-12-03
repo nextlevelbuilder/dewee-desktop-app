@@ -3,7 +3,7 @@
 //! The host owns credentials, network and OS integration. The WebView reaches only
 //! the commands registered here, each with typed and validated input.
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 mod app_menu;
@@ -12,7 +12,13 @@ mod auth;
 mod auth_commands;
 mod browser;
 
-use app_menu::QUIT_MENU_ID;
+use app_menu::{QUIT_MENU_ID, SETTINGS_MENU_ID};
+
+/// Event the host sends the main window for an app menu action the WebView carries out.
+/// The payload is a fixed action name (`apps/desktop/src/app-menu.ts`), never a path.
+const MENU_EVENT: &str = "dewee://menu";
+/// `MENU_EVENT` action: open the app's Settings screen.
+const OPEN_SETTINGS: &str = "settings";
 
 /// Only absolute http(s) URLs with a host may leave the app for the system browser.
 /// URLs with user info are rejected: `https://dewee.sh@evil.example` looks like a
@@ -47,17 +53,18 @@ enum MenuAction {
     CloseMainWindow,
     /// No window is left to ask: end the app.
     Exit,
+    /// Bring the main window forward and ask it to open the Settings screen.
+    OpenSettings,
 }
 
 fn menu_action(menu_id: &str, has_main_window: bool) -> Option<MenuAction> {
-    if menu_id != QUIT_MENU_ID {
-        return None;
+    match menu_id {
+        QUIT_MENU_ID if has_main_window => Some(MenuAction::CloseMainWindow),
+        QUIT_MENU_ID => Some(MenuAction::Exit),
+        // With no main window there is no screen to open.
+        SETTINGS_MENU_ID if has_main_window => Some(MenuAction::OpenSettings),
+        _ => None,
     }
-    Some(if has_main_window {
-        MenuAction::CloseMainWindow
-    } else {
-        MenuAction::Exit
-    })
 }
 
 fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
@@ -69,7 +76,30 @@ fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
             }
         }
         Some(MenuAction::Exit) => app.exit(0),
+        Some(MenuAction::OpenSettings) => {
+            if let Some(window) = window {
+                open_settings(&window);
+            }
+        }
         None => {}
+    }
+}
+
+/// Bring the main window forward, then ask it to open the Settings screen. A navigation
+/// there goes through the app's router, so unsent work is asked about first.
+fn open_settings<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let steps = [
+        ("restore", window.unminimize()),
+        ("show", window.show()),
+        ("focus", window.set_focus()),
+    ];
+    for (step, result) in steps {
+        if let Err(error) = result {
+            eprintln!("Settings: could not {step} the main window: {error}");
+        }
+    }
+    if let Err(error) = window.emit_to(MAIN_WINDOW, MENU_EVENT, OPEN_SETTINGS) {
+        eprintln!("Settings: could not ask the main window to open Settings: {error}");
     }
 }
 
@@ -168,12 +198,12 @@ pub fn run() {
 mod tests {
     use super::{
         menu_action, on_menu_event, request_close, validate_external_url, MenuAction, QuitWindow,
-        MAIN_WINDOW, QUIT_MENU_ID,
+        MAIN_WINDOW, MENU_EVENT, OPEN_SETTINGS, QUIT_MENU_ID, SETTINGS_MENU_ID,
     };
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+    use tauri::{Listener, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
     #[test]
     fn quit_sends_a_close_request_the_prompt_can_refuse_instead_of_destroying_the_window() {
@@ -286,6 +316,43 @@ mod tests {
     #[test]
     fn quit_ends_the_app_when_no_window_is_left_to_ask() {
         assert_eq!(menu_action(QUIT_MENU_ID, false), Some(MenuAction::Exit));
+    }
+
+    #[test]
+    fn settings_opens_the_settings_screen_in_the_main_window() {
+        assert_eq!(
+            menu_action(SETTINGS_MENU_ID, true),
+            Some(MenuAction::OpenSettings)
+        );
+        assert_eq!(menu_action(SETTINGS_MENU_ID, false), None);
+    }
+
+    #[test]
+    fn settings_asks_the_main_window_for_the_settings_screen() {
+        let app = tauri::test::mock_app();
+        let window = WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
+            .build()
+            .unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        window.listen(MENU_EVENT, move |event| {
+            seen.lock().unwrap().push(event.payload().to_string());
+        });
+        on_menu_event(app.handle(), SETTINGS_MENU_ID);
+        // The WebView follows only the actions it knows (`apps/desktop/src/app-menu.ts`).
+        assert_eq!(*asked.lock().unwrap(), ["\"settings\""]);
+        // Quit's id never asks for Settings.
+        on_menu_event(app.handle(), "copy");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    /// The event and action the host sends are the ones the WebView follows.
+    #[test]
+    fn the_menu_event_matches_what_the_webview_follows() {
+        let webview = include_str!("../../src/app-menu.ts");
+        assert_eq!(MENU_EVENT, "dewee://menu");
+        assert!(webview.contains(&format!("MENU_EVENT = \"{MENU_EVENT}\";")));
+        assert!(webview.contains(&format!("{{ {OPEN_SETTINGS}: \"/settings\" }}")));
     }
 
     #[test]
