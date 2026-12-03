@@ -315,7 +315,7 @@ The same settings are used everywhere:
 | Setting | Type | Meaning |
 | --- | --- | --- |
 | `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces |
-| `ServerCertificatePin` | text | `sha256/` and the base64 of the SHA-256 of the server's CA certificate or SPKI, for per-server certificate trust (not used yet) |
+| `ServerCertificatePin` | text | `sha256/` and the base64 of the SHA-256 of a CA's whole DER `SubjectPublicKeyInfo` (the form `curl --pinnedpubkey` takes), for the per-server certificate pin (not used yet) |
 | `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may trust a certificate for a server in the app. Default true (not used yet) |
 | `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device signs in only to that server. Default false |
 

@@ -17,7 +17,7 @@ use super::issuer::Issuer;
 
 /// The server's https origin.
 pub const SERVER_ORIGIN: &str = "ServerOrigin";
-/// The server's CA certificate or SPKI, as `sha256/<base64 of the 32-byte hash>`.
+/// A CA's key, as `sha256/<base64>` of the SHA-256 of its whole DER `SubjectPublicKeyInfo`.
 pub const SERVER_CERTIFICATE_PIN: &str = "ServerCertificatePin";
 /// Whether a person may trust a certificate for a server in the app (default: yes).
 pub const ALLOW_USER_CERTIFICATE_TRUST: &str = "AllowUserCertificateTrust";
