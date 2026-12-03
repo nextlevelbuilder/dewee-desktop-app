@@ -1,0 +1,16 @@
+{
+  "name": "dewee-pwa-update-test",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Serves three builds of the web app in turn through the local Worker and checks the PWA update flow in real Chromium and WebKit.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.2"
+  }
+}
