@@ -28,7 +28,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,8 +147,20 @@ const inhibited = () => sm("org.gnome.SessionManager.IsInhibited", SM[1], "1") =
 const owned = (name) => call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", name).includes("true");
 
 /** The text the shell shows: every label on screen, in order. */
-function shellLabels() {
+/** The shell's visible labels; a read that fails (the stage changing under it) is tried again. */
+async function shellLabels() {
+  let labels;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    labels = readShellLabels();
+    if (!labels[0]?.startsWith?.("could not read the shell")) return labels;
+    await sleep(1000);
+  }
+  return labels;
+}
+
+function readShellLabels() {
   const file = join(options.out, "shell-labels.json");
+  rmSync(file, { force: true });
   const script = `const St = imports.gi.St; const out = [];
     const walk = (a) => { if (a instanceof St.Label && a.is_mapped() && a.text) out.push(a.text); for (const c of a.get_children()) walk(c); };
     walk(global.stage);
@@ -375,7 +387,7 @@ async function main() {
     await waitFor(() => ours().length > 0);
     const logout = sm("org.gnome.SessionManager.Logout", SM[1], "1");
     await sleep(5000);
-    const labels = shellLabels();
+    const labels = await shellLabels();
     shellScreenshot("gnome-logout-dialog");
     const listed = labels.includes(config.productName) && labels.some((label) => REASONS.includes(label));
     const countdown = labels.some((label) => /60 seconds/.test(label));
