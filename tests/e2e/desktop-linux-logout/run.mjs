@@ -48,8 +48,8 @@ const DRAFT = "unsent draft from the linux runner";
 const REASONS = ["Dewee has 1 draft that would be lost.", "Dewee còn 1 bản nháp sẽ bị mất."];
 const DRIVER = "http://127.0.0.1:4444";
 const ELEMENT = "element-6066-11e4-a52f-4a3c4b2c8fa1";
-// W3C WebDriver key codes.
-const KEY = { CONTROL: "", RELEASE_ALL: "", BACKSPACE: "" };
+// W3C WebDriver key codes ("Keyboard actions"), written as escapes so they stay visible.
+const KEY = { CONTROL: "\uE009", RELEASE_ALL: "\uE000", BACKSPACE: "\uE003" };
 const SM = ["org.gnome.SessionManager", "/org/gnome/SessionManager"];
 // gnome-session's AUTOMATIC_ACTION_TIMEOUT; the shell's dialog counts it down.
 const GNOME_COUNTDOWN_MS = 60_000;
