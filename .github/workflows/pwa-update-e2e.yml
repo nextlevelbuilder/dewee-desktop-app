@@ -106,6 +106,9 @@ jobs:
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           key: ${{ steps.browsers.outputs.cache-primary-key }}
+      - name: Harness helper tests
+        working-directory: tests/e2e/pwa-update
+        run: node --test shared.test.mjs
       - name: Build the four deploys (v1 to v4)
         working-directory: tests/e2e/pwa-update
         run: node build.mjs
