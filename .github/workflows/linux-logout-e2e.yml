@@ -41,6 +41,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  shell-spike:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gnome-shell gnome-session-bin python3-gi dbus-x11
+      - run: dbus-run-session -- bash tests/e2e/desktop-linux-logout/shell-spike.sh "$RUNNER_TEMP/shell-spike"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shell-spike
+          path: ${{ runner.temp }}/shell-spike/*.png
+          if-no-files-found: warn
   logout-hold:
     # The ci.yml Linux image.
     runs-on: ubuntu-22.04
