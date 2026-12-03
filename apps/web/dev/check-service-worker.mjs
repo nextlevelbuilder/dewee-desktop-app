@@ -201,7 +201,10 @@ async function replayUpdateRace() {
       registration: { scope: `${ORIGIN}/` },
       caches: storage,
       fetch: async (r) => new Response(`${tag} ${new URL(keyOf(r)).pathname}`),
-      addEventListener: (type, listener) => (listeners[type] ??= []).push(listener),
+      addEventListener: (type, listener) => {
+        listeners[type] ??= [];
+        listeners[type].push(listener);
+      },
       skipWaiting: async () => {},
     };
     scope.self = scope;
@@ -218,7 +221,8 @@ async function replayUpdateRace() {
   const stored = async () => {
     const found = [];
     for (const name of stores.keys()) {
-      for (const [key, response] of stores.get(name)) found.push({ key, line: `${new URL(key).pathname} ${await response.clone().text()}` });
+      for (const [key, response] of stores.get(name))
+        found.push({ key, line: `${new URL(key).pathname} ${await response.clone().text()}` });
     }
     return found;
   };

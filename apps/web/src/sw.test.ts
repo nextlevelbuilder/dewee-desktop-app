@@ -73,7 +73,7 @@ describe("the service worker", () => {
     const [match, strategy] = calls[1]?.args ?? [];
     expect(match).toBe(isAppNavigation);
     expect(strategy).toBeTruthy();
-    expect((calls[2]?.args[0] as { constructor: { name: string } }).constructor.name).toBe("PrecacheRoute");
+    expect((calls[2]?.args[0] as object | undefined)?.constructor.name).toBe("PrecacheRoute");
   });
 
   it("answers a failed navigation with the shell from its own precache", async () => {
