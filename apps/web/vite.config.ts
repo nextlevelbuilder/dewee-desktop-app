@@ -2,6 +2,7 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+import { earlyPreferences } from "../../packages/core/src/early-preferences-plugin";
 import { appViewSandbox } from "./dev/app-view-sandbox";
 import { navigationCaching } from "./src/pwa-navigation";
 
@@ -9,6 +10,8 @@ export default defineConfig({
   build: { target: "es2022" },
   plugins: [
     react(),
+    // Stored theme, density, motion and language on <html> before the first paint.
+    earlyPreferences(),
     appViewSandbox(),
     VitePWA({
       // The app registers the worker itself (src/pwa.ts) and asks before activating an update.
