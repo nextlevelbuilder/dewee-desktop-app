@@ -138,46 +138,52 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     // Leaked once, at start, to give the store the `'static` name it keeps for the life of
     // the process.
     let service: &'static str = Box::leak(service.into_boxed_str());
-    // Read by the host alone, once, from where only an administrator can write.
+    // Read by the host alone, once, from where only an administrator can write. The line
+    // also goes to the app's log file, which a release build keeps; a failed write never
+    // stops the app.
     let managed = managed::read(identifier);
-    eprintln!("Sign-in: {}", managed.describe());
+    let line = format!("Sign-in: {}", managed.describe());
+    eprintln!("{line}");
+    if let Ok(dir) = app.path().app_log_dir() {
+        if let Err(error) = managed::append_to_log(&dir.join(managed::LOG_FILE), &line) {
+            eprintln!("Sign-in: the log file could not be written: {error}");
+        }
+    }
     let (opener, emitter) = (app.clone(), app.clone());
-    let manager = Arc::new(
-        SessionManager::new(Host {
-            api: Api::new().map_err(StartError::Setup)?,
-            accounts: Accounts::new(Arc::new(KeyringStore::new(service))),
-            open_browser: Box::new(move |url: &str| {
-                browser::open(
-                    browser::SIGN_IN,
-                    url,
-                    |url| {
-                        opener
-                            .opener()
-                            .open_url(url, None::<&str>)
-                            .map_err(|e| e.to_string())
-                    },
-                    browser::open_with_system,
-                )
-            }),
-            notify: Box::new(move |snapshot: &SessionSnapshot| {
-                let _ = emitter.emit_to("main", SESSION_EVENT, snapshot);
-            }),
-            resolve_issuer: Box::new(Issuer::for_choice),
-            callback_timeout: CALLBACK_TIMEOUT,
-            // Without an app data directory every tombstone write fails, and sign-out says
-            // the device may still hold the sign-in.
-            tombstones: Tombstones::new(
-                app.path()
-                    .app_data_dir()
-                    .ok()
-                    .map(|dir| dir.join(tombstones::FILE_NAME)),
-            ),
-            owner_lookups: peer::for_this_platform(),
-            start_page: browser::START_PAGE,
-            secure_store_entry: service,
-        })
-        .with_server_rule(move |issuer| managed.allows(issuer)),
-    );
+    let manager = Arc::new(SessionManager::new(Host {
+        api: Api::new().map_err(StartError::Setup)?,
+        accounts: Accounts::new(Arc::new(KeyringStore::new(service))),
+        open_browser: Box::new(move |url: &str| {
+            browser::open(
+                browser::SIGN_IN,
+                url,
+                |url| {
+                    opener
+                        .opener()
+                        .open_url(url, None::<&str>)
+                        .map_err(|e| e.to_string())
+                },
+                browser::open_with_system,
+            )
+        }),
+        notify: Box::new(move |snapshot: &SessionSnapshot| {
+            let _ = emitter.emit_to("main", SESSION_EVENT, snapshot);
+        }),
+        resolve_issuer: Box::new(Issuer::for_choice),
+        callback_timeout: CALLBACK_TIMEOUT,
+        // Without an app data directory every tombstone write fails, and sign-out says
+        // the device may still hold the sign-in.
+        tombstones: Tombstones::new(
+            app.path()
+                .app_data_dir()
+                .ok()
+                .map(|dir| dir.join(tombstones::FILE_NAME)),
+        ),
+        owner_lookups: peer::for_this_platform(),
+        start_page: browser::START_PAGE,
+        secure_store_entry: service,
+        managed,
+    }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();
     tauri::async_runtime::spawn(async move { confirm.confirm().await });

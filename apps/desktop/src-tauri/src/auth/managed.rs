@@ -5,9 +5,10 @@
 //!
 //! The same four keys are read on every system (docs/DESKTOP-SIGN-IN.md, "Managed server"):
 //! `ServerOrigin`, `ServerCertificatePin`, `AllowUserCertificateTrust` and `LockServer`.
-//! A policy with any value that cannot be used sets nothing: no server, no lock. The
-//! problems are kept to tell the administrator, and the person may still choose a server
-//! by hand, so nothing falls back silently to a server the organization did not name.
+//! A policy that is present but cannot be used fails closed: the device is locked with no
+//! server it may use, and the problems go to the local log (`append_to_log`), so a typo can
+//! never turn a lock off silently. The administrator's message in the sign-in screen comes
+//! with the native command.
 
 use std::collections::BTreeMap;
 
@@ -17,9 +18,11 @@ use super::issuer::Issuer;
 
 /// The server's https origin.
 pub const SERVER_ORIGIN: &str = "ServerOrigin";
-/// A CA's key, as `sha256/<base64>` of the SHA-256 of its whole DER `SubjectPublicKeyInfo`.
+/// 1 to 3 pins of a CA's key, separated by `;`. Each is `sha256/` and the base64 of the
+/// SHA-256 of the CA's whole DER `SubjectPublicKeyInfo`; any one of them matching is enough.
 pub const SERVER_CERTIFICATE_PIN: &str = "ServerCertificatePin";
-/// Whether a person may trust a certificate for a server in the app (default: yes).
+/// Whether a person may set a narrowing pin for a server in the app (default: yes). A pin
+/// only narrows what the system already trusts; nothing adds trust.
 pub const ALLOW_USER_CERTIFICATE_TRUST: &str = "AllowUserCertificateTrust";
 /// Whether the preset server is the only one this device signs in to (default: no).
 pub const LOCK_SERVER: &str = "LockServer";
@@ -40,15 +43,23 @@ pub enum PolicyValue {
     Flag(bool),
 }
 
-/// A SHA-256 pin of the server's CA certificate or SPKI.
+/// The SHA-256 of a CA's whole DER `SubjectPublicKeyInfo`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertificatePin(pub [u8; 32]);
+
+/// Most pins one value may hold: the current CA key and the keys it rotates to.
+pub const MAX_PINS: usize = 3;
+/// The app's log file, in its log folder (`PathResolver::app_log_dir`).
+pub const LOG_FILE: &str = "desktop.log";
+/// Most bytes kept in the log file before it starts again.
+const MAX_LOG_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedPolicy {
     /// The server's origin, as `Issuer::as_str` writes it.
     pub server: Option<String>,
-    pub certificate_pin: Option<CertificatePin>,
+    /// Empty, or 1 to `MAX_PINS` distinct pins.
+    pub certificate_pins: Vec<CertificatePin>,
     pub allow_user_certificate_trust: bool,
     pub lock_server: bool,
 }
@@ -64,7 +75,7 @@ pub enum ManagedConfig {
         source: Source,
         policy: ManagedPolicy,
     },
-    /// A policy is present but cannot be used; it sets nothing.
+    /// A policy is present but cannot be used. It fails closed: no server is allowed.
     Invalid {
         source: Source,
         problems: Vec<String>,
@@ -91,10 +102,12 @@ impl ManagedConfig {
         }
     }
 
-    /// Whether this device may sign in to, or switch to an account on, `issuer`. Only a
-    /// locked preset narrows it, to the preset server; an invalid policy locks nothing.
+    /// Whether this device may use `issuer`: sign in, switch to or restore an account
+    /// there. A locked preset allows only its server, and a policy that cannot be used
+    /// allows none.
     pub fn allows(&self, issuer: &Issuer) -> bool {
         match self {
+            Self::Invalid { .. } => false,
             Self::Set {
                 policy:
                     ManagedPolicy {
@@ -113,15 +126,16 @@ impl ManagedConfig {
         match self {
             Self::Absent => "no managed server policy".into(),
             Self::Set { source, policy } => format!(
-                "managed server policy from {source}: server {}, locked {}, certificate pin {}, user certificate trust {}",
+                "managed server policy from {source}: server {}, locked {}, certificate pins {}, user certificate trust {}",
                 policy.server.as_deref().unwrap_or("none"),
                 policy.lock_server,
-                if policy.certificate_pin.is_some() { "set" } else { "none" },
+                policy.certificate_pins.len(),
                 if policy.allow_user_certificate_trust { "allowed" } else { "off" },
             ),
-            Self::Invalid { source, problems } => {
-                format!("managed server policy from {source} is not used: {}", problems.join("; "))
-            }
+            Self::Invalid { source, problems } => format!(
+                "managed server policy from {source} cannot be used, so no server is allowed: {}",
+                problems.join("; ")
+            ),
         }
     }
 }
@@ -151,20 +165,15 @@ pub fn parse(values: &BTreeMap<String, PolicyValue>) -> Result<Option<ManagedPol
             None
         }
     };
-    let certificate_pin = match values.get(SERVER_CERTIFICATE_PIN) {
-        None => None,
-        Some(PolicyValue::Text(raw)) => match certificate_pin(raw) {
-            Some(pin) => Some(pin),
-            None => {
-                problems.push(format!(
-                    "{SERVER_CERTIFICATE_PIN}: must be sha256/ and the base64 of a 32-byte hash"
-                ));
-                None
-            }
-        },
+    let certificate_pins = match values.get(SERVER_CERTIFICATE_PIN) {
+        None => Vec::new(),
+        Some(PolicyValue::Text(raw)) => certificate_pins(raw).unwrap_or_else(|problem| {
+            problems.push(format!("{SERVER_CERTIFICATE_PIN}: {problem}"));
+            Vec::new()
+        }),
         Some(_) => {
             problems.push(format!("{SERVER_CERTIFICATE_PIN}: must be text"));
-            None
+            Vec::new()
         }
     };
     let mut flag = |key: &str, default: bool| match values.get(key) {
@@ -183,7 +192,7 @@ pub fn parse(values: &BTreeMap<String, PolicyValue>) -> Result<Option<ManagedPol
     if lock_server && !server_named {
         problems.push(format!("{LOCK_SERVER}: needs {SERVER_ORIGIN}"));
     }
-    if certificate_pin.is_some() && !server_named {
+    if values.contains_key(SERVER_CERTIFICATE_PIN) && !server_named {
         problems.push(format!("{SERVER_CERTIFICATE_PIN}: needs {SERVER_ORIGIN}"));
     }
     if !problems.is_empty() {
@@ -191,30 +200,82 @@ pub fn parse(values: &BTreeMap<String, PolicyValue>) -> Result<Option<ManagedPol
     }
     Ok(Some(ManagedPolicy {
         server,
-        certificate_pin,
+        certificate_pins,
         allow_user_certificate_trust,
         lock_server,
     }))
 }
 
-/// An https origin with nothing after the host and port, as accounts store it.
+/// An https origin with nothing after the host and port, in the form accounts store it:
+/// the host lowercased (a Unicode name in its ASCII form), the default port dropped.
 fn server_origin(raw: &str) -> Result<String, String> {
     if raw != raw.trim() {
         return Err("has spaces around it".into());
     }
-    let issuer = Issuer::parse(raw)?;
-    if issuer.as_str() != raw.trim_end_matches('/') {
-        return Err(format!(
-            "is not an origin as written (it reads as {})",
-            issuer.as_str()
-        ));
-    }
-    Ok(issuer.as_str().to_string())
+    Ok(Issuer::parse(raw)?.as_str().to_string())
 }
 
-fn certificate_pin(raw: &str) -> Option<CertificatePin> {
-    let hash = STANDARD.decode(raw.strip_prefix("sha256/")?).ok()?;
-    Some(CertificatePin(hash.try_into().ok()?))
+/// 1 to `MAX_PINS` distinct pins separated by `;`, each `sha256/<base64 of 32 bytes>`.
+fn certificate_pins(raw: &str) -> Result<Vec<CertificatePin>, String> {
+    let mut pins = Vec::new();
+    for entry in raw.split(';').map(str::trim) {
+        if entry.is_empty() {
+            return Err("an empty pin (each of 1 to 3 pins is separated by ;)".into());
+        }
+        if entry.starts_with("sha256//") {
+            return Err("starts with sha256// (curl's form); a pin here is sha256/ with one slash and the hash of a CA's key".into());
+        }
+        let hash = entry
+            .strip_prefix("sha256/")
+            .and_then(|b64| STANDARD.decode(b64).ok())
+            .and_then(|hash| <[u8; 32]>::try_from(hash).ok())
+            .ok_or("each pin must be sha256/ and the base64 of a 32-byte hash")?;
+        let pin = CertificatePin(hash);
+        if pins.contains(&pin) {
+            return Err("names the same pin twice".into());
+        }
+        pins.push(pin);
+    }
+    if pins.len() > MAX_PINS {
+        return Err(format!("holds {} pins; at most {MAX_PINS}", pins.len()));
+    }
+    Ok(pins)
+}
+
+/// The setting a registry value name refers to: registry names ignore case, so
+/// `serverorigin` is `ServerOrigin`. A name that matches no setting is kept as it is.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn canonical_name(name: &str) -> String {
+    KEYS.iter()
+        .find(|key| key.eq_ignore_ascii_case(name))
+        .map_or_else(|| name.to_string(), |key| key.to_string())
+}
+
+/// Adds one line to the app's local log file, which a release build keeps (a Windows
+/// release has no console, and an app opened from the Finder keeps no stderr). The line
+/// is made one line, and the file starts again once it passes `MAX_LOG_BYTES`. A failed
+/// write is returned for the caller to ignore: logging never stops the app.
+pub fn append_to_log(file: &std::path::Path, line: &str) -> Result<(), String> {
+    use std::io::Write;
+    let line: String = line
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let full = std::fs::metadata(file).is_ok_and(|m| m.len() > MAX_LOG_BYTES);
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!full)
+        .truncate(full)
+        .open(file)
+        .map_err(|e| e.to_string())?;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    writeln!(out, "{seconds} {line}").map_err(|e| e.to_string())
 }
 
 /// The managed policy on this device. `app_id` is the app's identifier, which names its
@@ -261,14 +322,16 @@ mod linux {
         owner_uid != 0 || mode & 0o022 != 0
     }
 
-    /// Far more than four settings need; a larger file is refused unread.
+    /// Far more than four settings need. At most one byte more than this is read, and a
+    /// larger file is refused.
     const MAX_BYTES: u64 = 64 * 1024;
 
     /// Owner and mode bits of a path, without following a final symlink.
     pub trait Inspect {
         /// `None` when nothing is there; `(is_symlink, is_file, owner, mode)` otherwise.
         fn inspect(&self, path: &Path) -> Result<Option<(bool, bool, u32, u32)>, String>;
-        fn read(&self, path: &Path) -> Result<Vec<u8>, String>;
+        /// At most `limit` bytes from the start of the file.
+        fn read(&self, path: &Path, limit: u64) -> Result<Vec<u8>, String>;
     }
 
     #[cfg(target_os = "linux")]
@@ -290,8 +353,13 @@ mod linux {
             }
         }
 
-        fn read(&self, path: &Path) -> Result<Vec<u8>, String> {
-            std::fs::read(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
+        fn read(&self, path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(limit).read_to_end(&mut bytes))
+                .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+            Ok(bytes)
         }
     }
 
@@ -331,7 +399,7 @@ mod linux {
             }
             checked = at.parent().filter(|p| !p.as_os_str().is_empty());
         }
-        let bytes = fs.read(path)?;
+        let bytes = fs.read(path, MAX_BYTES + 1)?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(format!(
                 "{} is larger than {MAX_BYTES} bytes",
@@ -370,12 +438,14 @@ mod linux {
 mod windows {
     //! The machine policy key, through the registry functions in advapi32. Only
     //! administrators can write under `HKLM\SOFTWARE\Policies` by default; the per-user
-    //! policy key (`HKCU`) is never read, since a person can write it.
+    //! policy key (`HKCU`) is never read, since a person can write it. Value names ignore
+    //! case, as the registry does. Only `REG_SZ` and `REG_DWORD` values are accepted; any
+    //! other type (`REG_EXPAND_SZ`, `REG_MULTI_SZ`) makes the policy unusable.
 
     use std::collections::BTreeMap;
     use std::ffi::c_void;
 
-    use super::PolicyValue;
+    use super::{canonical_name, PolicyValue};
 
     pub const SOURCE: &str = r"HKLM\SOFTWARE\Policies\Dewee\Desktop";
     const SUBKEY: &str = r"SOFTWARE\Policies\Dewee\Desktop";
@@ -491,7 +561,7 @@ mod windows {
                 ),
                 _ => return Err(format!("{name:?}: must be REG_SZ or REG_DWORD")),
             };
-            values.insert(name, value);
+            values.insert(canonical_name(&name), value);
         }
         Ok(Some(values))
     }
@@ -502,11 +572,21 @@ mod macos {
     //! The app's forced preferences: values a configuration profile (MDM) sets, which
     //! CoreFoundation reports as forced. A value the person set with `defaults` is not
     //! forced and is never read.
+    //!
+    //! CoreFoundation answers only for keys it is asked about, so a misspelt key would go
+    //! unseen. The managed preferences files a profile leaves are therefore also listed:
+    //! for this device (`/Library/Managed Preferences/<app>.plist`) and for this account
+    //! (`/Library/Managed Preferences/<account>/<app>.plist`). A key there that is not one
+    //! of the settings is reported, so the policy cannot be used and fails closed. Values are read only through
+    //! the forced lookup; a known key in a file that CoreFoundation does not report as forced
+    //! is not read.
 
     use std::collections::BTreeMap;
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void, CStr};
 
     use super::{PolicyValue, KEYS};
+
+    const MANAGED: &str = "/Library/Managed Preferences";
 
     pub const SOURCE: &str = "managed preferences (configuration profile)";
 
@@ -540,7 +620,84 @@ mod macos {
         ) -> u8;
         fn CFBooleanGetValue(value: CFTypeRef) -> u8;
         fn CFNumberGetValue(value: CFTypeRef, kind: isize, out: *mut c_void) -> u8;
+        fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: isize) -> CFTypeRef;
+        fn CFPropertyListCreateWithData(
+            alloc: CFTypeRef,
+            data: CFTypeRef,
+            options: usize,
+            format: *mut isize,
+            error: *mut CFTypeRef,
+        ) -> CFTypeRef;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFDictionaryGetCount(dict: CFTypeRef) -> isize;
+        fn CFDictionaryGetKeysAndValues(
+            dict: CFTypeRef,
+            keys: *mut CFTypeRef,
+            values: *mut CFTypeRef,
+        );
         fn CFRelease(value: CFTypeRef);
+    }
+
+    extern "C" {
+        fn geteuid() -> u32;
+        /// Returns a `struct passwd *`; its first field is `char *pw_name`.
+        fn getpwuid(uid: u32) -> *const *const c_char;
+    }
+
+    /// This process's account name, for its own managed preferences folder.
+    fn account_name() -> Option<String> {
+        // SAFETY: getpwuid returns null or a pointer to a static `struct passwd`, whose first
+        // field is the NUL-terminated account name; it is copied before any other call.
+        unsafe {
+            let entry = getpwuid(geteuid());
+            if entry.is_null() || (*entry).is_null() {
+                return None;
+            }
+            CStr::from_ptr(*entry).to_str().ok().map(str::to_string)
+        }
+    }
+
+    /// The keys of one managed preferences file: `None` when there is no file.
+    fn file_keys(path: &str) -> Result<Option<Vec<String>>, String> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{path} cannot be read: {e}")),
+        };
+        let unreadable = || format!("{path} is not a valid property list");
+        // SAFETY: the bytes outlive the CFData call, which copies them; every object
+        // created here is owned and released by `Owned`; the dictionary is checked to be one
+        // before it is read, and the key buffer holds exactly `count` entries.
+        unsafe {
+            let data = Owned(CFDataCreate(
+                std::ptr::null(),
+                bytes.as_ptr(),
+                isize::try_from(bytes.len()).map_err(|_| unreadable())?,
+            ));
+            if data.0.is_null() {
+                return Err(unreadable());
+            }
+            let list = Owned(CFPropertyListCreateWithData(
+                std::ptr::null(),
+                data.0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ));
+            if list.0.is_null() || CFGetTypeID(list.0) != CFDictionaryGetTypeID() {
+                return Err(unreadable());
+            }
+            let count = usize::try_from(CFDictionaryGetCount(list.0)).map_err(|_| unreadable())?;
+            let mut keys: Vec<CFTypeRef> = vec![std::ptr::null(); count];
+            CFDictionaryGetKeysAndValues(list.0, keys.as_mut_ptr(), std::ptr::null_mut());
+            keys.into_iter()
+                .map(|key| match to_value(key) {
+                    Some(PolicyValue::Text(name)) => Ok(name),
+                    _ => Err(format!("{path} has a key that is not text")),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some)
+        }
     }
 
     /// An owned CoreFoundation object, released once.
@@ -617,6 +774,18 @@ mod macos {
                 .ok_or_else(|| format!("{key}: must be text, a number or a boolean"))?;
             values.insert(key.to_string(), value);
         }
+        let mut files = vec![format!("{MANAGED}/{app_id}.plist")];
+        if let Some(account) = account_name() {
+            files.push(format!("{MANAGED}/{account}/{app_id}.plist"));
+        }
+        for file in files {
+            for key in file_keys(&file)?.unwrap_or_default() {
+                if !KEYS.contains(&key.as_str()) {
+                    // Recorded with no value, so the policy reports it as unknown.
+                    values.insert(key, PolicyValue::Text(String::new()));
+                }
+            }
+        }
         Ok((!values.is_empty()).then_some(values))
     }
 }
@@ -631,6 +800,8 @@ mod tests {
 
     const ORIGIN: &str = "https://chat.example.com";
     const PIN: &str = "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    /// 32 bytes of 1, the next key in a rotation.
+    const NEXT_PIN: &str = "sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 
     fn values(pairs: &[(&str, PolicyValue)]) -> BTreeMap<String, PolicyValue> {
         pairs
@@ -659,10 +830,24 @@ mod tests {
             policy,
             ManagedPolicy {
                 server: Some(ORIGIN.into()),
-                certificate_pin: Some(CertificatePin([0; 32])),
+                certificate_pins: vec![CertificatePin([0; 32])],
                 allow_user_certificate_trust: false,
                 lock_server: true,
             }
+        );
+        // A host in capitals, the default port or a Unicode name is the same origin.
+        for same in ["https://Chat.Example.COM", "https://chat.example.com:443"] {
+            let policy = parse(&values(&[(SERVER_ORIGIN, text(same))]));
+            assert_eq!(
+                policy.unwrap().unwrap().server.as_deref(),
+                Some(ORIGIN),
+                "{same}"
+            );
+        }
+        let unicode = parse(&values(&[(SERVER_ORIGIN, text("https://bücher.example"))]));
+        assert_eq!(
+            unicode.unwrap().unwrap().server.as_deref(),
+            Some("https://xn--bcher-kva.example")
         );
         // A trailing slash names the same origin.
         let slash = parse(&values(&[(
@@ -679,11 +864,12 @@ mod tests {
             .unwrap();
         assert!(policy.allow_user_certificate_trust);
         assert!(!policy.lock_server);
+        assert!(policy.certificate_pins.is_empty());
         assert_eq!(parse(&BTreeMap::new()), Ok(None));
     }
 
     #[test]
-    fn a_value_that_cannot_be_used_sets_nothing_and_says_why() {
+    fn a_value_that_cannot_be_used_fails_closed_and_says_why() {
         for (bad, says) in [
             (
                 values(&[(SERVER_ORIGIN, text("http://chat.example.com"))]),
@@ -742,6 +928,51 @@ mod tests {
                 values(&[(SERVER_ORIGIN, text(ORIGIN)), ("ServerOrign", text(ORIGIN))]),
                 "unknown setting",
             ),
+            (
+                values(&[
+                    (SERVER_ORIGIN, text(ORIGIN)),
+                    (
+                        SERVER_CERTIFICATE_PIN,
+                        text(&PIN.replace("sha256/", "sha256//")),
+                    ),
+                ]),
+                "curl's form",
+            ),
+            (
+                values(&[
+                    (SERVER_ORIGIN, text(ORIGIN)),
+                    (SERVER_CERTIFICATE_PIN, text(&format!("{PIN};{PIN}"))),
+                ]),
+                "same pin twice",
+            ),
+            (
+                values(&[
+                    (SERVER_ORIGIN, text(ORIGIN)),
+                    (SERVER_CERTIFICATE_PIN, text(&format!("{PIN};"))),
+                ]),
+                "empty pin",
+            ),
+            (
+                values(&[
+                    (SERVER_ORIGIN, text(ORIGIN)),
+                    (SERVER_CERTIFICATE_PIN, text("")),
+                ]),
+                "empty pin",
+            ),
+            (
+                values(&[
+                    (SERVER_ORIGIN, text(ORIGIN)),
+                    (
+                        SERVER_CERTIFICATE_PIN,
+                        text(&format!(
+                            "{PIN};{NEXT_PIN};{};{}",
+                            "sha256/AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+                            "sha256/AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM="
+                        )),
+                    ),
+                ]),
+                "at most 3",
+            ),
         ] {
             let problems = parse(&bad).unwrap_err();
             assert!(
@@ -753,9 +984,67 @@ mod tests {
                 matches!(config, ManagedConfig::Invalid { .. }),
                 "{config:?}"
             );
-            // Nothing is locked by a policy that is not used.
-            assert!(config.allows(&issuer("https://other.example.com")));
+            // A policy that cannot be used fails closed: no server, not even its own.
+            assert!(!config.allows(&issuer("https://other.example.com")));
+            assert!(!config.allows(&issuer(ORIGIN)));
         }
+    }
+
+    #[test]
+    fn a_pin_set_holds_one_to_three_distinct_pins_in_order() {
+        let read = |pins: &str| {
+            parse(&values(&[
+                (SERVER_ORIGIN, text(ORIGIN)),
+                (SERVER_CERTIFICATE_PIN, text(pins)),
+            ]))
+            .map(|policy| policy.unwrap().certificate_pins)
+        };
+        assert_eq!(read(PIN), Ok(vec![CertificatePin([0; 32])]));
+        assert_eq!(
+            read(&format!(" {PIN} ; {NEXT_PIN} ")),
+            Ok(vec![CertificatePin([0; 32]), CertificatePin([1; 32])])
+        );
+        let three = format!("{PIN};{NEXT_PIN};sha256/AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=");
+        assert_eq!(read(&three).unwrap().len(), MAX_PINS);
+    }
+
+    #[test]
+    fn registry_names_ignore_case() {
+        assert_eq!(canonical_name("serverorigin"), SERVER_ORIGIN);
+        assert_eq!(canonical_name("LOCKSERVER"), LOCK_SERVER);
+        assert_eq!(canonical_name("LockSever"), "LockSever");
+    }
+
+    #[test]
+    fn the_log_file_keeps_one_line_per_entry_and_starts_again_when_full() {
+        let dir = std::env::temp_dir().join(format!(
+            "dewee-managed-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let file = dir.join("logs").join("desktop.log");
+        append_to_log(&file, "first").unwrap();
+        append_to_log(&file, "second\nline").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(
+            lines[0].ends_with(" first") && lines[1].ends_with(" second line"),
+            "{text}"
+        );
+        std::fs::write(&file, vec![b'x'; MAX_LOG_BYTES as usize + 1]).unwrap();
+        append_to_log(&file, "after").unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.lines().count(), 1, "the full file starts again");
+        assert!(text.trim_end().ends_with(" after"));
+        // A folder that cannot be made is an error to ignore, not a panic.
+        let blocked = dir.join("a-file");
+        std::fs::write(&blocked, b"").unwrap();
+        assert!(append_to_log(&blocked.join("desktop.log"), "x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -777,10 +1066,16 @@ mod tests {
             ManagedConfig::from_read("test", Ok(Some(values(&[(SERVER_ORIGIN, text(ORIGIN))]))));
         assert!(unlocked.allows(&issuer("https://other.example.com")));
         assert!(ManagedConfig::Absent.allows(&issuer("https://other.example.com")));
+        let unusable = ManagedConfig::Invalid {
+            source: "test",
+            problems: vec!["unknown setting".into()],
+        };
+        assert!(!unusable.allows(&issuer(ORIGIN)));
+        assert!(!unusable.allows(&issuer(super::super::issuer::CLOUD_ISSUER)));
     }
 
     #[test]
-    fn an_unreadable_source_is_reported_and_sets_nothing() {
+    fn an_unreadable_source_is_reported_and_fails_closed() {
         let config = ManagedConfig::from_read("test", Err("cannot be opened".into()));
         assert_eq!(
             config,
@@ -789,7 +1084,10 @@ mod tests {
                 problems: vec!["cannot be opened".into()]
             }
         );
-        assert!(config.describe().contains("is not used: cannot be opened"));
+        assert!(config
+            .describe()
+            .contains("cannot be used, so no server is allowed: cannot be opened"));
+        assert!(!config.allows(&issuer("https://other.example.com")));
         assert_eq!(
             ManagedConfig::from_read("test", Ok(None)),
             ManagedConfig::Absent
@@ -807,7 +1105,9 @@ mod tests {
         );
         let line = config.describe();
         assert!(
-            line.contains("from a source") && line.contains(ORIGIN) && line.contains("pin set"),
+            line.contains("from a source")
+                && line.contains(ORIGIN)
+                && line.contains("certificate pins 1"),
             "{line}"
         );
         assert!(!line.contains("AAAA"), "{line}");
@@ -830,6 +1130,8 @@ mod tests {
     struct Fake {
         entries: HashMap<PathBuf, (bool, bool, u32, u32)>,
         body: Vec<u8>,
+        /// The most bytes the reader asked for.
+        asked: std::cell::Cell<u64>,
     }
 
     impl Fake {
@@ -842,6 +1144,7 @@ mod tests {
             Self {
                 entries,
                 body: body.as_bytes().to_vec(),
+                asked: std::cell::Cell::new(0),
             }
         }
         fn with(mut self, path: &str, entry: (bool, bool, u32, u32)) -> Self {
@@ -854,8 +1157,9 @@ mod tests {
         fn inspect(&self, path: &Path) -> Result<Option<(bool, bool, u32, u32)>, String> {
             Ok(self.entries.get(path).copied())
         }
-        fn read(&self, _: &Path) -> Result<Vec<u8>, String> {
-            Ok(self.body.clone())
+        fn read(&self, _: &Path, limit: u64) -> Result<Vec<u8>, String> {
+            self.asked.set(limit);
+            Ok(self.body.iter().copied().take(limit as usize).collect())
         }
     }
 
@@ -929,9 +1233,12 @@ mod tests {
             .unwrap_err()
             .contains("must be text"));
         let big = format!(r#"{{"ServerOrigin": "{}"}}"#, "a".repeat(70 * 1024));
-        assert!(read_with(&Fake::new(&big), Path::new(FILE))
+        let fs = Fake::new(&big);
+        assert!(read_with(&fs, Path::new(FILE))
             .unwrap_err()
             .contains("larger than"));
+        // Only one byte past the limit is read, whatever the file's size.
+        assert_eq!(fs.asked.get(), 64 * 1024 + 1);
     }
 
     // The policy a CI runner wrote, read through this system's real reader. These run only
@@ -953,7 +1260,11 @@ mod tests {
         );
         assert!(policy.lock_server);
         assert!(!policy.allow_user_certificate_trust);
-        assert_eq!(policy.certificate_pin, Some(CertificatePin([0; 32])));
+        // Two pins, as in a CA key rotation.
+        assert_eq!(
+            policy.certificate_pins,
+            vec![CertificatePin([0; 32]), CertificatePin([1; 32])]
+        );
         assert!(config.allows(&issuer("https://ci-preset.example.com")));
         assert!(!config.allows(&issuer("https://other.example.com")));
     }
@@ -978,6 +1289,24 @@ mod tests {
             problems.iter().any(|p| p.contains("can be changed")),
             "{problems:?}"
         );
-        assert!(config.allows(&issuer("https://other.example.com")));
+        assert!(!config.allows(&issuer("https://ci-preset.example.com")));
+        assert!(!config.allows(&issuer("https://other.example.com")));
+    }
+
+    #[test]
+    #[ignore = "needs a CI runner with a misspelt setting written where only an administrator can"]
+    fn this_machine_reports_an_unknown_setting() {
+        let config = read("sh.dewee.desktop");
+        println!("VM evidence (unknown setting): {}", config.describe());
+        let ManagedConfig::Invalid { problems, .. } = &config else {
+            panic!("a misspelt setting was not reported: {config:?}");
+        };
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("unknown setting \"LockSever\"")),
+            "{problems:?}"
+        );
+        assert!(!config.allows(&issuer("https://ci-preset.example.com")));
     }
 }

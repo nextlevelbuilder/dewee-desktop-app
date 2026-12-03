@@ -299,45 +299,51 @@ stored account whose sign-in ended is removed.
 
 ## Managed server
 
-An organization can preset the server Dewee Desktop signs in to. Only the native host reads it,
-once at start (`auth/managed.rs`), and only from a place a person cannot write. It never comes
-from the WebView, a URL, a deep link or a file the person picks.
+An organization can preset the server Dewee Desktop signs in to. Only the native host reads the preset, once at start (`auth/managed.rs`), and only from a place a person cannot write. It never comes from the WebView, a URL, a deep link or a file the person picks.
 
 | System | Where | Who can write it |
 | --- | --- | --- |
-| Windows | registry key `HKLM\SOFTWARE\Policies\Dewee\Desktop` (64-bit view), values `REG_SZ` and `REG_DWORD` | administrators (group policy). The per-user key under `HKCU` is never read |
-| macOS | managed preferences for the app's identifier (`sh.dewee.desktop`, beta `sh.dewee.desktop.beta`), from a configuration profile | MDM. Only values the system reports as forced are read; a value set with `defaults` is ignored |
-| Linux | `/etc/dewee/desktop-policy.json`, a JSON object | root. The file is refused if it is a symlink, larger than 64 KiB, or if it, `/etc/dewee` or `/etc` is not owned by root or can be written by group or others |
+| Windows | registry key `HKLM\SOFTWARE\Policies\Dewee\Desktop` (64-bit view) | Administrators (group policy). The per-user key under `HKCU` is never read. Value names ignore case, as in the registry. Only `REG_SZ` and `REG_DWORD` values are accepted; any other type (`REG_EXPAND_SZ`, `REG_MULTI_SZ`) makes the policy unusable |
+| macOS | managed preferences for the app's identifier (`sh.dewee.desktop`, beta `sh.dewee.desktop.beta`), from a configuration profile | MDM. Only values the system reports as forced are read; a value set with `defaults` is ignored. The managed preferences files are also listed, for the device (`/Library/Managed Preferences/<app>.plist`) and for this account (`/Library/Managed Preferences/<account>/<app>.plist`), so a misspelt key there is reported |
+| Linux | `/etc/dewee/desktop-policy.json`, a JSON object | Root. The file is refused if it is a symlink or larger than 64 KiB. It is also refused if it, `/etc/dewee` or `/etc` is not owned by root, or can be written by group or others |
 
 The same settings are used everywhere:
 
 | Setting | Type | Meaning |
 | --- | --- | --- |
-| `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces |
-| `ServerCertificatePin` | text | `sha256/` and the base64 of the SHA-256 of a CA's whole DER `SubjectPublicKeyInfo` (the form `curl --pinnedpubkey` takes), for the per-server certificate pin. Pin a CA certificate the server sends in its chain (usually the issuing intermediate): a root the server does not send cannot be matched, and every connection would be refused (not used yet) |
-| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true (not used yet) |
-| `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device signs in only to that server. Default false |
+| `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces. It is read as accounts store it: the host in lower case (a Unicode name in its ASCII form), with `:443` dropped |
+| `ServerCertificatePin` | text | 1 to 3 pins separated by `;`. Any one of them matching is enough, so a CA key can be rotated. Each pin is `sha256/` (one slash) and the base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. Pin a CA certificate the server sends in its chain, usually the issuing intermediate: a root the server does not send cannot be matched, and every connection would be refused. Not used yet |
+| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true. Not used yet |
+| `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device uses only that server. Default false |
 
-- **Locked.** Sign-in, discovery and switching to an account fail with `managed-server` for any
-  other server, before a browser opens. Accounts already on the device for other servers stay
-  listed and can be signed out.
-- **Not usable.** A policy with an unknown setting, a value of the wrong type or form, or
-  `LockServer` or `ServerCertificatePin` without `ServerOrigin`, sets nothing: no server and no
-  lock. The person can still choose a server; nothing falls back to a server the organization
-  did not name.
-- **Log.** At start the host writes one line naming the source and what it set, or why it is not
-  used. It never includes the pin.
-- **Not yet.** The sign-in screen does not show the preset yet: the "set by your organization"
-  states, the locked server choice and the administrator's message for a policy that is not
-  used come with a native command after the shared desktop files are free. Until then a locked
-  device shows the general sign-in error for another server.
-- **Verified so far.** In CI, each runner has the policy written where a person can write it,
-  which is not read, and then where only an administrator can (Linux: also a file anyone can
-  write, which is refused). The real reader then reads it. On macOS the runner writes the
-  managed preferences file directly, as an installed profile leaves it; no profile is
-  installed. These are runner results, not a
-  managed device. Each source still has to be checked on a real managed device: a Windows
-  group policy, a macOS configuration profile and a Linux root-owned file.
+**Making a pin** for a CA certificate in `ca.pem`:
+
+```sh
+printf 'sha256/%s\n' "$(openssl x509 -in ca.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64)"
+```
+
+This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the server's own key; a value starting `sha256//` is refused.
+
+- **Locked.** The lock covers every session.
+  - Discovery, sign-in and switching to an account fail with `managed-server` for any other server, before a browser opens.
+  - At start, an active account on another server is not restored or refreshed, and the person starts at sign-in.
+  - Accounts already on the device for other servers stay stored and listed, and can be signed out.
+- **Not usable.** A policy is present but cannot be used if it has:
+  - an unknown setting;
+  - a value of the wrong type or form;
+  - `LockServer` or `ServerCertificatePin` without `ServerOrigin`;
+  - or it cannot be read.
+
+  Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. Until the sign-in screen can show the administrator's message, the reason is only in the log.
+- **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. The line never includes a pin. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
+- **Not yet.** The sign-in screen does not show the preset yet. The "set by your organization" states, the locked server choice and the administrator's message come with a native command after the shared desktop files are free. Until then, a locked device shows the general sign-in error for another server.
+- **Verified so far.** In CI, each runner has the policy written in four ways, and the real reader reads each one:
+  1. where a person can write it, which is not read;
+  2. on Linux, also as a file anyone can write, which is refused;
+  3. where only an administrator can write it, with two pins;
+  4. with a misspelt setting, which is reported.
+
+  On macOS, the runner writes the device's managed preferences file directly, as an installed profile leaves it; no profile is installed. The per-account managed preferences file has no runner evidence. These are runner results, not a managed device. Each source still has to be checked on a real managed device: a Windows group policy, a macOS configuration profile and a Linux root-owned file.
 
 ## Native commands
 

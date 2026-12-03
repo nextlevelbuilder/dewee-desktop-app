@@ -17,6 +17,7 @@ use super::api::{Api, ApiError, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
+use super::managed::{ManagedConfig, ManagedPolicy};
 use super::peer::{self, SameUser, Unchecked};
 use super::reads::Reads;
 use super::secret::Secret;
@@ -93,6 +94,26 @@ impl Harness {
         tombstones: PathBuf,
         start_page: bool,
     ) -> Self {
+        Self::build_managed(
+            server,
+            store,
+            browser,
+            callback_timeout,
+            tombstones,
+            start_page,
+            ManagedConfig::Absent,
+        )
+    }
+
+    fn build_managed(
+        server: FakeServer,
+        store: MemoryStore,
+        browser: Browser,
+        callback_timeout: Duration,
+        tombstones: PathBuf,
+        start_page: bool,
+        managed: ManagedConfig,
+    ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let opened = Arc::new(Mutex::new(Vec::new()));
         let table_unreadable = Arc::new(AtomicBool::new(false));
@@ -128,6 +149,7 @@ impl Harness {
             owner_lookups: vec![peer::fixed(same_user)],
             start_page,
             secure_store_entry: "sh.dewee.desktop.test",
+            managed,
         };
         Self {
             server,
@@ -158,13 +180,37 @@ impl Harness {
         )
     }
 
-    /// The same harness with a managed policy that allows only the servers `rule` accepts.
-    fn with_server_rule(mut self, rule: impl Fn(&Issuer) -> bool + Send + Sync + 'static) -> Self {
-        let manager = Arc::try_unwrap(self.manager)
-            .ok()
-            .expect("no other reference to a new manager");
-        self.manager = Arc::new(manager.with_server_rule(rule));
-        self
+    /// Another app start that reads `managed` as the organization's policy.
+    fn restart_managed(&self, browser: Browser, managed: ManagedConfig) -> Self {
+        Self::build_managed(
+            self.server.clone(),
+            self.store.clone(),
+            browser,
+            Duration::from_secs(10),
+            self.tombstones.clone(),
+            self.start_page,
+            managed,
+        )
+    }
+
+    /// A policy that locks this device to `server`, as `auth::managed` reads one.
+    fn locked_to(server: &str) -> ManagedConfig {
+        ManagedConfig::Set {
+            source: "test",
+            policy: ManagedPolicy {
+                server: Some(server.to_string()),
+                certificate_pins: Vec::new(),
+                allow_user_certificate_trust: true,
+                lock_server: true,
+            },
+        }
+    }
+
+    /// The fake server's origin, as accounts store it.
+    fn origin(&self) -> String {
+        Issuer::local_for_tests(self.server.port)
+            .as_str()
+            .to_string()
     }
 
     async fn sign_in(&self) -> AccountView {
@@ -699,7 +745,10 @@ async fn a_locked_managed_server_refuses_other_servers_and_keeps_their_accounts_
     let minh = h.sign_in().await;
 
     // The next start reads a policy that locks this device to another server.
-    let locked = h.restart_with(Browser::Approve).with_server_rule(|_| false);
+    let locked = h.restart_managed(
+        Browser::Approve,
+        Harness::locked_to("https://corp.example.com"),
+    );
     assert_eq!(
         locked
             .manager
@@ -731,12 +780,67 @@ async fn a_locked_managed_server_refuses_other_servers_and_keeps_their_accounts_
     locked.manager.sign_out(&minh.id).await.unwrap();
     assert_eq!(locked.manager.accounts().await.unwrap(), vec![lan.clone()]);
 
-    // A policy that names this server allows it.
-    let allowed = locked
-        .restart_with(Browser::Approve)
-        .with_server_rule(|_| true);
+    // A policy that locks this device to this server allows it.
+    let allowed = locked.restart_managed(Browser::Approve, Harness::locked_to(&h.origin()));
     assert!(allowed.manager.discover("", "self-hosted").await.is_ok());
     assert_eq!(allowed.manager.switch_to(&lan.id).await.unwrap(), lan);
+
+    // A policy that is present but cannot be used allows no server at all.
+    let unusable = h.restart_managed(
+        Browser::Approve,
+        ManagedConfig::Invalid {
+            source: "test",
+            problems: vec!["unknown setting \"LockSever\"".into()],
+        },
+    );
+    assert_eq!(
+        unusable
+            .manager
+            .discover("", "self-hosted")
+            .await
+            .unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_keeps_the_restored_session_off_a_server_it_does_not_allow() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+
+    // The next start reads a policy that locks this device to another server.
+    let locked = h.restart_managed(
+        Browser::Ignore,
+        Harness::locked_to("https://corp.example.com"),
+    );
+    let refreshes = h.server.with(|s| s.refresh_calls);
+    locked.manager.restore().await;
+    locked.manager.confirm().await;
+    // Not activated: the person starts at sign-in, and nothing reached that server.
+    assert_eq!(locked.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(h.server.with(|s| s.refresh_calls), refreshes, "no refresh");
+    // Kept on this device and still listed.
+    assert_eq!(locked.manager.accounts().await.unwrap(), vec![lan.clone()]);
+    assert_eq!(h.stored_tokens(), 1, "its sign-in is kept");
+
+    // A policy that is present but cannot be used restores nothing either.
+    let unusable = h.restart_managed(
+        Browser::Ignore,
+        ManagedConfig::Invalid {
+            source: "test",
+            problems: vec!["cannot be opened".into()],
+        },
+    );
+    unusable.manager.restore().await;
+    assert_eq!(unusable.manager.session(), SessionView::SIGNED_OUT);
+
+    // Locked to this account's own server, the session is restored as before.
+    let allowed = h.restart_managed(Browser::Ignore, Harness::locked_to(&h.origin()));
+    allowed.manager.restore().await;
+    assert_eq!(
+        allowed.manager.session(),
+        SessionView::SignedIn { account: lan }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -26,6 +26,7 @@ use tokio::sync::{oneshot, Mutex};
 use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
+use super::managed::ManagedConfig;
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
@@ -383,6 +384,9 @@ pub struct Host {
     pub start_page: bool,
     /// The secure-store service the accounts are kept under, for messages that name it.
     pub secure_store_entry: &'static str,
+    /// The organization's managed policy (`auth::managed`), read once at start. It decides
+    /// which servers this device may use: sign in, switch to or restore an account there.
+    pub managed: ManagedConfig,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -463,12 +467,7 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
-    /// Which servers this device may sign in to, or switch to an account on; every
-    /// server unless a managed policy locks it (`auth::managed`).
-    server_rule: Option<ServerRule>,
 }
-
-type ServerRule = Box<dyn Fn(&Issuer) -> bool + Send + Sync>;
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
 /// value behind these locks stays valid if a holder panicked.
@@ -495,24 +494,16 @@ impl SessionManager {
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
-            server_rule: None,
         }
     }
 
-    /// Allows sign-in and account switching only to the servers `rule` accepts. Accounts
-    /// on other servers stay listed, and can still be signed out.
-    pub fn with_server_rule(
-        mut self,
-        rule: impl Fn(&Issuer) -> bool + Send + Sync + 'static,
-    ) -> Self {
-        self.server_rule = Some(Box::new(rule));
-        self
-    }
-
+    /// Refuses a server the managed policy does not allow. Accounts there stay listed and
+    /// can still be signed out.
     fn check_server(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
-        match &self.server_rule {
-            Some(allows) if !allows(issuer) => Err(AuthFailure::ManagedServer),
-            _ => Ok(()),
+        if self.host.managed.allows(issuer) {
+            Ok(())
+        } else {
+            Err(AuthFailure::ManagedServer)
         }
     }
 
@@ -738,6 +729,12 @@ impl SessionManager {
         let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) else {
             return;
         };
+        // The lock covers every session, the one restored at start included: an account on
+        // a server the policy does not allow is kept on this device, listed and never used
+        // or refreshed, and the person starts at sign-in.
+        if self.check_server(&issuer).is_err() {
+            return;
+        }
         *active = Some(Active {
             record,
             issuer,
