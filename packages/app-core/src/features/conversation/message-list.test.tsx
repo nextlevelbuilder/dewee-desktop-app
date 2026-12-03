@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import conversationCss from "./conversation.css?raw";
 import type { MessageHandlers } from "./message-item";
 import { MessageList } from "./message-list";
+import { convMessages } from "./messages";
 import { parseHistory } from "./parse";
 import type { ChatMessage } from "./types";
 
@@ -202,9 +203,9 @@ describe("a turn refused for a file's type", () => {
             ...carried,
           };
           render(list([refused], { onRetry: () => {}, onDiscard: () => {} }, { locale }));
-          const alert = screen.getByRole("alert");
           const notAccepted = locale === "en" ? "Not accepted" : "Không được chấp nhận";
-          expect(alert.textContent).toContain(`${notAccepted}: ${copies[fileRefusal][locale]}`);
+          // The whole line, so a copy that gains a full stop or other words fails.
+          expect(within(screen.getByRole("alert")).getByText(`${notAccepted}: ${copies[fileRefusal][locale]}`)).toBeTruthy();
           expect(screen.queryByRole("button", { name: /Retry|Thử lại/ })).toBeNull();
           // Delete is the one way on, which the copy relies on.
           expect(screen.getByRole("button", { name: DELETE[locale] })).toBeTruthy();
@@ -214,13 +215,15 @@ describe("a turn refused for a file's type", () => {
   }
 
   it("never ends with a full stop, and never says to try again", () => {
-    for (const copies of [one, many]) {
-      for (const { en, vi } of Object.values(copies)) {
-        for (const copy of [en, vi]) {
-          expect(copy.endsWith("."), copy).toBe(false);
-          expect(copy, copy).not.toMatch(/try again|thử lại/i);
-        }
-      }
+    const turnCopy = (["en", "vi"] as const).flatMap((locale) =>
+      Object.entries(convMessages[locale])
+        .filter(([key]) => key.startsWith("turnFile"))
+        .map(([, copy]) => copy),
+    );
+    expect(turnCopy).toHaveLength(16);
+    for (const copy of turnCopy) {
+      expect(copy.endsWith("."), copy).toBe(false);
+      expect(copy, copy).not.toMatch(/try again|thử lại/i);
     }
   });
 });
