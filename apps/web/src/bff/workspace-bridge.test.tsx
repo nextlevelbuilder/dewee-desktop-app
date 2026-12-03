@@ -48,6 +48,7 @@ async function mount(list: (n: number) => Response | Promise<Response>) {
       return list(fresh);
     }
     if (path === "/bff/api/workspaces") return list(0);
+    if (path.endsWith("/capabilities")) return Response.json({ features: { chat: { state: "on" } } });
     if (path.endsWith("/agents")) return Response.json({ agents: [] });
     return Response.json({ sessions: [] });
   };

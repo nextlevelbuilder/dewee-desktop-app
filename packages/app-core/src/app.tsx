@@ -4,7 +4,7 @@ import { createBrowserRouter, createHashRouter, Link, Navigate, Outlet, type Rou
 import { WindowCloseGuard } from "./features/conversation/window-close-guard";
 import { SessionObserver, SessionScoped } from "./features/start/session-observer";
 import { ROUTES, type ScreenRoute } from "./routes";
-import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useRuntime, useT } from "./runtime";
+import { type Runtime, RuntimeProvider, useAvailability, useConnectionState, useGateReason, useRuntime, useT } from "./runtime";
 import { AppShell, PageFallback, type ScreenHandle, Unavailable } from "./shell/app-shell";
 import { useAppStatus, withAppStatus } from "./shell/app-status";
 import { DeviceStopLane } from "./shell/device-control";
@@ -17,14 +17,21 @@ const SHOW_DESIGN_ROUTES = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEM
 
 /**
  * Route gate driven by capability negotiation. `gated` shows why the feature is absent
- * (no sign-in yet, or the server does not offer it); `dark` renders the screen inside a
- * shell frame that marks it off in this build; `live` and `demo` render the screen.
+ * (no sign-in yet, the server does not offer it, or what its capability read said), and a
+ * skeleton while that read is in flight; `dark` renders the screen inside a shell frame that
+ * marks it off in this build; `live` and `demo` render the screen.
  */
 export function Gate({ route }: { route: Pick<ScreenRoute, "feature" | "component"> }) {
   const availability = useAvailability(route.feature ?? "chat");
+  const reason = useGateReason(route.feature ?? "chat");
   const connection = useConnectionState();
   const Screen = route.component;
-  if (route.feature && availability === "gated") return <Unavailable reason={connection === "signed-out" ? "signed-out" : "server"} />;
+  if (route.feature && availability === "gated") {
+    if (connection === "signed-out" || reason === "signed-out") return <Unavailable reason="signed-out" />;
+    // Never the previous workspace's state: nothing shows until the read answers.
+    if (reason === "pending") return <PageFallback />;
+    return <Unavailable reason={reason ?? "server"} />;
+  }
   if (route.feature && availability === "dark")
     return (
       <DarkFrame>

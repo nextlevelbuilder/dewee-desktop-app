@@ -310,7 +310,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
 | `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts |
-| `client_workspaces`, `client_agents`, `client_sessions` | Client API reads; optional `requestId` |
+| `client_workspaces`, `client_agents`, `client_capabilities`, `client_sessions` | Client API reads; optional `requestId`. `client_capabilities` is the workspace's advisory capability read |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
 | `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end` |
 | `client_cancel` | Cancel the read sent with `requestId`, or the next read under it |

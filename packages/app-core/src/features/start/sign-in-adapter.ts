@@ -115,6 +115,11 @@ export function SignInAdapterProvider({ adapter, children }: { adapter: SignInAd
   return createElement(SignInAdapterContext.Provider, { value: adapter }, children);
 }
 
+/** True when the host provided a real sign-in adapter, so this build can sign in. */
+export function useHostSignIn(): boolean {
+  return useContext(SignInAdapterContext) !== null;
+}
+
 export interface AdapterSource {
   adapter: SignInAdapter | null;
   /** True while the demo runtime is still loading its simulated adapter. */
