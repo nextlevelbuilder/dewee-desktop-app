@@ -19,14 +19,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
-use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
+use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
 use super::managed::{ManagedConfig, PolicyView};
+use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
@@ -261,7 +263,7 @@ impl ClientError {
         Self::new("UNAUTHENTICATED", "Sign in to Dewee to continue.")
     }
 
-    fn invalid(message: &str) -> Self {
+    pub(crate) fn invalid(message: &str) -> Self {
         Self::new("INVALID_REQUEST", message)
     }
 
@@ -315,15 +317,18 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         code,
         message,
         retry_after_seconds,
+        reason,
     } = error
     else {
         if matches!(error, ApiError::CertificateChanged) {
             // Refused before any request was sent, so the outcome is known: nothing happened.
-            return ClientError::new(
+            // `certificate_changed` lets a screen say why, instead of "check your connection".
+            let mut refused = ClientError::new(
                 "UNAVAILABLE",
                 "Nothing was sent: the server's certificate does not match the CA pinned for it.",
-            )
-            .with_relay_code(NO_ANSWER);
+            );
+            refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
+            return refused;
         }
         let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
             (
@@ -368,9 +373,19 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         out.retryable = Some(true);
         out.retry_after_ms = retry_after_seconds.map(|s| s.saturating_mul(1000));
     }
-    out.details = Some(json!({ "relay_code": code, "status": status }));
+    if code == MEDIA_TYPE_REFUSED {
+        // The server will not take this kind of file: sending it again cannot help.
+        out.retryable = Some(false);
+    }
+    out.details = Some(match reason {
+        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
+        None => json!({ "relay_code": code, "status": status }),
+    });
     out
 }
+
+/// Relay code of an upload whose file type the server does not take.
+pub const MEDIA_TYPE_REFUSED: &str = "media_type_refused";
 
 /// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";
@@ -1604,6 +1619,31 @@ impl SessionManager {
         .await
     }
 
+    /// Upload one chat file and answer the server's reference to it. Cancellable under
+    /// `meta.request_id` like a read: its only effect is a stored file that nothing names
+    /// until a turn does, so a stopped upload leaves nothing a person sees. A 401 sends it
+    /// once more with a fresh token, as the same account only; the refused request stored
+    /// nothing.
+    pub async fn upload(
+        &self,
+        meta: &UploadMeta,
+        bytes: Bytes,
+        progress: Progress,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&meta.workspace_id, "chat/media")?;
+        check_file(&bytes).map_err(ClientError::invalid)?;
+        let read = self.start_read(Some(&meta.request_id))?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, bytes, progress) = (path.clone(), bytes.clone(), progress.clone());
+            async move {
+                api.upload(&issuer, &path, meta, bytes, &token, progress)
+                    .await
+            }
+        })
+        .await
+    }
+
     /// Send a chat turn and forward its events. Forwarding stops when the session
     /// changes. Only a 401 before any event is retried, and only while the same account
     /// is active: any other failure leaves the turn's outcome unknown, so it is
@@ -1625,6 +1665,11 @@ impl SessionManager {
         if let Some(session_key) = &request.session_key {
             check_text(session_key, 256, "session key")?;
             body["session_key"] = json!(session_key);
+        }
+        // An empty list is no media: a plain turn never names `media`.
+        if let Some(media) = request.media.as_deref().filter(|m| !m.is_empty()) {
+            check_media(media).map_err(ClientError::invalid)?;
+            body["media"] = json!(media);
         }
         let api = &self.host.api;
         let (issuer, token, generation) = self.bearer(None).await?;
@@ -1686,6 +1731,9 @@ pub struct StreamRequest {
     pub message: String,
     pub agent_key: Option<String>,
     pub session_key: Option<String>,
+    /// Files uploaded for this turn, by the references the server answered.
+    #[serde(default)]
+    pub media: Option<Vec<MediaRef>>,
 }
 
 /// The first workspace this member can open now (active or ready), as the web app picks.

@@ -1,6 +1,7 @@
 /**
  * The web transport over the BFF relay. Only the client methods the first-party client
- * contract serves are mapped (agents, own sessions, history, send with streaming, stop);
+ * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
+ * and a chat file's upload);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -13,8 +14,12 @@ import {
   chatErrorShape,
   Emitter,
   type HistoryPage,
+  type MediaRef,
   mapAgents,
   mapSessionsPage,
+  mediaOfParams,
+  mediaWire,
+  parseMediaRef,
   type RelayFrame,
   type RelayTurn,
   type RequestOptions,
@@ -24,6 +29,7 @@ import {
   SESSIONS_PAGE,
   type Transport,
   takeFrame,
+  uploadOfParams,
 } from "@dewee/core";
 import type { BffClient } from "./bff-client";
 
@@ -68,11 +74,14 @@ interface Params {
   since?: string;
   /** `sessions.list`: the `nextCursor` of the previous page. */
   cursor?: string;
+  /** `chat.send`: files the turn names; null when the list is not valid. */
+  media?: MediaRef[] | null;
 }
 
 function params(v: unknown): Params {
   if (!isRec(v)) return {};
   return {
+    media: mediaOfParams(v),
     agentId: str(v.agentId),
     sessionKey: str(v.sessionKey),
     message: str(v.message),
@@ -129,7 +138,7 @@ export class BffTransport implements Transport {
     this.current = source.getSession().status === "signed-in" ? "connected" : "signed-out";
   }
 
-  /** Stops reading every answer still streaming. */
+  /** Stops reading every answer still streaming, and every upload still sending. */
   abortStreams(): void {
     for (const c of this.streams) c.abort();
     this.streams.clear();
@@ -227,6 +236,8 @@ export class BffTransport implements Transport {
         return (await this.history(p, options)) as T;
       case "chat.send":
         return (await this.send(p)) as T;
+      case "chat.media.upload":
+        return (await this.upload(raw, options)) as T;
       case "chat.abort": {
         if (!p.sessionKey) throw invalid("A conversation is required.");
         const body: Record<string, string> = { session_key: p.sessionKey };
@@ -252,11 +263,37 @@ export class BffTransport implements Transport {
   }
 
   /**
+   * Uploads one chat file and resolves with the server's reference to it. The caller's signal
+   * stops it, as does the session changing; a stopped upload may still have been stored, and
+   * its reference is then simply never used.
+   */
+  private async upload(raw: unknown, { signal, onProgress }: RequestOptions): Promise<MediaRef> {
+    const upload = uploadOfParams(raw);
+    if (!upload) throw invalid("A file of at most 10 MB is required.");
+    const path = `${await this.workspacePath()}/chat/media`;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
+    this.streams.add(controller);
+    try {
+      const answer = await this.client.upload(path, upload.file, upload.fileName, { signal: controller.signal, onProgress });
+      const ref = parseMediaRef(answer);
+      if (!ref) throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+      return ref;
+    } finally {
+      signal?.removeEventListener("abort", stop);
+      this.streams.delete(controller);
+    }
+  }
+
+  /**
    * Sends a message and streams the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that.
    */
   private async send(p: Params): Promise<{ runId?: string }> {
     if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+    if (p.media === null) throw invalid("The attached files are not valid.");
     if (!p.sessionKey) throw newConversationUnavailable();
     const path = `${await this.workspacePath()}/chat/stream`;
     const controller = new AbortController();
@@ -266,7 +303,7 @@ export class BffTransport implements Transport {
       res = await this.client.call(
         "POST",
         path,
-        { agent_key: p.agentId, session_key: p.sessionKey, message: p.message },
+        { agent_key: p.agentId, session_key: p.sessionKey, message: p.message, ...(p.media ? { media: mediaWire(p.media) } : {}) },
         controller.signal,
       );
     } catch (error) {

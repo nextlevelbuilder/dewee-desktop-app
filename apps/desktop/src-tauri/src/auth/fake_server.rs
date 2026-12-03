@@ -77,6 +77,8 @@ pub struct State {
     pub refresh_calls: u32,
     pub revoked: Vec<String>,
     pub stream_bodies: Vec<Value>,
+    /// Each chat media upload: its content type and its body.
+    pub uploads: Vec<(String, String)>,
     codes: HashMap<String, CodeGrant>,
     used_codes: HashSet<String>,
     refresh: HashMap<String, RefreshEntry>,
@@ -171,6 +173,7 @@ impl FakeServer {
                 refresh_calls: 0,
                 revoked: Vec::new(),
                 stream_bodies: Vec::new(),
+                uploads: Vec::new(),
                 codes: HashMap::new(),
                 used_codes: HashSet::new(),
                 refresh: HashMap::new(),
@@ -265,7 +268,9 @@ impl FakeServer {
             }
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
             (_, r) if r.starts_with("/api/client/v1/") => {
-                self.member(&mut stream, &method, r, bearer, &body).await
+                let content_type = headers.get("content-type").cloned().unwrap_or_default();
+                self.member(&mut stream, &method, r, bearer, &body, &content_type)
+                    .await
             }
             _ => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
         }
@@ -378,6 +383,7 @@ impl FakeServer {
         route: &str,
         bearer: Option<String>,
         body: &str,
+        content_type: &str,
     ) {
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
@@ -462,6 +468,11 @@ impl FakeServer {
             }
             ("POST", Some("chat/abort")) => respond(stream, 200, &json!({ "aborted": true })).await,
             ("POST", Some("chat/stream")) => self.stream(stream, body).await,
+            ("POST", Some("chat/media")) => {
+                self.with(|s| s.uploads.push((content_type.to_string(), body.to_string())));
+                let stored = json!({ "path": "/uploads/u1/notes.txt", "filename": "notes.txt", "mime_type": "text/plain" });
+                respond(stream, 201, &stored).await
+            }
             _ => respond(stream, 404, &error("not_found", "Not found.")).await,
         }
     }

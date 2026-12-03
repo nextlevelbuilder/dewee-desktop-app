@@ -247,6 +247,7 @@ pub fn run() {
             auth_commands::client_cancel,
             auth_commands::client_abort,
             auth_commands::client_stream,
+            auth_commands::client_upload,
             end_session::open_page,
             end_session::report_unsent,
         ])

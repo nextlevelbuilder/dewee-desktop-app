@@ -15,6 +15,7 @@ function bridge(answer: () => unknown): HostBridge & { commands: string[] } {
       return () => {};
     },
     channel: () => ({}),
+    invokeBytes: () => Promise.reject(new Error("unexpected upload")),
   };
 }
 

@@ -84,6 +84,10 @@ jobs:
               - 'packages/core/src/early-preferences*.ts'
               - 'packages/core/src/preferences.ts'
               - 'tests/e2e/desktop-density/**'
+              # File drops: the window's guard, where it is installed, and the drop zone.
+              - 'packages/app-core/src/shell/file-drop-guard.ts'
+              - 'packages/app-core/src/features/conversation/composer.tsx'
+              - 'tests/e2e/desktop-file-drop/**'
               - '.github/workflows/desktop-escape.yml'
               - '.github/workflows/ci.yml'
             workflows:

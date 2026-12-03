@@ -2,17 +2,21 @@
 //! with validated input; there is no generic request or proxy command, and no command
 //! returns a token.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
-use serde_json::Value;
-use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State};
+use bytes::Bytes;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::ipc::{Channel, InvokeBody, JavaScriptChannelId};
+use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::auth::api::{Api, StreamFrame};
+use crate::auth::api::{Api, Progress, StreamFrame};
 use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::managed;
+use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
@@ -429,13 +433,113 @@ pub async fn client_stream(
     relay_turn(session.relay(), &request, &send).await
 }
 
+/// The header an upload's metadata travels in, form-encoded: a raw body leaves no JSON
+/// arguments for it.
+const UPLOAD_HEADER: &str = "x-dewee-upload";
+
+/// How much of a file has left, sent on the upload's progress channel.
+#[derive(Clone, Serialize)]
+struct UploadProgress {
+    sent: u64,
+    total: u64,
+}
+
+/// The upload header's value that asks only whether invoke bodies reach the host raw.
+const RAW_PROBE: &str = "probe";
+
+/// What an upload request carries, checked: its metadata and its raw bytes, or the probe
+/// (`None`). A body the WebView serialized (its postMessage fallback) is refused: the file
+/// must arrive as bytes, never as JSON.
+fn upload_parts<'a>(
+    header: Option<&str>,
+    body: &'a InvokeBody,
+) -> Result<Option<(UploadMeta, &'a [u8])>, ClientError> {
+    let InvokeBody::Raw(bytes) = body else {
+        return Err(ClientError::invalid("an upload needs a raw body"));
+    };
+    let header = header.ok_or_else(|| ClientError::invalid("invalid upload"))?;
+    if header == RAW_PROBE && bytes.is_empty() {
+        return Ok(None);
+    }
+    let meta = parse_upload_meta(header).map_err(ClientError::invalid)?;
+    Ok(Some((meta, bytes.as_slice())))
+}
+
+/// Upload one chat file and answer the server's reference to it. The WebView sends the
+/// file's bytes as the raw body, never a path, and its metadata (workspace, file name, type,
+/// request id, progress channel) in one header. Progress goes to that channel as
+/// `{sent, total}`; `client_cancel` with the request id stops the upload.
+///
+/// An empty body with the header `probe` sends nothing and answers `{raw: true}`: the
+/// WebView asks once, so a file is never serialized into JSON where raw bodies fail.
+#[tauri::command]
+pub async fn client_upload(
+    session: State<'_, Session>,
+    webview: Webview,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, ClientError> {
+    let header = request
+        .headers()
+        .get(UPLOAD_HEADER)
+        .and_then(|v| v.to_str().ok());
+    let Some((meta, raw)) = upload_parts(header, request.body())? else {
+        return Ok(json!({ "raw": true }));
+    };
+    let channel: Channel<UploadProgress> = JavaScriptChannelId::from_str(&meta.progress)
+        .map_err(ClientError::invalid)?
+        .channel_on(webview);
+    let progress: Progress = Arc::new(move |sent, total| {
+        let _ = channel.send(UploadProgress { sent, total });
+    });
+    // The one copy the host keeps: the IPC body is borrowed from the invoke message for the
+    // whole command and cannot be taken, and the request needs an owned buffer. Every chunk
+    // sent is a slice of this one.
+    let bytes = Bytes::copy_from_slice(raw);
+    session.relay()?.upload(&meta, bytes, progress).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         demo_build, forward, from_server, identity_fits_target, relay_turn, session_service, start,
-        stream_end, ClientError, Session, StartError, StreamFrame, StreamRequest, BETA_IDENTIFIER,
-        STABLE_IDENTIFIER, STREAM_END,
+        stream_end, upload_parts, ClientError, Session, StartError, StreamFrame, StreamRequest,
+        BETA_IDENTIFIER, STABLE_IDENTIFIER, STREAM_END,
     };
+    use std::str::FromStr;
+    use tauri::ipc::{InvokeBody, JavaScriptChannelId};
+
+    const META: &str = "workspace=ws_acme&name=a.txt&request=r1&progress=__CHANNEL__%3A7";
+
+    #[test]
+    fn an_upload_takes_its_bytes_raw_and_its_metadata_from_the_header() {
+        let body = InvokeBody::Raw(b"hello".to_vec());
+        let (meta, bytes) = upload_parts(Some(META), &body).unwrap().unwrap();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(meta.workspace_id, "ws_acme");
+        assert_eq!(meta.file_name, "a.txt");
+        assert_eq!(meta.request_id, "r1");
+        assert_eq!(meta.mime_type, "text/plain");
+        // The progress channel named in the header is one the WebView can have made.
+        assert!(JavaScriptChannelId::from_str(&meta.progress).is_ok());
+        assert!(JavaScriptChannelId::from_str("not a channel").is_err());
+    }
+
+    #[test]
+    fn an_upload_the_webview_serialized_is_refused_and_the_probe_sends_nothing() {
+        // The postMessage fallback hands the host JSON: refused, so the WebView never uploads that way.
+        let json = InvokeBody::Json(serde_json::json!([104, 105]));
+        let refused = upload_parts(Some(META), &json).unwrap_err();
+        assert_eq!(refused.code, "INVALID_REQUEST");
+        assert!(upload_parts(Some("probe"), &json).is_err());
+        // An empty raw body under `probe`: only the question whether raw bodies arrive.
+        assert!(upload_parts(Some("probe"), &InvokeBody::Raw(Vec::new()))
+            .unwrap()
+            .is_none());
+        // `probe` with bytes, no header, or bad metadata: refused.
+        assert!(upload_parts(Some("probe"), &InvokeBody::Raw(b"x".to_vec())).is_err());
+        assert!(upload_parts(None, &InvokeBody::Raw(b"x".to_vec())).is_err());
+        assert!(upload_parts(Some("workspace=w"), &InvokeBody::Raw(b"x".to_vec())).is_err());
+    }
     use crate::auth::issuer::PRODUCTION_ISSUER;
     use serde_json::{json, Value};
     use std::sync::Mutex;
