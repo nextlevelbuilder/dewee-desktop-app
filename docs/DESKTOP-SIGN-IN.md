@@ -212,8 +212,7 @@ WebView input becomes a path segment only after validation.
   sign-in. The session then ends at once with the `ended-for-safety` notice, instead of at the
   next call. If the retry gets no answer either, the session is kept; when the next refresh is
   then refused as reuse, the session ends as an ordinary refusal, without the notice. The client cannot avoid this on its own; a refresh grace window or an
-  idempotent refresh on the server would (requested upstream in
-  [nextlevelbuilder/dewee#3377](https://github.com/nextlevelbuilder/dewee/issues/3377), shared
+  idempotent refresh on the server would (requested upstream, shared
   with the web client).
 - At start the host loads the stored session, then confirms it with one refresh in the
   background, so a sign-in that ended while the app was closed ends at the next start. That

@@ -16,7 +16,6 @@ import {
 const ALL_IDS = Object.keys(DEMO_CAPABILITIES) as FeatureId[];
 const CHAT = ["chat", "agents", "sessions"] as const;
 
-/** A read answer with these group states. */
 /** A read answer with these entry states; `group.child` is reported under the group's `children`. */
 const answer = (states: Record<string, string>) => {
   const features: Record<string, { state?: string; children?: Record<string, { state: string }> }> = {};
@@ -90,6 +89,70 @@ describe("capability read parsing", () => {
       chat: "unsupported",
       usage: "unsupported",
     });
+  });
+});
+
+/**
+ * The server entries of every kept design feature, as the keep-all plan's capability table
+ * names them (`plans/261202-0806-keep-all-design-features/plan.md`). The child names are
+ * proposals the server does not report yet.
+ */
+const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
+  "tls-server-trust": ["tls_server_trust"],
+  "apps-isolated": ["packages.entry"],
+  "apps-community": ["packages.catalog"],
+  "apps-business": ["connectors.google", "packages.install"],
+  "widget-refund": ["work.approvals", "work.refund_adapter"],
+  "room-pins": ["chat.pins"],
+  "room-widgets": ["chat.widgets"],
+  "apps-host": ["packages.install"],
+  "agent-commands": ["agents.commands"],
+  "extension-commands": ["packages.commands"],
+  "channel-bridge": ["chat.room_links"],
+  "undo-send": ["chat.retract"],
+  "undo-accept": ["work.accept_revert"],
+  "approval-amend": ["work.approval_amend"],
+  "task-pause": ["work.task_pause"],
+  "task-templates": ["work.task_templates"],
+  "work-metrics": ["usage.work_metrics"],
+  "knowledge-write": ["knowledge.write"],
+  "knowledge-drive": ["connectors.google_drive"],
+  "agent-admin": ["agents.write"],
+  "audit-export": ["activity.export"],
+  "approval-policy": ["policy.agent_approvals"],
+  search: ["search"],
+  "crash-reports": ["diagnostics.crash_reports"],
+  "member-roles": ["members.roles"],
+  "spend-caps": ["usage.caps", "usage.caps_write"],
+};
+
+/** Every entry `entries` needs on: each entry and the group of each child entry. */
+const withGroups = (entries: readonly string[]) => [
+  ...new Set(entries.flatMap((e) => (e.includes(".") ? [e.split(".")[0] ?? e, e] : [e]))),
+];
+
+describe("the kept design features", () => {
+  it("each have an id, and each id maps to the server entries the plan names", () => {
+    expect([...KEPT_FEATURE_IDS].sort()).toEqual(Object.keys(KEPT_ENTRIES).sort());
+    for (const id of KEPT_FEATURE_IDS) expect(SERVER_ENTRIES[id], id).toEqual(KEPT_ENTRIES[id]);
+  });
+
+  it("stay gated until the server reports every entry they need, then go live", () => {
+    for (const id of KEPT_FEATURE_IDS) {
+      const needs = withGroups(KEPT_ENTRIES[id] ?? []);
+      const all = Object.fromEntries(needs.map((name) => [name, "on"]));
+      expect(resolveFeature(id, features(all)), id).toEqual({ availability: "live" });
+      expect(resolveFeature(id, features({})), id).toEqual({ availability: "gated", reason: "unsupported" });
+      for (const name of needs) {
+        // Not reported, or reported anything but on: gated either way.
+        const { [name]: _missing, ...rest } = all;
+        expect(resolveFeature(id, features(rest)), `${id} without ${name}`).toEqual({ availability: "gated", reason: "unsupported" });
+        expect(resolveFeature(id, features({ ...all, [name]: "off" })), `${id} with ${name} off`).toEqual({
+          availability: "gated",
+          reason: "off",
+        });
+      }
+    }
   });
 });
 
