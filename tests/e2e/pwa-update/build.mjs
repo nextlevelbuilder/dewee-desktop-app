@@ -10,16 +10,18 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { entryOf, here, VERSIONS } from "./shared.mjs";
+import { entryOf, here, localPath, VERSIONS } from "./shared.mjs";
 
 const { values: options } = parseArgs({ options: { out: { type: "string", default: resolve(here, "builds") } } });
+// Resolved here, not by the shell, so a Git Bash path cannot land elsewhere.
+const out = localPath(options.out);
 const web = resolve(here, "../../../apps/web");
 // The web app's own Vite, so the builds match `pnpm --filter @dewee/web build`.
 const vite = await import(pathToFileURL(createRequire(join(web, "package.json")).resolve("vite")).href);
 
 process.env.VITE_DEWEE_DEMO = "1";
 for (const version of VERSIONS) {
-  const outDir = join(options.out, version);
+  const outDir = join(out, version);
   await vite.build({
     root: web,
     configFile: join(web, "vite.config.ts"),
