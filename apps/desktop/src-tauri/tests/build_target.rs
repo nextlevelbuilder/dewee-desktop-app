@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 
 const CLOUD_TARGET: &str = "VITE_DEWEE_CLOUD_ISSUER";
 
-include!("../build_origin.rs");
-
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -59,6 +57,72 @@ fn the_cloud_target_is_read_only_when_the_app_is_compiled() {
     assert!(reads >= 1, "the issuer reads {CLOUD_TARGET}");
 }
 
+/// The app code outside its tests: each file up to its first `#[cfg(test)]`, without test files.
+fn app_code() -> Vec<(PathBuf, String)> {
+    rust_sources(&manifest_dir().join("src"))
+        .into_iter()
+        .filter(|path| !path.to_string_lossy().ends_with("_tests.rs"))
+        .map(|path| {
+            let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            let code = text.split("#[cfg(test)]").next().unwrap_or("").to_string();
+            (path, code)
+        })
+        .collect()
+}
+
+/// The secure store, the data folder and the rest follow the identifier the build was given.
+/// No app code names an identity except the two constants the start check compares, and the
+/// store's name comes from the bundled config, never from the stable constant.
+#[test]
+fn no_app_code_hard_codes_an_identity() {
+    let mut defined = 0;
+    for (path, code) in app_code() {
+        let name = path.display();
+        defined += code.matches("\"sh.dewee.desktop\"").count();
+        defined += code.matches("\"sh.dewee.desktop.beta\"").count();
+        let uses = code.matches("sh.dewee.desktop").count();
+        let constants = code.matches("const STABLE_IDENTIFIER").count()
+            + code.matches("const BETA_IDENTIFIER").count();
+        assert_eq!(
+            uses, constants,
+            "{name} names an identity outside its constant"
+        );
+        for constant in ["STABLE_IDENTIFIER", "BETA_IDENTIFIER"] {
+            let named = code.matches(constant).count();
+            let allowed = code.matches(&format!("const {constant}")).count()
+                + code.matches(&format!("{constant} =>")).count();
+            assert_eq!(
+                named, allowed,
+                "{name} uses {constant} beyond the start check"
+            );
+        }
+    }
+    assert_eq!(defined, 2, "both identities are defined once");
+}
+
+/// The start wires the checked plan through: the session follows `session_service` with this
+/// build's target, and the store and the snapshot both use the service it returns.
+#[test]
+fn the_start_uses_the_checked_service_for_the_store_and_the_snapshot() {
+    let path = manifest_dir().join("src").join("auth_commands.rs");
+    let text = fs::read_to_string(path).unwrap();
+    let code: String = text
+        .split("#[cfg(test)]")
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    for wiring in [
+        "letdemo=demo_build(tauri::is_dev(),option_env!(\"VITE_DEWEE_DEMO\"));",
+        "session_service(demo,identifier,issuer::targets_staging())?",
+        "KeyringStore::new(service)",
+        "secure_store_entry:service,",
+    ] {
+        assert_eq!(code.matches(wiring).count(), 1, "{wiring}");
+    }
+    assert_eq!(code.matches("KeyringStore::new(").count(), 1);
+}
+
 #[test]
 fn the_beta_overlay_changes_only_the_app_identity() {
     let stable = read_json("tauri.conf.json");
@@ -84,26 +148,4 @@ fn the_beta_overlay_changes_only_the_app_identity() {
         assert_ne!(beta[key], stable[key], "{key}");
     }
     assert_eq!(beta["identifier"], "sh.dewee.desktop.beta");
-}
-
-/// `build.rs` takes a target only in the form the issuer compares, so a cloud account is
-/// never labelled self-hosted for a trailing slash or a capital letter.
-#[test]
-fn a_build_takes_only_a_plain_lowercase_https_origin() {
-    assert!(is_plain_origin("https://staging.example"));
-    assert!(is_plain_origin("https://app-1.staging.example"));
-    for bad in [
-        "",
-        "https://",
-        "http://staging.example",
-        "https://staging.example/",
-        "https://Staging.example",
-        "https://staging.example:8443",
-        "https://staging.example/path",
-        "https://user@staging.example",
-        "https://staging..example",
-        " https://staging.example",
-    ] {
-        assert!(!is_plain_origin(bad), "{bad:?}");
-    }
 }

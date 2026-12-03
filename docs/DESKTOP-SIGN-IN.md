@@ -367,8 +367,8 @@ Both are fixed when they are built; nothing at run time changes either.
   - The beta build takes the staging issuer from the repository variable
     `DEWEE_STAGING_ISSUER` in `release.yml`. A beta release without that variable stops before
     building.
-  - `build.rs` refuses any value that is not a lowercase `https://` origin with no port, path
-    or trailing slash.
+  - A value that is not a lowercase `https://` origin with no port, path or trailing slash
+    fails the compile (a constant assertion in `auth/issuer.rs`).
 - **Identity.** The beta build adds the config overlay `src-tauri/tauri.beta.conf.json`. It
   changes only the identifier (`sh.dewee.desktop.beta`), the product name (`Dewee Beta`) and
   the binary name. With them, beta has its own:

@@ -64,21 +64,32 @@ fn identity_fits_target(identifier: &str, staging: bool) -> bool {
     }
 }
 
-/// The session manager for this app, with its stored session already loaded so the
-/// first `auth_session` answer is the real one.
-pub fn create(app: &AppHandle) -> Result<Session, String> {
-    if demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO")) {
-        return Ok(Session(None));
+/// The session a build keeps, decided before anything touches the secure store: none in a
+/// demo build, else one whose secure-store entries are named by the app identifier (its
+/// own for beta), and an error when the identity does not fit the build's Dewee Cloud.
+fn session_service(demo: bool, identifier: &str, staging: bool) -> Result<Option<String>, String> {
+    if demo {
+        return Ok(None);
     }
-    let identifier = app.config().identifier.clone();
-    if !identity_fits_target(&identifier, issuer::targets_staging()) {
+    if !identity_fits_target(identifier, staging) {
         return Err(format!(
             "{identifier} was built for another Dewee Cloud; this build is not usable"
         ));
     }
-    // The identifier names the secure-store entries. It is leaked once, at start, to give
-    // the store the `'static` name it keeps for the life of the process.
-    let service: &'static str = Box::leak(identifier.into_boxed_str());
+    Ok(Some(identifier.to_string()))
+}
+
+/// The session manager for this app, with its stored session already loaded so the
+/// first `auth_session` answer is the real one.
+pub fn create(app: &AppHandle) -> Result<Session, String> {
+    let demo = demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO"));
+    let identifier = &app.config().identifier;
+    let Some(service) = session_service(demo, identifier, issuer::targets_staging())? else {
+        return Ok(Session(None));
+    };
+    // Leaked once, at start, to give the store the `'static` name it keeps for the life of
+    // the process.
+    let service: &'static str = Box::leak(service.into_boxed_str());
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new()?,
@@ -280,7 +291,9 @@ pub async fn client_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::{demo_build, identity_fits_target, BETA_IDENTIFIER, STABLE_IDENTIFIER};
+    use super::{
+        demo_build, identity_fits_target, session_service, BETA_IDENTIFIER, STABLE_IDENTIFIER,
+    };
     use serde_json::Value;
 
     fn config(text: &str) -> Value {
@@ -312,9 +325,22 @@ mod tests {
     }
 
     #[test]
+    fn names_the_secure_store_after_the_app_and_keeps_none_in_a_demo_build() {
+        let stable = session_service(false, STABLE_IDENTIFIER, false);
+        assert_eq!(stable, Ok(Some("sh.dewee.desktop".to_string())));
+        let beta = session_service(false, BETA_IDENTIFIER, true);
+        assert_eq!(beta, Ok(Some("sh.dewee.desktop.beta".to_string())));
+        assert!(session_service(false, STABLE_IDENTIFIER, true).is_err());
+        assert!(session_service(false, BETA_IDENTIFIER, false).is_err());
+        // A demo build touches no stored sign-in, whatever it was built as.
+        assert_eq!(session_service(true, STABLE_IDENTIFIER, true), Ok(None));
+        assert_eq!(session_service(true, BETA_IDENTIFIER, false), Ok(None));
+    }
+
+    #[test]
     fn keeps_no_session_in_demo_builds() {
         assert!(demo_build(true, None), "tauri dev");
-        assert!(demo_build(false, Some("1")), "beta build");
+        assert!(demo_build(false, Some("1")), "a build with the demo flag");
         assert!(!demo_build(false, None), "stable build");
         assert!(
             !demo_build(false, Some("")),
