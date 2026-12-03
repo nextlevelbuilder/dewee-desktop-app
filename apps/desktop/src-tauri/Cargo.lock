@@ -958,6 +958,7 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "x509-cert",
+ "zbus 5.19.0",
 ]
 
 [[package]]
