@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(get_if_json(html).await, Ok(None));
         let json: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
         assert_eq!(get_if_json(json).await, Ok(Some(serde_json::json!({}))));
-        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"features\": ";
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n[\"features\", ";
         assert_eq!(get_if_json(cut).await, Err(ApiError::Unreadable));
         let missing: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
         assert_eq!(get_if_json(missing).await.unwrap_err().status(), Some(404));
