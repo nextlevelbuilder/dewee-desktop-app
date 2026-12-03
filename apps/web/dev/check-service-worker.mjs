@@ -5,7 +5,9 @@
 // - other requests for precached files are still answered from the precache;
 // - the precache manifest has exactly one index.html, the offline shell;
 // - an update keeps its shell and assets when an older waiting worker activates while it
-//   installs (two builds of the worker replayed over one shared CacheStorage).
+//   installs (two builds of the worker replayed over one shared CacheStorage);
+// - a waiting worker answers PRECACHES for its own entry script (true, another URL false)
+//   without activating, which lets a page on the same version activate it silently.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
@@ -21,6 +23,7 @@ if (shells !== 1) problems.push(`expected one index.html in the precache manifes
 
 /** Every request the worker sent to the network. */
 const network = [];
+let skipped = 0;
 let online = true;
 const precached = (url) => {
   const path = new URL(url).pathname;
@@ -84,7 +87,9 @@ const sandbox = {
     listeners[type] ??= [];
     listeners[type].push(listener);
   },
-  skipWaiting: async () => {},
+  skipWaiting: async () => {
+    skipped++;
+  },
   clients: { claim: async () => {} },
 };
 sandbox.self = sandbox;
@@ -141,6 +146,18 @@ const before = network.length;
 const cachedAsset = asset ? await send(`/${asset}`, "cors") : undefined;
 if (!asset || network.length !== before || cachedAsset?.body !== `precached /${asset}`) {
   problems.push("a precached asset was not answered from the precache");
+}
+
+// A page on the waiting version asks it whether it precaches the page's entry script.
+const precaches = (url) => {
+  let answer;
+  for (const listener of listeners.message ?? [])
+    listener({ data: { type: "PRECACHES", url }, ports: [{ postMessage: (v) => (answer = v) }] });
+  return answer;
+};
+const pageEntry = manifest.find((url) => /^assets\/index-[^/]+\.js$/.test(url));
+if (!pageEntry || precaches(`/${pageEntry}`) !== true || precaches("/assets/index-other.js") !== false || skipped !== 0) {
+  problems.push(`PRECACHES did not answer true for its own entry and false for another without activating (entry ${pageEntry})`);
 }
 
 // Two builds of this worker over one shared CacheStorage: v3 installs while v2 waits, the
@@ -309,5 +326,5 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; Workbox modules match workbox-build ${build}`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; Workbox modules match workbox-build ${build}`,
 );
