@@ -59,6 +59,8 @@ const AX_TIMEOUT = 60_000;
 const WATCHDOG = 2 * 60_000; // mutant: fires in the middle of the run
 // On a machine of its own, what the run changes is put back afterwards; on CI it is not needed.
 const OWN_MACHINE = !process.env.CI;
+const stopAt = Date.now() + WATCHDOG;
+let finished = false;
 
 if (process.platform !== "darwin") {
   console.error("This density test drives WKWebView and runs on macOS only (run.mjs and webkit.mjs cover the others).");
@@ -101,6 +103,9 @@ const run = (command, args) =>
     killSignal: "SIGKILL",
   }).trim();
 const ax = (...args) => {
+  // The checks run one synchronous call after another, so a timer alone could fire several
+  // calls late; each call checks the watchdog first.
+  if (!finished && Date.now() > stopAt) stopRun();
   try {
     return run("osascript", [AX, ...args.map(String)]);
   } catch (error) {
@@ -371,7 +376,6 @@ async function main() {
 
 // The one way the run ends, from the checks or from the watchdog: evidence, the app stopped,
 // this Mac put back, results written.
-let finished = false;
 function finish(status, reason) {
   if (finished) return;
   finished = true;
@@ -385,12 +389,13 @@ function finish(status, reason) {
   process.exit(status);
 }
 
-// Stops a run that is stuck (an accessibility call is killed after AX_TIMEOUT, so this fires
-// at most that long after its time).
-setTimeout(() => {
+// Stops a run that is stuck, at most one accessibility call (AX_TIMEOUT) after its time: from
+// the timer while the run waits, or from the next accessibility call.
+function stopRun() {
   console.error(`The density test did not finish within ${WATCHDOG / 60_000} minutes; stopping with what it saw.`);
   finish(2, `watchdog after ${WATCHDOG / 60_000} minutes`);
-}, WATCHDOG).unref();
+}
+setTimeout(stopRun, WATCHDOG).unref();
 
 try {
   mkdirSync(options.out, { recursive: true });
