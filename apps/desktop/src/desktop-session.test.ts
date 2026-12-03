@@ -277,6 +277,7 @@ describe("desktop session", () => {
     ["secure-store", "secure-store"],
     ["account-limit", "account-limit"],
     ["local-check", "local-check"],
+    ["managed-server", "managed-server"],
     ["unreachable", "unreachable"],
     ["something-new", "failed"],
   ])("explains a host failure %s as %s", async (reason, expected) => {

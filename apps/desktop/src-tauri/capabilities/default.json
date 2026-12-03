@@ -8,6 +8,7 @@
     "allow-open-external",
     "allow-app-view-origin",
     "allow-auth-session",
+    "allow-auth-managed-server",
     "allow-auth-discover",
     "allow-auth-begin",
     "allow-auth-cancel",

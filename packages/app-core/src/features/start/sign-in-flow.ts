@@ -82,7 +82,8 @@ export interface SignedInAccount {
  * a session safely, so the app refuses to start one rather than store it in plain text.
  * `account-limit`: the device already keeps the most accounts it can. `local-check`: the
  * system does not let the app check that the browser's return comes from this computer
- * account, so the app does not start a sign-in it could not protect.
+ * account, so the app does not start a sign-in it could not protect. `managed-server`: the
+ * organization's policy does not allow this server on this device.
  */
 export type SignInError =
   | "invalid-address"
@@ -95,6 +96,7 @@ export type SignInError =
   | "secure-store"
   | "account-limit"
   | "local-check"
+  | "managed-server"
   | "failed";
 
 /** Typed failure an adapter throws so the UI can explain it and offer the right next step. */
