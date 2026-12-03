@@ -25,6 +25,7 @@ const LOCKED = {
   restoreSkipped: "https://other.example",
   excludedAccounts: ["a1"],
   log: "C:\\Users\\me\\AppData\\Local\\sh.dewee.desktop\\logs\\desktop.log",
+  pinNotEnforced: false,
 };
 
 describe("loadManagedServer", () => {
