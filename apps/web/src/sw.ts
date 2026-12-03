@@ -44,11 +44,16 @@ registerRoute(new PrecacheRoute(precache));
 
 /** A static routing rule (`InstallEvent.addRoutes`), which the WebWorker typings lack. */
 interface NetworkRule {
-  condition: { urlPattern: unknown };
+  condition: { urlPattern: string };
   source: "network";
 }
 type RoutableInstallEvent = ExtendableEvent & { addRoutes?: (rules: NetworkRule[]) => Promise<void> };
-type PatternConstructor = new (init: { pathname: string }) => unknown;
+
+/**
+ * The BFF's requests on this origin. A string pattern is resolved against this worker's own
+ * URL, so it matches only this origin's `/bff/` paths.
+ */
+const BFF_NETWORK_RULE: NetworkRule = { condition: { urlPattern: "/bff/*" }, source: "network" };
 
 /**
  * Sends the BFF's requests (`/bff/…`: session reads, relay calls, answer streams) straight to
@@ -67,10 +72,9 @@ type PatternConstructor = new (init: { pathname: string }) => unknown;
  * everything to the fetch listener too, and never fails the install.
  */
 function networkRoutes(event: RoutableInstallEvent): Promise<void> {
-  const Pattern = (globalThis as { URLPattern?: PatternConstructor }).URLPattern;
-  if (typeof event.addRoutes !== "function" || Pattern === undefined) return Promise.resolve();
+  if (typeof event.addRoutes !== "function") return Promise.resolve();
   try {
-    return event.addRoutes([{ condition: { urlPattern: new Pattern({ pathname: "/bff/*" }) }, source: "network" }]).catch(() => undefined);
+    return event.addRoutes([BFF_NETWORK_RULE]).catch(() => undefined);
   } catch {
     return Promise.resolve();
   }

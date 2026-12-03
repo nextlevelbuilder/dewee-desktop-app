@@ -325,19 +325,27 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"} [${current}] ${name}${detail ? ` (${detail})` : ""}`);
 }
 
+/**
+ * Eight BFF session reads from `page`, 10 ms apart, as an open tab's own traffic. Each must get
+ * an answer (any HTTP status): a burst that did not run would turn the update check into one
+ * without traffic.
+ */
+async function bffBurst(page) {
+  const statuses = await page.evaluate(async () => {
+    const reads = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      reads.push(fetch(`/bff/session?burst=${i}`).then((r) => r.status));
+    }
+    return Promise.all(reads);
+  });
+  check(
+    "B's BFF reads during Reload now all got an answer",
+    statuses.length === 8 && statuses.every((s) => s > 0),
+    JSON.stringify(statuses),
+  );
+}
 /** The build a page runs, as its entry script marked it. */
-/** Eight BFF session reads from `page`, 10 ms apart, as an open tab's own traffic; their answers do not matter. */
-const bffBurst = (page) =>
-  page
-    .evaluate(async () => {
-      const reads = [];
-      for (let i = 0; i < 8; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        reads.push(fetch(`/bff/session?burst=${i}`).then((r) => r.status, String));
-      }
-      return Promise.all(reads);
-    })
-    .catch(() => []);
 const versionOf = (page) => page.evaluate(() => globalThis.__deweeTestBuild ?? null);
 const markPage = (page) =>
   page.evaluate(() => {

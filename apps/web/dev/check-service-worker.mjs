@@ -161,6 +161,19 @@ if (!pageEntry || precaches(`/${pageEntry}`) !== true || precaches("/assets/inde
   problems.push(`PRECACHES did not answer true for its own entry and false for another without activating (entry ${pageEntry})`);
 }
 
+/**
+ * Whether a string `urlPattern` made only of a path and `*` wildcards matches `url`, as the
+ * browser reads it: resolved against the worker's URL, so only this origin. (The URLPattern
+ * global is not in every Node version this repository supports.)
+ */
+function routedByPathPattern(pattern, url) {
+  const base = new URL(`${ORIGIN}/sw.js`);
+  const target = new URL(url);
+  const pieces = new URL(pattern, base).pathname.split("*");
+  const regex = new RegExp(`^${pieces.map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+  return target.origin === base.origin && regex.test(target.pathname);
+}
+
 // Two builds of this worker over one shared CacheStorage: v3 installs while v2 waits, the
 // older v2 activates (Reload now), then v3 activates. Workbox's activate cleanup in v2 removes
 // v3's entries and v3's removes v2's; v3 must end with its own shell and entry script, and
@@ -216,7 +229,6 @@ async function replayUpdateRace() {
     }
     const scope = {
       console,
-      URLPattern,
       setTimeout,
       clearTimeout,
       AbortController,
@@ -288,12 +300,18 @@ async function replayUpdateRace() {
   const v2 = build("v2");
   const v3 = build("v3");
   await v2.run("install");
-  const bff = routed.filter((r) => r.source === "network" && r.condition?.urlPattern?.test?.(`${ORIGIN}/bff/session`));
-  if (
-    bff.length !== 1 ||
-    routed.some((r) => r.condition?.urlPattern?.test?.(`${ORIGIN}/${entry}`) || r.condition?.urlPattern?.test?.(`${ORIGIN}/`))
-  ) {
-    problems.push(`install should route only /bff/* to the network (got ${routed.length} rules)`);
+  // One string rule, which the browser resolves against the worker's URL (this origin only).
+  const [rule] = routed;
+  const pattern = typeof rule?.condition?.urlPattern === "string" ? rule.condition.urlPattern : null;
+  const routes = (url) => pattern !== null && routedByPathPattern(pattern, url);
+  const wrong = [
+    ...[`${ORIGIN}/bff/session`, `${ORIGIN}/bff/api/workspaces/w1/chat/stream`].filter((url) => !routes(url)),
+    ...[`${ORIGIN}/bff`, `${ORIGIN}/bffx/a`, `${ORIGIN}/${entry}`, `${ORIGIN}/`, "https://other.example/bff/session"].filter(routes),
+  ];
+  if (routed.length !== 1 || rule.source !== "network" || pattern === null || wrong.length > 0) {
+    problems.push(
+      `install should route only this origin's /bff/* to the network (got ${JSON.stringify(routed)}; wrong for ${wrong.join(", ")})`,
+    );
   }
   deployed = "v3";
   await v3.run("install");
