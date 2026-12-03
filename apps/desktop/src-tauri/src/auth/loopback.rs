@@ -1158,20 +1158,26 @@ mod tests {
     }
 
     /// A listener whose owner lookup takes `slow` and calls only ports in `ours` this
-    /// account's, recording how many lookups ran at once at most.
+    /// account's, recording how many lookups ran at once at most. `on_ours` runs at the
+    /// start of each lookup of one of this account's connections.
     async fn bind_slow(
         ours: &Arc<Mutex<HashSet<u16>>>,
         slow: Duration,
         most_at_once: &Arc<AtomicUsize>,
+        on_ours: impl Fn() + Send + Sync + 'static,
     ) -> Loopback {
         let (ours, most) = (ours.clone(), most_at_once.clone());
         let running = Arc::new(AtomicUsize::new(0));
         Loopback::bind(Arc::new(move |peer: SocketAddr, _| {
             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
             most.fetch_max(now, Ordering::SeqCst);
+            let mine = ours.lock().unwrap().contains(&peer.port());
+            if mine {
+                on_ours();
+            }
             std::thread::sleep(slow);
             running.fetch_sub(1, Ordering::SeqCst);
-            Ok(ours.lock().unwrap().contains(&peer.port()))
+            Ok(mine)
         }))
         .await
         .unwrap()
@@ -1195,17 +1201,44 @@ mod tests {
         out
     }
 
+    /// Whether a flood may open more connections, and how many it is opening right now.
+    #[derive(Default)]
+    struct FloodGate {
+        stop: AtomicBool,
+        connecting: AtomicUsize,
+    }
+
+    impl FloodGate {
+        /// Stop the flood opening connections, and return once none is being opened. Every
+        /// connect it made then reached the listener while it was still open, so none can
+        /// reach a socket that is later given the same port. Blocks: an owner lookup calls it.
+        fn halt(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+            while self.connecting.load(Ordering::SeqCst) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
     /// Another account connecting over and over from `tasks` connections at once, each
-    /// reconnecting as soon as the listener closes it, until `stop`. Returns the bytes
-    /// they were sent, in all.
-    fn flood(port: u16, tasks: usize, stop: &Arc<AtomicBool>) -> tokio::task::JoinSet<usize> {
+    /// reconnecting as soon as the listener closes it, until the gate halts it. Returns
+    /// the bytes they were sent, in all.
+    fn flood(port: u16, tasks: usize, gate: &Arc<FloodGate>) -> tokio::task::JoinSet<usize> {
         let mut set = tokio::task::JoinSet::new();
         for _ in 0..tasks {
-            let stop = stop.clone();
+            let gate = gate.clone();
             set.spawn(async move {
                 let mut received = 0;
-                while !stop.load(Ordering::SeqCst) {
-                    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+                loop {
+                    // Counted before the check, so `halt` waits for every connect that passed it.
+                    gate.connecting.fetch_add(1, Ordering::SeqCst);
+                    if gate.stop.load(Ordering::SeqCst) {
+                        gate.connecting.fetch_sub(1, Ordering::SeqCst);
+                        break;
+                    }
+                    let connected = TcpStream::connect(("127.0.0.1", port)).await;
+                    gate.connecting.fetch_sub(1, Ordering::SeqCst);
+                    let Ok(mut stream) = connected else {
                         continue;
                     };
                     let mut answer = Vec::new();
@@ -1222,7 +1255,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_slow_owner_lookup_under_a_flood_from_another_account_keeps_this_account_in() {
         let (ours, most) = (Arc::default(), Arc::new(AtomicUsize::new(0)));
-        let mut loopback = bind_slow(&ours, Duration::from_millis(20), &most).await;
+        // The listener closes only after the callback's owner lookup, this account's second.
+        // The flood stops opening connections there, so none of them outlives the listener.
+        let gate = Arc::new(FloodGate::default());
+        let (halting, lookups) = (gate.clone(), AtomicUsize::new(0));
+        let on_ours = move || {
+            if lookups.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                halting.halt();
+            }
+        };
+        let mut loopback = bind_slow(&ours, Duration::from_millis(20), &most, on_ours).await;
         loopback.serve_start(AUTHORIZE);
         let port = loopback.port;
         let (_cancel_tx, cancel_rx) = oneshot::channel();
@@ -1233,8 +1275,7 @@ mod tests {
             PageLocale::En,
         ));
         // Twice as many connections at once as there are slots, each looked up slowly.
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut flooding = flood(port, 2 * MAX_CONNECTIONS, &stop);
+        let mut flooding = flood(port, 2 * MAX_CONNECTIONS, &gate);
         tokio::time::sleep(Duration::from_millis(300)).await;
 
         // The browser's one attempt at each request gets through.
@@ -1251,7 +1292,6 @@ mod tests {
             started.elapsed()
         );
 
-        stop.store(true, Ordering::SeqCst);
         let mut sent_to_other = 0;
         while let Some(received) = flooding.join_next().await {
             sent_to_other += received.unwrap();
@@ -1536,13 +1576,23 @@ mod tests {
     #[tokio::test]
     async fn times_out_and_closes_the_port() {
         let loopback = Loopback::bind(anyone()).await.unwrap();
-        let port = loopback.port;
+        // Nothing is accepted, so a connection made now waits in this listener's queue and
+        // only the listening socket closing can end it. A connection made after the wait
+        // could reach another socket that has since been given the port.
+        loopback.listener.faults.store(usize::MAX, Ordering::SeqCst);
+        let mut queued = TcpStream::connect(("127.0.0.1", loopback.port))
+            .await
+            .unwrap();
         let (_tx, rx) = oneshot::channel();
         let outcome = loopback
             .wait("s", Duration::from_millis(50), rx, PageLocale::En)
             .await;
         assert!(matches!(outcome, Err(CallbackError::Expired)));
-        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(Duration::from_secs(5), queued.read_to_end(&mut rest))
+            .await
+            .expect("the queued connection outlived the listener");
+        assert!(rest.is_empty(), "{ended:?}");
     }
 
     #[tokio::test]
