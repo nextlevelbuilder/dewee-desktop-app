@@ -1,27 +1,18 @@
-import { Icon } from "@dewee/ui";
+import { ariaKeyShortcut, formatShortcut, Icon } from "@dewee/ui";
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "../../runtime";
+import { STOP_SHORTCUT } from "../../shell/device-control";
 import { sharingMessages } from "./messages";
-import { ReasonButton, stopKeys } from "./parts";
+import { ReasonButton } from "./parts";
 
 /**
  * Local stop affordance for Computer Use screens. This build cannot start or observe
  * device control, so the bar says only that; it never claims what a device or agent is
- * doing, because no allowlisted status method exists yet. Pressing Stop (or the
- * shortcut) reports that this preview has no session to stop and changes nothing.
+ * doing, because no allowlisted status method exists yet. Pressing Stop reports that this
+ * preview has no session to stop and changes nothing. The shortcut it shows belongs to
+ * the app-wide device stop lane (`DeviceStopLane`), which answers it on every screen and
+ * announces the result, so the bar does not handle it a second time.
  */
-export function useStopShortcut(onStop: () => void) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === "Period") {
-        e.preventDefault();
-        onStop();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onStop]);
-}
 
 export function StopBar({ reasonId }: { reasonId: string }) {
   const t = useT(sharingMessages);
@@ -38,8 +29,7 @@ export function StopBar({ reasonId }: { reasonId: string }) {
     const id = requestAnimationFrame(() => setAnnounce(true));
     return () => cancelAnimationFrame(id);
   }, [presses]);
-  useStopShortcut(stop);
-  const keys = stopKeys();
+  const keys = formatShortcut(STOP_SHORTCUT);
   return (
     <section className="cu-statusbar" aria-label={t("controlLabel")}>
       <span className="cu-dot" aria-hidden="true" />
@@ -54,13 +44,7 @@ export function StopBar({ reasonId }: { reasonId: string }) {
         <ReasonButton small off reasonId={reasonId} title={t("takeOverReason")}>
           {t("takeOver")}
         </ReasonButton>
-        <button
-          type="button"
-          className="cu-stop row"
-          style={{ gap: 6 }}
-          onClick={stop}
-          aria-keyshortcuts={keys === "⌘⇧." ? "Meta+Shift+." : "Control+Shift+."}
-        >
+        <button type="button" className="cu-stop row" style={{ gap: 6 }} onClick={stop} aria-keyshortcuts={ariaKeyShortcut(STOP_SHORTCUT)}>
           <Icon name="stop" size={14} />
           {t("stopNow")}
           <span className="mono small" aria-hidden="true">

@@ -1,4 +1,4 @@
-import { Icon } from "@dewee/ui";
+import { formatShortcut, Icon } from "@dewee/ui";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useT } from "../../runtime";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
@@ -102,6 +102,7 @@ export function Composer({
   const area = useRef<HTMLTextAreaElement>(null);
   const menuId = useId();
   const hintId = useId();
+  const newLine = t("shiftEnter", { key: formatShortcut("Shift+Enter") });
 
   useEffect(() => setTextState(adoptDraft(verified, scopedKey)), [verified, scopedKey]);
   // Signed out on purpose (in another window, say) while this composer is open: its text goes too.
@@ -213,9 +214,9 @@ export function Composer({
               </OffButton>
             </>
           )}
-          <span id={hintId} className="small muted cv-hint" style={{ marginLeft: "auto" }} title={t("shiftEnter")}>
-            {t("enterToSend")}
-            <span className="sr">. {t("shiftEnter")}</span>
+          <span id={hintId} className="small muted cv-hint" style={{ marginLeft: "auto" }} title={newLine}>
+            {t("enterToSend", { key: formatShortcut("Enter") })}
+            <span className="sr">. {newLine}</span>
           </span>
           {running ? (
             <button

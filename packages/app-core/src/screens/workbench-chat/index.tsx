@@ -1,9 +1,9 @@
-import { Kbd } from "@dewee/ui";
+import { formatShortcut, Kbd } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import { useDemoSamples } from "../../features/agents/samples";
-import { LaneDemoBadge, shortcut } from "../../features/agents/ui";
+import { LaneDemoBadge } from "../../features/agents/ui";
 import { DarkSurface, WorkbenchOffNotice } from "../../features/agents/workbench-surface";
 import { useT } from "../../runtime";
 import { ChatEvents } from "./chat-events";
@@ -67,7 +67,7 @@ export default function WorkbenchChatScreen() {
               }
               style={{ border: 0, background: "transparent", color: "var(--ink-3)" }}
             />
-            <Kbd>{shortcut("⌘↵", "Ctrl+Enter")}</Kbd>
+            <Kbd>{formatShortcut("Mod+Enter")}</Kbd>
           </div>
         </div>
       </main>

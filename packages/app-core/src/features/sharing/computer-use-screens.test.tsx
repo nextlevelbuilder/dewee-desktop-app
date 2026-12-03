@@ -72,14 +72,28 @@ describe("Devices", () => {
     expect(isOff(takeOver)).toBe(true);
   });
 
-  it("announces every stop press again, including the shortcut", async () => {
+  it("announces every Stop press again", async () => {
     setup(Devices);
-    const status = within(screen.getByRole("region", { name: "Computer Use control" })).getByRole("status");
-    fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
+    const bar = screen.getByRole("region", { name: "Computer Use control" });
+    const status = within(bar).getByRole("status");
+    const stop = within(bar).getByRole("button", { name: /^Stop now/ });
+    fireEvent.click(stop);
     expect(await within(status).findByText(/no control session to stop/)).toBeTruthy();
-    fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
+    fireEvent.click(stop);
     expect(status.textContent).toBe("");
     expect(await within(status).findByText(/no control session to stop/)).toBeTruthy();
+  });
+
+  it("leaves the stop shortcut to the app's stop lane, so one press is answered once", async () => {
+    setup(Devices, { stopLane: true });
+    const bar = screen.getByRole("region", { name: "Computer Use control" });
+    const stop = within(bar).getByRole("button", { name: /^Stop now/ });
+    expect(stop.getAttribute("aria-keyshortcuts")).toBe("Control+Shift+.");
+    expect(stop.textContent).toContain("Ctrl+Shift+.");
+    fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByText("Nothing is running, so there was nothing to stop.")).toBeTruthy();
+    await new Promise((r) => requestAnimationFrame(r));
+    expect(within(bar).getByRole("status").textContent).toBe("");
   });
 
   it("links modes B and C to the control-modes board at its design route", () => {

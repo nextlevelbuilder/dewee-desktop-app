@@ -84,6 +84,32 @@ export function formatShortcut(shortcut: string, platform: ShortcutPlatform = de
   return platform === "mac" ? parts.join("") : parts.join("+");
 }
 
+/** WAI-ARIA names for `aria-keyshortcuts` (KeyboardEvent.key values; "Space" for the space bar). */
+const ARIA_MODIFIER: Record<Modifier, string> = { mod: "Control", ctrl: "Control", alt: "Alt", shift: "Shift" };
+const ARIA_KEY: Record<string, string> = {
+  esc: "Escape",
+  escape: "Escape",
+  enter: "Enter",
+  backspace: "Backspace",
+  tab: "Tab",
+  up: "ArrowUp",
+  down: "ArrowDown",
+  left: "ArrowLeft",
+  right: "ArrowRight",
+  space: "Space",
+};
+
+/**
+ * `aria-keyshortcuts` value for the same shortcut the label shows: "Meta+K" on macOS,
+ * "Control+K" elsewhere, so assistive technology announces the keys this platform uses.
+ */
+export function ariaKeyShortcut(shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): string {
+  const { modifiers, key } = parseShortcut(shortcut);
+  const mods = ORDER.other.filter((m) => modifiers.has(m)).map((m) => (m === "mod" && platform === "mac" ? "Meta" : ARIA_MODIFIER[m]));
+  const named = ARIA_KEY[key.toLowerCase()] ?? (key.length === 1 ? key.toUpperCase() : key);
+  return [...new Set(mods), named].join("+");
+}
+
 const PUNCTUATION_CODE: Record<string, string> = {
   ".": "Period",
   ",": "Comma",

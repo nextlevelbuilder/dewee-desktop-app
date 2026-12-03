@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut } from "./shortcuts";
+import { ariaKeyShortcut, detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut } from "./shortcuts";
 
 const ev = (key: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
   key,
@@ -66,5 +66,25 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut(ev("?", { shiftKey: true }), "?", "other")).toBe(true);
     expect(matchesShortcut(ev("?", { ctrlKey: true, shiftKey: true }), "?", "other")).toBe(false);
     expect(matchesShortcut(ev("Escape"), "Esc", "mac")).toBe(true);
+  });
+});
+
+describe("ariaKeyShortcut", () => {
+  it("names Command as Meta on mac and Control elsewhere", () => {
+    expect(ariaKeyShortcut("Mod+K", "mac")).toBe("Meta+K");
+    expect(ariaKeyShortcut("Mod+K", "other")).toBe("Control+K");
+    expect(ariaKeyShortcut("Mod+Shift+.", "mac")).toBe("Meta+Shift+.");
+    expect(ariaKeyShortcut("Mod+Shift+.", "other")).toBe("Control+Shift+.");
+  });
+  it("keeps the Control key Control on mac and names it once elsewhere", () => {
+    expect(ariaKeyShortcut("Ctrl+C", "mac")).toBe("Control+C");
+    expect(ariaKeyShortcut("Ctrl+Mod+K", "other")).toBe("Control+K");
+    expect(ariaKeyShortcut("Ctrl+Mod+K", "mac")).toBe("Meta+Control+K");
+  });
+  it("uses KeyboardEvent key names", () => {
+    expect(ariaKeyShortcut("Esc", "other")).toBe("Escape");
+    expect(ariaKeyShortcut("Mod+Enter", "mac")).toBe("Meta+Enter");
+    expect(ariaKeyShortcut("Up", "other")).toBe("ArrowUp");
+    expect(ariaKeyShortcut("Alt+Shift+?", "other")).toBe("Alt+Shift+?");
   });
 });

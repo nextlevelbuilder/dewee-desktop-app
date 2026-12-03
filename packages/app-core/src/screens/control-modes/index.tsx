@@ -1,9 +1,10 @@
-import { Chip, Icon } from "@dewee/ui";
+import { Chip, formatShortcut, Icon } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
-import { OffNotice, ReasonButton, stopKeys, TrustedPreview } from "../../features/sharing/parts";
+import { OffNotice, ReasonButton, TrustedPreview } from "../../features/sharing/parts";
 import { StopBar } from "../../features/sharing/stop-bar";
 import { useT } from "../../runtime";
+import { STOP_SHORTCUT } from "../../shell/device-control";
 import { controlModesMessages } from "./messages";
 
 function Heading({ id, eyebrow, title, em }: { id: string; eyebrow: string; title: string; em: string }) {
@@ -22,7 +23,7 @@ function Heading({ id, eyebrow, title, em }: { id: string; eyebrow: string; titl
 
 function ModeB() {
   const t = useT(controlModesMessages);
-  const keys = stopKeys();
+  const keys = formatShortcut(STOP_SHORTCUT);
   const consentNote = useId();
   const activeNote = useId();
   return (
