@@ -312,8 +312,8 @@ The same settings are used everywhere:
 | Setting | Type | Meaning |
 | --- | --- | --- |
 | `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces. It is read as accounts store it: the host in lower case (a Unicode name in its ASCII form), with `:443` dropped |
-| `ServerCertificatePin` | text | 1 to 3 pins separated by `;`. Any one of them matching is enough, so a CA key can be rotated. Each pin is `sha256/` (one slash) and the base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. Pin a CA certificate the server sends in its chain, usually the issuing intermediate: a root the server does not send cannot be matched, and every connection would be refused. Not used yet |
-| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true. Not used yet |
+| `ServerCertificatePin` | text | 1 to 3 pins separated by `;`. Any one of them matching is enough, so a CA key can be rotated. Each pin is `sha256/` (one slash) and the base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. Pin a CA certificate the server sends in its chain, usually the issuing intermediate: a root the server does not send cannot be matched, and every connection would be refused. Applied only by a build with certificate pinning (see [Certificate pins](#certificate-pins)) |
+| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true. With false, pins the person set are not applied |
 | `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device uses only that server. Default false |
 
 **Making a pin** for a CA certificate in `ca.pem`:
@@ -344,6 +344,21 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
   4. with a misspelt setting, which is reported.
 
   On macOS, the runner writes the device's managed preferences file directly, as an installed profile leaves it; no profile is installed. The per-account managed preferences file has no runner evidence. These are runner results, not a managed device. Each source still has to be checked on a real managed device: a Windows group policy, a macOS configuration profile and a Linux root-owned file.
+
+## Certificate pins
+
+A pin narrows trust for one server origin: its chain must pass the operating system's verifier **and** run through a pinned CA that the server sends. Nothing in the app adds trust. The design is in [the design note](../plans/reports/261203-1530-design-tls-server-pin.md).
+
+- **Built off for now.** The host applies pins only in a build with the Cargo feature `tls-pinning`, which stays off until its security review passes. A build without it applies no pin. If the organization's policy sets `ServerCertificatePin`, that build writes a line saying the pin is not enforced by this version, and connects with the operating system's trust alone.
+- **Every connection the host makes to a pinned origin is pinned.** That covers discovery, the token exchange and refresh, revoke, every relay read and write, and the chat stream. Each pinned origin gets its own TLS configuration and connection pool, so a TLS session set up without the pin is never resumed under it. All HTTP clients are built in one factory in `auth/api.rs`; a test in `tests/capabilities.rs` fails if a client is built anywhere else. Other origins keep the default clients.
+- **Mismatch.** A pinned origin whose chain does not run through a pinned CA is refused before any request is sent. Sign-in and switching fail with `certificate-changed`, which the screens show as a general failure until the dedicated message lands, and a relay call fails with `UNAVAILABLE` and the `no_answer` relay code. The stored account is kept. If the pinned clients cannot be built, the origin is refused rather than left unpinned.
+- **The browser leg.** The system browser makes its own connection, which the host cannot pin. Before it opens the browser for a pinned origin, the host makes an unauthenticated request to the origin through its pins. A mismatch, or no answer, stops sign-in, and the browser does not open. This shows only that the host reached the pinned CA a moment earlier; it does not bind what the browser later receives.
+- **Precedence.**
+  - The organization's pins for its `ServerOrigin` win. The person's pins for that server are not applied, and nothing in the app removes the organization's pins.
+  - With `AllowUserCertificateTrust` false, or a policy that cannot be used, none of the person's pins are applied.
+  - When the server's capability read reports `tls_server_trust` as `off`, the person's pins for that server are removed, and its connections are then checked by the operating system alone. An organization's pins stay.
+- **The person's pins** live in `tls-pins.json` in the app data folder, and only the host writes it. The file holds at most 20 origins, each with 1 to 3 pins, a CA subject and the time it was pinned. A file that cannot be read or is not valid applies none of its pins, and the log says so. Editing the file can only remove pins or narrow trust further, so it is not kept in the secure store. This change has no screen that adds a pin yet.
+- **Log.** Each decision (applied, not applied and why, removed, sign-in stopped) is one line in `desktop.log`, naming the origin and the pin hashes. No line holds key material or a certificate.
 
 ## Native commands
 
