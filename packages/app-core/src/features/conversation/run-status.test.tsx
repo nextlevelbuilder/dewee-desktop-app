@@ -164,6 +164,8 @@ describe("re-attaching to a run in flight", () => {
     ["not_found", notFound("not_found")],
     ["the flag off", new RpcError({ code: "NOT_IMPLEMENTED", message: "No.", details: { relayCode: "client_unavailable" } })],
     ["a page from an older server", new RpcError({ code: "NOT_FOUND", message: "No." })],
+    ["a denial for this member", new RpcError({ code: "PERMISSION_DENIED", message: "No.", details: { relayCode: "forbidden" } })],
+    ["a denial without a relay code", new RpcError({ code: "PERMISSION_DENIED", message: "No." })],
   ])("treats %s as off for the conversation: the followed run gives way to history and nothing asks again", async (_name, refusal) => {
     const status = answers(RUNNING, refusal);
     const history = vi.fn(() => ({ messages: [] }));
@@ -253,6 +255,38 @@ describe("re-attaching to a run in flight", () => {
     await advance(1);
     expect(status).toHaveBeenCalledTimes(3);
     expect(result.current.run).toMatchObject({ runId: "r1" });
+  });
+
+  it("waits out a rate limit on the first read too, and drops that wait when the page closes", async () => {
+    const limited = () => new RpcError({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 20_000 });
+    for (const close of [false, true]) {
+      const status = answers(limited(), RUNNING);
+      const { result, unmount } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+      await advance(0);
+      expect(status).toHaveBeenCalledTimes(1);
+      if (close) unmount();
+      await advance(20_000 - 1);
+      expect(status).toHaveBeenCalledTimes(1);
+      await advance(1);
+      expect(status).toHaveBeenCalledTimes(close ? 1 : 2);
+      if (!close) {
+        expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+        unmount();
+      }
+    }
+  });
+
+  it("asks at once after stopping a run it did not start, and frees the composer when it ended", async () => {
+    const status = answers(RUNNING, IDLE);
+    const abort = vi.fn(() => ({ aborted: true }));
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.abort": abort });
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    await act(async () => result.current.stop());
+    await advance(0);
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toBeNull();
   });
 
   it("drops a late idle answer once this page started its own run", async () => {

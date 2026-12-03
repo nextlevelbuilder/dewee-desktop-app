@@ -106,10 +106,21 @@ export function parseRunStatus(v: unknown): { running: true; runId?: string } | 
 export const RUN_RECHECK_FIRST_MS = 5_000;
 export const RUN_RECHECK_MAX_MS = 30_000;
 
-/** Answers that say this server keeps no run status for the conversation: off for it, failing closed. */
-const STATUS_OFF_CODES: ReadonlySet<string> = new Set(["unsupported", "not_found", "client_unavailable"]);
-/** A host or web build without the status method. */
-const STATUS_ABSENT_CODES: ReadonlySet<string> = new Set(["METHOD_NOT_FOUND", "NOT_IMPLEMENTED"]);
+/**
+ * Answers that say this member cannot have the conversation's run status: the server keeps none
+ * for it, the flag is off, or this member's role, membership or sign-in does not allow it. Off
+ * for the conversation, failing closed; asking again would only be refused again.
+ */
+const STATUS_OFF_CODES: ReadonlySet<string> = new Set([
+  "unsupported",
+  "not_found",
+  "client_unavailable",
+  "forbidden",
+  "membership_suspended",
+  "scope_required",
+]);
+/** A host or web build without the status method, or a denial without a relay code. */
+const STATUS_ABSENT_CODES: ReadonlySet<string> = new Set(["METHOD_NOT_FOUND", "NOT_IMPLEMENTED", "PERMISSION_DENIED"]);
 
 function statusOff(error: unknown): boolean {
   const code = relayCodeOf(error);
@@ -540,8 +551,11 @@ export function useChatSession(target: ChatTarget | null) {
     } catch {
       dispatch({ type: "stopFailed" });
       setStopError(true);
+      return;
     }
-  }, [transport, agentId, sessionKey]);
+    // A run this page did not start reports no end event: ask at once rather than at the next re-check.
+    if (stateRef.current.run?.resumed) void checkRun();
+  }, [transport, agentId, sessionKey, checkRun]);
 
   /** After a failed run: ask the agent that failed again, with what the user last asked. */
   const retryRun = useCallback(() => {
