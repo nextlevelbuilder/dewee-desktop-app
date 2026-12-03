@@ -13,7 +13,6 @@ import { ReasonButton } from "./parts";
  * the app-wide device stop lane (`DeviceStopLane`), which answers it on every screen and
  * announces the result, so the bar does not handle it a second time.
  */
-
 export function StopBar({ reasonId }: { reasonId: string }) {
   const t = useT(sharingMessages);
   const [presses, setPresses] = useState(0);

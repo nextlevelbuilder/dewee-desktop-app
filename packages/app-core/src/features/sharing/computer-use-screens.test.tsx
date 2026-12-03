@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { type ConnectionState, RpcError, translate } from "@dewee/core";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { useLocation } from "react-router";
 import { describe, expect, it } from "vitest";
@@ -92,7 +92,8 @@ describe("Devices", () => {
     expect(stop.textContent).toContain("Ctrl+Shift+.");
     fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
     expect(await screen.findByText("Nothing is running, so there was nothing to stop.")).toBeTruthy();
-    await new Promise((r) => requestAnimationFrame(r));
+    // The bar announces a press on the next frame; let that frame and its render happen.
+    await act(() => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0))));
     expect(within(bar).getByRole("status").textContent).toBe("");
   });
 
