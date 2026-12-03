@@ -138,9 +138,11 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const ts = useT(startMessages);
   const { platform, managedServer } = useRuntime();
   const busy = signIn.status === "starting" || signIn.status === "waiting-browser" || signIn.status === "done";
-  // Accounts on a server the organization excludes stay listed and can be signed out
-  // (Settings), but not switched to; the host refuses that too.
+  // Accounts on a server the organization excludes stay listed but cannot be switched to;
+  // the host refuses that too. A policy that cannot be used excludes every server, even
+  // when the host could not name the accounts.
   const excluded = new Set(managedServer?.excludedAccounts ?? []);
+  const allExcluded = managedServer?.state === "invalid";
   const allowed = lockedServer(managedServer);
   const lockedNote = allowed ? t("accountLocked", { host: allowed.host }) : t("accountLockedNone");
   const lockedNoteId = useId();
@@ -164,7 +166,7 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
       ) : (
         signIn.accounts.map((a) => {
           const label = a.workspace ? `${a.user.name} · ${a.workspace.name}` : a.user.name;
-          const isExcluded = excluded.has(a.id);
+          const isExcluded = allExcluded || excluded.has(a.id);
           return (
             <div key={a.id} className="row">
               <Avatar name={a.user.name} hue={a.server === "self-hosted" ? "orange" : undefined} />
@@ -179,15 +181,21 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
                   </div>
                 )}
               </div>
-              <Button
-                small
-                disabled={busy || isExcluded}
-                aria-label={t("switchTo", { account: label })}
-                aria-describedby={isExcluded ? `${lockedNoteId}-${a.id}` : undefined}
-                onClick={() => signIn.switchTo(a.id)}
-              >
-                {t("switch")}
-              </Button>
+              {isExcluded ? (
+                // Off, not disabled: keyboard and screen reader users still reach it and hear why.
+                <Button
+                  small
+                  aria-disabled="true"
+                  aria-label={t("switchTo", { account: label })}
+                  aria-describedby={`${lockedNoteId}-${a.id}`}
+                >
+                  {t("switch")}
+                </Button>
+              ) : (
+                <Button small disabled={busy} aria-label={t("switchTo", { account: label })} onClick={() => signIn.switchTo(a.id)}>
+                  {t("switch")}
+                </Button>
+              )}
             </div>
           );
         })

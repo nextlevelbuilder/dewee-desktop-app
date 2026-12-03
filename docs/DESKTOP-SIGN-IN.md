@@ -327,14 +327,14 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
 - **Locked.** The lock covers every session.
   - Discovery, sign-in and switching to an account fail with `managed-server` for any other server, before a browser opens.
   - At start, an active account on another server is not restored or refreshed, and the person starts at sign-in.
-  - Accounts already on the device for other servers stay stored and listed, and can be signed out.
+  - Accounts already on the device for other servers stay stored and listed. The host still signs them out (`auth_sign_out`), but the app signs out only the active account, so it has no control yet to remove an account the lock keeps from becoming active.
 - **Not usable.** A policy is present but cannot be used if it has:
   - an unknown setting;
   - a value of the wrong type or form;
   - `LockServer` or `ServerCertificatePin` without `ServerOrigin`;
   - or it cannot be read.
 
-  Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. The sign-in screen shows no server choice, only a message for the administrator: each problem, the source, and the path of the log file. Settings says the same. Stored accounts stay listed and can be signed out, but not switched to.
+  Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. The sign-in screen shows no server choice, only a message for the administrator: each problem, the source, and the path of the log file. Settings says the same. Stored accounts stay listed, and their Switch is off.
 - **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. The line never includes a pin. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
 - **On screen.** The WebView reads what the host read through `auth_managed_server`. It only shows the policy; the host enforces it, and if that answer cannot be read, the screens show no preset while the host still refuses.
   - **Preset, not locked:** the sign-in screen selects the server (Dewee Cloud when the preset is this build's Dewee Cloud) and says "Set by your organization". The person can still choose another server.

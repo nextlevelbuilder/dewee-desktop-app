@@ -121,12 +121,13 @@ describe("a locked preset", () => {
     const { adapter } = createFakeAdapter({ listAccounts: async () => [TEST_ACCOUNT, OTHER], switchTo });
     renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
     const blocked = (await screen.findByLabelText("Switch to Minh · Other")) as HTMLButtonElement;
-    expect(blocked.disabled).toBe(true);
+    expect(blocked.getAttribute("aria-disabled")).toBe("true");
     expect(document.getElementById(blocked.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       "Set by your organization: this computer only uses chat.corp.example:8443.",
     );
     const open = screen.getByLabelText("Switch to Lan · Test Workspace") as HTMLButtonElement;
     expect(open.disabled).toBe(false);
+    expect(open.getAttribute("aria-disabled")).toBeNull();
     expect(open.getAttribute("aria-describedby")).toBeNull();
     fireEvent.click(blocked);
     expect(switchTo).not.toHaveBeenCalled();
@@ -141,8 +142,10 @@ describe("a locked preset", () => {
 
 describe("a policy that cannot be used", () => {
   it("allows no server and tells the administrator why and where the log is", async () => {
-    const { adapter } = createFakeAdapter({ listAccounts: async () => [OTHER] });
-    renderLogin(invalid({ excludedAccounts: [OTHER.id] }), adapter);
+    const switchTo = vi.fn<SignInAdapter["switchTo"]>();
+    // The host could not name the accounts (its store did not answer): every one is still off.
+    const { adapter } = createFakeAdapter({ listAccounts: async () => [OTHER], switchTo });
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Your organization's Dewee settings can't be used");
     expect(alert.textContent).toContain("Dewee won't connect to any server until your IT admin fixes them. Nothing was signed out.");
@@ -153,8 +156,10 @@ describe("a policy that cannot be used", () => {
     expect(screen.queryByText("Continue with Dewee")).toBeNull();
     expect(screen.queryByText("Sign-in happens in your browser")).toBeNull();
     const blocked = (await screen.findByLabelText("Switch to Minh · Other")) as HTMLButtonElement;
-    expect(blocked.disabled).toBe(true);
+    expect(blocked.getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByText(loginMessages.en.accountLockedNone)).toBeTruthy();
+    fireEvent.click(blocked);
+    expect(switchTo).not.toHaveBeenCalled();
   });
 
   it("names no log when the host has none", () => {
