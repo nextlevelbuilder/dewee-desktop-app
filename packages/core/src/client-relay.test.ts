@@ -3,7 +3,9 @@ import { classifyError } from "./classify-error";
 import {
   chatErrorShape,
   HISTORY_PAST_END,
+  mapAgents,
   mapHistory,
+  mapSessions,
   mapSessionsPage,
   type RelayTurn,
   readHistory,
@@ -288,5 +290,34 @@ describe("conversation list paging", () => {
       }
     })();
     expect(clientReasonOf(refused)).toBe("incomplete-request");
+  });
+});
+
+describe("agents and conversations", () => {
+  it("maps each agent by its key, and drops rows without one", () => {
+    const raw = {
+      agents: [{ key: "lan-bot", name: "Lan", status: "ready", is_super: true }, { key: "helper" }, { name: "no key" }, "x"],
+    };
+    expect(mapAgents(raw)).toEqual({
+      agents: [
+        { id: "lan-bot", key: "lan-bot", name: "Lan", status: "ready", isSuper: true },
+        { id: "helper", key: "helper", name: undefined, status: undefined, isSuper: false },
+      ],
+    });
+    expect(mapAgents({ agents: [{ key: "x", is_super: "true" }] }).agents[0]?.isSuper).toBe(false);
+    expect(mapAgents(null)).toEqual({ agents: [] });
+  });
+
+  it("maps each conversation by its key, with its agent, title, time and count", () => {
+    const raw = {
+      sessions: [
+        { key: "s1", agent_key: "lan-bot", title: "Plans", updated_at: "2026-01-02T03:04:05Z", message_count: 4 },
+        { title: "no key" },
+      ],
+    };
+    expect(mapSessions(raw)).toEqual({
+      sessions: [{ key: "s1", agentId: "lan-bot", title: "Plans", updatedAt: "2026-01-02T03:04:05Z", messageCount: 4 }],
+    });
+    expect(mapSessions({ sessions: "x" })).toEqual({ sessions: [] });
   });
 });
