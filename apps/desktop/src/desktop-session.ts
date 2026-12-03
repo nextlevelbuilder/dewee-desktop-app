@@ -13,11 +13,12 @@ import {
   appViewOrigin,
   type Capabilities,
   ClientError,
+  type ClientMethod,
   type ConnectionState,
-  createCapabilities,
   defineMessages,
   Emitter,
   type ErrorShape,
+  type FeatureId,
   type Locale,
   NoAnswerError,
   type RequestOptions,
@@ -25,6 +26,7 @@ import {
   type Transport,
   translate,
 } from "@dewee/core";
+import { createDesktopChat, type DesktopChat } from "./desktop-chat";
 
 /** The host's relay code for a call that got no answer at all from the server. */
 const NO_ANSWER = "no_answer";
@@ -45,6 +47,18 @@ export interface HostBridge {
 
 /** The event the host sends on every session change, including expiry and revocation. */
 export const SESSION_EVENT = "dewee://session";
+
+/**
+ * The host's last message on a chat turn's channel. Channel messages keep their order, but
+ * the command's answer may arrive before them, so a turn settles only once this marker came.
+ */
+export const STREAM_END = "dewee-host.stream-end";
+
+/** How long a turn whose command already settled waits for the end marker. */
+export const STREAM_END_GRACE_MS = 1000;
+
+/** The features the relay serves; each is on only while someone is signed in. */
+const RELAY_FEATURES: ReadonlySet<FeatureId> = new Set<FeatureId>(["chat", "agents", "sessions"]);
 
 /**
  * The origin mini-app views are served from (the host's `dewee-app` scheme), or null on
@@ -89,7 +103,10 @@ export interface ClientRelay {
   sessions(request: { workspaceId: string; agentKey?: string; limit?: number; offset?: number }, options?: ReadOptions): Promise<unknown>;
   history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
-  /** Send a chat turn; resolves when the turn's stream ends. Never resent on failure. */
+  /**
+   * Send a chat turn; resolves when the turn's stream ends, after its last frame was
+   * delivered. Never resent on failure.
+   */
   stream(
     request: { workspaceId: string; message: string; agentKey?: string; sessionKey?: string },
     onFrame: (frame: StreamFrame) => void,
@@ -225,6 +242,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   let current: Snapshot = { generation: -1, session: SIGNED_OUT };
   let secureStore: SecureStoreKind | undefined;
   const stateOf = (session: SignInSession): ConnectionState => (session.status === "signed-in" ? "connected" : "signed-out");
+  /** Set once the relay exists; a session change before that has no turn to stop. */
+  let chat: DesktopChat | null = null;
 
   /** Take a host snapshot unless a newer one was already seen. */
   const apply = (next: unknown) => {
@@ -235,6 +254,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     // Same content keeps the same object: it is a useSyncExternalStore snapshot.
     current = { generation: next.generation, session: changed ? session : current.session };
     if (!changed) return;
+    // A running turn belongs to the session it was sent in: it delivers nothing more.
+    chat?.cut();
     // The transport reports the new state before anyone hears of the change.
     states.emit(stateOf(current.session));
     for (const listener of [...listeners]) {
@@ -329,23 +350,6 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     },
   };
 
-  const transport: Transport = {
-    kind: "desktop",
-    async request<T>(method: string): Promise<T> {
-      if (current.session.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: `Sign in to use ${method}` });
-      // The desktop app reaches the server through the typed client relay, not Gateway RPC.
-      throw new RpcError({ code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });
-    },
-    subscribe: () => () => {},
-    onState: (listener) => states.on(listener),
-    state: () => stateOf(current.session),
-    dispose() {
-      stopListening();
-      states.clear();
-      listeners.clear();
-    },
-  };
-
   const relay = <T>(command: string, args?: Record<string, unknown>) =>
     bridge.invoke<T>(command, args).catch((error: unknown) => {
       throw toRpcError(error, locale());
@@ -367,18 +371,70 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     return untilAborted(relay<T>(command, { ...args, requestId }), signal).finally(() => signal.removeEventListener("abort", cancel));
   };
 
+  /**
+   * A chat turn: frames go to `onFrame` until the host's end marker, which it sends after
+   * the last one. The turn settles only once the command settled and the marker came, or
+   * the marker is overdue, so no frame is delivered after the turn ended.
+   */
+  const streamed = async (request: Parameters<ClientRelay["stream"]>[0], onFrame: (frame: StreamFrame) => void): Promise<void> => {
+    let marked: () => void = () => {};
+    const ended = new Promise<void>((resolve) => {
+      marked = resolve;
+    });
+    let settled = false;
+    const onEvent = bridge.channel<StreamFrame>((frame) => {
+      if (settled) return;
+      if (typeof frame === "object" && frame !== null && frame.event === STREAM_END) marked();
+      else onFrame(frame);
+    });
+    try {
+      await relay<void>("client_stream", { request, onEvent });
+    } finally {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const overdue = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, STREAM_END_GRACE_MS);
+      });
+      await Promise.race([ended, overdue]);
+      clearTimeout(timer);
+      // A frame later than the marker's grace belongs to a turn that already ended.
+      settled = true;
+    }
+  };
+
+  const clientRelay: ClientRelay = {
+    workspaces: (options) => read("client_workspaces", {}, options?.signal),
+    agents: (workspaceId, options) => read("client_agents", { workspaceId }, options?.signal),
+    sessions: (request, options) => read("client_sessions", { request }, options?.signal),
+    history: (request, options) => read("client_history", { request }, options?.signal),
+    abort: (request) => relay("client_abort", { request }),
+    stream: streamed,
+  };
+  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
+  chat = conversation;
+
+  const transport: Transport = {
+    kind: "desktop",
+    async request<T>(method: ClientMethod, params?: unknown, options: RequestOptions = {}): Promise<T> {
+      if (current.session.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: `Sign in to use ${method}` });
+      return conversation.request<T>(method, params, options);
+    },
+    subscribe: (event, listener) => (event === "agent" ? conversation.onAgent(listener) : () => {}),
+    onState: (listener) => states.on(listener),
+    state: () => stateOf(current.session),
+    dispose() {
+      stopListening();
+      conversation.dispose();
+      states.clear();
+      listeners.clear();
+    },
+  };
+
   return {
     adapter,
     transport,
-    // Every feature stays gated until the client API and its capabilities are verified end to end.
-    capabilities: createCapabilities({}, "gated"),
-    relay: {
-      workspaces: (options) => read("client_workspaces", {}, options?.signal),
-      agents: (workspaceId, options) => read("client_agents", { workspaceId }, options?.signal),
-      sessions: (request, options) => read("client_sessions", { request }, options?.signal),
-      history: (request, options) => read("client_history", { request }, options?.signal),
-      abort: (request) => relay("client_abort", { request }),
-      stream: (request, onFrame) => relay<void>("client_stream", { request, onEvent: bridge.channel<StreamFrame>(onFrame) }),
-    },
+    // Chat, agents and conversations run over the relay while someone is signed in; every
+    // other feature stays gated until the client API serves it.
+    capabilities: { get: (id) => (current.session.status === "signed-in" && RELAY_FEATURES.has(id) ? "live" : "gated") },
+    relay: clientRelay,
   };
 }
