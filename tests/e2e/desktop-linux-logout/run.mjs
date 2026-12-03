@@ -168,7 +168,7 @@ async function launch() {
   };
   const app = {
     async openChat() {
-      const link = await find("//a[normalize-space()='Chat' or normalize-space()='Trò chuyện']");
+      const link = await find("//a[@href='#/chat']");
       await wd("POST", `${base}/element/${link}/click`, {});
       app.composer = await find("(//textarea)[last()]", 30_000);
     },
