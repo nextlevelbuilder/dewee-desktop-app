@@ -327,7 +327,7 @@ Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `d
 | 429 | `RATE_LIMITED`, retryable, `retryAfterMs` |
 | other 400 | `INVALID_REQUEST` |
 | 5xx | `UNAVAILABLE` for reads, `INTERNAL` for a chat turn or stop |
-| No answer at all (no connection, TLS failure, timeout, or a reset before the status line) | As 5xx, with `details.relay_code` `no_answer`; the WebView turns it into a `NoAnswerError` |
+| No answer at all (no connection, TLS failure, a timeout before the status line, or a reset before it). A timeout while the body is arriving is an unexpected answer | As 5xx, with `details.relay_code` `no_answer`; the WebView turns it into a `NoAnswerError` |
 | A success status whose body could not be read (not JSON, too large, broken off, or a chat stream cut off or not valid) | As 5xx, with `details.relay_code` `unexpected_answer`; the WebView turns it into the `unexpected-answer` client error, as the web client does |
 | A read the WebView cancelled (see below) | `CANCELLED` (`details.relay_code` `cancelled`). The WebView has already rejected the read with an `AbortError`, so nothing shows it; `classifyError` reads it as `unknown` and never retryable |
 

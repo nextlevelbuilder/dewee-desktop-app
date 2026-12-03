@@ -29,7 +29,8 @@ pub enum ApiError {
         retry_after_seconds: Option<u64>,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
-    /// TLS, timeout, or a connection reset).
+    /// TLS, a timeout before the status line, or a connection reset). A timeout while the
+    /// body is still arriving is an unexpected answer, not this.
     Network,
     /// The server answered with a success status, but its body could not be read: not
     /// JSON, too large, broken off, or not a valid event stream.
