@@ -79,6 +79,11 @@ function ManagedServerRow() {
         <span className="small muted" style={{ display: "block" }}>
           {managedServer.locked ? t("managedLocked") : t("managedChangeable")}
         </span>
+        {managedServer.pinNotEnforced && (
+          <span className="small muted" style={{ display: "block" }}>
+            {t("managedPinNotEnforced")}
+          </span>
+        )}
       </span>
       <Chip tone="neutral">{t("managedBy")}</Chip>
     </div>

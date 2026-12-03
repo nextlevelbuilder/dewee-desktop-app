@@ -174,6 +174,8 @@ pub struct ManagedServerView {
     pub excluded_accounts: Vec<String>,
     /// The local log file that holds the start-up line, when the app has a log folder.
     pub log: Option<String>,
+    /// The organization set certificate pins that this build does not enforce.
+    pub pin_not_enforced: bool,
 }
 
 impl ManagedServerView {
@@ -184,6 +186,7 @@ impl ManagedServerView {
             restore_skipped: None,
             excluded_accounts: Vec::new(),
             log: None,
+            pin_not_enforced: false,
         }
     }
 }
@@ -513,6 +516,8 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
+    /// The organization set certificate pins that this build does not enforce.
+    organization_pin_not_enforced: bool,
     /// The server of the stored active account the start did not restore because the
     /// managed policy does not allow it.
     restore_skipped: SyncMutex<Option<String>>,
@@ -539,6 +544,7 @@ impl SessionManager {
             host.api.set_pins(&applied.origin, &applied.pins);
         }
         Self {
+            organization_pin_not_enforced: plan.organization_pin_not_enforced,
             host,
             active: Mutex::new(None),
             view: SyncMutex::new(view),
@@ -582,6 +588,7 @@ impl SessionManager {
             restore_skipped: lock(&self.restore_skipped).clone(),
             excluded_accounts,
             log: None,
+            pin_not_enforced: self.organization_pin_not_enforced,
         }
     }
 

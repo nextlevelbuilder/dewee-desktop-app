@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 const CORP = { origin: "https://chat.corp.example:8443", host: "chat.corp.example:8443", cloud: false };
-const FACTS = { restoreSkipped: null, excludedAccounts: [] as string[], log: null };
+const FACTS = { restoreSkipped: null, excludedAccounts: [] as string[], log: null, pinNotEnforced: false };
 const locked = (over: Partial<ManagedServer> = {}): ManagedServer =>
   ({ state: "set", server: CORP, locked: true, ...FACTS, ...over }) as ManagedServer;
 const preset = (server = CORP): ManagedServer => ({ state: "set", server, locked: false, ...FACTS });
@@ -151,6 +151,20 @@ describe("a locked preset", () => {
     fireEvent.click(screen.getByText(loginMessages.vi.continue));
     await settle();
     expect(screen.getByText("Tổ chức của bạn chỉ cho phép dùng chat.corp.example:8443 trên máy tính này.")).toBeTruthy();
+  });
+});
+
+describe("an organization's pin this version does not enforce", () => {
+  it("is said under the preset, in English and Vietnamese", () => {
+    renderLogin(locked({ pinNotEnforced: true }));
+    expect(screen.getByText(loginMessages.en.presetPinNotEnforced)).toBeTruthy();
+    cleanup();
+    renderLogin(preset(), undefined, { locale: "vi" });
+    expect(screen.queryByText(loginMessages.vi.presetPinNotEnforced)).toBeNull();
+    cleanup();
+    renderLogin(locked({ pinNotEnforced: true }), undefined, { locale: "vi" });
+    expect(screen.getByText(loginMessages.vi.presetPinNotEnforced)).toBeTruthy();
+    expect(screen.queryByText(loginMessages.en.presetPinNotEnforced)).toBeNull();
   });
 });
 

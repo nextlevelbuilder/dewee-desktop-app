@@ -2218,6 +2218,9 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
     )
     .await;
     assert!(!unpinned.manager.api().is_pinned(&issuer));
+    // The screens say so too.
+    assert!(unpinned.manager.managed_server().await.pin_not_enforced);
+    assert!(!pinned.manager.managed_server().await.pin_not_enforced);
     assert!(unpinned
         .logs
         .lock()
