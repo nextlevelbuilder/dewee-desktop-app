@@ -16,7 +16,8 @@ const MAX_JSON: usize = 4 * 1024 * 1024;
 /// Largest single server-sent event accepted during a chat stream.
 const MAX_EVENT: usize = 1024 * 1024;
 
-/// A failed call: an answer from the server, or no usable answer at all.
+/// A failed call: an answer from the server, an answer that could not be read, or no
+/// answer at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
     /// The server answered with this status and its error envelope (`code` is empty
@@ -27,15 +28,19 @@ pub enum ApiError {
         message: String,
         retry_after_seconds: Option<u64>,
     },
-    /// No answer, or an answer that could not be read.
+    /// No answer arrived: the request failed before the server's status line (connect,
+    /// TLS, timeout, or a connection reset).
     Network,
+    /// The server answered with a success status, but its body could not be read: not
+    /// JSON, too large, broken off, or not a valid event stream.
+    Unreadable,
 }
 
 impl ApiError {
     pub fn status(&self) -> Option<u16> {
         match self {
             ApiError::Status { status, .. } => Some(*status),
-            ApiError::Network => None,
+            ApiError::Network | ApiError::Unreadable => None,
         }
     }
 }
@@ -200,7 +205,7 @@ impl Api {
             return Err(read_error(resp).await);
         }
         let bytes = read_limited(resp, MAX_JSON).await?;
-        let wire: TokenWire = serde_json::from_slice(&bytes).map_err(|_| ApiError::Network)?;
+        let wire: TokenWire = serde_json::from_slice(&bytes).map_err(|_| ApiError::Unreadable)?;
         Ok(TokenSet {
             access: Secret::new(wire.access_token),
             refresh: Secret::new(wire.refresh_token),
@@ -273,7 +278,7 @@ impl Api {
             return Err(read_error(resp).await);
         }
         let mut parser = SseParser::default();
-        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
             if !keep_going() {
                 return Ok(StreamEnd::Stopped);
             }
@@ -299,14 +304,14 @@ async fn json_answer(resp: reqwest::Response) -> Result<Value, ApiError> {
         return Err(read_error(resp).await);
     }
     let bytes = read_limited(resp, MAX_JSON).await?;
-    serde_json::from_slice(&bytes).map_err(|_| ApiError::Network)
+    serde_json::from_slice(&bytes).map_err(|_| ApiError::Unreadable)
 }
 
 async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {
     let mut out = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
+    while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
         if out.len() + chunk.len() > max {
-            return Err(ApiError::Network);
+            return Err(ApiError::Unreadable);
         }
         out.extend_from_slice(&chunk);
     }
@@ -365,13 +370,13 @@ impl SseParser {
         let valid = match std::str::from_utf8(&self.pending) {
             Ok(text) => text.len(),
             Err(e) if e.error_len().is_none() => e.valid_up_to(),
-            Err(_) => return Err(ApiError::Network),
+            Err(_) => return Err(ApiError::Unreadable),
         };
         let text = String::from_utf8(self.pending.drain(..valid).collect())
-            .map_err(|_| ApiError::Network)?;
+            .map_err(|_| ApiError::Unreadable)?;
         self.buffer.push_str(&text.replace("\r\n", "\n"));
         if self.buffer.len() > MAX_EVENT {
-            return Err(ApiError::Network);
+            return Err(ApiError::Unreadable);
         }
         let mut frames = Vec::new();
         while let Some(end) = self.buffer.find("\n\n") {
@@ -411,6 +416,67 @@ fn parse_block(block: &str) -> Option<StreamFrame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A server that reads one request, writes `answer` as is and closes the connection;
+    /// with an empty `answer` it closes without answering.
+    async fn serve_once(answer: &'static [u8]) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(answer).await;
+        });
+        port
+    }
+
+    async fn get(answer: &'static [u8]) -> Result<Value, ApiError> {
+        let issuer = Issuer::local_for_tests(serve_once(answer).await);
+        let token = Secret::new("t".into());
+        Api::new()
+            .unwrap()
+            .get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
+            .await
+    }
+
+    #[tokio::test]
+    async fn only_a_request_that_got_no_status_line_has_no_answer() {
+        assert_eq!(get(b"").await, Err(ApiError::Network));
+        let html: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+        assert_eq!(get(html).await, Err(ApiError::Unreadable));
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"work";
+        assert_eq!(get(cut).await, Err(ApiError::Unreadable));
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_off_after_its_first_frame_is_an_unreadable_answer() {
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nevent: chat.started\ndata: {}\n\n";
+        let issuer = Issuer::local_for_tests(serve_once(cut).await);
+        let token = Secret::new("t".into());
+        let mut frames = Vec::new();
+        let ended = Api::new()
+            .unwrap()
+            .stream(
+                &issuer,
+                "/api/client/v1/workspaces/ws_acme/chat/stream",
+                &serde_json::json!({}),
+                &token,
+                &|| true,
+                &mut |frame: StreamFrame| frames.push(frame),
+            )
+            .await;
+        assert_eq!(ended, Err(ApiError::Unreadable));
+        assert_eq!(frames.len(), 1);
+    }
+
+    #[test]
+    fn a_stream_that_is_not_text_is_an_unreadable_answer() {
+        let mut parser = SseParser::default();
+        assert_eq!(parser.push(&[0xFF, b'\n']), Err(ApiError::Unreadable));
+    }
 
     #[test]
     fn parses_events_across_chunks() {

@@ -12,6 +12,7 @@ import {
 import {
   appViewOrigin,
   type Capabilities,
+  ClientError,
   type ConnectionState,
   createCapabilities,
   defineMessages,
@@ -25,8 +26,10 @@ import {
   translate,
 } from "@dewee/core";
 
-/** The host's relay code for a call that got no usable answer from the server. */
+/** The host's relay code for a call that got no answer at all from the server. */
 const NO_ANSWER = "no_answer";
+/** The host's relay code for a call whose answer came but could not be read. */
+const UNEXPECTED_ANSWER = "unexpected_answer";
 
 /**
  * What this module needs from the native host. `main.tsx` passes the Tauri functions;
@@ -151,9 +154,14 @@ function toSignInError(error: unknown): Error {
  * `ACCOUNT_CHANGED` means the active account changed while the request ran: the host
  * sent nothing more and dropped any answer. It classifies as `unknown` with its code
  * kept, so the screen that sent the request decides what to do; its message is shown
- * in the app's language. A call the host marks `no_answer` (the server sent no usable
- * answer), and a call the host itself never answered, become a `NoAnswerError` that keeps
- * the host's code.
+ * in the app's language. A call the host marks `no_answer` (no answer came from the
+ * server) becomes a `NoAnswerError`, and one it marks `unexpected_answer` (an answer
+ * came but could not be read) the `unexpected-answer` client error the web client uses;
+ * both keep the host's code.
+ *
+ * Anything else is the IPC layer refusing the call (a permission the app lacks, arguments
+ * the command does not accept, an unknown command): the host did answer, and asking again
+ * fails the same way, so it stays a plain `RpcError` without a code, never a no-answer.
  */
 function toRpcError(error: unknown, locale: Locale): RpcError {
   if (typeof error === "object" && error !== null && "code" in error) {
@@ -161,9 +169,24 @@ function toRpcError(error: unknown, locale: Locale): RpcError {
     if (shape.code === "ACCOUNT_CHANGED") return new RpcError({ ...shape, message: translate(messages, locale, "accountChanged") });
     const details: unknown = shape.details;
     const relayCode = typeof details === "object" && details !== null ? (details as { relay_code?: unknown }).relay_code : undefined;
-    return relayCode === NO_ANSWER ? new NoAnswerError(shape) : new RpcError(shape);
+    if (relayCode === NO_ANSWER) return new NoAnswerError(shape);
+    if (relayCode === UNEXPECTED_ANSWER) return new ClientError("unexpected-answer", shape);
+    return new RpcError(shape);
   }
-  return new NoAnswerError({ code: "", message: typeof error === "string" ? error : "The app could not reach its native host." });
+  return new RpcError({ code: "", message: typeof error === "string" ? error : "The app's native host refused the call." });
+}
+
+/**
+ * A request id no other read shares, even one from before a reload. `randomUUID` needs a
+ * secure context, which the app's WebView is; the fallback keeps a read working where it
+ * is missing.
+ */
+function newRequestId(): string {
+  const id = globalThis.crypto?.randomUUID?.();
+  if (id) return id;
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function isSnapshot(value: unknown): value is Snapshot {
@@ -333,11 +356,12 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
    * `AbortError` and asks the host to cancel the request under a fresh id; the host keeps
    * a cancel that arrives before the read, so the order of the two commands does not
    * matter. An id is random, so one from before a reload never matches a new read.
+   * Never throws: every failure is a rejected promise.
    */
-  const read = <T>(command: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<T> => {
+  const read = async <T>(command: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<T> => {
     if (!signal) return relay<T>(command, args);
-    if (signal.aborted) return Promise.reject(abortError());
-    const requestId = crypto.randomUUID();
+    if (signal.aborted) throw abortError();
+    const requestId = newRequestId();
     const cancel = () => void bridge.invoke("client_cancel", { requestId }).catch(() => undefined);
     signal.addEventListener("abort", cancel, { once: true });
     return untilAborted(relay<T>(command, { ...args, requestId }), signal).finally(() => signal.removeEventListener("abort", cancel));

@@ -1,5 +1,5 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { type ClientRelay, createDesktopSession, type HostBridge, loadAppViewOrigin, SESSION_EVENT } from "./desktop-session";
 
@@ -294,7 +294,6 @@ describe("desktop session", () => {
       client_agents: reject({ code: "UNAVAILABLE", message: "The server could not be reached.", details: { relay_code: "no_answer" } }),
       client_stream: reject({ code: "INTERNAL", message: "No answer; the outcome is unknown.", details: { relay_code: "no_answer" } }),
       client_workspaces: reject({ code: "UNAVAILABLE", message: "busy", details: { relay_code: "internal", status: 503 } }),
-      client_sessions: () => Promise.reject("host gone"),
     });
     const { relay } = await createDesktopSession(host.bridge);
     const read = await relay.agents("ws_acme").catch((e: unknown) => e);
@@ -307,8 +306,45 @@ describe("desktop session", () => {
     expect(classifyError(turn)).toMatchObject({ kind: "unknown", code: "INTERNAL" });
     // The server's own failure is not marked.
     expect(isNoAnswer(await relay.workspaces().catch((e: unknown) => e))).toBe(false);
-    // A call the host itself never answered.
-    expect(isNoAnswer(await relay.sessions({ workspaceId: "ws_acme" }).catch((e: unknown) => e))).toBe(true);
+  });
+
+  it("names an answer that came but could not be read as the web client does, not as no answer", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_agents: reject({
+        code: "UNAVAILABLE",
+        message: "The server gave an unexpected answer.",
+        details: { relay_code: "unexpected_answer" },
+      }),
+      client_stream: reject({
+        code: "INTERNAL",
+        message: "The server's answer could not be read; the outcome is unknown.",
+        details: { relay_code: "unexpected_answer" },
+      }),
+    });
+    const { relay } = await createDesktopSession(host.bridge);
+    const read = await relay.agents("ws_acme").catch((e: unknown) => e);
+    expect(clientReasonOf(read)).toBe("unexpected-answer");
+    expect(isNoAnswer(read)).toBe(false);
+    expect(classifyError(read)).toMatchObject({ kind: "unavailable", code: "UNAVAILABLE" });
+    const turn = await relay.stream({ workspaceId: "ws_acme", message: "hi" }, () => {}).catch((e: unknown) => e);
+    expect(clientReasonOf(turn)).toBe("unexpected-answer");
+    expect(classifyError(turn)).toMatchObject({ kind: "unknown", code: "INTERNAL" });
+  });
+
+  it.each([
+    "Command client_cancel not allowed by ACL",
+    "command client_unknown not found",
+    "invalid args `request` for command `client_sessions`: missing field `workspaceId`",
+  ])("keeps the IPC layer's refusal %j a plain, non-retryable error, never a no-answer", async (refusal) => {
+    const host = fakeHost({ auth_session: () => signedIn(1), client_sessions: () => Promise.reject(refusal) });
+    const { relay } = await createDesktopSession(host.bridge);
+    const error = await relay.sessions({ workspaceId: "ws_acme" }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpcError);
+    expect(error).not.toBeInstanceOf(NoAnswerError);
+    expect(error).toMatchObject({ code: "", message: refusal });
+    expect(isNoAnswer(error)).toBe(false);
+    expect(classifyError(error, { operation: "read" })).toMatchObject({ kind: "unknown", retryable: false });
   });
 
   /** A host answer the test settles by hand. */
@@ -360,6 +396,22 @@ describe("desktop session", () => {
     expect(host.calls.filter((c) => c.command === "client_agents")).toHaveLength(2);
     await relay.agents("ws_acme");
     expect(host.calls.at(-1)?.args).toEqual({ workspaceId: "ws_acme" });
+  });
+
+  it("makes its own request id where the WebView has no randomUUID, and rejects rather than throws without any", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1), client_agents: () => ({ agents: [] }) });
+    const { relay } = await createDesktopSession(host.bridge);
+    const signal = new AbortController().signal;
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(171) });
+    try {
+      await relay.agents("ws_acme", { signal });
+      expect(host.calls.at(-1)?.args?.requestId).toBe("ab".repeat(16));
+      vi.stubGlobal("crypto", undefined);
+      const call = relay.agents("ws_acme", { signal });
+      await expect(call).rejects.toBeInstanceOf(TypeError);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("still fails a read the host refuses while its caller waits", async () => {

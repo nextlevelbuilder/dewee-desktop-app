@@ -18,11 +18,12 @@ use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::peer::{self, SameUser, Unchecked};
+use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
-    map_api_error, AccountView, AuthError, AuthFailure, ClientError, Host, SessionManager,
-    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, NO_ANSWER,
-    SECURE_STORE,
+    map_api_error, unless_cancelled, AccountView, AuthError, AuthFailure, ClientError, Host,
+    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
+    NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1632,6 +1633,16 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
     }
 }
 
+#[test]
+fn an_answer_that_could_not_be_read_is_an_unexpected_answer_not_a_missing_one() {
+    let marked = Some(json!({ "relay_code": UNEXPECTED_ANSWER }));
+    let read = map_api_error(&ApiError::Unreadable, false);
+    assert_eq!((read.code, &read.details), ("UNAVAILABLE", &marked));
+    // A side effect whose answer broke off still has an unknown outcome.
+    let effect = map_api_error(&ApiError::Unreadable, true);
+    assert_eq!((effect.code, &effect.details), ("INTERNAL", &marked));
+}
+
 /// Long enough for a local request to end, short enough to fail fast.
 const SETTLE: Duration = Duration::from_secs(5);
 
@@ -1681,24 +1692,64 @@ async fn a_cancel_that_reaches_the_host_before_its_read_still_stops_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_read_still_finishes_the_token_refresh_it_started() {
+async fn a_cancel_that_arrives_during_a_refresh_lets_the_refresh_finish() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
     // A restored session has only its refresh token, so its first read refreshes.
     let next = h.restart();
     next.manager.restore().await;
     let refreshes = h.server.with(|s| s.refresh_calls);
+    h.server.with(|s| s.hold_refresh = true);
+    let manager = next.manager.clone();
+    let read = tokio::spawn(async move { manager.workspaces(Some("read-3")).await });
+    h.server.arrived.notified().await;
     next.manager.cancel_read("read-3");
-    assert_eq!(
-        code(next.manager.workspaces(Some("read-3")).await),
-        "CANCELLED"
-    );
-    // Only the client API request is dropped: the refresh ran and its token was kept.
+    h.server.proceed.notify_one();
+    let ended = tokio::time::timeout(SETTLE, read).await;
+    assert_eq!(code(ended.expect("the read ended").unwrap()), "CANCELLED");
     assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
+    // The rotated token was kept: no second refresh, which the server would read as
+    // reuse and end the sign-in for.
     assert!(next.manager.workspaces(None).await.is_ok());
     assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
     let third = h.restart();
     third.manager.restore().await;
     assert!(third.manager.workspaces(None).await.is_ok());
     assert_eq!(h.server.with(|s| s.live_families()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_that_arrives_before_the_retry_after_a_401_stops_the_retry() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // The first attempt is refused; the cancel arrives while the token is refreshed.
+    h.server.with(|s| s.expire_access_tokens());
+    h.server.with(|s| s.hold_refresh = true);
+    let sent = || ran_as(&h, "/api/client/v1/workspaces").len();
+    let before = sent();
+    let manager = h.manager.clone();
+    let read = tokio::spawn(async move { manager.workspaces(Some("read-4")).await });
+    h.server.arrived.notified().await;
+    h.manager.cancel_read("read-4");
+    h.server.proceed.notify_one();
+    let ended = tokio::time::timeout(SETTLE, read).await;
+    assert_eq!(code(ended.expect("the read ended").unwrap()), "CANCELLED");
+    assert_eq!(sent(), before, "the retry was sent");
+    assert!(h.manager.workspaces(None).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_read_cancelled_before_it_starts_is_never_polled() {
+    let reads = Reads::default();
+    // Without a set order the work would be polled first about half the time.
+    for n in 0..64 {
+        let id = format!("read-{n}");
+        reads.cancel(&id);
+        let read = reads.start(&id).unwrap();
+        let polled = AtomicBool::new(false);
+        let work = async { polled.store(true, Ordering::SeqCst) };
+        let outcome = unless_cancelled(Some(&read), work).await;
+        assert_eq!(outcome.unwrap_err().code, "CANCELLED");
+        assert!(!polled.load(Ordering::SeqCst), "the work started");
+    }
 }

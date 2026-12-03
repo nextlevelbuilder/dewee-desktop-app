@@ -2,13 +2,14 @@
 //!
 //! The WebView names a read with a request id and, when it stops waiting (a time limit,
 //! the person left the screen, Try again), cancels it by that id. The read's request is
-//! then dropped, which closes its connection, so repeated Try again presses on a server
-//! that never answers do not pile up open requests. Side effects never get an id: a sent
-//! chat turn, stop or approval cannot be withdrawn.
+//! then dropped, which ends it (its connection closes over HTTP/1.1; over HTTP/2 its stream
+//! is reset), so repeated Try again presses on a server that never answers do not pile up
+//! open requests. Side effects never get an id: a sent chat turn, stop or approval cannot
+//! be withdrawn.
 //!
 //! The cancel and the read are separate host commands, and nothing orders them, so a
-//! cancel can arrive before its read starts. It is kept and the read ends as soon as it
-//! starts. Such early cancels are bounded, because one may also arrive after its read
+//! cancel can arrive before its read starts. It is kept, and that read's request is
+//! never sent. Such early cancels are bounded, because one may also arrive after its read
 //! already ended and is then never claimed.
 
 use std::collections::{HashMap, VecDeque};
@@ -139,6 +140,15 @@ mod tests {
         assert!(is_cancelled(&reads.start("early").unwrap()).await);
         // The early cancel is used up: a later read under the same id runs.
         assert!(!is_cancelled(&reads.start("early").unwrap()).await);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_early_cancel_still_ends_only_one_read() {
+        let reads = Reads::default();
+        reads.cancel("twice");
+        reads.cancel("twice");
+        assert!(is_cancelled(&reads.start("twice").unwrap()).await);
+        assert!(!is_cancelled(&reads.start("twice").unwrap()).await);
     }
 
     #[test]

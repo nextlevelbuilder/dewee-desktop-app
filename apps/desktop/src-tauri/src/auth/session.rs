@@ -264,9 +264,11 @@ impl ClientError {
 }
 
 /// Map a relay answer to the client's error codes. `side_effect` marks calls whose
-/// outcome is unknown when no answer arrives (a chat turn, a stop). A call with no
-/// usable answer carries the `no_answer` relay code, so the app can say the server did
-/// not answer instead of explaining it as the server's own failure.
+/// outcome is unknown when no usable answer arrives (a chat turn, a stop). A call that
+/// got no answer at all carries the `no_answer` relay code, so the app can say the
+/// server did not answer instead of explaining it as the server's own failure. An
+/// answer that came but could not be read carries `unexpected_answer`, as the web
+/// client names it.
 pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     let ApiError::Status {
         status,
@@ -275,15 +277,25 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         retry_after_seconds,
     } = error
     else {
-        let lost = if side_effect {
-            ClientError::new(
-                "INTERNAL",
-                "No answer from the server; the outcome is unknown.",
+        let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
+            (
+                "The server gave an unexpected answer.",
+                "The server's answer could not be read; the outcome is unknown.",
+                UNEXPECTED_ANSWER,
             )
         } else {
-            ClientError::new("UNAVAILABLE", "The server could not be reached.")
+            (
+                "The server could not be reached.",
+                "No answer from the server; the outcome is unknown.",
+                NO_ANSWER,
+            )
         };
-        return lost.with_relay_code(NO_ANSWER);
+        let failed = if side_effect {
+            ClientError::new("INTERNAL", effect)
+        } else {
+            ClientError::new("UNAVAILABLE", read)
+        };
+        return failed.with_relay_code(relay_code);
     };
     let mapped = match (*status, code.as_str()) {
         (401, _) => "UNAUTHENTICATED",
@@ -312,8 +324,11 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     out
 }
 
-/// Relay code of a call that got no usable answer (see `map_api_error`).
+/// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";
+
+/// Relay code of a call whose answer came but could not be read (see `map_api_error`).
+pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
 
 /// What a relay call is. Only a read can be cancelled; a side effect that was sent
 /// cannot be withdrawn, so it has no way to take a cancel.
@@ -323,8 +338,9 @@ enum Call<'a> {
 }
 
 /// Wait for `work` unless `read` is cancelled first; then `work` is dropped, unsent or
-/// mid-flight, which closes its connection.
-async fn unless_cancelled<T>(
+/// mid-flight, which ends its request. A read cancelled before it starts is never polled,
+/// so nothing of it is sent.
+pub(crate) async fn unless_cancelled<T>(
     read: Option<&Running<'_>>,
     work: impl std::future::Future<Output = T>,
 ) -> Result<T, ClientError> {
@@ -861,7 +877,7 @@ impl SessionManager {
             .exchange(issuer, code, verifier, redirect_uri)
             .await
             .map_err(|e| match e {
-                ApiError::Network => AuthFailure::Unreachable,
+                ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
             })?;
@@ -1056,7 +1072,9 @@ impl SessionManager {
                 self.remove_stored(&record).await;
                 Err(AuthFailure::SecureStore)
             }
-            Err(RefreshError::Other(ApiError::Network)) => Err(AuthFailure::Unreachable),
+            Err(RefreshError::Other(ApiError::Network | ApiError::Unreadable)) => {
+                Err(AuthFailure::Unreachable)
+            }
             Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
         }
     }
@@ -1130,7 +1148,8 @@ impl SessionManager {
     async fn refresh(&self, account: &mut Active) -> Result<Secret, RefreshError> {
         let api = &self.host.api;
         let mut answer = api.refresh(&account.issuer, &account.refresh).await;
-        let lost = matches!(answer, Err(ApiError::Network));
+        // An answer that could not be read is as good as lost: the token may have rotated.
+        let lost = matches!(answer, Err(ApiError::Network | ApiError::Unreadable));
         if lost {
             // The server may have rotated the token and the answer been lost on the way.
             // Asking again with the same token settles it now: either the first request
@@ -1244,7 +1263,7 @@ impl SessionManager {
     }
 
     /// Cancel the read started under `id`, or the one that starts under it next: its
-    /// request is dropped, which closes its connection. Side effects never have an id.
+    /// request is dropped, which ends it. Side effects never have an id.
     pub fn cancel_read(&self, id: &str) {
         self.reads.cancel(id);
     }

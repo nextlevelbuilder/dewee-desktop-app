@@ -219,7 +219,8 @@ pub async fn client_history(
 }
 
 /// Stop waiting for the read started with `request_id`, or the one that starts with it
-/// next; its request is closed. Unknown ids are kept for a short while, then forgotten.
+/// next; its request is ended. A cancel for an id with no running read is kept for the
+/// next read under it, up to the last 64 such cancels.
 #[tauri::command]
 pub fn client_cancel(session: State<'_, Session>, request_id: String) {
     if let Ok(manager) = session.relay() {

@@ -61,6 +61,10 @@ pub struct State {
     pub hold_once: Option<u16>,
     /// The client closed the connection of a held request instead of waiting for it.
     pub left_while_held: bool,
+    /// Hold the next refresh after it was read until `proceed` is notified (`arrived` is
+    /// notified when it is held), then rotate and answer it, whether or not the client
+    /// still waits, as a server that already took the request does.
+    pub hold_refresh: bool,
     /// Each workspace request that passed the sign-in check: its route and its person.
     pub calls: Vec<(String, String)>,
     /// Hold a chat stream after its first frame until released or the flag goes off.
@@ -154,6 +158,7 @@ impl FakeServer {
                 drop_refresh: false,
                 hold_once: None,
                 left_while_held: false,
+                hold_refresh: false,
                 calls: Vec::new(),
                 hold_stream: false,
                 refresh_calls: 0,
@@ -308,6 +313,10 @@ impl FakeServer {
         let Some(b) = exact(body, &["refresh_token", "client_id"]) else {
             return respond(stream, 400, &error("invalid_request", "Bad body.")).await;
         };
+        if self.with(|s| std::mem::take(&mut s.hold_refresh)) {
+            self.arrived.notify_one();
+            self.proceed.notified().await;
+        }
         let answer = self.with(|s| {
             s.refresh_calls += 1;
             if let Some(status) = s.refresh_status {

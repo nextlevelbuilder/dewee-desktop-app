@@ -309,7 +309,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `client_workspaces`, `client_agents`, `client_sessions` | Client API reads; optional `requestId` |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
 | `client_stream` | Send a chat turn; events arrive on the `onEvent` channel |
-| `client_cancel` | Cancel the read sent with `requestId` |
+| `client_cancel` | Cancel the read sent with `requestId`, or the next read under it |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
 `cancelled`, `secure-store`, `account-limit`, `local-check` or `failed`. Relay failures use the client error shape
@@ -327,19 +327,24 @@ Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `d
 | 429 | `RATE_LIMITED`, retryable, `retryAfterMs` |
 | other 400 | `INVALID_REQUEST` |
 | 5xx | `UNAVAILABLE` for reads, `INTERNAL` for a chat turn or stop |
-| No usable answer (no connection, or an answer that could not be read) | As 5xx, with `details.relay_code` `no_answer`; the WebView turns it into a `NoAnswerError` |
+| No answer at all (no connection, TLS failure, timeout, or a reset before the status line) | As 5xx, with `details.relay_code` `no_answer`; the WebView turns it into a `NoAnswerError` |
+| A success status whose body could not be read (not JSON, too large, broken off, or a chat stream cut off or not valid) | As 5xx, with `details.relay_code` `unexpected_answer`; the WebView turns it into the `unexpected-answer` client error, as the web client does |
+| A read the WebView cancelled (see below) | `CANCELLED` (`details.relay_code` `cancelled`). The WebView has already rejected the read with an `AbortError`, so nothing shows it; `classifyError` reads it as `unknown` and never retryable |
 
-`details.relay_code` keeps the server's code. A failure the host itself never answered also
-reaches the app as a `NoAnswerError`.
+`details.relay_code` keeps the server's code. A string rejection from the IPC layer itself (a
+command the WebView may not call, arguments it does not accept, an unknown command) is not a
+missing answer: it reaches the app as a plain `RpcError` without a code, not retryable.
 
 A read whose caller stops waiting (its `RequestOptions.signal` aborts: a time limit, the person
 left the screen, Try again) rejects at once with an `AbortError`, and the WebView sends
 `client_cancel` with the read's random `requestId`. The host drops the read's request to the
-client API, which closes its connection, so repeated Try again on a server that never answers
-does not pile up open requests. A token refresh the read started is never dropped: losing a
-rotated refresh answer would end the sign-in. A cancel can reach the host before its read; the
-host keeps the last 64 such cancels and ends the read as soon as it starts. Side effects (a stop,
-a chat turn) never take a signal or an id, because one that was sent cannot be withdrawn.
+client API, which ends it (over HTTP/1.1 its connection closes; over HTTP/2 its stream is
+reset), so repeated Try again on a server that never answers does not pile up open requests. A
+token refresh the read started is never dropped: losing a rotated refresh answer would end the
+sign-in. A cancel can reach the host before its read; the host keeps the last 64 such cancels,
+and the read under that id is then never sent, though it may first finish a token refresh it
+needs (up to the 30-second request limit). Side effects (a stop, a chat turn) never take a
+signal or an id, because one that was sent cannot be withdrawn.
 
 ## Demo and beta builds
 
