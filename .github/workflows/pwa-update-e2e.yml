@@ -56,14 +56,30 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
-          cache: pnpm
+          # setup-node always saves its cache; the pnpm store is cached below instead.
+          package-manager-cache: false
+      # Pull requests restore the dev caches but never save their own: the repository's
+      # cache store is shared with the required ci.yml jobs.
+      - id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - id: pnpm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pwa-update-e2e-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'tests/e2e/pwa-update/pnpm-lock.yaml') }}
+          restore-keys: pwa-update-e2e-pnpm-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm install --frozen-lockfile
       - name: Install the test
         working-directory: tests/e2e/pwa-update
         run: pnpm install --frozen-lockfile --ignore-workspace
+      - if: github.ref == 'refs/heads/dev' && steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       # The browsers follow the pinned playwright-core, so its lockfile keys their cache.
       - id: browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           key: pwa-update-browsers-${{ runner.os }}-${{ hashFiles('tests/e2e/pwa-update/pnpm-lock.yaml') }}
@@ -77,6 +93,11 @@ jobs:
           fi
           # System libraries are not cached; WebKit needs them on every runner.
           pnpm exec playwright-core install-deps chromium webkit
+      - if: github.ref == 'refs/heads/dev' && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: ${{ steps.browsers.outputs.cache-primary-key }}
       - name: Build v1, v2 and v3
         working-directory: tests/e2e/pwa-update
         run: node build.mjs
