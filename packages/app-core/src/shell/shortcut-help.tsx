@@ -26,9 +26,11 @@ export interface ShortcutContext {
 }
 
 /**
- * Every shortcut that works here, written once in platform-neutral form and formatted per
- * platform. Shortcuts on controls that are off in this build, or on a screen this server
- * does not offer, are not listed.
+ * The app's global and screen shortcuts that work here, written once in platform-neutral
+ * form and formatted per platform. Keys local to one widget pattern (Home/End in a menu,
+ * Left/Right in tabs, Backspace in the people picker) follow that pattern and are not
+ * listed; nor are shortcuts on controls that are off in this build, or on a screen this
+ * server does not offer.
  */
 export function shortcutGroups({ host, platform, search }: ShortcutContext): ShortcutGroup[] {
   const groups: ShortcutGroup[] = [

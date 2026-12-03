@@ -9,6 +9,7 @@ import ControlModes from "../../screens/control-modes";
 import { controlModesMessages } from "../../screens/control-modes/messages";
 import Devices from "../../screens/devices";
 import { devicesMessages } from "../../screens/devices/messages";
+import { onMac } from "../../shell/shortcut-platform.test-utils";
 import { description, isOff, registerScreenTestEnv, setup } from "./screen-test-utils";
 
 registerScreenTestEnv();
@@ -82,6 +83,18 @@ describe("Devices", () => {
     fireEvent.click(stop);
     expect(status.textContent).toBe("");
     expect(await within(status).findByText(/no control session to stop/)).toBeTruthy();
+  });
+
+  it.each([
+    { name: "Windows, Linux and the web", mac: false, aria: "Control+Shift+.", label: "Ctrl+Shift+.", spoken: "Shortcut Ctrl+Shift+." },
+    { name: "macOS", mac: true, aria: "Meta+Shift+.", label: "⇧⌘.", spoken: "Shortcut Shift+Command+." },
+  ])("labels the Stop button's shortcut on $name", ({ mac, aria, label, spoken }) => {
+    if (mac) onMac();
+    setup(Devices);
+    const stop = within(screen.getByRole("region", { name: "Computer Use control" })).getByRole("button", { name: /^Stop now/ });
+    expect(stop.getAttribute("aria-keyshortcuts")).toBe(aria);
+    expect(stop.querySelector('.mono[aria-hidden="true"]')?.textContent).toBe(label);
+    expect(stop.querySelector(".sr")?.textContent).toBe(spoken);
   });
 
   it("leaves the stop shortcut to the app's stop lane, so one press is answered once", async () => {

@@ -1,4 +1,4 @@
-import { ariaKeyShortcut, formatShortcut, Icon } from "@dewee/ui";
+import { ariaKeyShortcut, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "../../runtime";
 import { STOP_SHORTCUT } from "../../shell/device-control";
@@ -49,7 +49,7 @@ export function StopBar({ reasonId }: { reasonId: string }) {
           <span className="mono small" aria-hidden="true">
             {keys}
           </span>
-          <span className="sr">{t("stopShortcut", { keys })}</span>
+          <span className="sr">{t("stopShortcut", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
         </button>
       </span>
     </section>

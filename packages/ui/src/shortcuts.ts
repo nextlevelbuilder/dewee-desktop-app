@@ -84,7 +84,10 @@ export function formatShortcut(shortcut: string, platform: ShortcutPlatform = de
   return platform === "mac" ? parts.join("") : parts.join("+");
 }
 
-/** WAI-ARIA names for `aria-keyshortcuts` (KeyboardEvent.key values; "Space" for the space bar). */
+/**
+ * WAI-ARIA 1.2 names for `aria-keyshortcuts`: modifiers and named keys as UI Events
+ * KeyboardEvent key values, "Plus" for the plus key and "Space" for the space bar.
+ */
 const ARIA_MODIFIER: Record<Modifier, string> = { mod: "Control", ctrl: "Control", alt: "Alt", shift: "Shift" };
 const ARIA_KEY: Record<string, string> = {
   esc: "Escape",
@@ -97,6 +100,33 @@ const ARIA_KEY: Record<string, string> = {
   left: "ArrowLeft",
   right: "ArrowRight",
   space: "Space",
+  "+": "Plus",
+};
+/**
+ * Characters typed with Shift on a US layout, and the key that types them. ARIA names the
+ * key pressed, not the character it makes: "?" is "Shift+/", never "?" or "Shift+?".
+ */
+const SHIFTED: Record<string, string> = {
+  "~": "`",
+  "!": "1",
+  "@": "2",
+  "#": "3",
+  $: "4",
+  "%": "5",
+  "^": "6",
+  "&": "7",
+  "*": "8",
+  "(": "9",
+  ")": "0",
+  _: "-",
+  "{": "[",
+  "}": "]",
+  "|": "\\",
+  ":": ";",
+  '"': "'",
+  "<": ",",
+  ">": ".",
+  "?": "/",
 };
 
 /**
@@ -105,8 +135,57 @@ const ARIA_KEY: Record<string, string> = {
  */
 export function ariaKeyShortcut(shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): string {
   const { modifiers, key } = parseShortcut(shortcut);
-  const mods = ORDER.other.filter((m) => modifiers.has(m)).map((m) => (m === "mod" && platform === "mac" ? "Meta" : ARIA_MODIFIER[m]));
-  const named = ARIA_KEY[key.toLowerCase()] ?? (key.length === 1 ? key.toUpperCase() : key);
+  const unshifted = SHIFTED[key];
+  const mods = new Set(modifiers);
+  if (unshifted !== undefined) mods.add("shift");
+  const names = ORDER.other.filter((m) => mods.has(m)).map((m) => (m === "mod" && platform === "mac" ? "Meta" : ARIA_MODIFIER[m]));
+  const k = unshifted ?? key;
+  const named = ARIA_KEY[k.toLowerCase()] ?? (k.length === 1 ? k.toUpperCase() : k);
+  return [...new Set(names), named].join("+");
+}
+
+/** Spoken key names for screen-reader text, where glyphs such as ⌘ or ↵ may be read oddly or not at all. */
+const SPOKEN_MODIFIER: Record<ShortcutPlatform, Record<Modifier, string>> = {
+  mac: { mod: "Command", ctrl: "Control", alt: "Option", shift: "Shift" },
+  other: { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift" },
+};
+const SPOKEN_KEY: Record<ShortcutPlatform, Record<string, string>> = {
+  mac: {
+    enter: "Return",
+    escape: "Escape",
+    esc: "Escape",
+    backspace: "Delete",
+    tab: "Tab",
+    up: "Up Arrow",
+    down: "Down Arrow",
+    left: "Left Arrow",
+    right: "Right Arrow",
+    space: "Space",
+    "+": "Plus",
+  },
+  other: {
+    enter: "Enter",
+    escape: "Esc",
+    esc: "Esc",
+    backspace: "Backspace",
+    tab: "Tab",
+    up: "Up Arrow",
+    down: "Down Arrow",
+    left: "Left Arrow",
+    right: "Right Arrow",
+    space: "Space",
+    "+": "Plus",
+  },
+};
+
+/**
+ * Screen-reader form of a shortcut, in words: "Shift+Command+." and "Shift+Return" on
+ * macOS, "Ctrl+Shift+." and "Shift+Enter" elsewhere. Visible labels use `formatShortcut`.
+ */
+export function spokenShortcut(shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): string {
+  const { modifiers, key } = parseShortcut(shortcut);
+  const mods = ORDER[platform].filter((m) => modifiers.has(m)).map((m) => SPOKEN_MODIFIER[platform][m]);
+  const named = SPOKEN_KEY[platform][key.toLowerCase()] ?? (key.length === 1 ? key.toUpperCase() : key);
   return [...new Set(mods), named].join("+");
 }
 

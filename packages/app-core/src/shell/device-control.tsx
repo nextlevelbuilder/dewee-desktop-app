@@ -1,4 +1,4 @@
-import { ariaKeyShortcut, formatShortcut, Icon, matchesShortcut } from "@dewee/ui";
+import { ariaKeyShortcut, formatShortcut, Icon, matchesShortcut, spokenShortcut } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
@@ -261,7 +261,7 @@ export function DeviceStopLane() {
         <span className="mono small" aria-hidden="true">
           {keys}
         </span>
-        <span className="sr">{t("stopShortcut", { keys })}</span>
+        <span className="sr">{t("stopShortcut", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
       </button>
     </section>
   );

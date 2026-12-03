@@ -27,5 +27,6 @@ export {
   matchesShortcut,
   parseShortcut,
   type ShortcutPlatform,
+  spokenShortcut,
 } from "./shortcuts";
 export { panelId, type TabItem, Tabs, tabId, tabPanelProps } from "./tabs";

@@ -9,6 +9,7 @@ import { setup as showSharingScreen } from "../features/sharing/screen-test-util
 import { SessionScoped } from "../features/start/session-observer";
 import { createTestRuntime, renderScreen, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
 import ControlModes from "../screens/control-modes";
+import Devices from "../screens/devices";
 import SearchScreen from "../screens/search";
 import WorkbenchScreen from "../screens/workbench";
 import WorkbenchChatScreen from "../screens/workbench-chat";
@@ -44,10 +45,12 @@ const PLATFORMS = [
     mac: false,
     palette: { label: "Ctrl+K", aria: "Control+K" },
     hint: ["Enter to send", "Shift+Enter adds a new line"],
+    spokenHint: "Enter to send. Shift+Enter adds a new line",
     search: ["Esc", "↑↓", "Enter", "Ctrl+Enter"],
     interrupt: "Interrupt Ctrl+C",
     composer: "Ctrl+Enter",
     stop: "Stop Ctrl+Shift+.",
+    consent: "Agents cannot approve this for you. Stop with Ctrl+Shift+..",
     foreign: /[⌘⇧⌥⌃↵]/,
   },
   {
@@ -55,10 +58,12 @@ const PLATFORMS = [
     mac: true,
     palette: { label: "⌘K", aria: "Meta+K" },
     hint: ["↵ to send", "⇧↵ adds a new line"],
+    spokenHint: "Return to send. Shift+Return adds a new line",
     search: ["Esc", "↑↓", "↵", "⌘↵"],
     interrupt: "Interrupt ⌃C",
     composer: "⌘↵",
     stop: "Stop ⇧⌘.",
+    consent: "Agents cannot approve this for you. Stop with ⇧⌘..",
     foreign: /Ctrl|Shift\+|Enter\b/,
   },
 ] as const;
@@ -93,8 +98,11 @@ describe.each(PLATFORMS)("shortcut labels on $name", (p) => {
     show(<Composer draftKey="room:s-1" placeholder="Message" onSend={() => {}} />);
     const box = screen.getByRole("textbox", { name: "Message" });
     const hint = document.getElementById(box.getAttribute("aria-describedby") ?? "");
-    expect(hint?.textContent).toBe(`${p.hint[0]}. ${p.hint[1]}`);
+    // Seen: this platform's key labels, in the hint and its tooltip.
+    expect(hint?.querySelector('[aria-hidden="true"]')?.textContent).toBe(p.hint[0]);
     expect(hint?.getAttribute("title")).toBe(p.hint[1]);
+    // Heard: key names in words, never glyphs.
+    expect(hint?.querySelector(".sr")?.textContent).toBe(p.spokenHint);
   });
 
   it("shows the search keys", () => {
@@ -113,6 +121,12 @@ describe.each(PLATFORMS)("shortcut labels on $name", (p) => {
     cleanup();
     show(<WorkbenchChatScreen />);
     expect(kbds(document.body)).toContain(p.composer);
+  });
+
+  it("names the stop key in the Devices consent footer", () => {
+    platform();
+    showSharingScreen(Devices);
+    expect(screen.getByText(p.consent)).toBeTruthy();
   });
 
   it("labels the delegated-control stop key", () => {

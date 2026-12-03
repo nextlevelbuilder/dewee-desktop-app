@@ -1,5 +1,5 @@
 import type { MediaRef } from "@dewee/core";
-import { formatShortcut, Icon } from "@dewee/ui";
+import { formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
 import { carriesFiles } from "../../shell/file-drop-guard";
@@ -258,7 +258,9 @@ export function Composer({
   const picker = useRef<HTMLInputElement>(null);
   const menuId = useId();
   const hintId = useId();
+  // Visible hint and tooltip with this platform's key labels; screen readers get key names in words.
   const newLine = t("shiftEnter", { key: formatShortcut("Shift+Enter") });
+  const spokenHint = `${t("enterToSend", { key: spokenShortcut("Enter") })}. ${t("shiftEnter", { key: spokenShortcut("Shift+Enter") })}`;
   const { transport } = useRuntime();
   // Files only where the server offers them; a refused upload has the map read again.
   const attachOn = useAvailability("attachments") === "live" && !minimal;
@@ -507,8 +509,8 @@ export function Composer({
               t(filesBlock)
             ) : (
               <>
-                {t("enterToSend", { key: formatShortcut("Enter") })}
-                <span className="sr">. {newLine}</span>
+                <span aria-hidden="true">{t("enterToSend", { key: formatShortcut("Enter") })}</span>
+                <span className="sr">{spokenHint}</span>
               </>
             )}
           </span>

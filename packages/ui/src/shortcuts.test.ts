@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ariaKeyShortcut, detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut } from "./shortcuts";
+import { ariaKeyShortcut, detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut, spokenShortcut } from "./shortcuts";
 
 const ev = (key: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
   key,
@@ -85,6 +85,34 @@ describe("ariaKeyShortcut", () => {
     expect(ariaKeyShortcut("Esc", "other")).toBe("Escape");
     expect(ariaKeyShortcut("Mod+Enter", "mac")).toBe("Meta+Enter");
     expect(ariaKeyShortcut("Up", "other")).toBe("ArrowUp");
-    expect(ariaKeyShortcut("Alt+Shift+?", "other")).toBe("Alt+Shift+?");
+  });
+  it("names the key that types a shifted character, never the character", () => {
+    expect(ariaKeyShortcut("?", "other")).toBe("Shift+/");
+    expect(ariaKeyShortcut("Shift+?", "mac")).toBe("Shift+/");
+    expect(ariaKeyShortcut("Alt+Shift+?", "other")).toBe("Alt+Shift+/");
+    expect(ariaKeyShortcut("Mod+%", "mac")).toBe("Meta+Shift+5");
+    expect(ariaKeyShortcut("Mod+>", "other")).toBe("Control+Shift+.");
+  });
+  it("writes the plus key as Plus and the space bar as Space", () => {
+    expect(ariaKeyShortcut("Mod+Plus", "mac")).toBe("Meta+Plus");
+    expect(ariaKeyShortcut("Mod+Plus", "other")).toBe("Control+Plus");
+    expect(ariaKeyShortcut("Shift+Space", "other")).toBe("Shift+Space");
+  });
+});
+
+describe("spokenShortcut", () => {
+  it("uses spoken macOS key names instead of glyphs", () => {
+    expect(spokenShortcut("Shift+Enter", "mac")).toBe("Shift+Return");
+    expect(spokenShortcut("Mod+Shift+.", "mac")).toBe("Shift+Command+.");
+    expect(spokenShortcut("Ctrl+C", "mac")).toBe("Control+C");
+    expect(spokenShortcut("Alt+Up", "mac")).toBe("Option+Up Arrow");
+    expect(spokenShortcut("Mod+Plus", "mac")).toBe("Command+Plus");
+  });
+  it("reads like the label elsewhere, with arrows in words", () => {
+    expect(spokenShortcut("Shift+Enter", "other")).toBe("Shift+Enter");
+    expect(spokenShortcut("Mod+Shift+.", "other")).toBe("Ctrl+Shift+.");
+    expect(spokenShortcut("Ctrl+Mod+K", "other")).toBe("Ctrl+K");
+    expect(spokenShortcut("Down", "other")).toBe("Down Arrow");
+    expect(spokenShortcut("Esc", "other")).toBe("Esc");
   });
 });

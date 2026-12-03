@@ -14,6 +14,7 @@ import {
   stopForSessionEnd,
   useDeviceControl,
 } from "./device-control";
+import { onMac } from "./shortcut-platform.test-utils";
 
 const runtime: Runtime = {
   platform: "desktop",
@@ -86,6 +87,19 @@ describe("device stop lane", () => {
     expect(second).not.toBe(first);
     act(() => vi.advanceTimersByTime(STOP_NOTE_MS));
     expect(screen.queryByText("Nothing is running, so there was nothing to stop.")).toBeNull();
+  });
+
+  it.each([
+    { name: "Windows, Linux and the web", mac: false, aria: "Control+Shift+.", label: "Ctrl+Shift+.", spoken: "Shortcut Ctrl+Shift+." },
+    { name: "macOS", mac: true, aria: "Meta+Shift+.", label: "⇧⌘.", spoken: "Shortcut Shift+Command+." },
+  ])("labels the Stop button's shortcut on $name", ({ mac, aria, label, spoken }) => {
+    if (mac) onMac();
+    controlStarted(session(async () => {}));
+    renderLane();
+    const button = within(screen.getByRole("region", { name: "Device control" })).getByRole("button", { name: /Stop now/ });
+    expect(button.getAttribute("aria-keyshortcuts")).toBe(aria);
+    expect(button.querySelector('.mono[aria-hidden="true"]')?.textContent).toBe(label);
+    expect(button.querySelector(".sr")?.textContent).toBe(spoken);
   });
 
   it("shows who controls which device and stops it from the button or the shortcut", async () => {
