@@ -46,7 +46,9 @@ pub(crate) fn with_quit_app_menu<R: tauri::Runtime>(
         true,
         Some("CmdOrCtrl+Q"),
     )?;
-    // The app menu `Menu::default` builds, with this Quit and without the Services submenu.
+    // The standard macOS app menu (About, Hide, Hide Others, Show All, Quit), with this Quit
+    // and without the Services submenu. `Menu::default` has no Show All, so without it Hide
+    // Others could not be undone from this menu.
     // With Services in this menu, AppKit took about 3 s to act on the first Cmd+Q of each
     // process on a macOS 15 runner, while a click on Quit acted at once; without it, the first
     // Cmd+Q acted within 0.15 s in every sample. The mechanism inside AppKit is not confirmed.
@@ -59,6 +61,7 @@ pub(crate) fn with_quit_app_menu<R: tauri::Runtime>(
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, None)?,
             &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
