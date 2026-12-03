@@ -104,6 +104,21 @@ jobs:
           retention-days: 30
       # Runs even when the logout test failed (it checks something else on the same build),
       # but only on a build that succeeded.
+      - name: "Control: the guard and a missing driver exit 2"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set +e
+          guard="$RUNNER_TEMP/density-guard"
+          mkdir -p "$guard/device" && touch "$guard/device/keep"
+          echo "before: $(pgrep -c tauri-driver) tauri-driver"
+          env -u CI node tests/e2e/desktop-density/webkit.mjs --app /usr/bin/dewee-desktop --out "$guard"
+          echo "guard: exit $?"
+          test -f "$guard/device/keep" && echo "guard: device folder untouched" || echo "guard: device folder wiped"
+          pgrep -af tauri-driver && echo "guard: tauri-driver running" || echo "guard: no tauri-driver"
+          nodriver="$RUNNER_TEMP/density-nodriver"
+          node tests/e2e/desktop-density/webkit.mjs --app /usr/bin/dewee-desktop --out "$nodriver" --driver /nonexistent/tauri-driver
+          echo "missing driver: exit $?"
+          cat "$nodriver/results.json" || echo "missing driver: no results.json"
       - name: Run the density test (WebKitGTK)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |

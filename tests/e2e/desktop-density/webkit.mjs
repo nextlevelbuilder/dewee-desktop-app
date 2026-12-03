@@ -327,7 +327,7 @@ async function main() {
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, 1, 1);
       context.fillStyle = "#ff00ff";
-      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
+      context.fillStyle = "transparent"; // control: a fully transparent paper
       // The colour could not be read: report it rather than paint magenta.
       if (context.fillStyle === "#ff00ff") return null;
       context.fillRect(0, 0, 1, 1);
