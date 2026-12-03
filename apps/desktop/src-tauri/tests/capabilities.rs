@@ -332,6 +332,7 @@ const CLIENT_BUILDS: &[&str] = &[
     "Client::builder",
     "ClientBuilder",
     "Client::new",
+    "Client::default",
     "reqwest::get",
     "reqwest::blocking",
     "tls_backend_preconfigured",

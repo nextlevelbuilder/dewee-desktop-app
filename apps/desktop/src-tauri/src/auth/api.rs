@@ -253,16 +253,22 @@ impl Api {
         })
     }
 
-    /// Pin `origin` to `pins` (1 to 3), or, with none, remove its pins. New clients are
-    /// built each time, so nothing set up before carries over. If they cannot be built,
-    /// the origin is refused rather than left unpinned.
-    pub fn set_pins(&self, origin: &str, pins: &[CertificatePin]) {
+    /// Pin `origin` to `pins` (1 to 3), or, with none, remove its pins. The origin is keyed
+    /// as requests name it (`Issuer::as_str`), so a pin can never miss its own requests. New
+    /// clients are built each time, so nothing set up before carries over. If they cannot
+    /// be built, the origin is refused rather than left unpinned.
+    pub fn set_pins(&self, origin: &Issuer, pins: &[CertificatePin]) {
+        let clients = (!pins.is_empty()).then(|| self.tls.pinned_clients(pins).ok());
+        self.set_clients(origin, clients);
+    }
+
+    /// `Some(None)` pins `origin` to clients that could not be built; `None` unpins it.
+    fn set_clients(&self, origin: &Issuer, clients: Option<PinnedClients>) {
         let mut pinned = self.pinned.write().unwrap_or_else(PoisonError::into_inner);
-        if pins.is_empty() {
-            pinned.remove(origin);
-        } else {
-            pinned.insert(origin.to_string(), self.tls.pinned_clients(pins).ok());
-        }
+        match clients {
+            None => pinned.remove(origin.as_str()),
+            Some(clients) => pinned.insert(origin.as_str().to_string(), clients),
+        };
     }
 
     /// Whether `issuer` has pins.
@@ -649,6 +655,42 @@ mod tests {
             let _ = stream.write_all(answer).await;
         });
         port
+    }
+
+    #[tokio::test]
+    async fn a_pinned_origin_whose_clients_could_not_be_built_is_refused_without_connecting() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let issuer = Issuer::local_for_tests(listener.local_addr().unwrap().port());
+        let api = Api::new().unwrap();
+        api.set_clients(&issuer, Some(None));
+        assert!(api.is_pinned(&issuer));
+        let token = Secret::new("t".into());
+        assert_eq!(api.probe(&issuer).await, Probe::Unreachable);
+        assert_eq!(
+            api.get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
+                .await,
+            Err(ApiError::Network)
+        );
+        let streamed = api
+            .stream(&issuer, "/x", &serde_json::json!({}), &token, &|| true, &mut |_| {})
+            .await;
+        assert_eq!(streamed, Err(ApiError::Network));
+        // Nothing connected: the default clients were not used in its place.
+        let accepted =
+            tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "no connection reached the server");
+    }
+
+    #[test]
+    fn the_operating_system_verifier_builds_a_pinned_pair() {
+        let api = Api::new().unwrap();
+        let origin = Issuer::parse("https://chat.example.com").unwrap();
+        api.set_pins(&origin, &[CertificatePin([7; 32])]);
+        let pinned = api.pinned.read().unwrap();
+        assert!(matches!(pinned.get(origin.as_str()), Some(Some(_))));
+        drop(pinned);
+        api.set_pins(&origin, &[]);
+        assert!(!api.is_pinned(&origin));
     }
 
     async fn get(answer: &'static [u8]) -> Result<Value, ApiError> {

@@ -95,7 +95,7 @@ async fn a_matching_pin_reaches_the_server_for_reads_and_the_stream() {
     let server = world.server();
     let api = world.api();
     let origin = issuer(&server);
-    api.set_pins(origin.as_str(), &[world.pin()]);
+    api.set_pins(&origin, &[world.pin()]);
     assert!(api.is_pinned(&origin));
     assert_eq!(api.probe(&origin).await, Probe::Available);
     assert_eq!(read(&api, &origin).await.unwrap(), json!({ "ok": true }));
@@ -113,7 +113,7 @@ async fn an_interceptor_the_system_trusts_is_refused_for_every_client_before_any
     assert_eq!(api.probe(&origin).await, Probe::Available);
     let before = interceptor.requests().len();
 
-    api.set_pins(origin.as_str(), &[world.pin()]);
+    api.set_pins(&origin, &[world.pin()]);
     assert_eq!(api.probe(&origin).await, Probe::CertificateChanged);
     assert_eq!(read(&api, &origin).await, Err(ApiError::CertificateChanged));
     assert_eq!(stream(&api, &origin).await, Err(ApiError::CertificateChanged));
@@ -122,7 +122,7 @@ async fn an_interceptor_the_system_trusts_is_refused_for_every_client_before_any
     assert_eq!(interceptor.requests().len(), before, "nothing reached it");
 
     // Removing the pin returns the origin to the system's trust.
-    api.set_pins(origin.as_str(), &[]);
+    api.set_pins(&origin, &[]);
     assert!(!api.is_pinned(&origin));
     assert_eq!(api.probe(&origin).await, Probe::Available);
 }
@@ -132,7 +132,7 @@ async fn a_pin_applies_only_to_its_own_origin() {
     let world = World::new();
     let (pinned, other) = (world.interceptor(), world.interceptor());
     let api = world.api();
-    api.set_pins(issuer(&pinned).as_str(), &[world.pin()]);
+    api.set_pins(&issuer(&pinned), &[world.pin()]);
     assert_eq!(api.probe(&issuer(&pinned)).await, Probe::CertificateChanged);
     // Another origin keeps the default clients and the system's trust.
     assert_eq!(api.probe(&issuer(&other)).await, Probe::Available);
@@ -147,12 +147,48 @@ async fn a_pinned_origin_never_resumes_a_session_set_up_without_its_pin() {
     let origin = issuer(&server);
     // Two unpinned connections: the second may resume the first's session.
     assert_eq!(api.probe(&origin).await, Probe::Available);
-    api.set_pins(origin.as_str(), &[world.pin()]);
+    api.set_pins(&origin, &[world.pin()]);
     assert_eq!(api.probe(&origin).await, Probe::Available);
     // The pinned clients have their own config, so their first session is a full handshake.
     let kinds = server.handshakes();
     assert_eq!(kinds.len(), 2, "{kinds:?}");
     assert_eq!(kinds[1], HandshakeKind::Full);
+}
+
+/// The control for the test above: the test server does resume a session when one config
+/// connects twice, so a `Full` there is the separate configs' doing.
+#[test]
+fn the_test_server_resumes_a_session_offered_from_the_same_config() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let world = World::new();
+    let server = world.server();
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .dangerous()
+    .with_custom_certificate_verifier(world.base())
+    .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let config = Arc::new(config);
+    for _ in 0..2 {
+        let name = "localhost".try_into().unwrap();
+        let conn = rustls::ClientConnection::new(config.clone(), name).unwrap();
+        let tcp = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        tls.write_all(b"GET /ok HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\n\r\n")
+            .unwrap();
+        let mut answer = [0u8; 512];
+        // The answer is read so the session ticket that comes before it is stored.
+        assert!(tls.read(&mut answer).unwrap() > 0);
+    }
+    assert_eq!(
+        server.handshakes(),
+        vec![HandshakeKind::Full, HandshakeKind::Resumed]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -162,8 +198,8 @@ async fn a_pin_set_accepts_any_of_its_cas() {
     let api = world.api();
     let origin = issuer(&server);
     let next = pin_of(&Ca::root("Next CA").cert).unwrap();
-    api.set_pins(origin.as_str(), &[next.clone(), world.pin()]);
+    api.set_pins(&origin, &[next.clone(), world.pin()]);
     assert_eq!(api.probe(&origin).await, Probe::Available);
-    api.set_pins(origin.as_str(), &[next]);
+    api.set_pins(&origin, &[next]);
     assert_eq!(api.probe(&origin).await, Probe::CertificateChanged);
 }
