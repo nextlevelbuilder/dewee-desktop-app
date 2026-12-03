@@ -4,6 +4,7 @@ import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
+import { PROBLEM_COPY } from "./composer";
 import { clientReasonMessages, convMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { splitMentions } from "./ui-helpers";
@@ -55,7 +56,11 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
   const settledBadly = m.delivery === "failed" || m.delivery === "unknown";
   const waitS = useSecondsLeft(settledBadly ? (m.failure?.retryAt ?? null) : null) ?? 0;
   const waiting = waitS > 0;
-  const reason = m.failure?.clientReason ? tc(m.failure.clientReason) : m.failure?.reason;
+  const reason = m.failure?.clientReason
+    ? tc(m.failure.clientReason)
+    : m.failure?.fileRefusal
+      ? t(PROBLEM_COPY[m.failure.fileRefusal])
+      : m.failure?.reason;
   switch (m.delivery) {
     case "sending":
       return <div className="small muted">{t("sending")}</div>;

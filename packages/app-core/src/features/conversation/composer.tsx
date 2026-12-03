@@ -72,8 +72,8 @@ function Menu({
 type ConvT = ReturnType<typeof useT<ConvKey>>;
 type ConvKey = keyof typeof convMessages.en & string;
 
-/** Copy for why a file is not attached. */
-const PROBLEM_COPY = {
+/** Copy for why a file is not attached, or why a chat turn naming files was refused. */
+export const PROBLEM_COPY = {
   "too-large": "fileTooLarge",
   empty: "fileEmpty",
   off: "fileOff",
@@ -81,6 +81,7 @@ const PROBLEM_COPY = {
   "type-refused": "fileTypeRefused",
   "type-mismatch": "fileTypeMismatch",
   "macro-content": "fileMacros",
+  "text-encoding": "fileNotUtf8",
   "rate-limited": "fileRateLimited",
   certificate: "fileCertificate",
   failed: "fileFailed",

@@ -141,6 +141,38 @@ describe("delivery states", () => {
   });
 });
 
+describe("a turn refused for a file's type", () => {
+  afterEach(cleanup);
+
+  const copies = {
+    "type-refused": { en: "This file type isn't allowed", vi: "Loại tệp này không được phép" },
+    "type-mismatch": { en: "This file's contents don't match its type", vi: "Nội dung tệp không khớp với loại tệp" },
+    "macro-content": { en: "Files with macros aren't allowed", vi: "Không cho phép tệp chứa macro" },
+    "text-encoding": {
+      en: "This file isn't UTF-8 text. Save it as UTF-8 and try again",
+      vi: "Tệp này không phải văn bản UTF-8. Hãy lưu tệp dưới dạng UTF-8 rồi thử lại",
+    },
+  } as const;
+  for (const fileRefusal of Object.keys(copies) as (keyof typeof copies)[]) {
+    for (const locale of ["en", "vi"] as const) {
+      it(`explains ${fileRefusal} in ${locale}, with no Retry`, () => {
+        const refused: ChatMessage = {
+          id: "x",
+          author: { kind: "me", name: "Duy" },
+          text: "Read this",
+          delivery: "failed",
+          failure: { retryable: false, fileRefusal },
+        };
+        render(list([refused], { onRetry: () => {} }, { locale }));
+        const alert = screen.getByRole("alert");
+        const notAccepted = locale === "en" ? "Not accepted" : "Không được chấp nhận";
+        expect(alert.textContent).toContain(`${notAccepted}: ${copies[fileRefusal][locale]}`);
+        expect(screen.queryByRole("button", { name: /Retry|Thử lại/ })).toBeNull();
+      });
+    }
+  }
+});
+
 describe("density", () => {
   afterEach(cleanup);
 

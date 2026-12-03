@@ -277,11 +277,16 @@ describe("composer attachments", () => {
   const notAllowed = { en: "This file type isn't allowed", vi: "Loại tệp này không được phép" };
   const mismatch = { en: "This file's contents don't match its type", vi: "Nội dung tệp không khớp với loại tệp" };
   const macros = { en: "Files with macros aren't allowed", vi: "Không cho phép tệp chứa macro" };
+  const notUtf8 = {
+    en: "This file isn't UTF-8 text. Save it as UTF-8 and try again",
+    vi: "Tệp này không phải văn bản UTF-8. Hãy lưu tệp dưới dạng UTF-8 rồi thử lại",
+  };
   const typeRefusals: [string, string | undefined, { en: string; vi: string }][] = [
     ["type_not_allowed", "type_not_allowed", notAllowed],
     ["declared_type_mismatch", "declared_type_mismatch", mismatch],
     ["content_mismatch", "content_mismatch", mismatch],
     ["macro_content", "macro_content", macros],
+    ["text_encoding_unsupported", "text_encoding_unsupported", notUtf8],
     ["an unknown code", "archive_nested", notAllowed],
     ["no reason", undefined, notAllowed],
     ["free text", "Executables are not allowed", notAllowed],
@@ -406,6 +411,7 @@ describe("an upload's failure", () => {
       declared_type_mismatch: "type-mismatch",
       content_mismatch: "type-mismatch",
       macro_content: "macro-content",
+      text_encoding_unsupported: "text-encoding",
     } as const;
     for (const [reason, problem] of Object.entries(byCode)) {
       expect(typeRefused({ relayCode: "media_type_refused", reason }), reason).toEqual({ problem });
@@ -533,6 +539,55 @@ describe("a message's files", () => {
     act(() => result.current.send("Read this", undefined, [REF]));
     await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
     expect(result.current.messages.at(-1)?.failure?.clientReason).not.toBe("files-used");
+  });
+
+  // The server may refuse a turn because of a file it names, saying why with the same codes as an upload.
+  const turnRefusals: [string, Record<string, unknown>, string][] = [
+    ["type_not_allowed from the web", { relayCode: "media_type_refused", reason: "type_not_allowed" }, "type-refused"],
+    ["content_mismatch from the desktop", { relay_code: "media_type_refused", status: 415, reason: "content_mismatch" }, "type-mismatch"],
+    ["macro_content from the web", { relayCode: "media_type_refused", reason: "macro_content" }, "macro-content"],
+    ["text_encoding_unsupported from the web", { relayCode: "media_type_refused", reason: "text_encoding_unsupported" }, "text-encoding"],
+    [
+      "text_encoding_unsupported from the desktop",
+      { relay_code: "media_type_refused", status: 415, reason: "text_encoding_unsupported" },
+      "text-encoding",
+    ],
+    ["an unknown code", { relayCode: "media_type_refused", reason: "archive_nested" }, "type-refused"],
+    ["no reason", { relay_code: "media_type_refused", status: 415 }, "type-refused"],
+  ];
+  for (const [label, details, fileRefusal] of turnRefusals) {
+    it(`refused for a file's type (${label}) say why in the app's words, with no Retry`, async () => {
+      const send = vi.fn((_params: unknown) => {
+        throw new RpcError({ code: "INVALID_REQUEST", message: "This file type is not allowed.", details, retryable: false });
+      });
+      const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+      await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+      act(() => result.current.send("Read this", undefined, [REF]));
+      await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+      // Only the code's meaning is kept: never the server's words.
+      expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, fileRefusal });
+    });
+  }
+
+  it("refused for a file's type on a resend say so, not that the files were used", async () => {
+    let lost = true;
+    const send = vi.fn((_params: unknown) => {
+      if (lost) throw new Error("socket closed");
+      throw new RpcError({
+        code: "INVALID_REQUEST",
+        message: "no",
+        details: { relayCode: "media_type_refused", reason: "text_encoding_unsupported" },
+        retryable: false,
+      });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("Read this", undefined, [REF]));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    lost = false;
+    await act(() => result.current.retry(result.current.messages.at(-1)?.id ?? ""));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, fileRefusal: "text-encoding" });
   });
 
   it("refused on a resend without files are not taken as used", async () => {
