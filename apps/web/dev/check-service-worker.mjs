@@ -5,6 +5,7 @@
 // - other requests for precached files are still answered from the precache;
 // - the precache manifest has exactly one index.html, the offline shell.
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import vm from "node:vm";
 
 const ORIGIN = "https://chat.example";
@@ -28,10 +29,21 @@ const precached = (url) => {
   }
   return manifest.includes(path.slice(1)) ? new Response(`precached ${path}`) : undefined;
 };
+/** Every write the worker made to a cache, which no page navigation may make. */
+const writes = [];
+const urlOf = (request) => (typeof request === "string" ? new URL(request, ORIGIN).href : request.url);
 const cache = {
-  match: async (request) => precached(typeof request === "string" ? new URL(request, ORIGIN).href : request.url),
+  match: async (request) => precached(urlOf(request)),
   keys: async () => [],
-  put: async () => {},
+  put: async (request) => {
+    writes.push(urlOf(request));
+  },
+  add: async (request) => {
+    writes.push(urlOf(request));
+  },
+  addAll: async (requests) => {
+    writes.push(...requests.map(urlOf));
+  },
   delete: async () => true,
 };
 
@@ -49,6 +61,8 @@ class FetchEvent {
 const listeners = {};
 const sandbox = {
   console,
+  setTimeout,
+  clearTimeout,
   URL,
   Headers,
   Request,
@@ -104,6 +118,10 @@ for (const path of PAGES) {
     problems.push(`a navigation to ${path} did not reach the network first (got ${JSON.stringify(answer?.body)})`);
   }
 }
+// Workbox writes to its caches after it answers, so let those writes land first.
+await new Promise((resolve) => setTimeout(resolve, 100));
+// A page that reached the network must not be stored: a cached page keeps its old content policy.
+if (writes.length > 0) problems.push(`navigations wrote to a cache: ${writes.join(", ")}`);
 online = false;
 for (const path of ["/", "/index.html", "/inbox"]) {
   const answer = await send(path, "navigate");
@@ -122,10 +140,19 @@ if (!asset || network.length !== before || cachedAsset?.body !== `precached /${a
   problems.push("a precached asset was not answered from the precache");
 }
 
+// The worker's Workbox modules (package.json) must match the workbox-build that vite-plugin-pwa
+// uses to inject the manifest, so the pins move together with the plugin.
+const web = createRequire(new URL("../package.json", import.meta.url));
+const build = createRequire(web.resolve("vite-plugin-pwa/package.json"))("workbox-build/package.json").version;
+for (const name of ["workbox-precaching", "workbox-routing", "workbox-strategies"]) {
+  const version = web(`${name}/package.json`).version;
+  if (version !== build) problems.push(`${name} ${version} differs from vite-plugin-pwa's workbox-build ${build}`);
+}
+
 if (problems.length > 0) {
   console.error(`dist/sw.js:\n- ${problems.join("\n- ")}`);
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; Workbox modules match workbox-build ${build}`,
 );

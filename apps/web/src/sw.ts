@@ -1,5 +1,5 @@
-/// <reference lib="webworker" />
 // The app's service worker, built by vite-plugin-pwa (injectManifest) to `/sw.js`.
+// Type-checked with the WebWorker globals only (tsconfig.sw.json).
 import { cleanupOutdatedCaches, precacheAndRoute } from "workbox-precaching";
 import { registerRoute } from "workbox-routing";
 import { NetworkOnly } from "workbox-strategies";
