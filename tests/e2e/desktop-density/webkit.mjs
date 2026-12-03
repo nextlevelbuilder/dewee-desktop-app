@@ -6,9 +6,12 @@
 //      the Comfortable ones.
 //   2. The keyboard switches to Compact (arrow key on the radio group): the document and
 //      its spacing tokens follow, with reduced motion and with the dark theme too. WebDriver
-//      cannot emulate media, so the run sets them where WebKitGTK reads them, in the GTK
-//      settings (`gtk-application-prefer-dark-theme`, `gtk-enable-animations=false`), and
-//      the check asserts the page sees both.
+//      cannot emulate media, so the run sets them where the app reads them: reduced motion
+//      in the GTK settings (`gtk-enable-animations=false`), and dark in the desktop's color
+//      scheme (`org.gnome.desktop.interface color-scheme`), which the desktop portal
+//      publishes and the window takes its starting theme from (tao asks the portal, and its
+//      answer overrides `gtk-application-prefer-dark-theme`, which is set too for desktops
+//      without a portal). The check asserts the page sees both.
 //   3. Compact is kept on the device across a relaunch of the app (same data folders).
 //   4. The kept density is on the document root before anything is painted. WebDriver
 //      cannot run a script before the page's own, so the probe replays the shipped
@@ -86,6 +89,35 @@ async function wd(method, path, body) {
   const json = await response.json();
   if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json.value)}`);
   return json.value;
+}
+
+/**
+ * Asks for the dark color scheme where the desktop portal reads it, and returns what the
+ * portal then answers (`org.freedesktop.appearance` `color-scheme`; 1 is dark), for the
+ * evidence. Runs with the session's own folders, where the bus's settings service keeps them.
+ */
+function preferDark() {
+  execFileSync("gsettings", ["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"]);
+  try {
+    return execFileSync(
+      "gdbus",
+      [
+        "call",
+        "--session",
+        "--dest",
+        "org.freedesktop.portal.Desktop",
+        "--object-path",
+        "/org/freedesktop/portal/desktop",
+        "--method",
+        "org.freedesktop.portal.Settings.Read",
+        "org.freedesktop.appearance",
+        "color-scheme",
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  } catch (error) {
+    return `no portal answer: ${String(error.stderr ?? error.message).trim()}`;
+  }
 }
 
 function running() {
@@ -230,6 +262,8 @@ const PROBE = `
 async function main() {
   mkdirSync(options.out, { recursive: true });
   if (running()) throw new Error("A Dewee app is already running and would take over this launch. Quit it first.");
+  const colorScheme = preferDark();
+  writeFileSync(join(options.out, "color-scheme.txt"), `${colorScheme}\n`);
 
   // 1. A new device.
   let page = await launch("first");
@@ -259,7 +293,7 @@ async function main() {
       seen.rowY === ROW_Y.compact &&
       media.theme === "dark" &&
       media.reducedMotion,
-    `${JSON.stringify(seen)}, ${JSON.stringify(media)}`,
+    `${JSON.stringify(seen)}, ${JSON.stringify(media)}; portal color-scheme ${colorScheme}`,
   );
   await page.quit();
 
