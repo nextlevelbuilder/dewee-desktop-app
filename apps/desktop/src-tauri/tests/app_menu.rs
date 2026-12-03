@@ -65,8 +65,8 @@ fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
         1
     );
 
-    // Exactly About, separator, Hide, Hide Others, separator and Quit, with no Services
-    // submenu: with Services in this menu, AppKit acted on the first Cmd+Q of each process
+    // Exactly About, separator, Hide, Hide Others, Show All, separator and Quit, with no
+    // Services submenu: with Services in this menu, AppKit acted on the first Cmd+Q of each process
     // about 3 s late. Predefined items expose no kind, so each is matched by the label the
     // same constructor gives it here (labels differ by platform, not between these kinds).
     let expected = [
@@ -80,19 +80,32 @@ fn the_app_menu_quits_through_the_main_window_and_keeps_the_standard_menus() {
             "Hide Others",
             PredefinedMenuItem::hide_others(handle, None).unwrap(),
         ),
+        // Brings back the apps Hide Others hid.
+        (
+            "Show All",
+            PredefinedMenuItem::show_all(handle, None).unwrap(),
+        ),
         ("separator", PredefinedMenuItem::separator(handle).unwrap()),
     ];
     let expected_texts: Vec<String> = expected.iter().map(|(_, p)| p.text().unwrap()).collect();
     let labelled: Vec<&String> = expected_texts.iter().filter(|t| !t.is_empty()).collect();
-    assert_eq!(labelled.len(), 3, "About, Hide and Hide Others have labels");
-    assert!(
-        labelled[0] != labelled[1] && labelled[0] != labelled[2] && labelled[1] != labelled[2],
-        "About, Hide and Hide Others are told apart by label: {labelled:?}"
+    assert_eq!(
+        labelled.len(),
+        4,
+        "About, Hide, Hide Others and Show All have labels"
+    );
+    let mut distinct = labelled.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        labelled.len(),
+        "About, Hide, Hide Others and Show All are told apart by label: {labelled:?}"
     );
     assert_eq!(
         app_items.len(),
         expected.len() + 1,
-        "five standard items and Quit"
+        "six standard items and Quit"
     );
     for (index, ((what, _), text)) in expected.iter().zip(&expected_texts).enumerate() {
         let item = app_items[index]
