@@ -20,6 +20,18 @@ vi.mock("workbox-precaching", () => {
     getCacheKeyForURL(url: string) {
       return url === "https://chat.example/assets/index-NEW.js" ? `${url}?k` : undefined;
     }
+    getURLsToCacheKeys() {
+      return new Map(
+        [
+          "https://chat.example/index.html",
+          "https://chat.example/assets/index-NEW.js",
+          "https://chat.example/favicon.svg",
+          "https://chat.example/assets/app-NEW.css",
+          "https://chat.example/icons/icon(1).png",
+          "https://chat.example/index.html",
+        ].map((url) => [url, `${url}?k`]),
+      );
+    }
     matchPrecache(url: string) {
       calls.push({ name: "matchPrecache", args: [url] });
       return Promise.resolve(undefined);
@@ -47,16 +59,28 @@ let listeners: Record<string, (event: unknown) => void>;
 const skipWaiting = vi.fn(async () => {});
 
 /**
- * Whether a string `urlPattern` made only of a path and `*` wildcards matches `url`, as the
- * browser reads it: resolved against the worker's URL, so only that origin. (The URLPattern
- * global is not in every Node version this repository supports.)
+ * Whether a string `urlPattern` (a path with `*` wildcards and `\`-escaped characters, as the
+ * worker writes them) matches `url` as the browser reads it: resolved against the worker's URL,
+ * so only that origin. (The URLPattern global is not in every Node version this repository
+ * supports.)
  */
 function routedByPathPattern(pattern: string, url: string): boolean {
   const base = new URL("https://chat.example/sw.js");
   const target = new URL(url);
-  const pieces = new URL(pattern, base).pathname.split("*");
-  const regex = new RegExp(`^${pieces.map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
-  return target.origin === base.origin && regex.test(target.pathname);
+  const source = pattern.replace(/\\(.)|(\*)|([.+?^${}()|[\]\\/])/g, (_all, escaped?: string, star?: string, special?: string) =>
+    star ? ".*" : `\\${escaped ?? special}`,
+  );
+  return target.origin === base.origin && new RegExp(`^${source}$`).test(target.pathname);
+}
+
+type Rule = { condition: { urlPattern?: string; requestMode?: string }; source: string };
+
+/** The source of the first rule that takes a request, as the browser picks it, or null when none does. */
+function routeFor(rules: Rule[], url: string, mode = "cors"): string | null {
+  const rule = rules.find(({ condition }) =>
+    condition.requestMode !== undefined ? condition.requestMode === mode : routedByPathPattern(condition.urlPattern ?? "", url),
+  );
+  return rule?.source ?? null;
 }
 
 /** An install or activate event that collects what the worker waits on. */
@@ -119,26 +143,43 @@ describe("the service worker", () => {
     expect(activate.pending).toHaveLength(1);
   });
 
-  it("sends BFF requests straight to the network where the browser routes them, and never fails the install over it", async () => {
+  it("routes only navigations and precached files to itself where the browser routes requests, and never fails the install over it", async () => {
     const addRoutes = vi.fn(async (_rules: unknown) => {});
     const install = { ...extendable(), addRoutes };
     listeners.install?.(install);
     await Promise.all(install.pending);
     expect(addRoutes).toHaveBeenCalledTimes(1);
-    // A string pattern, so the browser resolves it against the worker's own URL (same origin).
-    expect(addRoutes.mock.calls[0]?.[0]).toEqual([{ condition: { urlPattern: "/bff/*" }, source: "network" }]);
-    const [rule] = (addRoutes.mock.calls[0]?.[0] ?? []) as { condition: { urlPattern: string } }[];
-    const routed = (url: string) => routedByPathPattern(rule?.condition.urlPattern ?? "", url);
-    expect(routed("https://chat.example/bff/session")).toBe(true);
-    expect(routed("https://chat.example/bff/api/workspaces/w1/chat/stream")).toBe(true);
-    for (const other of [
-      "https://chat.example/bff",
-      "https://chat.example/bffx/a",
-      "https://chat.example/assets/index-NEW.js",
-      "https://chat.example/",
-      "https://other.example/bff/session",
-    ])
-      expect(routed(other), other).toBe(false);
+    // String patterns, so the browser resolves them against the worker's own URL (same origin).
+    expect(addRoutes.mock.calls[0]?.[0]).toEqual([
+      { condition: { requestMode: "navigate" }, source: "fetch-event" },
+      { condition: { urlPattern: "/assets/*" }, source: "cache" },
+      { condition: { urlPattern: "/index.html" }, source: "fetch-event" },
+      { condition: { urlPattern: "/favicon.svg" }, source: "fetch-event" },
+      { condition: { urlPattern: "/icons/icon\\(1\\).png" }, source: "fetch-event" },
+      { condition: { urlPattern: "/*" }, source: "network" },
+    ]);
+    const rules = (addRoutes.mock.calls[0]?.[0] ?? []) as Rule[];
+    const cases: [string, string, string | null][] = [
+      // Navigations, so a failed one gets the offline shell.
+      ["https://chat.example/", "navigate", "fetch-event"],
+      ["https://chat.example/inbox", "navigate", "fetch-event"],
+      // Hashed build files from Cache Storage, held or not.
+      ["https://chat.example/assets/index-NEW.js", "cors", "cache"],
+      ["https://chat.example/assets/missing.js", "no-cors", "cache"],
+      // The other precached files, exactly.
+      ["https://chat.example/index.html", "cors", "fetch-event"],
+      ["https://chat.example/favicon.svg", "no-cors", "fetch-event"],
+      ["https://chat.example/icons/icon(1).png", "no-cors", "fetch-event"],
+      // Everything else on this origin, straight to the network.
+      ["https://chat.example/bff/session", "cors", "network"],
+      ["https://chat.example/bff/api/workspaces/w1/chat/stream", "cors", "network"],
+      ["https://chat.example/favicon.svgx", "cors", "network"],
+      ["https://chat.example/icons/icon1.png", "cors", "network"],
+      ["https://chat.example/assetsx/a.js", "cors", "network"],
+      // Another origin: no rule, so the fetch listener sees it as before.
+      ["https://other.example/assets/index-NEW.js", "cors", null],
+    ];
+    for (const [url, mode, source] of cases) expect(routeFor(rules, url, mode), `${mode} ${url}`).toBe(source);
 
     // A browser that refuses the rule, or throws, still installs with its precache.
     for (const refuse of [

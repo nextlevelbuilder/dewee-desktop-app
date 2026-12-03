@@ -8,7 +8,8 @@
 //   installs (two builds of the worker replayed over one shared CacheStorage);
 // - a waiting worker answers PRECACHES for its own entry script (true, another URL false)
 //   without activating, which lets a page on the same version activate it silently;
-// - its install sends BFF requests straight to the network (static routing), never itself.
+// - its install routes only navigations and precached files outside /assets/ to itself,
+//   /assets/ to Cache Storage and every other request on its origin to the network.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
@@ -162,16 +163,26 @@ if (!pageEntry || precaches(`/${pageEntry}`) !== true || precaches("/assets/inde
 }
 
 /**
- * Whether a string `urlPattern` made only of a path and `*` wildcards matches `url`, as the
- * browser reads it: resolved against the worker's URL, so only this origin. (The URLPattern
- * global is not in every Node version this repository supports.)
+ * Whether a string `urlPattern` (a path with `*` wildcards and `\`-escaped characters, as the
+ * worker writes them) matches `url` as the browser reads it: resolved against the worker's URL,
+ * so only this origin. (The URLPattern global is not in every Node version this repository
+ * supports.)
  */
 function routedByPathPattern(pattern, url) {
   const base = new URL(`${ORIGIN}/sw.js`);
   const target = new URL(url);
-  const pieces = new URL(pattern, base).pathname.split("*");
-  const regex = new RegExp(`^${pieces.map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
-  return target.origin === base.origin && regex.test(target.pathname);
+  const source = pattern.replace(/\\(.)|(\*)|([.+?^${}()|[\]\\/])/g, (_all, escaped, star, special) =>
+    star ? ".*" : `\\${escaped ?? special}`,
+  );
+  return target.origin === base.origin && new RegExp(`^${source}$`).test(target.pathname);
+}
+
+/** The source of the first static rule that takes a request, as the browser picks it, or null when none does. */
+function routeFor(rules, url, mode) {
+  const rule = rules.find(({ condition }) =>
+    condition?.requestMode !== undefined ? condition.requestMode === mode : routedByPathPattern(condition?.urlPattern ?? "", url),
+  );
+  return rule?.source ?? null;
 }
 
 // Two builds of this worker over one shared CacheStorage: v3 installs while v2 waits, the
@@ -300,18 +311,24 @@ async function replayUpdateRace() {
   const v2 = build("v2");
   const v3 = build("v3");
   await v2.run("install");
-  // One string rule, which the browser resolves against the worker's URL (this origin only).
-  const [rule] = routed;
-  const pattern = typeof rule?.condition?.urlPattern === "string" ? rule.condition.urlPattern : null;
-  const routes = (url) => pattern !== null && routedByPathPattern(pattern, url);
-  const wrong = [
-    ...[`${ORIGIN}/bff/session`, `${ORIGIN}/bff/api/workspaces/w1/chat/stream`].filter((url) => !routes(url)),
-    ...[`${ORIGIN}/bff`, `${ORIGIN}/bffx/a`, `${ORIGIN}/${entry}`, `${ORIGIN}/`, "https://other.example/bff/session"].filter(routes),
+  // String rules, which the browser resolves against the worker's URL (this origin only): only
+  // navigations and the precached files outside /assets/ reach the worker, /assets/ comes from
+  // Cache Storage, and everything else on this origin goes to the network.
+  const expected = [
+    ...["/", "/inbox"].map((path) => [`${ORIGIN}${path}`, "navigate", "fetch-event"]),
+    [`${ORIGIN}/assets/index-v2.js`, "cors", "cache"],
+    [`${ORIGIN}/assets/not-precached.js`, "no-cors", "cache"],
+    ...manifest.filter((url) => !url.startsWith("assets/")).map((url) => [`${ORIGIN}/${url}`, "no-cors", "fetch-event"]),
+    ...["/bff/session", "/bff/api/workspaces/w1/chat/stream", "/not-precached.txt", "/assetsx/a.js"].map((path) => [
+      `${ORIGIN}${path}`,
+      "cors",
+      "network",
+    ]),
+    ["https://other.example/assets/index-v2.js", "cors", null],
   ];
-  if (routed.length !== 1 || rule.source !== "network" || pattern === null || wrong.length > 0) {
-    problems.push(
-      `install should route only this origin's /bff/* to the network (got ${JSON.stringify(routed)}; wrong for ${wrong.join(", ")})`,
-    );
+  const wrong = expected.filter(([url, mode, source]) => routeFor(routed, url, mode) !== source).map(([url, mode]) => `${mode} ${url}`);
+  if (routed.at(-1)?.condition?.urlPattern !== "/*" || wrong.length > 0) {
+    problems.push(`install routes requests wrongly (${wrong.join(", ") || "no catch-all last"}; got ${JSON.stringify(routed)})`);
   }
   deployed = "v3";
   await v3.run("install");
@@ -358,5 +375,5 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; install routes only /bff/* to the network; Workbox modules match workbox-build ${build}`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; install routes only navigations and precached files to itself; Workbox modules match workbox-build ${build}`,
 );

@@ -19,6 +19,7 @@
 //      traffic that, if it reached the outgoing worker just after SKIP_WAITING, would hold
 //      the activation in Chromium for 5 minutes (sw.ts, `networkRoutes`).
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
+//      Offline, a new tab still opens v3 from the precache.
 //   7. Deploy v4; A is asked to update again.
 //
 //   It also checks that A's precached index.html (the offline shell) ends up v3's, and that
@@ -608,6 +609,22 @@ async function runIn(name) {
     check("B is never reloaded", await sameDocument(b));
     check("B keeps its unsent text", (await box.inputValue()) === DRAFT);
     check("B still runs v1 until its person reloads", (await versionOf(b)) === "v1");
+
+    // 6 (offline). With the network gone, a new tab still opens v3 from v3's worker: the shell
+    // from the worker, its build files from the precache (in Chromium, straight from Cache
+    // Storage by the worker's static routes; sw.ts `staticRoutes`).
+    const offlineTab = await context.newPage();
+    try {
+      await context.setOffline(true);
+      await offlineTab.goto(`${ORIGIN}${options.path}`, { timeout: STEP_TIMEOUT });
+      await offlineTab.waitForFunction(() => globalThis.__deweeTestBuild !== undefined, null, { timeout: STEP_TIMEOUT });
+      check("offline, a new tab opens v3 from the precache", (await versionOf(offlineTab)) === "v3", `runs ${await versionOf(offlineTab)}`);
+    } catch (error) {
+      check("offline, a new tab opens v3 from the precache", false, String(error).split("\n")[0]);
+    } finally {
+      await context.setOffline(false);
+      await offlineTab.close();
+    }
 
     // 7. The next deploy: A, whose page may have kept a stale worker state, is still asked.
     await serveBuild("v4");

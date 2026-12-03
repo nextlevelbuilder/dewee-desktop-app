@@ -16,7 +16,7 @@ precache.addToCacheList(self.__WB_MANIFEST);
 // A page also asks a waiting worker whether it precaches the page's own entry script
 // (PRECACHES, answered on the port sent with it), to tell whether the page already runs the
 // waiting version. Asking this worker, not fetching `/sw.js`, keeps the question away from
-// the active worker (see `networkRoutes` for why that matters).
+// the active worker (see `staticRoutes` for why that matters).
 self.addEventListener("message", (event) => {
   const data: unknown = event.data;
   if (typeof data !== "object" || data === null) return;
@@ -43,45 +43,68 @@ registerRoute(
 registerRoute(new PrecacheRoute(precache));
 
 /** A static routing rule (`InstallEvent.addRoutes`), which the WebWorker typings lack. */
-interface NetworkRule {
-  condition: { urlPattern: string };
-  source: "network";
+interface StaticRule {
+  condition: { urlPattern: string } | { requestMode: "navigate" };
+  source: "network" | "cache" | "fetch-event";
 }
-type RoutableInstallEvent = ExtendableEvent & { addRoutes?: (rules: NetworkRule[]) => Promise<void> };
+type RoutableInstallEvent = ExtendableEvent & { addRoutes?: (rules: StaticRule[]) => Promise<void> };
+
+/** A path for a string `urlPattern`: its pattern syntax characters escaped, so it matches only itself. */
+function exactPath(path: string): string {
+  return path.replace(/[:*?+(){}\\]/g, "\\$&");
+}
 
 /**
- * The BFF's requests on this origin. A string pattern is resolved against this worker's own
- * URL, so it matches only this origin's `/bff/` paths.
+ * The routes this worker gives the browser at install, first match wins. String patterns are
+ * resolved against this worker's URL, so they match this origin only.
+ *
+ * - Navigations come here: a failed one gets the offline app shell.
+ * - Hashed build files (`/assets/…`) come straight from the precache's Cache Storage, which
+ *   is what this worker would answer; one it does not hold goes to the network.
+ * - The other precached files (the shell, icons, the web manifest) come here, so they work
+ *   offline.
+ * - Every other request on this origin (the BFF's calls and streams, anything not precached)
+ *   goes straight to the network. This worker never answers those.
  */
-const BFF_NETWORK_RULE: NetworkRule = { condition: { urlPattern: "/bff/*" }, source: "network" };
+function staticRules(precached: readonly string[]): StaticRule[] {
+  const others = precached.map((url) => new URL(url).pathname).filter((path) => !path.startsWith("/assets/"));
+  return [
+    { condition: { requestMode: "navigate" }, source: "fetch-event" },
+    { condition: { urlPattern: "/assets/*" }, source: "cache" },
+    ...[...new Set(others)].map((path): StaticRule => ({ condition: { urlPattern: exactPath(path) }, source: "fetch-event" })),
+    { condition: { urlPattern: "/*" }, source: "network" },
+  ];
+}
 
 /**
- * Sends the BFF's requests (`/bff/…`: session reads, relay calls, answer streams) straight to
- * the network, so they never start or wake this worker. It never answers them anyway: they
- * are not navigations and not precached.
+ * Keeps requests away from this worker when it does not need to answer them.
  *
  * In Chromium, a fetch event that reaches the outgoing worker within about 20 ms of
  * SKIP_WAITING restarts it, and the update's activation is then held for 5 minutes, Chromium's
- * longest wait for an outgoing worker. That was measured in CI: a burst of BFF reads from
- * another tab at Reload now held it every time, and none did with this route. Requests this
- * worker does answer (navigations and precached files) still reach it, so the window remains
- * for them.
+ * longest wait for an outgoing worker. CI probe runs measured each kind of request sent from
+ * another tab as Reload now is pressed, without and with these routes:
+ * - BFF reads: held 6 of 6 runs, then 0 of 6;
+ * - a lazy chunk: held 6 of 6, then 0 of 6;
+ * - other requests on this origin: held 6 of 6, then 0 of 6;
+ * - new tabs opening the app: held 2 of 6, then 0 of 6.
+ * Navigations and the other precached files still come here, so a request for one of those in
+ * that window can still hold an update.
  *
- * Only Chromium has the static routing API; elsewhere the fetch listener still sees these
- * requests and leaves them to the network, as before. A rule the browser refuses leaves
- * everything to the fetch listener too, and never fails the install.
+ * Only Chromium has the static routing API; elsewhere the fetch listener still sees every
+ * request, as before. Rules the browser refuses leave everything to the fetch listener too,
+ * and never fail the install.
  */
-function networkRoutes(event: RoutableInstallEvent): Promise<void> {
+function staticRoutes(event: RoutableInstallEvent): Promise<void> {
   if (typeof event.addRoutes !== "function") return Promise.resolve();
   try {
-    return event.addRoutes([BFF_NETWORK_RULE]).catch(() => undefined);
+    return event.addRoutes(staticRules([...precache.getURLsToCacheKeys().keys()])).catch(() => undefined);
   } catch {
     return Promise.resolve();
   }
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(Promise.all([precache.install(event), networkRoutes(event)]));
+  event.waitUntil(Promise.all([precache.install(event), staticRoutes(event)]));
 });
 // Workbox's cleanup deletes what this worker's manifest does not list, which can include
 // entries an older worker's cleanup removed from under this one (src/precache-repair.ts);
