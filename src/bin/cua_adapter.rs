@@ -87,8 +87,14 @@ mod win {
         fn start(exe: &str, home: &str) -> R<Mcp> {
             std::fs::create_dir_all(home).map_err(|e| Fail("start_failed", e.to_string()))?;
             let log = std::fs::File::create(format!("{home}/cua-stderr.log")).map_err(|e| Fail("start_failed", e.to_string()))?;
-            let mut child = Command::new(exe)
-                .arg("mcp")
+            let mut cmd = Command::new(exe);
+            cmd.arg("mcp");
+            // On macOS `mcp` proxies to an app daemon unless told to own the
+            // runtime; --direct keeps the driver in this process, as Windows and
+            // Linux do by default, so it stays inside the kill path under test.
+            #[cfg(target_os = "macos")]
+            cmd.arg("--direct");
+            let mut child = cmd
                 .env("CUA_DRIVER_RS_HOME", home)
                 .env("CUA_HOME", home)
                 .env("CUA_DRIVER_TELEMETRY_HOME", home)
