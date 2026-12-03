@@ -97,12 +97,32 @@ describe("unsent work reported to the native host", () => {
     ]);
   });
 
-  it("reports nothing when the page cannot open, and says why", async () => {
+  it("tries to open the page again once", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const invoke = vi.fn().mockRejectedValueOnce("busy").mockResolvedValue(4);
+    createUnsentReporter(invoke)("Dewee has 1 draft that would be lost.");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenLastCalledWith("report_unsent", {
+        page: 4,
+        seq: 1,
+        reason: "Dewee has 1 draft that would be lost.",
+      }),
+    );
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["open_page", "open_page", "report_unsent"]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("reports nothing when the page cannot open twice, and logs only the host's error", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const invoke = vi.fn(async (command: string) => (command === "open_page" ? "seven" : undefined));
     createUnsentReporter(invoke)("Dewee has 1 draft that would be lost.");
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Could not open this page with the host", expect.any(Error)));
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls).toEqual([
+      ["open_page", {}],
+      ["open_page", {}],
+    ]);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(error.mock.calls) + String(error.mock.calls[0]?.[1])).not.toContain("draft");
   });
 
   it("logs a report the host refused, and keeps numbering", async () => {

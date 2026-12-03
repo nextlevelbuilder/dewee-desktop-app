@@ -57,21 +57,30 @@ type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknow
  * to the `report_unsent` command with that id and a number one higher each time. The host
  * takes reports only from the open page and only newer ones: a report from a page that has
  * gone, or one that arrives after a newer one, is ignored, and the host never keeps an old
- * answer. Reports wait for the id, in order. A failure is logged; if the page cannot open,
- * nothing it reports counts, so the host treats it as having nothing unsent.
+ * answer. Reports wait for the id, in order. Opening is tried twice. If the page still
+ * cannot open, that is logged (the host's error, never a report) and nothing the page
+ * reports counts: the host treats it as having nothing unsent, so a logout or shutdown is
+ * not held (fail-open, as when the host cannot answer). A failed report is logged too.
  */
 export function createUnsentReporter(invoke: Invoke): (reason: string | null) => void {
-  const page = invoke("open_page", {}).then((id) => {
+  const open = async () => {
+    const id = await invoke("open_page", {});
     if (typeof id !== "number") throw new Error(`open_page answered ${JSON.stringify(id)}`);
     return id;
-  });
+  };
+  const page = open().catch(open);
   page.catch((error: unknown) => console.error("Could not open this page with the host", error));
   let seq = 0;
   return (reason) => {
     seq += 1;
     const sent = seq;
-    page
-      .then((id) => invoke("report_unsent", { page: id, seq: sent, reason }))
-      .catch((error: unknown) => console.error("Could not tell the host about unsent work", error));
+    page.then(
+      (id) =>
+        invoke("report_unsent", { page: id, seq: sent, reason }).catch((error: unknown) =>
+          console.error("Could not tell the host about unsent work", error),
+        ),
+      // Already logged once, above.
+      () => undefined,
+    );
   };
 }
