@@ -151,7 +151,11 @@ async function launch() {
     const until = Date.now() + ms;
     for (;;) {
       try {
-        return (await wd("POST", `${base}/element`, { using: "xpath", value: xpath }))[ELEMENT];
+        const found = await wd("POST", `${base}/element`, { using: "xpath", value: xpath });
+        // The W3C key, or the older one some drivers still send.
+        const id = found[ELEMENT] ?? found.ELEMENT ?? Object.values(found)[0];
+        if (typeof id !== "string") throw new Error(`no element id in ${JSON.stringify(found)}`);
+        return id;
       } catch (error) {
         if (Date.now() > until) {
           // Keep what was on screen, to see why.
