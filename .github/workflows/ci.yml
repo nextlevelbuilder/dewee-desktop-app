@@ -156,6 +156,88 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo test
+      # The managed server policy (auth/managed.rs), written on the runner where a person
+      # can, then where only an administrator can (with two pins, as in a rotation), then
+      # with a misspelt setting, and read by the real reader. The logs' "VM evidence" lines
+      # are runner results, not a managed device.
+      - name: Managed policy (Windows registry)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Runs one ignored test by its exact name and fails unless exactly that one ran.
+          function Test-Policy($name) {
+            $out = cargo test --lib "auth::managed::tests::$name" -- --ignored --exact --nocapture 2>&1 | Out-String
+            Write-Output $out
+            if ($LASTEXITCODE -ne 0 -or $out -notmatch 'test result: ok\. 1 passed') { throw "$name did not pass alone" }
+          }
+          New-Item -Force 'HKCU:\SOFTWARE\Policies\Dewee\Desktop' | Out-Null
+          Set-ItemProperty 'HKCU:\SOFTWARE\Policies\Dewee\Desktop' ServerOrigin 'https://user.example.com'
+          Test-Policy this_machine_has_no_policy
+          $key = 'HKLM:\SOFTWARE\Policies\Dewee\Desktop'
+          New-Item -Force $key | Out-Null
+          New-ItemProperty -Force $key ServerOrigin -Value 'https://ci-preset.example.com' -PropertyType String | Out-Null
+          New-ItemProperty -Force $key ServerCertificatePin -Value 'sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=' -PropertyType String | Out-Null
+          New-ItemProperty -Force $key AllowUserCertificateTrust -Value 0 -PropertyType DWord | Out-Null
+          New-ItemProperty -Force $key LockServer -Value 1 -PropertyType DWord | Out-Null
+          Test-Policy this_machine_has_the_ci_policy
+          New-ItemProperty -Force $key LockSever -Value 1 -PropertyType DWord | Out-Null
+          Test-Policy this_machine_reports_an_unknown_setting
+      - name: Managed policy (macOS managed preferences)
+        if: runner.os == 'macOS'
+        run: |
+          # Runs one ignored test by its exact name and fails unless exactly that one ran.
+          policy() {
+            out=$(cargo test --lib "auth::managed::tests::$1" -- --ignored --exact --nocapture 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            grep -q 'test result: ok. 1 passed' <<<"$out" || { echo "$1 did not run alone"; exit 1; }
+          }
+          defaults write sh.dewee.desktop ServerOrigin -string https://user.example.com
+          defaults write sh.dewee.desktop LockSever -bool true
+          policy this_machine_has_no_policy
+          # cfprefsd does not write managed preferences, so the file is written as an
+          # administrator's configuration profile would leave it.
+          plist="/Library/Managed Preferences/sh.dewee.desktop.plist"
+          sudo mkdir -p "/Library/Managed Preferences"
+          sudo tee "$plist" > /dev/null <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>ServerOrigin</key><string>https://ci-preset.example.com</string>
+            <key>ServerCertificatePin</key><string>sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=</string>
+            <key>AllowUserCertificateTrust</key><false/>
+            <key>LockServer</key><true/>
+          </dict></plist>
+          XML
+          sudo plutil -lint "$plist"
+          sudo chown root:wheel "$plist"
+          sudo chmod 644 "$plist"
+          # cfprefsd caches preferences; restart it so the new managed values are read.
+          sudo killall cfprefsd || true
+          killall cfprefsd || true
+          policy this_machine_has_the_ci_policy
+          sudo plutil -insert LockSever -bool YES "$plist"
+          sudo killall cfprefsd || true
+          killall cfprefsd || true
+          policy this_machine_reports_an_unknown_setting
+      - name: Managed policy (Linux root-owned file)
+        if: runner.os == 'Linux'
+        run: |
+          # Runs one ignored test by its exact name and fails unless exactly that one ran.
+          policy() {
+            out=$(cargo test --lib "auth::managed::tests::$1" -- --ignored --exact --nocapture 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            grep -q 'test result: ok. 1 passed' <<<"$out" || { echo "$1 did not run alone"; exit 1; }
+          }
+          sudo mkdir -p /etc/dewee
+          printf '%s' '{"ServerOrigin": "https://ci-preset.example.com", "ServerCertificatePin": "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "AllowUserCertificateTrust": false, "LockServer": true}'             | sudo tee /etc/dewee/desktop-policy.json > /dev/null
+          sudo chown root:root /etc/dewee /etc/dewee/desktop-policy.json
+          sudo chmod 666 /etc/dewee/desktop-policy.json
+          policy this_machine_refuses_its_policy
+          sudo chmod 644 /etc/dewee/desktop-policy.json
+          sudo chmod 755 /etc/dewee
+          policy this_machine_has_the_ci_policy
+          sudo sed -i 's/}$/, "LockSever": true}/' /etc/dewee/desktop-policy.json
+          policy this_machine_reports_an_unknown_setting
 
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
   # exercises changes. A known gap, open or closed, is a warning here, not a failure.
