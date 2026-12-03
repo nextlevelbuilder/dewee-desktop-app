@@ -1684,16 +1684,21 @@ async fn a_cancel_that_reaches_the_host_before_its_read_still_stops_it() {
 async fn a_cancelled_read_still_finishes_the_token_refresh_it_started() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
-    h.server.with(|s| s.expire_access_tokens());
+    // A restored session has only its refresh token, so its first read refreshes.
+    let next = h.restart();
+    next.manager.restore().await;
     let refreshes = h.server.with(|s| s.refresh_calls);
-    h.manager.cancel_read("read-3");
+    next.manager.cancel_read("read-3");
     assert_eq!(
-        code(h.manager.workspaces(Some("read-3")).await),
+        code(next.manager.workspaces(Some("read-3")).await),
         "CANCELLED"
     );
     // Only the client API request is dropped: the refresh ran and its token was kept.
     assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
-    assert!(h.manager.workspaces(None).await.is_ok());
+    assert!(next.manager.workspaces(None).await.is_ok());
     assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
+    let third = h.restart();
+    third.manager.restore().await;
+    assert!(third.manager.workspaces(None).await.is_ok());
     assert_eq!(h.server.with(|s| s.live_families()), 1);
 }
