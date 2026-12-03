@@ -301,7 +301,9 @@ async function launch() {
 
 function running() {
   try {
-    execFileSync("pgrep", ["-f", APP]);
+    // Anchored at the start of the command line: the test's own command line names the app
+    // too (`--app <path>`), and must not count.
+    execFileSync("pgrep", ["-f", `^${APP.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`]);
     return true;
   } catch {
     return false;
