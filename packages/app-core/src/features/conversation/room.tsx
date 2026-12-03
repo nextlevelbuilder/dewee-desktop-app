@@ -57,6 +57,13 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const selectedId = fixedRoomId ?? params.roomId;
   const room = demo ? rooms.find((r) => r.id === selectedId) : undefined;
   const session = demo ? undefined : sessionsQ.data?.find((s) => s.key === selectedId);
+  // A conversation opened by link (or kept across a reload) may be on a later page of the
+  // list: read on until it is found or the list ends, one page at a time.
+  const more = demo ? undefined : sessionsQ.more;
+  const seeking = !!selectedId && !session && sessionsQ.status === "success" && !!more && !more.failed;
+  useEffect(() => {
+    if (seeking && more && !more.loading) void more.load();
+  }, [seeking, more]);
   // Never fall back to another agent: a conversation without its agent stays unopened.
   const agentId = room?.agentId ?? session?.agentId;
   const sessionKey = room?.sessionKey ?? session?.key;
@@ -127,6 +134,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
       agentsError={agentsShown.error}
       onRetryAgents={agentsShown.retry}
       agentsBusy={agentsShown.busy}
+      more={more}
       workingAgent={isRunActive(chat.run) ? chat.run?.agentName : undefined}
       alone={alone}
     />
@@ -156,7 +164,8 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
     );
   }
 
-  const missing = listStatus === "success" && !room && !session;
+  // Not found only once the whole list was read; a later page may still hold it.
+  const missing = listStatus === "success" && !room && !session && !more;
   const title = room ? `# ${room.name}` : (session?.title ?? "");
   const names = [...agents.map((a) => a.name), ...(samples?.DEMO_PEOPLE ?? []), me?.name ?? ""];
   const taskCount = chat.messages.filter((m) => m.widget?.kind === "task").length;

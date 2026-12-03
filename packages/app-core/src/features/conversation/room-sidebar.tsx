@@ -13,6 +13,33 @@ import { useConversationSamples } from "./samples";
 import { SignInLink } from "./sign-in-link";
 import type { AgentSummary } from "./types";
 
+/** Further conversations the list can read on request. */
+export interface MoreEntries {
+  loading: boolean;
+  /** The last read failed; its Try again stays in place. */
+  failed: boolean;
+  error?: unknown;
+  load(): unknown;
+}
+
+/** "Show more" under the list, with a failed read explained by the shared read rule. */
+function ShowMore({ more }: { more: MoreEntries }) {
+  const t = useT(roomMessages);
+  if (more.failed) return <ListFailure error={more.error} generic={t("moreError")} onRetry={() => void more.load()} busy={more.loading} />;
+  return (
+    <button
+      type="button"
+      className="btn-g btn-sm"
+      style={{ alignSelf: "flex-start", margin: "4px 10px" }}
+      onClick={() => void more.load()}
+      disabled={more.loading}
+      aria-busy={more.loading}
+    >
+      {more.loading ? t("loadingMore") : t("showMore")}
+    </button>
+  );
+}
+
 export interface ConversationEntry {
   id: string;
   label: string;
@@ -84,6 +111,7 @@ export function RoomSidebar({
   agentsBusy,
   workingAgent,
   alone,
+  more,
 }: {
   title: string;
   entries: ConversationEntry[];
@@ -101,6 +129,8 @@ export function RoomSidebar({
   workingAgent?: string;
   /** Compact layout: the list is its own full-width view. */
   alone?: boolean;
+  /** Further conversations exist past those listed. */
+  more?: MoreEntries;
 }) {
   const t = useT(roomMessages);
   const tc = useT(convMessages);
@@ -147,6 +177,7 @@ export function RoomSidebar({
             {e.shared && <Tag bronze>{t("shared")}</Tag>}
           </NavLink>
         ))}
+        {status === "success" && more && <ShowMore more={more} />}
       </nav>
       {samples && (
         <nav className="col" style={{ gap: 2 }} aria-label={t("direct")}>

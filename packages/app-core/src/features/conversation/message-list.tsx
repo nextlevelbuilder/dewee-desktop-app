@@ -93,6 +93,28 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
   );
 }
 
+/** Earlier messages of the conversation, read when the person asks. */
+export interface OlderMessages {
+  loading: boolean;
+  /** The last read failed; its Try again stays in place. */
+  failed: boolean;
+  error?: unknown;
+  load(): unknown;
+}
+
+/** The control above the earliest message shown. */
+function OlderControl({ older }: { older: OlderMessages }) {
+  const t = useT(convMessages);
+  return (
+    <div className="cv-older small">
+      {older.failed && <span role="alert">{t("olderError")}</span>}
+      <button type="button" className="btn btn-sm" onClick={() => void older.load()} disabled={older.loading} aria-busy={older.loading}>
+        {older.loading ? t("loadingOlder") : older.failed ? t("tryAgain") : t("loadOlder")}
+      </button>
+    </div>
+  );
+}
+
 /**
  * Accessible conversation log. Streaming text updates are not announced word by word:
  * a separate polite live region announces when an answer starts and when it lands.
@@ -108,6 +130,7 @@ export function MessageList({
   onDismissRun,
   empty,
   label,
+  older,
 }: {
   messages: ChatMessage[];
   run: RunState | null;
@@ -119,6 +142,7 @@ export function MessageList({
   onDismissRun(): void;
   empty?: ReactNode;
   label: string;
+  older?: OlderMessages;
 }) {
   const t = useT(convMessages);
   const dayLabel = useDayLabel();
@@ -126,8 +150,23 @@ export function MessageList({
   const atBottom = useRef(true);
   const [unseen, setUnseen] = useState(false);
   const [announce, setAnnounce] = useState("");
+  const first = messages[0];
   const last = messages.at(-1);
   const active = isRunActive(run);
+  /** Where the log stood after the last render or scroll, to keep it in place when earlier messages arrive. */
+  const anchor = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
+
+  // Earlier messages added above keep the ones on screen where they were. Runs after every
+  // render, comparing with the one before.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const prev = anchor.current;
+    if (prev.first !== undefined && first?.id !== prev.first && messages.some((m) => m.id === prev.first)) {
+      el.scrollTop = prev.top + (el.scrollHeight - prev.height);
+    }
+    anchor.current = { first: first?.id, height: el.scrollHeight, top: el.scrollTop };
+  });
 
   // Keep the newest message in view unless the reader scrolled up; then offer a jump.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when content grows
@@ -171,9 +210,11 @@ export function MessageList({
         onScroll={(e) => {
           const el = e.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          anchor.current = { ...anchor.current, height: el.scrollHeight, top: el.scrollTop };
           if (atBottom.current) setUnseen(false);
         }}
       >
+        {older && <OlderControl older={older} />}
         {messages.length === 0 && !run && empty}
         <ol
           className="col"

@@ -1,9 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { convMessages } from "./messages";
-import { parseAgents, parseSessions, type WireAgent, type WireSession } from "./parse";
+import { parseAgents, parseSessionsPage, type SessionsPage, type WireAgent, type WireSession } from "./parse";
 import { useConversationScope } from "./scope";
 import type { AgentSummary, SessionSummary } from "./types";
 
@@ -31,24 +31,56 @@ export function useAgents() {
   return { ...query, queryKey };
 }
 
-/** The user's agent conversations (`sessions.list`). */
+/**
+ * The user's agent conversations (`sessions.list`), a page at a time. Further pages are read
+ * on request (`more.load`) while the transport hands out a cursor, and are cached under the
+ * account and workspace like the first. A conversation on two pages (the list moved between
+ * reads) is shown once, where it was first listed.
+ *
+ * The list's status, error and Try again describe the first page only: a failed further page
+ * leaves the list shown and is retried on its own (`more`).
+ */
 export function useSessions(enabled = true) {
   const { transport } = useRuntime();
   const scope = useConversationScope();
   const t = useT(convMessages);
   const fallback = t("untitled");
   const select = useCallback(
-    (list: WireSession[]): SessionSummary[] => list.map((s) => ({ ...s, title: s.title ?? fallback })),
+    (data: InfiniteData<SessionsPage>): SessionSummary[] => {
+      const seen = new Set<string>();
+      const out: SessionSummary[] = [];
+      for (const s of data.pages.flatMap((p): WireSession[] => p.sessions)) {
+        if (seen.has(s.key)) continue;
+        seen.add(s.key);
+        out.push({ ...s, title: s.title ?? fallback });
+      }
+      return out;
+    },
     [fallback],
   );
   const queryKey = ["conversation", scope, "sessions.list"];
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey,
-    queryFn: async (ctx) => parseSessions(await transport.request("sessions.list", undefined, readRequest(ctx))),
+    queryFn: async (ctx) =>
+      parseSessionsPage(await transport.request("sessions.list", ctx.pageParam ? { cursor: ctx.pageParam } : undefined, readRequest(ctx))),
+    initialPageParam: "",
+    getNextPageParam: (last: SessionsPage) => last.nextCursor,
     select,
     enabled,
     ...useReadRetry(queryKey),
     networkMode: "always",
   });
-  return { ...query, queryKey };
+  const moreFailed = query.isFetchNextPageError;
+  const { fetchNextPage } = query;
+  const loadMore = useCallback(() => fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
+  return {
+    ...query,
+    status: moreFailed ? ("success" as const) : query.status,
+    isError: query.isError && !moreFailed,
+    error: moreFailed ? null : query.error,
+    queryKey,
+    more: query.hasNextPage
+      ? { loading: query.isFetchingNextPage, failed: moreFailed, error: moreFailed ? query.error : undefined, load: loadMore }
+      : undefined,
+  };
 }
