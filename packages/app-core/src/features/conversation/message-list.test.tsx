@@ -144,33 +144,85 @@ describe("delivery states", () => {
 describe("a turn refused for a file's type", () => {
   afterEach(cleanup);
 
-  const copies = {
-    "type-refused": { en: "This file type isn't allowed", vi: "Loại tệp này không được phép" },
-    "type-mismatch": { en: "This file's contents don't match its type", vi: "Nội dung tệp không khớp với loại tệp" },
-    "macro-content": { en: "Files with macros aren't allowed", vi: "Không cho phép tệp chứa macro" },
+  // A refused turn offers only Delete, so each copy says what was wrong and that the files go in a new message.
+  const one = {
+    "type-refused": {
+      en: "This file type isn't allowed. Attach a supported file in a new message",
+      vi: "Loại tệp này không được phép. Hãy đính kèm tệp được hỗ trợ trong tin nhắn mới",
+    },
+    "type-mismatch": {
+      en: "This file's contents don't match its type. Attach a supported file in a new message",
+      vi: "Nội dung tệp không khớp với loại tệp. Hãy đính kèm tệp được hỗ trợ trong tin nhắn mới",
+    },
+    "macro-content": {
+      en: "Files with macros aren't allowed. Attach a supported file in a new message",
+      vi: "Không cho phép tệp chứa macro. Hãy đính kèm tệp được hỗ trợ trong tin nhắn mới",
+    },
     "text-encoding": {
-      en: "This file isn't UTF-8 text. Save it as UTF-8 and try again",
-      vi: "Tệp này không phải văn bản UTF-8. Hãy lưu tệp dưới dạng UTF-8 rồi thử lại",
+      en: "This file isn't UTF-8 text. Save it as UTF-8 and attach it in a new message",
+      vi: "Tệp này không phải văn bản UTF-8. Hãy lưu tệp dưới dạng UTF-8 rồi đính kèm trong tin nhắn mới",
     },
   } as const;
-  for (const fileRefusal of Object.keys(copies) as (keyof typeof copies)[]) {
-    for (const locale of ["en", "vi"] as const) {
-      it(`explains ${fileRefusal} in ${locale}, with no Retry`, () => {
-        const refused: ChatMessage = {
-          id: "x",
-          author: { kind: "me", name: "Duy" },
-          text: "Read this",
-          delivery: "failed",
-          failure: { retryable: false, fileRefusal },
-        };
-        render(list([refused], { onRetry: () => {} }, { locale }));
-        const alert = screen.getByRole("alert");
-        const notAccepted = locale === "en" ? "Not accepted" : "Không được chấp nhận";
-        expect(alert.textContent).toContain(`${notAccepted}: ${copies[fileRefusal][locale]}`);
-        expect(screen.queryByRole("button", { name: /Retry|Thử lại/ })).toBeNull();
-      });
+  // The refusal does not say which file it was, so a turn with several files names none of them.
+  const many: Record<keyof typeof one, { en: string; vi: string }> = {
+    "type-refused": {
+      en: "One of the attached files is a type that isn't allowed. Attach supported files in a new message",
+      vi: "Một trong các tệp đính kèm có loại không được phép. Hãy đính kèm các tệp được hỗ trợ trong tin nhắn mới",
+    },
+    "type-mismatch": {
+      en: "One of the attached files doesn't match its type. Attach supported files in a new message",
+      vi: "Nội dung của một trong các tệp đính kèm không khớp với loại tệp. Hãy đính kèm các tệp được hỗ trợ trong tin nhắn mới",
+    },
+    "macro-content": {
+      en: "Files with macros aren't allowed, and one of the attached files has them. Attach supported files in a new message",
+      vi: "Không cho phép tệp chứa macro, và một trong các tệp đính kèm có chứa macro. Hãy đính kèm các tệp được hỗ trợ trong tin nhắn mới",
+    },
+    "text-encoding": {
+      en: "One of the attached files isn't UTF-8 text. Save it as UTF-8 and attach the files in a new message",
+      vi: "Một trong các tệp đính kèm không phải văn bản UTF-8. Hãy lưu tệp đó dưới dạng UTF-8 rồi đính kèm các tệp trong tin nhắn mới",
+    },
+  };
+  const ref = (filename: string) => ({ path: `/uploads/u1/${filename}`, filename, mimeType: "text/plain" });
+  const DELETE = { en: "Delete", vi: "Xoá" } as const;
+  const turns: [string, Partial<ChatMessage>, Record<keyof typeof one, { en: string; vi: string }>][] = [
+    ["one file", { media: [ref("notes.txt")] }, one],
+    ["several files", { media: [ref("notes.txt"), ref("data.csv")] }, many],
+    ["several files, as history lists them", { fileNames: ["notes.txt", "data.csv"] }, many],
+  ];
+  for (const [files, carried, copies] of turns) {
+    for (const fileRefusal of Object.keys(copies) as (keyof typeof one)[]) {
+      for (const locale of ["en", "vi"] as const) {
+        it(`explains ${fileRefusal} for ${files} in ${locale}, with no Retry`, () => {
+          const refused: ChatMessage = {
+            id: "x",
+            author: { kind: "me", name: "Duy" },
+            text: "Read this",
+            delivery: "failed",
+            failure: { retryable: false, fileRefusal },
+            ...carried,
+          };
+          render(list([refused], { onRetry: () => {}, onDiscard: () => {} }, { locale }));
+          const alert = screen.getByRole("alert");
+          const notAccepted = locale === "en" ? "Not accepted" : "Không được chấp nhận";
+          expect(alert.textContent).toContain(`${notAccepted}: ${copies[fileRefusal][locale]}`);
+          expect(screen.queryByRole("button", { name: /Retry|Thử lại/ })).toBeNull();
+          // Delete is the one way on, which the copy relies on.
+          expect(screen.getByRole("button", { name: DELETE[locale] })).toBeTruthy();
+        });
+      }
     }
   }
+
+  it("never ends with a full stop, and never says to try again", () => {
+    for (const copies of [one, many]) {
+      for (const { en, vi } of Object.values(copies)) {
+        for (const copy of [en, vi]) {
+          expect(copy.endsWith("."), copy).toBe(false);
+          expect(copy, copy).not.toMatch(/try again|thử lại/i);
+        }
+      }
+    }
+  });
 });
 
 describe("density", () => {
