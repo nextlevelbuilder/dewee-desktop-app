@@ -250,14 +250,53 @@ describe("re-attaching to a run in flight", () => {
     act(() => setCapabilities({ chat: "live" }));
     await advance(RUN_RECHECK_MAX_MS * 2);
     expect(status).toHaveBeenCalledTimes(2);
+    // Reported again: it reads at once and follows the run from a fresh 5 s.
     act(() => setCapabilities(LIVE));
     await advance(0);
+    expect(status).toHaveBeenCalledTimes(3);
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(4);
     const before = status.mock.calls.length;
     // Another conversation: the first one's timer never fires for it.
     rerender({ ...target, sessionKey: "agent:a1:app:direct:u_1-2" });
     await advance(0);
     const calls = status.mock.calls.map((c) => (c as unknown as [{ sessionKey: string }])[0]?.sessionKey);
     expect(calls.slice(before).every((k) => k === "agent:a1:app:direct:u_1-2")).toBe(true);
+  });
+
+  it("never follows a run this page started, whose own stream reports its end", async () => {
+    const status = answers(IDLE);
+    const send: FixtureHandler = (_params, emit) => {
+      emit("agent", { type: "run.started", runId: "mine", sessionKey: target.sessionKey, agentId: "a1" });
+      return { runId: "mine" };
+    };
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => result.current.send("xin chào"));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "mine", status: "running" });
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(result.current.run).toMatchObject({ runId: "mine", status: "running" });
+  });
+
+  it("drops an answer about the conversation the person just left", async () => {
+    const first = target.sessionKey;
+    const second = "agent:a1:app:direct:u_1-2";
+    let release: (v: unknown) => void = () => {};
+    const status = vi.fn((params: unknown) =>
+      (params as { sessionKey: string }).sessionKey === first ? new Promise((resolve) => (release = resolve)) : IDLE,
+    );
+    const { result, rerender } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    await advance(0);
+    rerender({ ...target, sessionKey: second });
+    await advance(0);
+    // The first conversation's read answers running only now: the second one shows no run of it.
+    await act(async () => release(RUNNING));
+    await advance(0);
+    expect(result.current.run).toBeNull();
+    await advance(RUN_RECHECK_MAX_MS);
+    expect(status.mock.calls.filter((c) => (c[0] as { sessionKey: string }).sessionKey === first)).toHaveLength(1);
   });
 
   it("stops its timer when the page closes", async () => {
