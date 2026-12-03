@@ -21,7 +21,7 @@ Status: **Proposed**, awaiting independent security review and owner decision. N
 | Linux (GNOME, KDE Wayland) | **No recommendation**: BLOCKED by hardware | Desk evidence: background input is limited to AT-SPI semantic actions; portal/libei input is focus-directed. |
 
 Requirements for any provider:
-- The broker owns the scope, modal-ancestry and stale-element checks. Neither measured provider refused an action on a modal-blocked window by itself.
+- The broker owns the scope, modal-ancestry and stale-element checks. Every refusal measured in P0 came from spike guard code, not from a provider. With only a pid guard, Cua Driver's Invoke landed on a modal-blocked window.
 - A provider result is not proof of effect. Work in flight at a stop is `outcome_unknown` until re-observed.
 - No elevated or `uiAccess` component.
 - XAML/WinUI/UWP, Chromium/Electron/WebView2 and WPF targets stay disabled until a background-safe approach is measured on them.

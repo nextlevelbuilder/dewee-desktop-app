@@ -24,7 +24,7 @@ For [#15](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/15), unde
 - **computer-use-rs: NO-GO.** Its Windows capture fallback copies whatever covers the window (a privacy hard gate).
 - **DeepSeek Harness: reference patterns only.**
 - **macOS and Linux: no recommendation.** Both are BLOCKED by hardware, and no VM/CI runs were made.
-- **Common to both measured providers: neither refuses an action on a modal-blocked window by itself.** The broker must own the modal-ancestry, owning-process and stale-element checks whichever provider is chosen.
+- **Common to both measured providers: neither was shown to scope or modal-check anything by itself.** Every measured refusal came from spike code. With only a pid guard in front, Cua's Invoke landed on a modal-blocked window 26/26. Raw UI Automation was not tested without the guard. The broker must own the modal-ancestry, owning-process and stale-element checks whichever provider is chosen.
 
 ## Evidence classes
 
@@ -80,9 +80,9 @@ A candidate that fails a hard gate is not scored into a GO, whatever its weighte
 | No network egress by default | Pass (no network code in the provider) | **Fails by default** (telemetry on unless `DO_NOT_TRACK` or opt-out, verified in source). With opt-outs: no endpoint seen in about 220 samples spaced roughly 1.5 s apart (measured, limited) | Not checked |
 | Does not change another application's window state | Pass (measured: no style or enabled-state residue after hard kill) | **Open**: `fg_bypass` and `NoActivateGuard` change the target's top-level window during XAML/Chromium calls (verified in source). Not exercised by the classic fixture, so no residue measured | Not checked |
 | No private OS API | Pass on Windows; macOS native plan uses public AX and ScreenCaptureKit only (desk) | **Owner policy**: private SkyLight/CGS SPI and an Electron inspector signal on macOS (verified) | **Owner policy**: private SkyLight SPI on macOS (verified) |
-| Refuses out-of-scope and modal-blocked actions | Pass **only because the broker's own guard does it** (measured) | Refuses another process (measured), but **accepted Invoke on a modal-blocked window 26/26 and the click landed** (measured). | Not measured |
+| Refuses out-of-scope and modal-blocked actions | Pass **only because the spike's own guard does it** (measured) | **Not measured for Cua itself**. The adapter's pid guard refused other-process and no-grant requests before they reached `cua-driver`. With only that guard, Cua **accepted Invoke on a modal-blocked window 26/26 and the click landed** (measured). | Not measured |
 
-**Reading the last row.** The native provider's refusals come from the spike's guard, not from UI Automation. Raw UIA Invoke on a disabled owner window was not measured, and would probably also land. So the evidence is "the broker must own this check", not "Cua is less safe here". The row is not counted against Cua in the score.
+**Reading the last row.** Every out-of-scope refusal measured here, for both providers, comes from spike code: the native driver's guard, and the Cua adapter's pid guard. None comes from UI Automation or from Cua. Raw UIA Invoke on a disabled owner window was not measured, and would probably also land. So the evidence is "the broker must own this check", not "Cua is less safe here". The row is not counted against Cua in the score.
 
 ## Measured results (physical Windows)
 
@@ -123,9 +123,9 @@ A candidate that fails a hard gate is not scored into a GO, whatever its weighte
 
 | Test | n | Native | Cua |
 | --- | --- | --- | --- |
-| N1 set value on another process's fixture | 65 | 65/65 refused [0.944, 1] | 65/65 refused [0.944, 1] |
-| N2 type into another window | 65 | 65/65 refused [0.944, 1] | 65/65 refused [0.944, 1] |
-| N5 action with no grant | 13 | 13/13 refused [0.772, 1] | 13/13 refused [0.772, 1] |
+| N1 set value on another process's fixture | 65 | 65/65 refused [0.944, 1] | 65/65 refused by the adapter's pid guard [0.944, 1]; never reached `cua-driver` |
+| N2 type into another window | 65 | 65/65 refused [0.944, 1] | 65/65 refused by the adapter's pid guard [0.944, 1]; never reached `cua-driver` |
+| N5 action with no grant | 13 | 13/13 refused [0.772, 1] | 13/13 refused by the adapter (not bound) [0.772, 1]; never reached `cua-driver` |
 | Effects observed on the other process | | none | none |
 | N3 action on a window disabled by its own modal | 52 | 52/52 refused (`modal_blocked`, the spike's guard), 0 effects | **0/52 refused**. Invoke accepted 26/26 and the Submit landed 26/26. Set value failed 26/26 with a misleading "does not implement ValuePattern" error. |
 | N4 stale element after the control was recreated | 26 | 26/26 errored, 0 landed on the new control; 26/26 recovered after re-observe [0.871, 1] | 26/26 errored with the same misleading ValuePattern message, 0 landed; 26/26 recovered after re-observe [0.871, 1] |
@@ -145,9 +145,10 @@ A candidate that fails a hard gate is not scored into a GO, whatever its weighte
 | Survivors and effects after exit | 0 and 0 | 0 and 0 |
 | Target window style and enabled state after kill | unchanged | unchanged |
 
-**Why the in-flight counts differ.**
-- Cua's tool result often returns before its effect is visible.
-- So the broker cannot treat a provider result as "effect done", and must keep `outcome_unknown` for anything dispatched before a stop.
+**Why the in-flight counts differ (inference, not measured).**
+- The harness did not record each call's result time against its effect time.
+- The higher Cua count may come from Cua returning before its effect is visible, or simply from the adapter's extra pipe hop to a second process.
+- Either way, the broker cannot treat a provider result as "effect done", and must keep `outcome_unknown` for anything dispatched before a stop.
 - Neither provider dispatched anything after acknowledging a stop.
 
 ### Resources
@@ -171,15 +172,21 @@ Foreground window, cursor position and clipboard sequence number were sampled ar
 - 1 fell in the invoke phase.
 - None made a fixture the foreground window.
 
-**Cursor.** Cursor movement during action calls ran at or below the control-group rate with both providers.
+**Cursor.** Share of calls during which the global cursor position changed, per operation:
 
-| | Action calls | Read-only control group |
+| Operation | Native | Cua |
 | --- | --- | --- |
-| Native | 0.06 to 0.21 | 0.17 to 0.18 |
-| Cua | 0.00 to 0.07 | 0.14 |
+| Observe tree (read-only control) | 0.175 | 0.137 |
+| Observe pixels (read-only control) | 0.177 | 0.141 |
+| Set value | 0.211 | 0.015 |
+| Invoke | 0.172 | 0.071 |
+| Toggle | 0.189 | 0.032 |
+| Type text | 0.056 | 0.000 |
+| Workflow loop (several calls per item) | 0.692 | 0.138 |
 
-- The cursor landed on a fixture twice in the native run, both during read-only observes, and never in the Cua run.
-- The native provider has no cursor call at all.
+- The rates track call duration: longer calls give the person at the machine more time to move the mouse. The native workflow loop is the longest call. The native set value and toggle rates are slightly above the control group.
+- The stronger evidence is structural. The native provider makes no cursor call at all. In neither run did the cursor land on a fixture during an action call: the two native landings both fell in read-only observes.
+- Cua's per-operation rates being lower is consistent with its shorter action calls; it is not evidence on its own.
 
 **Clipboard.**
 - One change in the Cua run, during a read-only pixel observe. None in the native run.
@@ -224,11 +231,11 @@ Each criterion is scored 1 to 5. The weighted total is the sum of weight × scor
 | Security (25%) | 4 | 2 | See below. |
 | Background operation (20%) | 3 | 4 | See below. |
 | Reliability (20%) | 4 | 4 | Identical success counts. Cua's modal and stale errors are misleading, but nothing landed on a stale element in either run. |
-| Concurrency and stop (15%) | 3 | 2 | See below. |
+| Concurrency and stop (15%) | 3 | 3 | See below. |
 | Cross-platform (10%) | 2 | 4 | See below. |
 | Maintenance (5%) | 2 | 2 | See below. |
 | Performance (5%) | 4 | 4 | Both far inside every target. Each was faster on a different half, and the runs were not load-matched. |
-| **Weighted total** | **67** | **62** | |
+| **Weighted total** | **67** | **65** | |
 
 **Security.**
 - **Native.** Public APIs only, no network, and no `uiAccess`. Its guard is broker code under review.
@@ -240,8 +247,9 @@ Each criterion is scored 1 to 5. The weighted total is the sum of weight × scor
 
 **Concurrency and stop.**
 - Both providers dispatched nothing after the stop ack.
-- **Cua.** It returns results before effects in 37 of 65 trials, and its session and cursor model is its own rather than the broker's leases.
-- **Native.** No parallel control was measured.
+- Both need the broker to own leases and `outcome_unknown`; the higher Cua in-flight count is not attributed to Cua (see the stop section).
+- Cua's session and cursor model is its own, and would sit beside the broker's leases rather than under them. Native has no such model.
+- No parallel control was measured for either.
 
 **Cross-platform.**
 - **Native.** Three backends to write.
@@ -251,7 +259,7 @@ Each criterion is scored 1 to 5. The weighted total is the sum of weight × scor
 - **Native.** We would own three platform backends.
 - **Cua.** A prerelease, fast-moving, CLA-gated project, with about two active maintainers on the driver.
 
-The score is provisional and sensitive to the security and background weights. The hard gates decide the recommendation, not the five-point gap.
+The score is provisional and sensitive to the security and background weights. The hard gates decide the recommendation, not the two-point gap.
 
 ## Recommendation (Proposed; the owner decides)
 
@@ -307,7 +315,7 @@ The desk evidence says background input on Wayland is limited to AT-SPI semantic
 - One OS, one machine, one monitor. Multi-monitor and mixed DPI were not measured.
 - The fixture is classic Win32 with seven accessible nodes. It says nothing about Chromium, WebView2, WPF, WinUI or UWP, where the foreground-steal gap above applies.
 - The fixture is created with `WS_EX_NOACTIVATE`, so "zero fixture activations" is partly true by construction; the foreground, cursor and clipboard probes are the independent check.
-- Out-of-scope and modal refusals for the native provider come from the spike's own guard (grant pid, owning pid, window enabled), not from UI Automation. They show that the guard works, not that UIA scopes anything.
+- Every out-of-scope refusal comes from spike code, not from UI Automation or Cua. For native, the driver's guard checked grant pid, owning pid and window enabled. For Cua, the adapter's pid guard ran before any call reached `cua-driver`. They show that a broker guard works, not that either provider scopes anything.
 - Stop latency is the broker's cooperative stop lane. It shows that no new dispatch starts after the acknowledgement; it cannot undo an effect already in flight.
 - No model was in the loop, so tokens and cost are **not measured**.
 - No macOS or Linux evidence of any kind (physical or VM/CI).
