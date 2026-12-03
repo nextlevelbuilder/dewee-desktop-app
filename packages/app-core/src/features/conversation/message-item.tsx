@@ -4,6 +4,7 @@ import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
+import { turnRefusalCopy } from "./file-problem-copy";
 import { clientReasonMessages, convMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { splitMentions } from "./ui-helpers";
@@ -45,6 +46,11 @@ export function MessageText({ text, names, small }: { text: string; names: strin
   );
 }
 
+/** The names of the files a message carried, as sent or as history lists them. */
+function messageFiles(m: ChatMessage): string[] {
+  return m.fileNames ?? m.media?.map((f) => f.filename) ?? [];
+}
+
 function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }) {
   const t = useT(convMessages);
   const tr = useT(readMessages);
@@ -55,7 +61,11 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
   const settledBadly = m.delivery === "failed" || m.delivery === "unknown";
   const waitS = useSecondsLeft(settledBadly ? (m.failure?.retryAt ?? null) : null) ?? 0;
   const waiting = waitS > 0;
-  const reason = m.failure?.clientReason ? tc(m.failure.clientReason) : m.failure?.reason;
+  const reason = m.failure?.clientReason
+    ? tc(m.failure.clientReason)
+    : m.failure?.fileRefusal
+      ? t(turnRefusalCopy(m.failure.fileRefusal, messageFiles(m).length))
+      : m.failure?.reason;
   switch (m.delivery) {
     case "sending":
       return <div className="small muted">{t("sending")}</div>;
@@ -118,7 +128,7 @@ export const MessageItem = memo(function MessageItem({
   handlers: MessageHandlers;
 }) {
   const t = useT(convMessages);
-  const files = m.fileNames ?? m.media?.map((f) => f.filename) ?? [];
+  const files = messageFiles(m);
   const locale = useLocale();
   const name = m.author.name || (m.author.kind === "me" ? t("you") : m.author.kind === "agent" ? t("agentFallback") : t("unknownMember"));
   const meta = [m.at === undefined ? "" : formatTime(new Date(m.at), locale), m.forName ? t("forName", { name: m.forName }) : ""]

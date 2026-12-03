@@ -630,11 +630,12 @@ struct EnvelopeError {
 /// Keep in step with `MEDIA_REFUSAL_REASONS` in the web client (apps/web/src/bff/bff-client.ts)
 /// and `TYPE_REFUSALS` in app-core
 /// (packages/app-core/src/features/conversation/use-attachments.ts).
-const MEDIA_REFUSAL_REASONS: [&str; 4] = [
+const MEDIA_REFUSAL_REASONS: [&str; 5] = [
     "type_not_allowed",
     "declared_type_mismatch",
     "content_mismatch",
     "macro_content",
+    "text_encoding_unsupported",
 ];
 
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
@@ -793,6 +794,14 @@ connection: close
 
               {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"macro_content\"}}}"[..],
                 "macro_content",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"text_encoding_unsupported\"}}}"[..],
+                "text_encoding_unsupported",
             ),
         ] {
             let refused = error_of(body).await;

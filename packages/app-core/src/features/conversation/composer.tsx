@@ -6,10 +6,11 @@ import { carriesFiles } from "../../shell/file-drop-guard";
 import { formatBytes } from "../start/build-info";
 import { reportAttached } from "./attached-files";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
+import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
 import { convMessages } from "./messages";
 import { useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
-import { type Attachment, type AttachmentProblem, canRetry, useAttachments } from "./use-attachments";
+import { type Attachment, canRetry, useAttachments } from "./use-attachments";
 import { useVerifiedKey } from "./verified-key";
 
 export interface ComposerItem {
@@ -70,21 +71,6 @@ function Menu({
 
 /** The composer's bound catalog. */
 type ConvT = ReturnType<typeof useT<ConvKey>>;
-type ConvKey = keyof typeof convMessages.en & string;
-
-/** Copy for why a file is not attached. */
-const PROBLEM_COPY = {
-  "too-large": "fileTooLarge",
-  empty: "fileEmpty",
-  off: "fileOff",
-  refused: "fileRefused",
-  "type-refused": "fileTypeRefused",
-  "type-mismatch": "fileTypeMismatch",
-  "macro-content": "fileMacros",
-  "rate-limited": "fileRateLimited",
-  certificate: "fileCertificate",
-  failed: "fileFailed",
-} as const satisfies Record<AttachmentProblem, ConvKey>;
 
 /** Whole seconds until `at`, ticking each second while there are any; 0 once it has passed. */
 function useSecondsUntil(at: number | undefined): number {
