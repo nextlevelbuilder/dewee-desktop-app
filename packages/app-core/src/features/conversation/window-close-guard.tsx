@@ -5,7 +5,7 @@ import { convMessages } from "./messages";
 import { type UnsentCounts, unsentCounts, unsentTotal, useDescribeUnsent, useUnsentCounts } from "./unsent";
 
 /**
- * Asks before the desktop window closes while unsent messages or drafts would be lost
+ * Asks before the desktop window closes while unsent messages, drafts or attached files would be lost
  * (they live in memory only). A WebView does not reliably show a `beforeunload` prompt
  * when its window closes, so the host asks the app through `Runtime.onCloseRequested` and
  * closes the window only when this resolves true. Hosts without it (web) rely on the

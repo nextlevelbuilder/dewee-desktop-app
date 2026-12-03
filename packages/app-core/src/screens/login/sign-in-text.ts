@@ -17,20 +17,23 @@ function useStoreName(): string {
   return t(kind ? STORE_NAME[kind] : "storeGeneric");
 }
 
-/** What to tell the person about how their last session ended. */
+/**
+ * What to tell the person about how a session ended. With `account`, the sign-out was of
+ * that stored account, not of the session in use; the states and wording are the same.
+ */
 export function useNoticeText() {
   const t = useT(loginMessages);
   const store = useStoreName();
   const entry = useSignInAdapter().adapter?.secureStoreEntry;
-  return (notice: SignedOutNotice): string => {
+  return (notice: SignedOutNotice, account?: string): string => {
     switch (notice) {
       case "local-copy-pending":
-        return t("noticeLocalCopyPending", { store });
-      case "local-copy-kept":
+        return account ? t("noticeLocalCopyPendingFor", { account, store }) : t("noticeLocalCopyPending", { store });
+      case "local-copy-kept": {
+        const kept = account ? t("noticeLocalCopyKeptFor", { account, store }) : t("noticeLocalCopyKept", { store });
         // Name the entries only when the host said which: a beta build keeps its own.
-        return entry
-          ? `${t("noticeLocalCopyKept", { store })} ${t("noticeDeleteEntries", { store, entry })}`
-          : t("noticeLocalCopyKept", { store });
+        return entry ? `${kept} ${t("noticeDeleteEntries", { store, entry })}` : kept;
+      }
       case "record-unreadable":
         return t("noticeRecordUnreadable");
       case "record-unavailable":

@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use bytes::Bytes;
+
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,7 @@ use serde_json::Value;
 
 use super::issuer::Issuer;
 use super::managed::CertificatePin;
+use super::media::UploadMeta;
 use super::pinning::{pin_refusal, PinnedVerifier};
 use super::secret::Secret;
 
@@ -21,6 +24,11 @@ pub const CLIENT_ID: &str = "dewee-desktop";
 const MAX_JSON: usize = 4 * 1024 * 1024;
 /// Largest single server-sent event accepted during a chat stream.
 const MAX_EVENT: usize = 1024 * 1024;
+/// Bytes of a chat file handed to the connection at a time; progress moves by this much.
+const UPLOAD_CHUNK: usize = 64 * 1024;
+
+/// Told how many bytes of a file have left so far, and of how many.
+pub type Progress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 /// A failed call: an answer from the server, an answer that could not be read, or no
 /// answer at all.
@@ -33,6 +41,9 @@ pub enum ApiError {
         code: String,
         message: String,
         retry_after_seconds: Option<u64>,
+        /// `details.reason` when the server gave one as text (a refused file type says
+        /// why); the app decides whether it is fit to show.
+        reason: Option<String>,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
     /// TLS, a timeout before the status line, or a connection reset). A timeout while the
@@ -108,11 +119,12 @@ pub struct StreamFrame {
     pub data: Value,
 }
 
-/// The two clients every request to one origin goes through.
+/// The clients every request to one origin goes through.
 #[derive(Clone)]
 struct Clients {
     http: reqwest::Client,
     stream_http: reqwest::Client,
+    upload_http: reqwest::Client,
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +133,8 @@ enum Kind {
     Http,
     /// The chat stream: no total timeout, 90 s between reads.
     Stream,
+    /// A chat file: 600 s in total.
+    Upload,
 }
 
 /// How clients verify servers. Production uses the operating system's verifier, which
@@ -160,6 +174,9 @@ fn build_client(kind: Kind, tls: Option<rustls::ClientConfig>) -> Result<reqwest
         // A stream may be quiet while an agent works; the server sends frames at least
         // every few seconds, so a long silence means the connection is gone.
         Kind::Stream => builder.read_timeout(Duration::from_secs(90)),
+        // A file of up to 10 MiB still has to leave on a slow connection (about 140 kbit/s
+        // within this bound) and be stored.
+        Kind::Upload => builder.timeout(Duration::from_secs(600)),
     };
     if let Some(tls) = tls {
         builder = builder.tls_backend_preconfigured(tls);
@@ -205,6 +222,7 @@ impl Tls {
         Ok(Clients {
             http: build_client(Kind::Http, config()?)?,
             stream_http: build_client(Kind::Stream, config()?)?,
+            upload_http: build_client(Kind::Upload, config()?)?,
         })
     }
 
@@ -218,6 +236,7 @@ impl Tls {
         Ok(Clients {
             http: build_client(Kind::Http, Some(config()?))?,
             stream_http: build_client(Kind::Stream, Some(config()?))?,
+            upload_http: build_client(Kind::Upload, Some(config()?))?,
         })
     }
 }
@@ -439,6 +458,49 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// Upload one chat file as a form with a single `file` part, under `file`'s name and type, and read
+    /// the JSON answer. The parts are slices of `bytes`, never copies. `progress` counts the
+    /// bytes the connection has taken: a chunk is counted when the next one is asked for (or
+    /// the body ends), so all bytes counted means all bytes taken, and the answer is still to come.
+    pub async fn upload(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        file: &UploadMeta,
+        bytes: Bytes,
+        token: &Secret,
+        progress: Progress,
+    ) -> Result<Value, ApiError> {
+        let total = bytes.len();
+        let chunks = futures_util::stream::unfold(0usize, move |at| {
+            let (bytes, progress) = (bytes.clone(), progress.clone());
+            async move {
+                progress(at as u64, total as u64);
+                (at < total).then(|| {
+                    let end = (at + UPLOAD_CHUNK).min(total);
+                    (Ok::<Bytes, std::io::Error>(bytes.slice(at..end)), end)
+                })
+            }
+        });
+        let part = reqwest::multipart::Part::stream_with_length(
+            reqwest::Body::wrap_stream(chunks),
+            total as u64,
+        )
+        .file_name(file.file_name.clone())
+        .mime_str(&file.mime_type)
+        .map_err(|_| ApiError::Network)?;
+        let resp = self
+            .clients(issuer)?
+            .upload_http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .multipart(reqwest::multipart::Form::new().part("file", part))
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
     /// Send a chat turn and forward each event while `keep_going` holds. An error
     /// before any event means the turn was refused; after one, it is part of the stream.
     /// `Stopped` means `keep_going` ended the forwarding before the stream did.
@@ -559,6 +621,9 @@ struct EnvelopeError {
     #[serde(default)]
     message: String,
     retry_after_seconds: Option<u64>,
+    /// Any shape: only a text `reason` in it is kept, and anything else leaves the code intact.
+    #[serde(default)]
+    details: Option<Value>,
 }
 
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
@@ -575,6 +640,12 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             code: error.code,
             message: error.message,
             retry_after_seconds: error.retry_after_seconds,
+            reason: error
+                .details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         },
         // Not the server's envelope (a proxy, or a plain 404): no code to act on.
         None => ApiError::Status {
@@ -582,6 +653,7 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             code: String::new(),
             message: String::new(),
             retry_after_seconds: None,
+            reason: None,
         },
     }
 }
@@ -661,6 +733,47 @@ mod tests {
             let _ = stream.write_all(answer).await;
         });
         port
+    }
+
+    async fn error_of(answer: &'static [u8]) -> ApiError {
+        let port = serve_once(answer).await;
+        let resp = build_client(Kind::Http, None)
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        read_error(resp).await
+    }
+
+    #[tokio::test]
+    async fn an_error_keeps_a_text_reason_and_its_code_whatever_the_details_hold() {
+        let refused = error_of(
+            b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"message\":\"no\",\"details\":{\"reason\":\"Executables are not allowed\"}}}",
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            ApiError::Status { status: 415, ref code, reason: Some(ref r), .. }
+                if code == "media_type_refused" && r == "Executables are not allowed"
+        ));
+        // An older server, or details of another shape: the code still counts, with no reason.
+        let other = error_of(
+            b"HTTP/1.1 400 Bad Request
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"invalid_request\",\"details\":\"text\"}}",
+        )
+        .await;
+        assert!(matches!(
+            other,
+            ApiError::Status { status: 400, ref code, reason: None, .. } if code == "invalid_request"
+        ));
     }
 
     #[tokio::test]

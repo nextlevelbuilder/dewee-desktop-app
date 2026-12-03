@@ -44,6 +44,7 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'tsconfig.base.json'
               - 'biome.json'
+              - 'tests/smoke/**'
             rust:
               - 'apps/desktop/src-tauri/**'
               # The desktop host embeds the view proxy and checks its origin rules against the shared vectors.
@@ -84,6 +85,10 @@ jobs:
               - 'packages/core/src/early-preferences*.ts'
               - 'packages/core/src/preferences.ts'
               - 'tests/e2e/desktop-density/**'
+              # File drops: the window's guard, where it is installed, and the drop zone.
+              - 'packages/app-core/src/shell/file-drop-guard.ts'
+              - 'packages/app-core/src/features/conversation/composer.tsx'
+              - 'tests/e2e/desktop-file-drop/**'
               - '.github/workflows/desktop-escape.yml'
               - '.github/workflows/ci.yml'
             workflows:
@@ -113,6 +118,19 @@ jobs:
           else
             pnpm exec biome ci
           fi
+      - name: Staging smoke syntax and fail-closed check
+        # Nothing is sent here. With no environment the launcher exits 2. The child, run with dummy
+        # credentials against unresolvable .invalid origins, must fail (non-zero), never pass.
+        run: |
+          node --check tests/smoke/staging-smoke.mjs
+          set +e
+          env -u STAGING_WEB_ORIGIN -u STAGING_IDP_ORIGIN -u SMOKE_EMAIL_REF -u SMOKE_PASSWORD_REF -u SMOKE_EMAIL -u SMOKE_PASSWORD node tests/smoke/staging-smoke.mjs
+          test $? -eq 2
+          SMOKE_EMAIL=dummy SMOKE_PASSWORD=dummy node tests/smoke/staging-smoke.mjs --ak-launch \
+            --web-origin https://web.invalid --idp-origin https://idp.invalid \
+            --allowed-origins https://web.invalid,https://idp.invalid \
+            --workspace dummy --idp-password-path /dummy --out "$RUNNER_TEMP/smoke-invalid"
+          test $? -eq 1
       - name: Typecheck and test affected packages
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

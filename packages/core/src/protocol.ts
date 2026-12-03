@@ -61,6 +61,7 @@ export const CLIENT_METHODS = [
   "sessions.preview",
   "sessions.patch",
   "chat.send",
+  "chat.media.upload",
   "chat.history",
   "chat.abort",
   "chat.session.status",

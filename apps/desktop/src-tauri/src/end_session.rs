@@ -388,14 +388,190 @@ fn take<H: LogoutHold>(holder: &mut H, reason: &str) -> Option<Held<H::Cookie>> 
     }
 }
 
-/// The desktop file id the app is installed under: the Linux bundle installs
-/// `usr/share/applications/{productName}.desktop` (tauri-bundler 2.13,
-/// `bundle/linux/freedesktop`). GNOME finds the app, and lists it on its log-out screen,
-/// by this id. That holds for the .deb and .rpm; the AppImage keeps the file inside itself,
-/// so GNOME counts down without listing the app (#237).
+/// The desktop file id the app is installed under. GNOME finds the app, and lists it on its
+/// log-out screen, by this id: it looks up exactly `{id}.desktop` in the XDG `applications`
+/// folders (GNOME Shell's `lookup_heuristic_basename` adds only a few vendor prefixes).
+///
+/// The .deb and .rpm install `usr/share/applications/{productName}.desktop` (tauri-bundler
+/// 2.13, `bundle/linux/freedesktop`). The AppImage keeps that file inside itself; the tools
+/// that integrate an AppImage (AppImageLauncher, appimaged, Gear Lever) copy it under a
+/// name of their own, such as `appimagekit_<hash>-Dewee.desktop`, with `Exec` running the
+/// AppImage. So for an AppImage (`appimage`, the path its runtime puts in `APPIMAGE`), the
+/// id is that copy's, found by its `Exec`; with none, GNOME counts down without listing the
+/// app, whatever id is sent.
 #[cfg(any(target_os = "linux", test))]
-fn desktop_id(package: &tauri::PackageInfo) -> String {
-    package.name.clone()
+fn desktop_id(
+    package: &tauri::PackageInfo,
+    appimage: Option<&std::path::Path>,
+    exe: Option<&std::path::Path>,
+    data_dirs: &[std::path::PathBuf],
+) -> String {
+    appimage
+        .filter(|_| exe.is_some_and(runs_from_an_appimage))
+        .and_then(|appimage| integrated_id(appimage, data_dirs))
+        .unwrap_or_else(|| package.name.clone())
+}
+
+/// Whether this program runs from an AppImage: the runtime mounts it under a folder named
+/// `.mount_<name>` (or extracts it under `appimage_extracted_<hash>` when FUSE is missing).
+/// `APPIMAGE` is inherited by whatever such an app starts, so a .deb or .rpm install started
+/// from an AppImage would otherwise take the AppImage's desktop file.
+#[cfg(any(target_os = "linux", test))]
+fn runs_from_an_appimage(exe: &std::path::Path) -> bool {
+    exe.ancestors().skip(1).any(|folder| {
+        folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.starts_with(".mount_") || name.starts_with("appimage_extracted_")
+            })
+    })
+}
+
+/// Entries read from one `applications` folder; a folder with more is skipped.
+#[cfg(any(target_os = "linux", test))]
+const MAX_DESKTOP_ENTRIES: usize = 4096;
+
+/// Bytes read from one desktop file; a larger file is skipped.
+#[cfg(any(target_os = "linux", test))]
+const MAX_DESKTOP_FILE: u64 = 64 * 1024;
+
+/// The id of the first desktop file, in XDG order and then by name, directly in an
+/// `applications` folder, whose entry runs `appimage`: its `Exec` program, unquoted, is
+/// exactly that path. These folders are the user's to write, so on any doubt there is no
+/// id: a folder too large to read whole is skipped, a file too large is skipped, and a
+/// match whose name is not a plain desktop file id (`valid_desktop_id`) ends the search.
+#[cfg(any(target_os = "linux", test))]
+fn integrated_id(appimage: &std::path::Path, data_dirs: &[std::path::PathBuf]) -> Option<String> {
+    use std::io::Read;
+    let found = data_dirs.iter().find_map(|dir| {
+        let mut files: Vec<_> = std::fs::read_dir(dir.join("applications"))
+            .ok()?
+            .take(MAX_DESKTOP_ENTRIES + 1)
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .collect();
+        if files.len() > MAX_DESKTOP_ENTRIES {
+            return None;
+        }
+        files.retain(|path| path.extension().is_some_and(|ext| ext == "desktop"));
+        files.sort();
+        files.into_iter().find(|path| {
+            // Regular files only, links followed: opening a FIFO would wait for a writer.
+            if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+                return false;
+            }
+            let Ok(file) = std::fs::File::open(path) else {
+                return false;
+            };
+            let mut text = String::new();
+            let read = file.take(MAX_DESKTOP_FILE + 1).read_to_string(&mut text);
+            read.is_ok_and(|bytes| bytes as u64 <= MAX_DESKTOP_FILE)
+                && exec_program(&text)
+                    .is_some_and(|program| std::path::Path::new(&program) == appimage)
+        })
+    })?;
+    let name = found.file_name()?.to_str()?;
+    let id = name.strip_suffix(".desktop")?;
+    valid_desktop_id(name).then(|| id.to_owned())
+}
+
+/// A file name GNOME can look up as a desktop file id, and safe to send on: ASCII letters,
+/// digits, `-`, `_`, `.` and spaces, not starting with `.`, `-` or a space, ending in
+/// `.desktop`, at most 255 bytes (a file name's limit).
+#[cfg(any(target_os = "linux", test))]
+fn valid_desktop_id(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".desktop") else {
+        return false;
+    };
+    name.len() <= 255
+        && !stem.is_empty()
+        && !stem.starts_with(['.', '-', ' '])
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+}
+
+/// The program a desktop file's `[Desktop Entry]` runs: the first argument of its `Exec`,
+/// unescaped as the Desktop Entry Specification says (string escapes, then quoting).
+#[cfg(any(target_os = "linux", test))]
+fn exec_program(text: &str) -> Option<String> {
+    let mut in_entry = false;
+    let value = text.lines().find_map(|line| {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            return None;
+        }
+        let value = line.strip_prefix("Exec")?.trim_start().strip_prefix('=')?;
+        in_entry.then_some(value)
+    })?;
+    // String escapes: `\s`, `\n`, `\t`, `\r` and `\\`.
+    let mut unescaped = String::new();
+    let mut chars = value.trim().chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            unescaped.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => unescaped.push(' '),
+            Some('n') => unescaped.push('\n'),
+            Some('t') => unescaped.push('\t'),
+            Some('r') => unescaped.push('\r'),
+            Some('\\') => unescaped.push('\\'),
+            Some(other) => {
+                unescaped.push('\\');
+                unescaped.push(other);
+            }
+            None => unescaped.push('\\'),
+        }
+    }
+    // The first argument: quoted, with `\"`, `\``, `\$` and `\\` escaped inside, or up to a
+    // space.
+    let mut chars = unescaped.chars();
+    let mut program = String::new();
+    match chars.next()? {
+        '"' => loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => program.push(chars.next()?),
+                c => program.push(c),
+            }
+        },
+        first => {
+            program.push(first);
+            program.extend(chars.take_while(|c| *c != ' '));
+        }
+    }
+    Some(program)
+}
+
+/// The folders the XDG Base Directory Specification searches for data, most important
+/// first: `$XDG_DATA_HOME` (else `~/.local/share`), then `$XDG_DATA_DIRS` (else
+/// `/usr/local/share:/usr/share`). Empty values count as unset, and relative paths are
+/// ignored, as the specification says.
+#[cfg(any(target_os = "linux", test))]
+fn xdg_data_dirs(
+    home: Option<&std::ffi::OsStr>,
+    data_home: Option<&std::ffi::OsStr>,
+    data_dirs: Option<&std::ffi::OsStr>,
+) -> Vec<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    fn set(value: Option<&std::ffi::OsStr>) -> Option<&std::ffi::OsStr> {
+        value.filter(|value| !value.is_empty())
+    }
+    let absolute = |path: PathBuf| path.is_absolute().then_some(path);
+    let mut dirs = Vec::new();
+    let home_data = match set(data_home) {
+        Some(data_home) => absolute(PathBuf::from(data_home)),
+        None => set(home).and_then(|home| absolute(Path::new(home).join(".local/share"))),
+    };
+    dirs.extend(home_data);
+    match set(data_dirs) {
+        Some(data_dirs) => dirs.extend(std::env::split_paths(data_dirs).filter_map(absolute)),
+        None => dirs.extend(["/usr/local/share", "/usr/share"].map(PathBuf::from)),
+    }
+    dirs
 }
 
 /// The app the native callbacks answer for; they get no context of their own.
@@ -674,7 +850,9 @@ mod windows {
 /// never the main thread.
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{desktop_id, fail_open, held_reason, reconcile, HoldError, LogoutHold, Unsent};
+    use super::{
+        desktop_id, fail_open, held_reason, reconcile, xdg_data_dirs, HoldError, LogoutHold, Unsent,
+    };
     use std::collections::HashMap;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -704,9 +882,8 @@ mod linux {
     /// lost connection: it is dropped and made again.
     const METHOD_TIMEOUT: Duration = Duration::from_secs(25);
 
-    fn connect(builder: Builder<'_>, timeout: Duration) -> zbus::Result<Connection> {
-        builder.method_timeout(timeout).build()
-    }
+    /// Where a new connection comes from: the session bus, or a stand-in in tests.
+    type Open = Box<dyn FnMut() -> zbus::Result<Builder<'static>> + Send>;
 
     /// `GTK_APPLICATION_INHIBIT_LOGOUT`, which the portal shares.
     const INHIBIT_LOGOUT: u32 = 1;
@@ -721,15 +898,28 @@ mod linux {
     struct Bus {
         app_id: String,
         connection: Option<Connection>,
+        open: Open,
+        timeout: Duration,
     }
 
     impl Bus {
+        /// The app's connection to the session bus, made on the first call.
+        fn new(app_id: String) -> Self {
+            Self {
+                app_id,
+                connection: None,
+                open: Box::new(Builder::session),
+                timeout: METHOD_TIMEOUT,
+            }
+        }
+
         fn connection(&mut self) -> Result<Connection, HoldError> {
             if let Some(connection) = &self.connection {
                 return Ok(connection.clone());
             }
-            let connection = Builder::session()
-                .and_then(|builder| connect(builder, METHOD_TIMEOUT))
+            let timeout = self.timeout;
+            let connection = (self.open)()
+                .and_then(|builder| builder.method_timeout(timeout).build())
                 .map_err(|error| HoldError::Lost(format!("no session bus: {error}")))?;
             self.connection = Some(connection.clone());
             Ok(connection)
@@ -838,19 +1028,52 @@ mod linux {
         }
     }
 
+    /// The app id the inhibit names, from this process's environment (`desktop_id`).
+    // The app's one run-time environment read: clippy.toml refuses these reads everywhere
+    // else, and tests/build_target.rs checks that only these four variables are read.
+    #[allow(clippy::disallowed_methods)]
+    fn app_id(package: &tauri::PackageInfo) -> String {
+        use std::env::var_os;
+        // Read here only, to pick this id: the AppImage runtime's path to the AppImage, and
+        // the XDG data folders. The build's identity and its Dewee Cloud target never come
+        // from the environment (tests/build_target.rs).
+        let appimage = var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute());
+        let dirs = xdg_data_dirs(
+            var_os("HOME").as_deref(),
+            var_os("XDG_DATA_HOME").as_deref(),
+            var_os("XDG_DATA_DIRS").as_deref(),
+        );
+        // The running program's own path (`/proc/self/exe`), not the environment.
+        let exe = std::env::current_exe().ok();
+        let id = desktop_id(package, appimage.as_deref(), exe.as_deref(), &dirs);
+        // No paths: they name the user's home folder.
+        if appimage.is_some() {
+            if id == package.name {
+                eprintln!(
+                    "End session: no desktop file runs this AppImage, so GNOME's log-out \
+                     screen will not name the app"
+                );
+            } else {
+                eprintln!("End session: this AppImage is named by its desktop file {id}");
+            }
+        }
+        id
+    }
+
     pub(super) fn install(app: &AppHandle) {
         let Some(unsent) = app.try_state::<Unsent>() else {
             return;
         };
         let (wake, woken) = mpsc::channel::<()>();
         let watched = app.clone();
-        let mut bus = Bus {
-            app_id: desktop_id(app.package_info()),
-            connection: None,
-        };
+        let package = app.package_info().clone();
         let spawned = std::thread::Builder::new()
             .name("logout-hold".into())
             .spawn(move || {
+                // Reads the user's folders, so not on the thread that installs it.
+                let mut bus = Bus::new(app_id(&package));
                 let mut held = None;
                 while woken.recv().is_ok() {
                     // Only the latest state matters.
@@ -869,7 +1092,7 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
-        use super::{connect, Builder, Bus, HoldError, LogoutHold, METHOD_TIMEOUT};
+        use super::{Builder, Bus, HoldError, LogoutHold, METHOD_TIMEOUT};
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
@@ -887,14 +1110,25 @@ mod linux {
                     .server(zbus::Guid::generate())
                     .and_then(|builder| builder.p2p().build())
             });
-            #[allow(deprecated)]
-            let connection = connect(Builder::unix_stream(ours).p2p(), Duration::from_millis(300))
-                .expect("connected to the peer");
-            let desktop = desktop.join().expect("the peer thread").expect("the peer");
-            let mut bus = Bus {
-                app_id: "Dewee".into(),
-                connection: Some(connection),
-            };
+            // The app's own bus, with the timeout it is made with, connecting to the peer
+            // instead of the session bus. The timeout is shortened only after it is checked.
+            let mut bus = Bus::new("Dewee".into());
+            assert_eq!(
+                bus.timeout, METHOD_TIMEOUT,
+                "the app's bus waits GDBus's default"
+            );
+            assert!(bus.connection.is_none(), "connected on the first call");
+            bus.timeout = Duration::from_millis(300);
+            let mut ours = Some(ours);
+            let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let used = opened.clone();
+            bus.open = Box::new(move || {
+                used.store(true, std::sync::atomic::Ordering::SeqCst);
+                let ours = ours.take().ok_or(zbus::Error::Unsupported)?;
+                #[allow(deprecated)]
+                let builder = Builder::unix_stream(ours).p2p();
+                Ok(builder)
+            });
             // The call runs on its own thread, so a call that never times out fails the test
             // instead of stalling it.
             let (done, outcome) = std::sync::mpsc::channel();
@@ -906,8 +1140,18 @@ mod linux {
                 .recv_timeout(Duration::from_secs(10))
                 .expect("the call timed out instead of waiting for an answer forever");
             let error = error.expect("no answer, no hold");
-            assert!(matches!(error, HoldError::Lost(_)), "{error}");
+            // The call went to the stand-in, not to a session bus (none on CI, which would
+            // fail at once as a lost connection), and it ended by timing out.
+            assert!(
+                opened.load(std::sync::atomic::Ordering::SeqCst),
+                "the bus connected through its own `open`"
+            );
+            assert!(
+                matches!(&error, HoldError::Lost(message) if message.ends_with("I/O error: timed out")),
+                "a timeout, not another lost connection: {error}"
+            );
             assert!(dropped, "the connection is dropped");
+            let desktop = desktop.join().expect("the peer thread").expect("the peer");
             drop(desktop);
         }
     }
@@ -916,9 +1160,10 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::{
-        checked_reason, desktop_id, end_reply, end_request, fail_open, held_reason, open_page,
-        page_started, reconcile, refuse_if_asked, report_unsent, EndReply, Held, HoldError,
-        LogoutHold, Unsent, FALLBACK_REASON, MAX_REASON,
+        checked_reason, desktop_id, end_reply, end_request, exec_program, fail_open, held_reason,
+        open_page, page_started, reconcile, refuse_if_asked, report_unsent, runs_from_an_appimage,
+        valid_desktop_id, xdg_data_dirs, EndReply, Held, HoldError, LogoutHold, Unsent,
+        FALLBACK_REASON, MAX_DESKTOP_ENTRIES, MAX_DESKTOP_FILE, MAX_REASON,
     };
     use crate::{Started, MAIN_WINDOW};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1451,9 +1696,12 @@ mod tests {
             description: "",
             crate_name: "dewee-desktop",
         };
-        assert_eq!(desktop_id(&package(product("tauri.conf.json"))), "Dewee");
         assert_eq!(
-            desktop_id(&package(product("tauri.beta.conf.json"))),
+            desktop_id(&package(product("tauri.conf.json")), None, None, &[]),
+            "Dewee"
+        );
+        assert_eq!(
+            desktop_id(&package(product("tauri.beta.conf.json")), None, None, &[]),
             "Dewee Beta"
         );
         // The bundler that names the desktop file this way; a CLI upgrade forces a review.
@@ -1464,6 +1712,354 @@ mod tests {
         assert!(
             lock.contains("'@tauri-apps/cli@2.13.0':"),
             "@tauri-apps/cli changed: check how its bundler names the Linux desktop file"
+        );
+    }
+
+    /// The app's own path when it runs from a mounted AppImage.
+    fn mounted() -> Option<&'static std::path::Path> {
+        Some(std::path::Path::new(
+            "/tmp/.mount_Dewee1a2b3c/usr/bin/dewee-desktop",
+        ))
+    }
+
+    /// A fresh folder of its own under the system's temporary folder, removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("dewee-end-session-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn desktop_file(&self, dir: &str, name: &str, text: &str) {
+            let folder = self.0.join(dir).join("applications");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_integrated_appimage_is_named_by_the_desktop_file_that_runs_it() {
+        let package = tauri::PackageInfo {
+            name: "Dewee".into(),
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        let scratch = Scratch::new("appimage");
+        let (home, system) = (scratch.0.join("home"), scratch.0.join("system"));
+        let dirs = [home.clone(), system.clone()];
+        let appimage = std::path::Path::new("/opt/apps/Dewee Beta.AppImage");
+        scratch.desktop_file(
+            "home",
+            "appimagekit_0f3a-Other.desktop",
+            "[Desktop Entry]\nName=Other\nExec=\"/opt/apps/Other.AppImage\" %U\n",
+        );
+        // Another group's Exec does not count.
+        scratch.desktop_file(
+            "home",
+            "appimagekit_1b2c-Actions.desktop",
+            "[Desktop Entry]\nName=Actions\nExec=/usr/bin/true\n\n\
+             [Desktop Action new]\nExec=\"/opt/apps/Dewee Beta.AppImage\" --new\n",
+        );
+        assert_eq!(
+            desktop_id(&package, Some(appimage), mounted(), &dirs),
+            "Dewee"
+        );
+
+        scratch.desktop_file(
+            "system",
+            "dewee-system.desktop",
+            "[Desktop Entry]\nExec=\"/opt/apps/Dewee\\sBeta.AppImage\"\n",
+        );
+        assert_eq!(
+            desktop_id(&package, Some(appimage), mounted(), &dirs),
+            "dewee-system",
+            "a string-escaped space, quoted"
+        );
+        scratch.desktop_file(
+            "home",
+            "appimagekit_9e8d-Dewee Beta.desktop",
+            "# AppImageLauncher\n[Desktop Entry]\nName=Dewee Beta\n\
+             Exec = \"/opt/apps/Dewee Beta.AppImage\" %U\nIcon=appimagekit_9e8d_dewee\n",
+        );
+        assert_eq!(
+            desktop_id(&package, Some(appimage), mounted(), &dirs),
+            "appimagekit_9e8d-Dewee Beta",
+            "the user's own folder comes first"
+        );
+        // Exactly the AppImage's path: not another spelling of it.
+        let scratch2 = Scratch::new("appimage-exact");
+        scratch2.desktop_file(
+            "home",
+            "appimagekit_5a5a-Dewee.desktop",
+            "[Desktop Entry]\nExec=/opt/apps/../apps/Dewee.AppImage\n",
+        );
+        assert_eq!(
+            desktop_id(
+                &package,
+                Some(std::path::Path::new("/opt/apps/Dewee.AppImage")),
+                mounted(),
+                &[scratch2.0.join("home")]
+            ),
+            "Dewee"
+        );
+        // Not an AppImage: the bundle's id, whatever is integrated.
+        assert_eq!(desktop_id(&package, None, mounted(), &dirs), "Dewee");
+        // `APPIMAGE` inherited by a program that does not run from an AppImage (a .deb
+        // install started from one): the bundle's id.
+        for exe in [
+            "/usr/bin/dewee-desktop",
+            "/opt/.mount_elsewhere",
+            "/home/u/.mount_notes/dewee-desktop",
+        ] {
+            let exe = std::path::Path::new(exe);
+            let expected = if exe.starts_with("/home") {
+                "appimagekit_9e8d-Dewee Beta"
+            } else {
+                "Dewee"
+            };
+            assert_eq!(
+                desktop_id(&package, Some(appimage), Some(exe), &dirs),
+                expected,
+                "{exe:?}"
+            );
+        }
+        assert_eq!(desktop_id(&package, Some(appimage), None, &dirs), "Dewee");
+        assert!(runs_from_an_appimage(std::path::Path::new(
+            "/tmp/appimage_extracted_0f1e/usr/bin/dewee-desktop"
+        )));
+        // Missing folders are skipped.
+        assert_eq!(
+            desktop_id(
+                &package,
+                Some(appimage),
+                mounted(),
+                &[scratch.0.join("none")]
+            ),
+            "Dewee"
+        );
+    }
+
+    #[test]
+    fn an_integrated_appimage_falls_back_to_the_bundle_id_on_any_doubt() {
+        let package = tauri::PackageInfo {
+            name: "Dewee".into(),
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        let appimage = std::path::Path::new("/opt/Dewee.AppImage");
+        let entry = "[Desktop Entry]\nExec=/opt/Dewee.AppImage %U\n";
+        let id = |scratch: &Scratch| {
+            desktop_id(
+                &package,
+                Some(appimage),
+                mounted(),
+                &[scratch.0.join("home")],
+            )
+        };
+
+        // A matching file whose name is not a plain desktop file id.
+        let scratch = Scratch::new("doubt-name");
+        scratch.desktop_file("home", "appimagekit_1-Dewee;rm.desktop", entry);
+        assert_eq!(id(&scratch), "Dewee");
+        // A larger file than is read.
+        let scratch = Scratch::new("doubt-size");
+        let padding = "#".repeat(MAX_DESKTOP_FILE as usize);
+        scratch.desktop_file(
+            "home",
+            "appimagekit_2-Dewee.desktop",
+            &format!("{entry}{padding}\n"),
+        );
+        assert_eq!(id(&scratch), "Dewee");
+        // A folder with more entries than are read.
+        let scratch = Scratch::new("doubt-count");
+        for n in 0..MAX_DESKTOP_ENTRIES {
+            scratch.desktop_file("home", &format!("other-{n}.desktop"), "");
+        }
+        scratch.desktop_file("home", "appimagekit_3-Dewee.desktop", entry);
+        assert_eq!(id(&scratch), "Dewee");
+        // At the limits, it is found.
+        let scratch = Scratch::new("doubt-limits");
+        for n in 0..MAX_DESKTOP_ENTRIES - 1 {
+            scratch.desktop_file("home", &format!("other-{n}.desktop"), "");
+        }
+        let at_limit = format!(
+            "{entry}{}",
+            "#".repeat(MAX_DESKTOP_FILE as usize - entry.len())
+        );
+        scratch.desktop_file("home", "appimagekit_4-Dewee.desktop", &at_limit);
+        assert_eq!(id(&scratch), "appimagekit_4-Dewee");
+    }
+
+    #[test]
+    fn a_desktop_file_id_drops_one_desktop_suffix() {
+        let package = tauri::PackageInfo {
+            name: "Dewee".into(),
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        let scratch = Scratch::new("double-suffix");
+        scratch.desktop_file(
+            "home",
+            "sh.dewee.desktop.desktop",
+            "[Desktop Entry]\nExec=/opt/Dewee.AppImage\n",
+        );
+        assert_eq!(
+            desktop_id(
+                &package,
+                Some(std::path::Path::new("/opt/Dewee.AppImage")),
+                mounted(),
+                &[scratch.0.join("home")]
+            ),
+            "sh.dewee.desktop"
+        );
+    }
+
+    /// A FIFO named like a desktop file is skipped, not opened (which would wait for a
+    /// writer).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_file_that_is_not_a_regular_file_is_skipped() {
+        let package = tauri::PackageInfo {
+            name: "Dewee".into(),
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        let scratch = Scratch::new("fifo");
+        scratch.desktop_file(
+            "home",
+            "zz-Dewee.desktop",
+            "[Desktop Entry]\nExec=/opt/Dewee.AppImage\n",
+        );
+        let fifo = scratch.0.join("home/applications/aa-fifo.desktop");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path for the duration of the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let home = scratch.0.join("home");
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let id = desktop_id(
+                &package,
+                Some(std::path::Path::new("/opt/Dewee.AppImage")),
+                mounted(),
+                &[home],
+            );
+            let _ = done.send(id);
+        });
+        assert_eq!(
+            outcome
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the lookup did not wait on the FIFO"),
+            "zz-Dewee"
+        );
+    }
+
+    #[test]
+    fn a_desktop_file_id_is_plain() {
+        for valid in [
+            "Dewee.desktop",
+            "Dewee Beta.desktop",
+            "appimagekit_9e8d-Dewee Beta.desktop",
+            "sh.dewee.desktop.desktop",
+        ] {
+            assert!(valid_desktop_id(valid), "{valid}");
+        }
+        let long = format!("{}.desktop", "a".repeat(255 - ".desktop".len() + 1));
+        for invalid in [
+            "Dewee",
+            ".desktop",
+            ".hidden.desktop",
+            "-flag.desktop",
+            " space.desktop",
+            "semi;colon.desktop",
+            "new\nline.desktop",
+            "quote\".desktop",
+            "dewée.desktop",
+            long.as_str(),
+        ] {
+            assert!(!valid_desktop_id(invalid), "{invalid:?}");
+        }
+        assert!(valid_desktop_id(&format!(
+            "{}.desktop",
+            "a".repeat(255 - ".desktop".len())
+        )));
+    }
+
+    #[test]
+    fn reads_the_program_a_desktop_entry_runs() {
+        let program = |exec: &str| exec_program(&format!("[Desktop Entry]\nExec={exec}\n"));
+        assert_eq!(
+            program("/opt/Dewee.AppImage %U").as_deref(),
+            Some("/opt/Dewee.AppImage")
+        );
+        assert_eq!(
+            program("\"/opt/my apps/Dewee.AppImage\" %U").as_deref(),
+            Some("/opt/my apps/Dewee.AppImage")
+        );
+        // In the file, `\\$` is a string escape for `\$`, which quoting reads as `$`.
+        assert_eq!(
+            program("\"/opt/a\\\\$b.AppImage\"").as_deref(),
+            Some("/opt/a$b.AppImage")
+        );
+        assert_eq!(program("\"/opt/unterminated"), None);
+        assert_eq!(program(""), None);
+        assert_eq!(exec_program("[Desktop Entry]\nName=No Exec\n"), None);
+        assert_eq!(exec_program("Exec=/before/any/group\n"), None);
+        assert_eq!(exec_program("[Desktop Entry]\nExecArgs=/not/exec\n"), None);
+    }
+
+    #[test]
+    fn finds_the_xdg_data_folders() {
+        use std::path::PathBuf;
+        // Absolute on every platform, so the test runs everywhere.
+        let root = std::env::temp_dir();
+        let at = |name: &str| root.join(name);
+        let list = |paths: &[PathBuf]| std::env::join_paths(paths).unwrap();
+        let defaults = [
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ];
+        let home = at("home");
+        let home_data = home.join(".local/share");
+
+        let mut expected = vec![home_data.clone()];
+        expected.extend(defaults.clone());
+        assert_eq!(xdg_data_dirs(Some(home.as_os_str()), None, None), expected);
+        assert_eq!(
+            xdg_data_dirs(Some(home.as_os_str()), Some("".as_ref()), Some("".as_ref())),
+            expected,
+            "empty is unset"
+        );
+        let data_dirs = list(&[at("a"), PathBuf::from("relative"), at("b")]);
+        assert_eq!(
+            xdg_data_dirs(
+                Some(home.as_os_str()),
+                Some(at("data").as_os_str()),
+                Some(&data_dirs)
+            ),
+            [at("data"), at("a"), at("b")],
+            "the user's folder first; relative entries are ignored"
+        );
+        assert_eq!(
+            xdg_data_dirs(None, Some("relative".as_ref()), None),
+            defaults
         );
     }
 

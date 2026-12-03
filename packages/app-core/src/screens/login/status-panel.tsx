@@ -1,13 +1,15 @@
 import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
-import { type Ref, useId } from "react";
+import { type Ref, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
 import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
+import { useSignInAdapter } from "../../features/start/sign-in-adapter";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
+import { RemoveExcludedAccount, useAccountRemovals } from "./remove-excluded-account";
 import { useErrorText } from "./sign-in-text";
 
 /** The handoff card: explains, waits for the browser, or reports the outcome. */
@@ -133,6 +135,61 @@ export function HandoffCard({
   );
 }
 
+/**
+ * Keeps keyboard focus in `card` when what held it goes away: a row or dialog a reload
+ * unmounted, or the Try again button once the list loads. Focus that was inside the card
+ * and is now nowhere moves to `heading`. Focus the person moved elsewhere stays there.
+ */
+function useFocusKeptIn(card: RefObject<HTMLElement | null>, heading: RefObject<HTMLElement | null>) {
+  const inside = useRef(false);
+  // What lost focus to nowhere and is not yet settled. Settled by the next render or
+  // microtask, whichever comes first, never by a timer a render could overtake.
+  const left = useRef<Node | null>(null);
+  const settle = useCallback(() => {
+    const from = left.current;
+    if (!from) return;
+    left.current = null;
+    // Still attached: the person blurred it. Detached: lost with the element that held it.
+    inside.current = !from.isConnected;
+  }, []);
+  useEffect(() => {
+    const el = card.current;
+    if (!el) return;
+    const onIn = () => {
+      left.current = null;
+      inside.current = true;
+    };
+    const onOut = (e: FocusEvent) => {
+      const to = e.relatedTarget;
+      if (to instanceof Node) {
+        left.current = null;
+        inside.current = el.contains(to);
+        return;
+      }
+      // The window lost focus; the card's element keeps it, so nothing changed here.
+      if (!document.hasFocus()) return;
+      // Some engines report removing the focused element as a focusout while it is still
+      // attached, so whether this was a blur is known only after the current render.
+      left.current = e.target instanceof Node ? e.target : null;
+      if (!left.current) inside.current = false;
+      else queueMicrotask(settle);
+    };
+    el.addEventListener("focusin", onIn);
+    el.addEventListener("focusout", onOut);
+    return () => {
+      el.removeEventListener("focusin", onIn);
+      el.removeEventListener("focusout", onOut);
+    };
+  }, [card, settle]);
+  useLayoutEffect(() => {
+    settle();
+    if (!inside.current) return;
+    const now = document.activeElement;
+    if (now && now !== document.body && now.isConnected) return;
+    heading.current?.focus();
+  });
+}
+
 export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const t = useT(loginMessages);
   const ts = useT(startMessages);
@@ -146,13 +203,29 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const allowed = lockedServer(managedServer);
   const lockedNote = allowed ? t("accountLocked", { host: allowed.host }) : t("accountLockedNone");
   const lockedNoteId = useId();
+  const heading = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  useFocusKeptIn(card, heading);
+  const { adapter } = useSignInAdapter();
+  const removals = useAccountRemovals({
+    adapter,
+    accounts: signIn.accounts,
+    failed: signIn.accountsFailed,
+    reload: signIn.reloadAccounts,
+    heading,
+  });
+  // A removed account leaves at once; the reload keeps the other rows until its list arrives.
+  const listed = signIn.accounts?.filter((a) => removals.shown(a.id)) ?? null;
   return (
-    <div className="card pad col">
+    <div ref={card} className="card pad col">
       <div className="row">
-        <div className="eyebrow grow">{platform === "desktop" ? t("accounts") : t("accountsBrowser")}</div>
+        {/* Focus lands here once what held it in this card is gone. */}
+        <div ref={heading} tabIndex={-1} className="eyebrow grow">
+          {platform === "desktop" ? t("accounts") : t("accountsBrowser")}
+        </div>
         {signIn.simulated && signIn.accounts && signIn.accounts.length > 0 && <SampleBadge show />}
       </div>
-      {signIn.accounts === null ? (
+      {listed === null ? (
         <Skeleton lines={2} />
       ) : signIn.accountsFailed ? (
         <div className="row wrap s13" role="alert">
@@ -161,37 +234,42 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
             {ts("retry")}
           </Button>
         </div>
-      ) : signIn.accounts.length === 0 ? (
+      ) : listed.length === 0 ? (
         <div className="s13 sub">{t("accountsEmpty")}</div>
       ) : (
-        signIn.accounts.map((a) => {
+        listed.map((a) => {
           const label = a.workspace ? `${a.user.name} · ${a.workspace.name}` : a.user.name;
           const isExcluded = allExcluded || excluded.has(a.id);
           return (
-            <div key={a.id} className="row">
+            <div key={a.id} className="row" style={{ alignItems: "flex-start" }}>
               <Avatar name={a.user.name} hue={a.server === "self-hosted" ? "orange" : undefined} />
-              <div className="grow" style={{ minWidth: 0 }}>
+              <div className="grow col" style={{ minWidth: 0, gap: 2 }}>
                 <div style={{ fontWeight: 600 }}>{label}</div>
                 <div className="small muted">
                   {a.server === "cloud" ? `${t("cloud")} · ${a.where}` : `${a.where} · ${t("selfHostedLabel")}`}
                 </div>
                 {isExcluded && (
-                  <div id={`${lockedNoteId}-${a.id}`} className="small muted">
-                    {lockedNote}
-                  </div>
+                  <>
+                    <div id={`${lockedNoteId}-${a.id}`} className="small muted">
+                      {lockedNote}
+                    </div>
+                    {/* Under the note, so a narrow card keeps the text readable. */}
+                    <div className="row wrap" style={{ gap: 8, marginTop: 4 }}>
+                      {/* Off, not disabled: keyboard and screen reader users still reach it and hear why. */}
+                      <Button
+                        small
+                        aria-disabled="true"
+                        aria-label={t("switchTo", { account: label })}
+                        aria-describedby={`${lockedNoteId}-${a.id}`}
+                      >
+                        {t("switch")}
+                      </Button>
+                      <RemoveExcludedAccount account={a} label={label} disabled={busy} removals={removals} />
+                    </div>
+                  </>
                 )}
               </div>
-              {isExcluded ? (
-                // Off, not disabled: keyboard and screen reader users still reach it and hear why.
-                <Button
-                  small
-                  aria-disabled="true"
-                  aria-label={t("switchTo", { account: label })}
-                  aria-describedby={`${lockedNoteId}-${a.id}`}
-                >
-                  {t("switch")}
-                </Button>
-              ) : (
+              {!isExcluded && (
                 <Button small disabled={busy} aria-label={t("switchTo", { account: label })} onClick={() => signIn.switchTo(a.id)}>
                   {t("switch")}
                 </Button>
@@ -200,6 +278,10 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
           );
         })
       )}
+      {/* Mounted while empty, so a removal's outcome is announced; the rows reload under it. */}
+      <div className="small" aria-live="polite" aria-atomic="true">
+        {removals.said}
+      </div>
       {signIn.status !== "unavailable" && <div className="small muted">{t("accountsNote")}</div>}
     </div>
   );

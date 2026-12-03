@@ -1,4 +1,4 @@
-import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
+import { App, createRouter, createSignedOutParts, guardFileDrops, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -12,6 +12,11 @@ const storage: PreferenceStorage = {
   get: (k) => window.localStorage.getItem(k),
   set: (k, v) => window.localStorage.setItem(k, v),
 };
+
+// The window's native drop handling is off (`dragDropEnabled: false`), so the WebView would
+// open a file dropped outside the composer in place of the app; the host's navigation guard
+// refuses that too.
+guardFileDrops();
 
 /** The native session, loaded before the first render; without one nobody is signed in. */
 async function loadSession(locale: () => Locale): Promise<DesktopSession | null> {

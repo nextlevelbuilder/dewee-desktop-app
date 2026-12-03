@@ -23,6 +23,7 @@
     "allow-client-history",
     "allow-client-cancel",
     "allow-client-abort",
-    "allow-client-stream"
+    "allow-client-stream",
+    "allow-client-upload"
   ]
 }

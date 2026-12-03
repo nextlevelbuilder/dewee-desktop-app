@@ -25,8 +25,15 @@ url = "2"
 # Shows an internationalized server name as the person typed it, not in punycode.
 idna = "1"
 # Client sign-in and relay to the Dewee server. No redirects are followed; TLS uses
-# rustls with the operating system's certificate verifier.
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2", "system-proxy"] }
+# rustls with the operating system's certificate verifier. `multipart` and `stream` send
+# a chat file as a form whose bytes are counted as they leave, for upload progress.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2", "system-proxy", "multipart", "stream"] }
+# The chunked body of a chat file upload, sliced from one owned buffer without copying,
+# and the type a file is sent as when the WebView names none (all three already in the tree
+# through reqwest and tauri).
+futures-util = { version = "0.3", default-features = false }
+bytes = "1"
+mime_guess = { version = "2", default-features = false }
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt"] }
 # Refresh tokens live only in the OS secure store: macOS Keychain, Windows Credential
 # Manager, Linux Secret Service. No plaintext or mock fallback is enabled.

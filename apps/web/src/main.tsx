@@ -1,4 +1,4 @@
-import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
+import { App, createRouter, createSignedOutParts, guardFileDrops, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -30,6 +30,9 @@ const useLocale = () => preferences((s) => s.locale);
 function Boot({ view }: { view: Exclude<BootView, { kind: "ready" }> }) {
   return <BootScreen view={view} locale={preferences((s) => s.locale)} />;
 }
+
+// A file dropped outside the composer must never open in place of the app.
+guardFileDrops();
 
 const root = createRoot(document.getElementById("root")!);
 const showBoot = (view: Exclude<BootView, { kind: "ready" }>) =>

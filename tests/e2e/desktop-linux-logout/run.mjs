@@ -3,7 +3,10 @@
 // Runs inside its own session bus (see linux-logout-e2e.yml):
 //   dbus-run-session -- node run.mjs [--app /usr/bin/dewee-desktop] --out <dir>
 // with DISPLAY set to a running Xvfb for the app. The app is the built .deb, installed, so
-// its desktop file is where GNOME looks for it. For each session the test starts a
+// its desktop file is where GNOME looks for it; or, with --appimage, the built AppImage,
+// integrated the way AppImageLauncher does it: its desktop file copied into the user's
+// applications folder as `appimagekit_<md5 of its URI>-<name>.desktop`, with `Exec`
+// running the AppImage. For each session the test starts a
 // headless GNOME Shell (Wayland, virtual monitor, unsafe mode so it can be read over
 // D-Bus) and `gnome-session` with an empty session on the shell's display. It drives the
 // app's WebView through tauri-driver (W3C WebDriver, WebKitWebDriver underneath), reads the
@@ -13,7 +16,7 @@
 // Checks:
 //   1. Nothing unsent: the app holds nothing, and logouts are not inhibited.
 //   2. A draft: the app holds logouts with its sentence (flag 1, logout), under the id of
-//      its installed desktop file.
+//      its installed (or, for the AppImage, integrated) desktop file.
 //   3. The page reloads: the hold that page took is released.
 //   4. The draft is gone: nothing is held.
 //   5. A draft, then a logout: GNOME's log-out screen lists Dewee and its sentence and
@@ -21,10 +24,11 @@
 //      countdown runs out the session ends anyway (GNOME's own behaviour).
 //   6. A new session, nothing unsent, then a logout: the session ends at once.
 //
-// Usage: node run.mjs [--app <path>] [--out <dir>] [--driver tauri-driver]
+// Usage: node run.mjs [--app <path> | --appimage <path>] [--out <dir>] [--driver tauri-driver]
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,16 +38,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
   options: {
     app: { type: "string", default: "/usr/bin/dewee-desktop" },
+    appimage: { type: "string" },
     out: { type: "string", default: resolve(here, "out") },
     driver: { type: "string", default: "tauri-driver" },
   },
 });
 
-// The hold's app id is the installed desktop file's id: the bundle names that file after
-// the product name (src-tauri/src/end_session.rs, `desktop_id`).
 const config = JSON.parse(readFileSync(resolve(here, "../../../apps/desktop/src-tauri/tauri.conf.json"), "utf8"));
-const APP_ID = config.productName;
-const DESKTOP_FILE = `/usr/share/applications/${APP_ID}.desktop`;
 const DRAFT = "unsent draft from the linux runner";
 const REASONS = ["Dewee has 1 draft that would be lost.", "Dewee còn 1 bản nháp sẽ bị mất."];
 const DRIVER = "http://127.0.0.1:4444";
@@ -73,6 +74,40 @@ const desktopEnv = {
   DISPLAY: ":0",
   WAYLAND_DISPLAY: "wayland-0",
 };
+
+/**
+ * Integrates the AppImage as AppImageLauncher does: its own desktop file, copied into the
+ * user's applications folder (which the shell and the app share) under
+ * `appimagekit_<md5 of file://path>-<name>.desktop`, with `Exec` running the AppImage.
+ */
+function integrate(appimage) {
+  const extracted = mkdtempSync(join(tmpdir(), "dewee-appimage-"));
+  // Whole: the desktop file at its root is a link into usr/share/applications.
+  execFileSync(appimage, ["--appimage-extract"], { cwd: extracted, stdio: "ignore" });
+  const root = join(extracted, "squashfs-root");
+  const file = readdirSync(root).find((name) => name.endsWith(".desktop"));
+  if (!file) throw new Error(`${appimage} has no desktop file at its root`);
+  const id = `appimagekit_${createHash("md5").update(`file://${appimage}`).digest("hex")}-${file.slice(0, -".desktop".length)}`;
+  const text = readFileSync(join(root, file), "utf8")
+    .split("\n")
+    .filter((line) => !line.startsWith("TryExec="))
+    .map((line) => (line.startsWith("Exec=") ? `Exec="${appimage}" %U` : line))
+    .join("\n");
+  mkdirSync(join(data, "applications"), { recursive: true });
+  const desktopFile = join(data, "applications", `${id}.desktop`);
+  writeFileSync(desktopFile, text);
+  return { APP: appimage, APP_ID: id, DESKTOP_FILE: desktopFile };
+}
+
+// The app, and the desktop file GNOME finds it by: the hold's app id is that file's id
+// (src-tauri/src/end_session.rs, `desktop_id`). The .deb installs it under the product name.
+const { APP, APP_ID, DESKTOP_FILE } = options.appimage
+  ? integrate(realpathSync(options.appimage))
+  : {
+      APP: options.app,
+      APP_ID: config.productName,
+      DESKTOP_FILE: `/usr/share/applications/${config.productName}.desktop`,
+    };
 
 const results = [];
 function check(name, ok, detail) {
@@ -111,9 +146,23 @@ const ours = () => inhibitors().filter((inhibitor) => inhibitor.app === APP_ID);
 const inhibited = () => sm("org.gnome.SessionManager.IsInhibited", SM[1], "1") === "(true,)";
 const owned = (name) => call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", name).includes("true");
 
-/** The text the shell shows: every label on screen, in order. */
-function shellLabels() {
+/**
+ * The text the shell shows: every label on screen, in order. A read that fails (the stage
+ * changing under it) is tried again.
+ */
+async function shellLabels() {
+  let labels;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    labels = readShellLabels();
+    if (!labels[0]?.startsWith?.("could not read the shell")) return labels;
+    await sleep(1000);
+  }
+  return labels;
+}
+
+function readShellLabels() {
   const file = join(options.out, "shell-labels.json");
+  rmSync(file, { force: true });
   const script = `const St = imports.gi.St; const out = [];
     const walk = (a) => { if (a instanceof St.Label && a.is_mapped() && a.text) out.push(a.text); for (const c of a.get_children()) walk(c); };
     walk(global.stage);
@@ -208,7 +257,7 @@ async function wd(method, path, body) {
 
 async function launch() {
   const { sessionId } = await wd("POST", "/session", {
-    capabilities: { alwaysMatch: { "tauri:options": { application: options.app } } },
+    capabilities: { alwaysMatch: { "tauri:options": { application: APP } } },
   });
   const base = `/session/${sessionId}`;
   const find = async (xpath, ms = 60_000) => {
@@ -267,7 +316,9 @@ async function launch() {
 
 function running() {
   try {
-    execFileSync("pgrep", ["-f", options.app]);
+    // Anchored at the start of the command line: the test's own command line names the app
+    // too (`--app <path>`), and must not count.
+    execFileSync("pgrep", ["-f", `^${APP.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`]);
     return true;
   } catch {
     return false;
@@ -275,9 +326,20 @@ function running() {
 }
 
 async function main() {
-  if (!existsSync(DESKTOP_FILE)) throw new Error(`${DESKTOP_FILE} is not installed; install the built .deb first`);
+  if (!existsSync(DESKTOP_FILE)) {
+    throw new Error(
+      options.appimage
+        ? `${DESKTOP_FILE} was not written; integrating the AppImage failed`
+        : `${DESKTOP_FILE} is not installed; install the built .deb first`,
+    );
+  }
   const driverLog = [];
-  const driver = spawn(options.driver, [], { stdio: ["ignore", "pipe", "pipe"] });
+  // The app shares the shell's data folder, as on a desktop: an integrated AppImage's
+  // desktop file is there.
+  const driver = spawn(options.driver, [], {
+    env: { ...process.env, XDG_DATA_HOME: data },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   driver.stdout.on("data", (chunk) => driverLog.push(chunk));
   driver.stderr.on("data", (chunk) => driverLog.push(chunk));
   let shell;
@@ -333,7 +395,7 @@ async function main() {
     await waitFor(() => ours().length > 0);
     const logout = sm("org.gnome.SessionManager.Logout", SM[1], "1");
     await sleep(5000);
-    const labels = shellLabels();
+    const labels = await shellLabels();
     shellScreenshot("gnome-logout-dialog");
     const listed = labels.includes(config.productName) && labels.some((label) => REASONS.includes(label));
     const countdown = labels.some((label) => /60 seconds/.test(label));

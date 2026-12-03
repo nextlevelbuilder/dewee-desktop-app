@@ -35,6 +35,7 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   chat: ["chat"],
   agents: ["chat"],
   sessions: ["chat"],
+  attachments: ["chat.attachments"],
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
