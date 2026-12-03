@@ -49,26 +49,33 @@ interface StaticRule {
 }
 type RoutableInstallEvent = ExtendableEvent & { addRoutes?: (rules: StaticRule[]) => Promise<void> };
 
-/** A path for a string `urlPattern`: its pattern syntax characters escaped, so it matches only itself. */
+/**
+ * A path for a string `urlPattern`, written so it matches only itself: pattern syntax
+ * characters are `\`-escaped, and a `:` also goes in a `{…}` group, because the pattern
+ * string parser reads an escaped `:` outside a group as the end of a protocol and refuses it.
+ */
 function exactPath(path: string): string {
-  return path.replace(/[:*?+(){}\\]/g, "\\$&");
+  return path.replace(/[:*?+(){}\\]/g, (char) => (char === ":" ? "{\\:}" : `\\${char}`));
 }
 
 /**
  * The routes this worker gives the browser at install, first match wins. String patterns are
  * resolved against this worker's URL, so they match this origin only.
  *
- * - Navigations come here: a failed one gets the offline app shell.
+ * - The BFF (`/bff/…`: its calls and streams, and the sign-in and sign-in callback pages) goes
+ *   straight to the network, navigations included. This worker never answers it.
+ * - Other navigations come here: a failed one gets the offline app shell.
  * - Hashed build files (`/assets/…`) come straight from the precache's Cache Storage, which
  *   is what this worker would answer; one it does not hold goes to the network.
  * - The other precached files (the shell, icons, the web manifest) come here, so they work
  *   offline.
- * - Every other request on this origin (the BFF's calls and streams, anything not precached)
- *   goes straight to the network. This worker never answers those.
+ * - Every other request on this origin (anything not precached) goes straight to the network.
+ *   This worker never answers those.
  */
 function staticRules(precached: readonly string[]): StaticRule[] {
   const others = precached.map((url) => new URL(url).pathname).filter((path) => !path.startsWith("/assets/"));
   return [
+    { condition: { urlPattern: "/bff/*" }, source: "network" },
     { condition: { requestMode: "navigate" }, source: "fetch-event" },
     { condition: { urlPattern: "/assets/*" }, source: "cache" },
     ...[...new Set(others)].map((path): StaticRule => ({ condition: { urlPattern: exactPath(path) }, source: "fetch-event" })),

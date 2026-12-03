@@ -28,6 +28,7 @@ vi.mock("workbox-precaching", () => {
           "https://chat.example/favicon.svg",
           "https://chat.example/assets/app-NEW.css",
           "https://chat.example/icons/icon(1).png",
+          "https://chat.example/icons/a:b+(c)*{d}.png",
           "https://chat.example/index.html",
         ].map((url) => [url, `${url}?k`]),
       );
@@ -59,19 +60,25 @@ let listeners: Record<string, (event: unknown) => void>;
 const skipWaiting = vi.fn(async () => {});
 
 /**
- * Whether a string `urlPattern` (a path with `*` wildcards and `\`-escaped characters, as the
- * worker writes them) matches `url` as the browser reads it: resolved against the worker's URL,
- * so only that origin. (The URLPattern global is not in every Node version this repository
- * supports.)
+ * Whether a string `urlPattern` (a path with `*` wildcards, `\`-escaped characters and plain
+ * `{…}` groups, as the worker writes them) matches `url` as the browser reads it: resolved
+ * against the worker's URL, so only that origin. (The URLPattern global is not in every Node
+ * version this repository supports; where it is, the test also checks against it.)
  */
 function routedByPathPattern(pattern: string, url: string): boolean {
   const base = new URL("https://chat.example/sw.js");
   const target = new URL(url);
-  const source = pattern.replace(/\\(.)|(\*)|([.+?^${}()|[\]\\/])/g, (_all, escaped?: string, star?: string, special?: string) =>
-    star ? ".*" : `\\${escaped ?? special}`,
+  const source = pattern.replace(
+    /\\(.)|(\*)|([{}])|([.+?^$()|[\]\\/])/g,
+    (_all, escaped?: string, star?: string, group?: string, special?: string) =>
+      star ? ".*" : group ? (group === "{" ? "(?:" : ")") : `\\${escaped ?? special}`,
   );
   return target.origin === base.origin && new RegExp(`^${source}$`).test(target.pathname);
 }
+
+/** The URLPattern global where this Node version has it (Node 24 does, Node 22 does not). */
+type PatternConstructor = new (input: string, baseURL: string) => { test(url: string): boolean };
+const RealURLPattern = (globalThis as { URLPattern?: PatternConstructor }).URLPattern;
 
 type Rule = { condition: { urlPattern?: string; requestMode?: string }; source: string };
 
@@ -151,16 +158,22 @@ describe("the service worker", () => {
     expect(addRoutes).toHaveBeenCalledTimes(1);
     // String patterns, so the browser resolves them against the worker's own URL (same origin).
     expect(addRoutes.mock.calls[0]?.[0]).toEqual([
+      { condition: { urlPattern: "/bff/*" }, source: "network" },
       { condition: { requestMode: "navigate" }, source: "fetch-event" },
       { condition: { urlPattern: "/assets/*" }, source: "cache" },
       { condition: { urlPattern: "/index.html" }, source: "fetch-event" },
       { condition: { urlPattern: "/favicon.svg" }, source: "fetch-event" },
       { condition: { urlPattern: "/icons/icon\\(1\\).png" }, source: "fetch-event" },
+      // A `:` is escaped inside a group, the one form the pattern string parser accepts.
+      { condition: { urlPattern: "/icons/a{\\:}b\\+\\(c\\)\\*%7Bd%7D.png" }, source: "fetch-event" },
       { condition: { urlPattern: "/*" }, source: "network" },
     ]);
     const rules = (addRoutes.mock.calls[0]?.[0] ?? []) as Rule[];
     const cases: [string, string, string | null][] = [
-      // Navigations, so a failed one gets the offline shell.
+      // The BFF, sign-in pages included, straight to the network.
+      ["https://chat.example/bff/auth/login", "navigate", "network"],
+      ["https://chat.example/bff/auth/callback?code=c&state=s", "navigate", "network"],
+      // Other navigations, so a failed one gets the offline shell.
       ["https://chat.example/", "navigate", "fetch-event"],
       ["https://chat.example/inbox", "navigate", "fetch-event"],
       // Hashed build files from Cache Storage, held or not.
@@ -170,16 +183,27 @@ describe("the service worker", () => {
       ["https://chat.example/index.html", "cors", "fetch-event"],
       ["https://chat.example/favicon.svg", "no-cors", "fetch-event"],
       ["https://chat.example/icons/icon(1).png", "no-cors", "fetch-event"],
+      ["https://chat.example/icons/a:b+(c)*{d}.png", "no-cors", "fetch-event"],
       // Everything else on this origin, straight to the network.
       ["https://chat.example/bff/session", "cors", "network"],
       ["https://chat.example/bff/api/workspaces/w1/chat/stream", "cors", "network"],
       ["https://chat.example/favicon.svgx", "cors", "network"],
       ["https://chat.example/icons/icon1.png", "cors", "network"],
+      ["https://chat.example/icons/a:bb(c)*{d}.png", "cors", "network"],
       ["https://chat.example/assetsx/a.js", "cors", "network"],
       // Another origin: no rule, so the fetch listener sees it as before.
       ["https://other.example/assets/index-NEW.js", "cors", null],
     ];
     for (const [url, mode, source] of cases) expect(routeFor(rules, url, mode), `${mode} ${url}`).toBe(source);
+    // Where Node has URLPattern, the browser's own parser takes every pattern and agrees.
+    if (RealURLPattern) {
+      const real = (pattern: string, url: string) => new RealURLPattern(pattern, "https://chat.example/sw.js").test(url);
+      const patterns = rules.flatMap(({ condition }) => (condition.urlPattern === undefined ? [] : [condition.urlPattern]));
+      for (const pattern of patterns) expect(() => real(pattern, "https://chat.example/"), pattern).not.toThrow();
+      for (const [url] of cases) {
+        for (const pattern of patterns) expect(real(pattern, url), `${pattern} on ${url}`).toBe(routedByPathPattern(pattern, url));
+      }
+    }
 
     // A browser that refuses the rule, or throws, still installs with its precache.
     for (const refuse of [

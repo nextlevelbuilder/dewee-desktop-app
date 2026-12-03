@@ -8,13 +8,18 @@
 //   installs (two builds of the worker replayed over one shared CacheStorage);
 // - a waiting worker answers PRECACHES for its own entry script (true, another URL false)
 //   without activating, which lets a page on the same version activate it silently;
-// - its install routes only navigations and precached files outside /assets/ to itself,
-//   /assets/ to Cache Storage and every other request on its origin to the network.
+// - its install routes the BFF (sign-in pages included) to the network, other navigations
+//   and precached files outside /assets/ to itself, /assets/ to Cache Storage and every other
+//   request on its origin to the network, with patterns URLPattern takes (checked where Node
+//   has it), including for a precached path with pattern syntax characters in it;
+// - every precached assets/ file has no revision, so its cache key is its URL.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
 
 const ORIGIN = "https://chat.example";
+/** A precached path with URLPattern syntax characters in it, which the update replay adds. */
+const SPECIAL = "/icons/a:b+(c)*{d}.png";
 const SHELL_POLICY = "default-src 'self'; frame-src https://sandbox.example; frame-ancestors 'none'";
 const sw = readFileSync(new URL("../dist/sw.js", import.meta.url), "utf8");
 const problems = [];
@@ -22,6 +27,15 @@ const problems = [];
 const manifest = [...sw.matchAll(/"url":"([^"]+)"/g)].map((m) => m[1]);
 const shells = manifest.filter((url) => url === "index.html").length;
 if (shells !== 1) problems.push(`expected one index.html in the precache manifest, found ${shells}`);
+// Hashed build files carry no revision, so each one's cache key is its own URL: what the
+// worker's `/assets/*` route reads straight from Cache Storage.
+const entries = [...sw.matchAll(/\{"revision":(null|"[^"]*"),"url":"([^"]+)"\}/g)].map((m) => ({ revision: m[1], url: m[2] }));
+const revisioned = entries.filter(({ url, revision }) => url.startsWith("assets/") && revision !== "null").map(({ url }) => url);
+if (entries.length !== manifest.length || revisioned.length > 0) {
+  problems.push(
+    `every precached assets/ file must have "revision":null (read ${entries.length} of ${manifest.length} entries; revisioned: ${revisioned.join(", ") || "none"})`,
+  );
+}
 
 /** Every request the worker sent to the network. */
 const network = [];
@@ -163,18 +177,30 @@ if (!pageEntry || precaches(`/${pageEntry}`) !== true || precaches("/assets/inde
 }
 
 /**
- * Whether a string `urlPattern` (a path with `*` wildcards and `\`-escaped characters, as the
- * worker writes them) matches `url` as the browser reads it: resolved against the worker's URL,
- * so only this origin. (The URLPattern global is not in every Node version this repository
- * supports.)
+ * Whether a string `urlPattern` (a path with `*` wildcards, `\`-escaped characters and plain
+ * `{…}` groups, as the worker writes them) matches `url` as the browser reads it: resolved
+ * against the worker's URL, so only this origin. The URLPattern global is not in every Node
+ * version this repository supports; where it is, its answer must agree, and a pattern it
+ * refuses is a problem (the browser would refuse every rule with it).
  */
 function routedByPathPattern(pattern, url) {
   const base = new URL(`${ORIGIN}/sw.js`);
   const target = new URL(url);
-  const source = pattern.replace(/\\(.)|(\*)|([.+?^${}()|[\]\\/])/g, (_all, escaped, star, special) =>
-    star ? ".*" : `\\${escaped ?? special}`,
+  const source = pattern.replace(/\\(.)|(\*)|([{}])|([.+?^$()|[\]\\/])/g, (_all, escaped, star, group, special) =>
+    star ? ".*" : group ? (group === "{" ? "(?:" : ")") : `\\${escaped ?? special}`,
   );
-  return target.origin === base.origin && new RegExp(`^${source}$`).test(target.pathname);
+  const routed = target.origin === base.origin && new RegExp(`^${source}$`).test(target.pathname);
+  if (typeof URLPattern === "function") {
+    let real;
+    try {
+      real = new URLPattern(pattern, base.href).test(url);
+    } catch (error) {
+      problems.push(`URLPattern refuses the route pattern ${JSON.stringify(pattern)}: ${error.message}`);
+      return routed;
+    }
+    if (real !== routed) problems.push(`URLPattern says ${JSON.stringify(pattern)} ${real ? "matches" : "does not match"} ${url}`);
+  }
+  return routed;
 }
 
 /** The source of the first static rule that takes a request, as the browser picks it, or null when none does. */
@@ -273,9 +299,11 @@ async function replayUpdateRace() {
       skipWaiting: async () => {},
     };
     scope.self = scope;
+    // Each build also precaches a file whose path has URLPattern syntax characters in it.
     const source = sw
       .replace(/("revision":")[^"]+(","url":"index\.html")/, `$1${tag}$2`)
-      .replaceAll(`"url":"${entry}"`, `"url":"assets/index-${tag}.js"`);
+      .replaceAll(`"url":"${entry}"`, `"url":"assets/index-${tag}.js"`)
+      .replace(/\{"revision":("[^"]*"|null),"url":"index\.html"\}/, `$&,{"revision":"s1","url":"${SPECIAL.slice(1)}"}`);
     vm.runInNewContext(source, scope, { filename: `dist/sw.js (${tag})` });
     return {
       run: async (type) => {
@@ -315,11 +343,17 @@ async function replayUpdateRace() {
   // navigations and the precached files outside /assets/ reach the worker, /assets/ comes from
   // Cache Storage, and everything else on this origin goes to the network.
   const expected = [
+    // The BFF, its sign-in pages included, never reaches the worker.
+    ...["/bff/auth/login", "/bff/auth/callback?code=c&state=s"].map((path) => [`${ORIGIN}${path}`, "navigate", "network"]),
     ...["/", "/inbox"].map((path) => [`${ORIGIN}${path}`, "navigate", "fetch-event"]),
     [`${ORIGIN}/assets/index-v2.js`, "cors", "cache"],
     [`${ORIGIN}/assets/not-precached.js`, "no-cors", "cache"],
-    ...manifest.filter((url) => !url.startsWith("assets/")).map((url) => [`${ORIGIN}/${url}`, "no-cors", "fetch-event"]),
-    ...["/bff/session", "/bff/api/workspaces/w1/chat/stream", "/not-precached.txt", "/assetsx/a.js"].map((path) => [
+    ...[...manifest.filter((url) => !url.startsWith("assets/")), SPECIAL.slice(1)].map((url) => [
+      `${ORIGIN}/${url}`,
+      "no-cors",
+      "fetch-event",
+    ]),
+    ...["/bff/session", "/bff/api/workspaces/w1/chat/stream", "/not-precached.txt", "/assetsx/a.js", "/icons/a:bb(c)*.png"].map((path) => [
       `${ORIGIN}${path}`,
       "cors",
       "network",
@@ -327,6 +361,18 @@ async function replayUpdateRace() {
     ["https://other.example/assets/index-v2.js", "cors", null],
   ];
   const wrong = expected.filter(([url, mode, source]) => routeFor(routed, url, mode) !== source).map(([url, mode]) => `${mode} ${url}`);
+  // Where Node has URLPattern, every pattern must be one the browser takes: it refuses the
+  // whole list over one bad pattern, which would leave every request to the fetch listener.
+  if (typeof URLPattern === "function") {
+    for (const { condition } of routed) {
+      if (typeof condition?.urlPattern !== "string") continue;
+      try {
+        new URLPattern(condition.urlPattern, `${ORIGIN}/sw.js`);
+      } catch (error) {
+        problems.push(`URLPattern refuses the route pattern ${JSON.stringify(condition.urlPattern)}: ${error.message}`);
+      }
+    }
+  }
   if (routed.at(-1)?.condition?.urlPattern !== "/*" || wrong.length > 0) {
     problems.push(`install routes requests wrongly (${wrong.join(", ") || "no catch-all last"}; got ${JSON.stringify(routed)})`);
   }
@@ -371,9 +417,9 @@ for (const name of ["workbox-precaching", "workbox-routing", "workbox-strategies
 }
 
 if (problems.length > 0) {
-  console.error(`dist/sw.js:\n- ${problems.join("\n- ")}`);
+  console.error(`dist/sw.js:\n- ${[...new Set(problems)].join("\n- ")}`);
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; install routes only navigations and precached files to itself; Workbox modules match workbox-build ${build}`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; install routes the BFF to the network and only other navigations and precached files to itself${typeof URLPattern === "function" ? " (URLPattern agrees)" : ""}; assets/ entries have no revision; Workbox modules match workbox-build ${build}`,
 );

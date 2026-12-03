@@ -17,9 +17,10 @@
 //      worker that is still registered after the activation fallback window (pwa.ts). As A
 //      presses it, B reads its session from the BFF eight times, 10 ms apart: ordinary
 //      traffic that, if it reached the outgoing worker just after SKIP_WAITING, would hold
-//      the activation in Chromium for 5 minutes (sw.ts, `networkRoutes`).
+//      the activation in Chromium for 5 minutes (sw.ts, `staticRoutes`).
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
-//      Offline, a new tab still opens v3 from the precache.
+//      Offline, a new tab still opens v3 from the precache; in Chromium, its build files
+//      come straight from Cache Storage by the worker's static routes.
 //   7. Deploy v4; A is asked to update again.
 //
 //   It also checks that A's precached index.html (the offline shell) ends up v3's, and that
@@ -619,6 +620,27 @@ async function runIn(name) {
       await offlineTab.goto(`${ORIGIN}${options.path}`, { timeout: STEP_TIMEOUT });
       await offlineTab.waitForFunction(() => globalThis.__deweeTestBuild !== undefined, null, { timeout: STEP_TIMEOUT });
       check("offline, a new tab opens v3 from the precache", (await versionOf(offlineTab)) === "v3", `runs ${await versionOf(offlineTab)}`);
+      if (current === "chromium") {
+        // Chromium reports the route each request took: every build file must have come from
+        // Cache Storage by the `/assets/*` rule, not from the worker's fetch listener.
+        const builds = await offlineTab.evaluate(() =>
+          performance
+            .getEntriesByType("resource")
+            .filter((entry) => new URL(entry.name).pathname.startsWith("/assets/"))
+            .map((entry) => ({
+              path: new URL(entry.name).pathname,
+              route: entry.workerFinalRouterSource ?? null,
+              delivery: "deliveryType" in entry ? entry.deliveryType : null,
+            })),
+        );
+        log(`offline build files: ${JSON.stringify(builds)}`);
+        const strays = builds.filter(({ route, delivery }) => route !== "cache" || (delivery !== null && delivery !== "cache-storage"));
+        check(
+          "offline, the new tab's build files came straight from Cache Storage",
+          builds.length > 0 && strays.length === 0,
+          `${builds.length} build files; not from the cache route: ${JSON.stringify(strays)}`,
+        );
+      }
     } catch (error) {
       check("offline, a new tab opens v3 from the precache", false, String(error).split("\n")[0]);
     } finally {
