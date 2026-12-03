@@ -403,11 +403,29 @@ fn take<H: LogoutHold>(holder: &mut H, reason: &str) -> Option<Held<H::Cookie>> 
 fn desktop_id(
     package: &tauri::PackageInfo,
     appimage: Option<&std::path::Path>,
+    exe: Option<&std::path::Path>,
     data_dirs: &[std::path::PathBuf],
 ) -> String {
     appimage
+        .filter(|_| exe.is_some_and(runs_from_an_appimage))
         .and_then(|appimage| integrated_id(appimage, data_dirs))
         .unwrap_or_else(|| package.name.clone())
+}
+
+/// Whether this program runs from an AppImage: the runtime mounts it under a folder named
+/// `.mount_<name>` (or extracts it under `appimage_extracted_<hash>` when FUSE is missing).
+/// `APPIMAGE` is inherited by whatever such an app starts, so a .deb or .rpm install started
+/// from an AppImage would otherwise take the AppImage's desktop file.
+#[cfg(any(target_os = "linux", test))]
+fn runs_from_an_appimage(exe: &std::path::Path) -> bool {
+    exe.ancestors().skip(1).any(|folder| {
+        folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.starts_with(".mount_") || name.starts_with("appimage_extracted_")
+            })
+    })
 }
 
 /// Entries read from one `applications` folder; a folder with more is skipped.
@@ -438,6 +456,10 @@ fn integrated_id(appimage: &std::path::Path, data_dirs: &[std::path::PathBuf]) -
         files.retain(|path| path.extension().is_some_and(|ext| ext == "desktop"));
         files.sort();
         files.into_iter().find(|path| {
+            // Regular files only, links followed: opening a FIFO would wait for a writer.
+            if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+                return false;
+            }
             let Ok(file) = std::fs::File::open(path) else {
                 return false;
             };
@@ -449,7 +471,8 @@ fn integrated_id(appimage: &std::path::Path, data_dirs: &[std::path::PathBuf]) -
         })
     })?;
     let name = found.file_name()?.to_str()?;
-    valid_desktop_id(name).then(|| name.trim_end_matches(".desktop").to_owned())
+    let id = name.strip_suffix(".desktop")?;
+    valid_desktop_id(name).then(|| id.to_owned())
 }
 
 /// A file name GNOME can look up as a desktop file id, and safe to send on: ASCII letters,
@@ -1019,7 +1042,9 @@ mod linux {
             var_os("XDG_DATA_HOME").as_deref(),
             var_os("XDG_DATA_DIRS").as_deref(),
         );
-        let id = desktop_id(package, appimage.as_deref(), &dirs);
+        // The running program's own path (`/proc/self/exe`), not the environment.
+        let exe = std::env::current_exe().ok();
+        let id = desktop_id(package, appimage.as_deref(), exe.as_deref(), &dirs);
         // No paths: they name the user's home folder.
         if appimage.is_some() {
             if id == package.name {
@@ -1040,10 +1065,12 @@ mod linux {
         };
         let (wake, woken) = mpsc::channel::<()>();
         let watched = app.clone();
-        let mut bus = Bus::new(app_id(app.package_info()));
+        let package = app.package_info().clone();
         let spawned = std::thread::Builder::new()
             .name("logout-hold".into())
             .spawn(move || {
+                // Reads the user's folders, so not on the thread that installs it.
+                let mut bus = Bus::new(app_id(&package));
                 let mut held = None;
                 while woken.recv().is_ok() {
                     // Only the latest state matters.
@@ -1131,9 +1158,9 @@ mod linux {
 mod tests {
     use super::{
         checked_reason, desktop_id, end_reply, end_request, exec_program, fail_open, held_reason,
-        open_page, page_started, reconcile, refuse_if_asked, report_unsent, valid_desktop_id,
-        xdg_data_dirs, EndReply, Held, HoldError, LogoutHold, Unsent, FALLBACK_REASON,
-        MAX_DESKTOP_ENTRIES, MAX_DESKTOP_FILE, MAX_REASON,
+        open_page, page_started, reconcile, refuse_if_asked, report_unsent, runs_from_an_appimage,
+        valid_desktop_id, xdg_data_dirs, EndReply, Held, HoldError, LogoutHold, Unsent,
+        FALLBACK_REASON, MAX_DESKTOP_ENTRIES, MAX_DESKTOP_FILE, MAX_REASON,
     };
     use crate::{Started, MAIN_WINDOW};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1667,11 +1694,11 @@ mod tests {
             crate_name: "dewee-desktop",
         };
         assert_eq!(
-            desktop_id(&package(product("tauri.conf.json")), None, &[]),
+            desktop_id(&package(product("tauri.conf.json")), None, None, &[]),
             "Dewee"
         );
         assert_eq!(
-            desktop_id(&package(product("tauri.beta.conf.json")), None, &[]),
+            desktop_id(&package(product("tauri.beta.conf.json")), None, None, &[]),
             "Dewee Beta"
         );
         // The bundler that names the desktop file this way; a CLI upgrade forces a review.
@@ -1683,6 +1710,13 @@ mod tests {
             lock.contains("'@tauri-apps/cli@2.13.0':"),
             "@tauri-apps/cli changed: check how its bundler names the Linux desktop file"
         );
+    }
+
+    /// The app's own path when it runs from a mounted AppImage.
+    fn mounted() -> Option<&'static std::path::Path> {
+        Some(std::path::Path::new(
+            "/tmp/.mount_Dewee1a2b3c/usr/bin/dewee-desktop",
+        ))
     }
 
     /// A fresh folder of its own under the system's temporary folder, removed on drop.
@@ -1735,7 +1769,10 @@ mod tests {
             "[Desktop Entry]\nName=Actions\nExec=/usr/bin/true\n\n\
              [Desktop Action new]\nExec=\"/opt/apps/Dewee Beta.AppImage\" --new\n",
         );
-        assert_eq!(desktop_id(&package, Some(appimage), &dirs), "Dewee");
+        assert_eq!(
+            desktop_id(&package, Some(appimage), mounted(), &dirs),
+            "Dewee"
+        );
 
         scratch.desktop_file(
             "system",
@@ -1743,7 +1780,7 @@ mod tests {
             "[Desktop Entry]\nExec=\"/opt/apps/Dewee\\sBeta.AppImage\"\n",
         );
         assert_eq!(
-            desktop_id(&package, Some(appimage), &dirs),
+            desktop_id(&package, Some(appimage), mounted(), &dirs),
             "dewee-system",
             "a string-escaped space, quoted"
         );
@@ -1754,7 +1791,7 @@ mod tests {
              Exec = \"/opt/apps/Dewee Beta.AppImage\" %U\nIcon=appimagekit_9e8d_dewee\n",
         );
         assert_eq!(
-            desktop_id(&package, Some(appimage), &dirs),
+            desktop_id(&package, Some(appimage), mounted(), &dirs),
             "appimagekit_9e8d-Dewee Beta",
             "the user's own folder comes first"
         );
@@ -1769,15 +1806,44 @@ mod tests {
             desktop_id(
                 &package,
                 Some(std::path::Path::new("/opt/apps/Dewee.AppImage")),
+                mounted(),
                 &[scratch2.0.join("home")]
             ),
             "Dewee"
         );
         // Not an AppImage: the bundle's id, whatever is integrated.
-        assert_eq!(desktop_id(&package, None, &dirs), "Dewee");
+        assert_eq!(desktop_id(&package, None, mounted(), &dirs), "Dewee");
+        // `APPIMAGE` inherited by a program that does not run from an AppImage (a .deb
+        // install started from one): the bundle's id.
+        for exe in [
+            "/usr/bin/dewee-desktop",
+            "/opt/.mount_elsewhere",
+            "/home/u/.mount_notes/dewee-desktop",
+        ] {
+            let exe = std::path::Path::new(exe);
+            let expected = if exe.starts_with("/home") {
+                "appimagekit_9e8d-Dewee Beta"
+            } else {
+                "Dewee"
+            };
+            assert_eq!(
+                desktop_id(&package, Some(appimage), Some(exe), &dirs),
+                expected,
+                "{exe:?}"
+            );
+        }
+        assert_eq!(desktop_id(&package, Some(appimage), None, &dirs), "Dewee");
+        assert!(runs_from_an_appimage(std::path::Path::new(
+            "/tmp/appimage_extracted_0f1e/usr/bin/dewee-desktop"
+        )));
         // Missing folders are skipped.
         assert_eq!(
-            desktop_id(&package, Some(appimage), &[scratch.0.join("none")]),
+            desktop_id(
+                &package,
+                Some(appimage),
+                mounted(),
+                &[scratch.0.join("none")]
+            ),
             "Dewee"
         );
     }
@@ -1793,8 +1859,14 @@ mod tests {
         };
         let appimage = std::path::Path::new("/opt/Dewee.AppImage");
         let entry = "[Desktop Entry]\nExec=/opt/Dewee.AppImage %U\n";
-        let id =
-            |scratch: &Scratch| desktop_id(&package, Some(appimage), &[scratch.0.join("home")]);
+        let id = |scratch: &Scratch| {
+            desktop_id(
+                &package,
+                Some(appimage),
+                mounted(),
+                &[scratch.0.join("home")],
+            )
+        };
 
         // A matching file whose name is not a plain desktop file id.
         let scratch = Scratch::new("doubt-name");
@@ -1827,6 +1899,73 @@ mod tests {
         );
         scratch.desktop_file("home", "appimagekit_4-Dewee.desktop", &at_limit);
         assert_eq!(id(&scratch), "appimagekit_4-Dewee");
+    }
+
+    #[test]
+    fn a_desktop_file_id_drops_one_desktop_suffix() {
+        let package = tauri::PackageInfo {
+            name: "Dewee".into(),
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        let scratch = Scratch::new("double-suffix");
+        scratch.desktop_file(
+            "home",
+            "sh.dewee.desktop.desktop",
+            "[Desktop Entry]\nExec=/opt/Dewee.AppImage\n",
+        );
+        assert_eq!(
+            desktop_id(
+                &package,
+                Some(std::path::Path::new("/opt/Dewee.AppImage")),
+                mounted(),
+                &[scratch.0.join("home")]
+            ),
+            "sh.dewee.desktop"
+        );
+    }
+
+    /// A FIFO named like a desktop file is skipped, not opened (which would wait for a
+    /// writer).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_file_that_is_not_a_regular_file_is_skipped() {
+        let package = tauri::PackageInfo {
+            name: "Dewee".into(),
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        let scratch = Scratch::new("fifo");
+        scratch.desktop_file(
+            "home",
+            "zz-Dewee.desktop",
+            "[Desktop Entry]\nExec=/opt/Dewee.AppImage\n",
+        );
+        let fifo = scratch.0.join("home/applications/aa-fifo.desktop");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path for the duration of the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let home = scratch.0.join("home");
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let id = desktop_id(
+                &package,
+                Some(std::path::Path::new("/opt/Dewee.AppImage")),
+                mounted(),
+                &[home],
+            );
+            let _ = done.send(id);
+        });
+        assert_eq!(
+            outcome
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the lookup did not wait on the FIFO"),
+            "zz-Dewee"
+        );
     }
 
     #[test]

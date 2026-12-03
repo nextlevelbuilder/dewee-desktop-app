@@ -146,8 +146,10 @@ const ours = () => inhibitors().filter((inhibitor) => inhibitor.app === APP_ID);
 const inhibited = () => sm("org.gnome.SessionManager.IsInhibited", SM[1], "1") === "(true,)";
 const owned = (name) => call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", name).includes("true");
 
-/** The text the shell shows: every label on screen, in order. */
-/** The shell's visible labels; a read that fails (the stage changing under it) is tried again. */
+/**
+ * The text the shell shows: every label on screen, in order. A read that fails (the stage
+ * changing under it) is tried again.
+ */
 async function shellLabels() {
   let labels;
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -324,7 +326,13 @@ function running() {
 }
 
 async function main() {
-  if (!existsSync(DESKTOP_FILE)) throw new Error(`${DESKTOP_FILE} is not installed; install the built .deb first`);
+  if (!existsSync(DESKTOP_FILE)) {
+    throw new Error(
+      options.appimage
+        ? `${DESKTOP_FILE} was not written; integrating the AppImage failed`
+        : `${DESKTOP_FILE} is not installed; install the built .deb first`,
+    );
+  }
   const driverLog = [];
   // The app shares the shell's data folder, as on a desktop: an integrated AppImage's
   // desktop file is there.

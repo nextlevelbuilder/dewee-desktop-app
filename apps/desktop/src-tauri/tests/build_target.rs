@@ -4,7 +4,7 @@
 //! target never come from the environment at run time. The beta overlay changes the app's
 //! identity and nothing else.
 //!
-//! One exception, pinned below: on Linux, `end_session.rs` reads `APPIMAGE`, `HOME`,
+//! One exception, pinned below: on Linux, `src/end_session.rs` reads `APPIMAGE`, `HOME`,
 //! `XDG_DATA_HOME` and `XDG_DATA_DIRS`, only to pick the app id it sends with the logout
 //! inhibit (an integrated AppImage's desktop file). Nothing else may read the environment.
 
@@ -51,8 +51,25 @@ fn the_cloud_target_is_read_only_when_the_app_is_compiled() {
             .collect();
         let name = path.display();
         // No run-time environment read anywhere (`std::env::var`, `var_os` or `vars`),
-        // except the logout inhibit's four, in `end_session.rs`, each read once.
-        if path.ends_with("end_session.rs") {
+        // except the logout inhibit's four, in `src/end_session.rs` itself, each read once.
+        // Nor a way around the check: `std::env` under another name, `var` imported in a
+        // group, or libc's `getenv`.
+        assert!(
+            !text.contains("getenv"),
+            "{name} reads the environment through getenv"
+        );
+        assert!(
+            !text.contains("std::envas") && !text.contains("std::{env"),
+            "{name} names std::env otherwise"
+        );
+        for group in text.split("env::{").skip(1) {
+            let group = group.split('}').next().unwrap_or("");
+            assert!(
+                !group.contains("var"),
+                "{name} imports an environment read in a group"
+            );
+        }
+        if path == manifest_dir().join("src").join("end_session.rs") {
             assert_eq!(
                 text.matches("env::var").count(),
                 1,
