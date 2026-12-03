@@ -680,12 +680,21 @@ async fn switches_between_stored_accounts() {
 async fn relay_errors_keep_the_client_error_codes() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
-    assert_eq!(code(h.manager.agents("../x", None).await), "INVALID_REQUEST");
+    assert_eq!(
+        code(h.manager.agents("../x", None).await),
+        "INVALID_REQUEST"
+    );
 
     h.server.with(|s| s.gateway_on = false);
-    assert_eq!(code(h.manager.agents("ws_acme", None).await), "NOT_IMPLEMENTED");
+    assert_eq!(
+        code(h.manager.agents("ws_acme", None).await),
+        "NOT_IMPLEMENTED"
+    );
     h.server.with(|s| s.suspended = true);
-    assert_eq!(code(h.manager.workspaces(None).await), "TENANT_ACCESS_REVOKED");
+    assert_eq!(
+        code(h.manager.workspaces(None).await),
+        "TENANT_ACCESS_REVOKED"
+    );
     assert!(
         matches!(h.manager.session(), SessionView::SignedIn { .. }),
         "a refusal is not a sign-out"
@@ -1656,9 +1665,17 @@ async fn a_read_the_app_stops_waiting_for_closes_its_request() {
 async fn a_cancel_that_reaches_the_host_before_its_read_still_stops_it() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
+    let sent = || ran_as(&h, "/api/client/v1/workspaces").len();
+    let before = sent();
     h.manager.cancel_read("read-2");
-    assert_eq!(code(h.manager.workspaces(Some("read-2")).await), "CANCELLED");
-    assert!(ran_as(&h, "/api/client/v1/workspaces").is_empty(), "nothing was sent");
+    assert_eq!(
+        code(h.manager.workspaces(Some("read-2")).await),
+        "CANCELLED"
+    );
+    assert_eq!(sent(), before, "nothing was sent");
     assert!(h.manager.workspaces(Some("read-2")).await.is_ok());
-    assert_eq!(code(h.manager.workspaces(Some("../x")).await), "INVALID_REQUEST");
+    assert_eq!(
+        code(h.manager.workspaces(Some("../x")).await),
+        "INVALID_REQUEST"
+    );
 }

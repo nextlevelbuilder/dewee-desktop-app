@@ -254,8 +254,7 @@ impl ClientError {
     /// The app stopped waiting for this read and cancelled it. The WebView has already
     /// moved on, so nobody sees this answer.
     fn cancelled() -> Self {
-        Self::new("CANCELLED", "The app stopped waiting for this.")
-            .with_relay_code("cancelled")
+        Self::new("CANCELLED", "The app stopped waiting for this.").with_relay_code("cancelled")
     }
 
     /// This build keeps no session (demo and beta builds use sample data).
