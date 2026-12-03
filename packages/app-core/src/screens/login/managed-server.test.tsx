@@ -528,11 +528,74 @@ describe("signing out an account the organization excludes", () => {
     await act(async () => out.resolve());
     await failedToLoad();
     expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // The dialog that held focus is gone: focus stays in the card, on its heading.
+    const heading = /^Accounts (on this computer|in this browser)$/;
+    expect(document.activeElement?.textContent).toMatch(heading);
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
     await screen.findByLabelText("Switch to Hoa");
     await settled();
     expect(screen.queryByRole("dialog")).toBeNull();
+    // Try again is gone once the list loads: focus is back on the heading, not lost.
+    expect(document.activeElement?.textContent).toMatch(heading);
     expect(fake.signOut.mock.calls.filter(([id]) => id === THIRD.id)).toHaveLength(0);
+  });
+
+  it("does not take focus back after the person blurred it", async () => {
+    const fake = storing([OTHER], undefined, 20);
+    const list = scripted(fake);
+    const loads = list.getMockImplementation();
+    list.mockImplementation(async () => {
+      throw new Error("store unavailable");
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), fake.adapter);
+    await failedToLoad();
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    await settled();
+    // The person clicks an empty part of the page, then Try again with the pointer.
+    retry.blur();
+    await settled();
+    if (loads) list.mockImplementation(loads);
+    fireEvent.click(retry);
+    await screen.findByLabelText("Switch to Minh · Other");
+    await settled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("leaves focus the person moved out of the accounts card where it is", async () => {
+    const out = deferred();
+    const fake = storing([OTHER, THIRD], async (id, drop) => {
+      await out.promise;
+      drop(id);
+    });
+    const list = scripted(fake);
+    renderLogin(invalid({ excludedAccounts: [] }), fake.adapter);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out and remove Hoa" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    // Elsewhere on the page.
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      outside.focus();
+      await settled();
+      await remove("Minh · Other");
+      // The removal's own check reads the list; the reload after it fails.
+      list
+        .mockImplementationOnce(async () => [THIRD])
+        .mockImplementationOnce(async () => {
+          throw new Error("store unavailable");
+        });
+      outside.focus();
+      await settled();
+      await act(async () => out.resolve());
+      await failedToLoad();
+      await settled();
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
   });
 
   it("keeps saying a removal failed through a failed reload", async () => {
