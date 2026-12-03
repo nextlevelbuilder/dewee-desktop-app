@@ -16,9 +16,9 @@ precache.addToCacheList(self.__WB_MANIFEST);
 // A page also asks a waiting worker whether it precaches the page's own entry script
 // (PRECACHES, answered on the port sent with it), to tell whether the page already runs the
 // waiting version. Asking this worker, not fetching `/sw.js`, keeps the question away from
-// the active worker: a fetch it serves just after SKIP_WAITING restarts it, and Chromium
-// then holds the waiting worker's activation until it is idle again, well past the page's
-// fallback.
+// the active worker. A fetch it serves within about 20 ms of SKIP_WAITING restarts it, and
+// the waiting worker's activation was then observed to be held well past the page's fallback
+// (inferred from timing in CI traces, not from Chromium's source).
 self.addEventListener("message", (event) => {
   const data: unknown = event.data;
   if (typeof data !== "object" || data === null) return;
