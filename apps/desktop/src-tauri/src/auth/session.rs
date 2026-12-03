@@ -1313,7 +1313,14 @@ impl SessionManager {
                 .ok_or(AuthFailure::Failed)?;
             if self.is_marked(&record) {
                 // Already signed out; only the local deletion is waiting for the store.
-                return Ok(Some(SignedOutNotice::LocalCopyPending));
+                // The mark may exist only in memory (its tombstone write failed): write it
+                // again and say whether a restart could still bring the account back.
+                let removal = if self.save_tombstones() {
+                    Removal::Marked
+                } else {
+                    Removal::Kept
+                };
+                return Ok(notice_for(removal));
             }
             notice = notice_for(self.remove_stored(&record).await);
             (self.host.resolve_issuer)("self-hosted", &record.issuer)

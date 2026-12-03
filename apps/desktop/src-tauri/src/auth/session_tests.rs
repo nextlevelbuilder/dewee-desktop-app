@@ -2359,6 +2359,55 @@ async fn a_stored_account_that_could_not_be_marked_says_it_may_come_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn signing_out_an_unmarked_account_again_says_whether_it_is_marked_now() {
+    let blocker = test_path();
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    std::fs::write(&blocker, "a file where the app data directory should be").unwrap();
+    let h = Harness::build_with(
+        FakeServer::start().await,
+        MemoryStore::default(),
+        Browser::Approve,
+        Duration::from_secs(10),
+        blocker.join("signed-out-accounts.json"),
+        false,
+    );
+    let (lan, minh) = lan_stored_minh_active(&h).await;
+    h.store.refuse_delete.store(true, Ordering::SeqCst);
+    assert_eq!(
+        h.manager.sign_out(&lan.id).await.unwrap(),
+        Some(SignedOutNotice::LocalCopyKept)
+    );
+    // Still not recorded: the repeat says so, rather than claiming the copy is marked.
+    assert_eq!(
+        h.manager.sign_out(&lan.id).await.unwrap(),
+        Some(SignedOutNotice::LocalCopyKept)
+    );
+    assert_eq!(h.manager.accounts().await.unwrap(), vec![minh.clone()]);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+
+    // Once the record can be read and written again, the repeat says the copy is marked,
+    // and the next start never lists it.
+    std::fs::remove_file(&blocker).unwrap();
+    assert_eq!(h.manager.accounts().await.unwrap(), vec![minh.clone()]);
+    assert_eq!(
+        h.manager.sign_out(&lan.id).await.unwrap(),
+        Some(SignedOutNotice::LocalCopyPending)
+    );
+    h.store.refuse_delete.store(false, Ordering::SeqCst);
+    let next = h.restart();
+    next.manager.restore().await;
+    next.manager.confirm().await;
+    assert!(next
+        .manager
+        .accounts()
+        .await
+        .unwrap()
+        .iter()
+        .all(|a| a.id != lan.id));
+    let _ = std::fs::remove_dir_all(blocker);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stored_account_whose_sign_in_cannot_be_read_is_not_signed_out() {
     let h = Harness::new(Browser::Approve).await;
     let (lan, _minh) = lan_stored_minh_active(&h).await;
