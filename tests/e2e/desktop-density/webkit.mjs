@@ -319,7 +319,19 @@ async function main() {
   seen = await densityOf(page);
   const media = await page.run(`return {
     theme: document.documentElement.dataset.theme ?? "unset",
-    paper: getComputedStyle(document.documentElement).getPropertyValue("--paper").trim(),
+    // The page's --paper and the dark theme's own value, each resolved as a colour by the
+    // engine (it serializes computed colours in a form of its own, not as written).
+    ...(() => {
+      const resolve = (value) => {
+        const probe = document.createElement("i");
+        probe.style.color = value;
+        document.body.append(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      };
+      return { paper: resolve("var(--paper)"), darkPaper: resolve(${JSON.stringify(DARK_PAPER)}) };
+    })(),
     reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
   };`);
   await page.screenshot("compact");
@@ -329,7 +341,7 @@ async function main() {
       seen.density === "compact" &&
       seen.rowY === ROW_Y.compact &&
       media.theme === "dark" &&
-      media.paper === DARK_PAPER &&
+      media.paper === media.darkPaper &&
       media.reducedMotion,
     `${JSON.stringify(seen)}, ${JSON.stringify(media)}; portal color-scheme ${colorScheme}`,
   );
