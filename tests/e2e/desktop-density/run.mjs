@@ -9,8 +9,9 @@
 //   2. The keyboard switches to Compact (arrow key on the radio group): the document and
 //      its spacing tokens follow, with reduced motion and with the dark theme too.
 //   3. Compact is kept on the device across a relaunch of the app (same profile).
-//   4. The kept density is on the document before the page body is parsed, so the first
-//      paint is already Compact (the start-up script from `early-preferences.ts`).
+//   4. The kept density is on the document root before anything is painted: when the
+//      parser inserts <body>, in the first animation frame (which runs before the first
+//      paint), and at DOMContentLoaded (the start-up script from `early-preferences.ts`).
 //   5. Back to Comfortable restores the Comfortable tokens.
 //
 // Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
@@ -165,36 +166,60 @@ async function main() {
   await page.keyboard.press("ArrowRight");
   await sleep(300);
   seen = await densityOf(page);
-  const theme = await page.evaluate(() => document.documentElement.dataset.theme ?? "unset");
+  const media = await page.evaluate(() => ({
+    theme: document.documentElement.dataset.theme ?? "unset",
+    reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+  }));
   await page.screenshot({ path: join(options.out, "compact.png") }).catch(() => {});
   check(
     "2. the arrow key switches to Compact, and the tokens follow (reduced motion, dark)",
-    (await checked(page, COMPACT)) && seen.density === "compact" && seen.rowY === ROW_Y.compact,
-    `${JSON.stringify(seen)}, theme ${theme}`,
+    (await checked(page, COMPACT)) &&
+      seen.density === "compact" &&
+      seen.rowY === ROW_Y.compact &&
+      media.theme === "dark" &&
+      media.reducedMotion,
+    `${JSON.stringify(seen)}, ${JSON.stringify(media)}`,
   );
   await quit();
 
   // 3. and 4. A relaunch on the same device.
   page = await launch("relaunch");
   const atLaunch = await densityOf(page);
-  // Record the root as the body starts, then load the page again: the start-up script must
-  // have set the density by then.
+  // Load the page again with a probe that runs before any of its scripts. It records the
+  // root when the parser inserts <body> (a mutation observer, run before any later script),
+  // in the first animation frame (frame callbacks run before that frame is painted, so this
+  // is what the first paint uses), and at DOMContentLoaded. The start-up script runs in
+  // <head>, so it must have set the density before all three.
   await page.addInitScript(() => {
+    const root = () => document.documentElement?.dataset.density ?? "unset";
+    const seen = {};
+    window.__densityProbe = seen;
     new MutationObserver((_, observer) => {
       if (!document.body) return;
-      window.__densityAtBody = document.documentElement.dataset.density ?? "unset";
+      seen.body = root();
       observer.disconnect();
     }).observe(document, { childList: true, subtree: true });
+    requestAnimationFrame(() => {
+      seen.firstFrame = root();
+    });
+    document.addEventListener("DOMContentLoaded", () => {
+      seen.domContentLoaded = root();
+    });
   });
   await page.reload({ waitUntil: "load" });
-  const atBody = await page.evaluate(() => window.__densityAtBody ?? "not recorded");
+  await sleep(500);
+  const probe = await page.evaluate(() => window.__densityProbe ?? {});
   await openSettings(page);
   check(
     "3. Compact is kept across a relaunch",
     atLaunch.density === "compact" && atLaunch.rowY === ROW_Y.compact && (await checked(page, COMPACT)),
     JSON.stringify(atLaunch),
   );
-  check("4. the kept density is set before the body is parsed (first paint)", atBody === "compact", `at <body>: ${atBody}`);
+  check(
+    "4. the kept density is on the root at <body>, in the first frame and at DOMContentLoaded",
+    probe.body === "compact" && probe.firstFrame === "compact" && probe.domContentLoaded === "compact",
+    JSON.stringify(probe),
+  );
 
   // 5. Back to Comfortable, with the keyboard again.
   await page.getByRole("radio", { name: COMPACT }).focus();
