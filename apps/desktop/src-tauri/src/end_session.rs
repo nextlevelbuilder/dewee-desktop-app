@@ -536,10 +536,19 @@ mod tests {
         unsent.record(old_page + 2, None).unwrap();
         unsent.clear();
         assert_eq!(unsent.reason(), None);
+        // A report the old page sent before it went away arrives after the new page started,
+        // before the new page has reported anything.
+        unsent
+            .record(
+                old_page + 1,
+                Some("Dewee has 1 draft that would be lost.".into()),
+            )
+            .unwrap();
+        assert_eq!(unsent.reason(), None);
         unsent
             .record(new_page + 1, Some("Dewee còn 1 bản nháp.".into()))
             .unwrap();
-        // The old page's report, sent before it went away, arrives late.
+        // Another late one from the old page, after the new page reported.
         unsent.record(old_page + 1, None).unwrap();
         assert_eq!(unsent.reason().as_deref(), Some("Dewee còn 1 bản nháp."));
     }
