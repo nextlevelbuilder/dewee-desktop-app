@@ -90,7 +90,9 @@ async function wd(method, path, body) {
 
 function running() {
   try {
-    execFileSync("pgrep", ["-f", options.app]);
+    // Anchored at the start of the command line: the test's own command line names the app
+    // too (`--app <path>`), and must not count.
+    execFileSync("pgrep", ["-f", `^${options.app.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`]);
     return true;
   } catch {
     return false;

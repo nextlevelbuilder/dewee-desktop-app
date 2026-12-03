@@ -109,8 +109,8 @@ jobs:
         run: |
           # An app the logout test left running would take over this launch (single
           # instance); list it, then stop it.
-          if pgrep -af /usr/bin/dewee-desktop; then
-            pkill -f /usr/bin/dewee-desktop || true
+          if pgrep -af '^/usr/bin/dewee-desktop( |$)'; then
+            pkill -f '^/usr/bin/dewee-desktop( |$)' || true
             sleep 2
           fi
           Xvfb :100 -screen 0 1280x800x24 >"$RUNNER_TEMP/xvfb-density.log" 2>&1 &
