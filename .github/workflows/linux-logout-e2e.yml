@@ -6,8 +6,10 @@ name: Linux logout hold e2e
 # bus: a headless GNOME Shell and gnome-session with an empty session. The WebView is
 # driven through tauri-driver and WebKitWebDriver; the session manager's inhibitors and the
 # shell's log-out screen are read over D-Bus, and logouts are requested with and without
-# unsent work (tests/e2e/desktop-linux-logout/run.mjs). Screenshots, logs and results are kept as an
-# artifact. It runs when the desktop app or the shared packages it is built from change.
+# unsent work (tests/e2e/desktop-linux-logout/run.mjs). The installed .deb then gets
+# the density checks in WebKitGTK (tests/e2e/desktop-density/webkit.mjs, the WebView2 run's
+# five checks). Screenshots, logs and results are kept as artifacts. It runs when the
+# desktop app or the shared packages it is built from change.
 # It is not a required check. workflow_dispatch works once this file is on the default
 # branch.
 on:
@@ -21,6 +23,7 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
       - "tests/e2e/desktop-linux-logout/**"
+      - "tests/e2e/desktop-density/**"
       - ".github/workflows/linux-logout-e2e.yml"
   push:
     branches: [dev]
@@ -32,6 +35,7 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
       - "tests/e2e/desktop-linux-logout/**"
+      - "tests/e2e/desktop-density/**"
       - ".github/workflows/linux-logout-e2e.yml"
   workflow_dispatch:
 
@@ -108,5 +112,32 @@ jobs:
         with:
           name: linux-logout-evidence-${{ matrix.package }}
           path: ${{ runner.temp }}/linux-logout
+          if-no-files-found: warn
+          retention-days: 30
+      # Runs even when the logout test failed (it checks something else on the same build),
+      # but only on a build that succeeded, and once: on the installed .deb (the WebView is
+      # the same in the AppImage).
+      - name: Run the density test (WebKitGTK)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.package == 'deb' }}
+        run: |
+          # An app the logout test left running would take over this launch (single
+          # instance); list it, then stop it.
+          if pgrep -af '^/usr/bin/dewee-desktop( |$)'; then
+            pkill -f '^/usr/bin/dewee-desktop( |$)' || true
+            sleep 2
+          fi
+          Xvfb :100 -screen 0 1280x800x24 >"$RUNNER_TEMP/xvfb-density.log" 2>&1 &
+          export DISPLAY=:100
+          sleep 2
+          dbus-run-session -- node tests/e2e/desktop-density/webkit.mjs \
+            --app /usr/bin/dewee-desktop --out "$RUNNER_TEMP/desktop-density-webkit"
+      - name: Keep the density evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.package == 'deb' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-density-webkit-evidence
+          path: |
+            ${{ runner.temp }}/desktop-density-webkit
+            !${{ runner.temp }}/desktop-density-webkit/device
           if-no-files-found: warn
           retention-days: 30
