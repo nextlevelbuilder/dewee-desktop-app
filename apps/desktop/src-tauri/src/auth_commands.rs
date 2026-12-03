@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, StreamFrame};
-use crate::auth::issuer::Issuer;
+use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::peer;
 use crate::auth::session::{
@@ -39,24 +39,108 @@ impl Session {
     }
 }
 
-/// Development and beta builds show labelled sample data in the WebView, and they share
-/// this app's identifier and secure-store entries with stable builds. They keep no
-/// session, so they never restore, refresh or use a real stored sign-in. The condition
-/// matches the WebView's: `tauri dev`, or `VITE_DEWEE_DEMO=1` in the build environment.
+/// Development builds, and any build with `VITE_DEWEE_DEMO=1`, show labelled sample data in
+/// the WebView. They keep no session, so they never restore, refresh or use a real stored
+/// sign-in. The condition matches the WebView's: `tauri dev`, or `VITE_DEWEE_DEMO=1` in the
+/// build environment.
 fn demo_build(dev: bool, demo_flag: Option<&str>) -> bool {
     dev || demo_flag == Some("1")
 }
 
+/// The stable app's identifier (`tauri.conf.json`).
+const STABLE_IDENTIFIER: &str = "sh.dewee.desktop";
+/// The beta app's identifier (`tauri.beta.conf.json`), so beta keeps its own secure-store
+/// entries, data folder, WebView profile and single-instance lock.
+const BETA_IDENTIFIER: &str = "sh.dewee.desktop.beta";
+
+/// Whether an app identity may sign in to this build's Dewee Cloud: the stable app only to
+/// production and the beta app only to its staging target. A release that applied one half
+/// of the beta build (the target or the identity) and not the other is refused.
+fn identity_fits_target(identifier: &str, staging: bool) -> bool {
+    match identifier {
+        STABLE_IDENTIFIER => !staging,
+        BETA_IDENTIFIER => staging,
+        _ => true,
+    }
+}
+
+/// The session a build keeps, decided before anything touches the secure store: none in a
+/// demo build, else one whose secure-store entries are named by the app identifier (its
+/// own for beta), and an error when the identity does not fit the build's Dewee Cloud.
+fn session_service(
+    demo: bool,
+    identifier: &str,
+    cloud_issuer: &str,
+) -> Result<Option<String>, StartError> {
+    if demo {
+        return Ok(None);
+    }
+    // Any Dewee Cloud other than production is staging, which only beta may sign in to.
+    let staging = cloud_issuer != issuer::PRODUCTION_ISSUER;
+    if !identity_fits_target(identifier, staging) {
+        return Err(StartError::WrongCloud(format!(
+            "{identifier} was built for another Dewee Cloud; this build is not usable"
+        )));
+    }
+    Ok(Some(identifier.to_string()))
+}
+
+/// Why the app cannot start.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// This build's identity and its Dewee Cloud target do not belong together.
+    WrongCloud(String),
+    /// Something else the start needs failed, such as setting up the HTTP client.
+    Setup(String),
+}
+
+impl StartError {
+    /// The technical reason, for the log.
+    pub fn detail(&self) -> &str {
+        match self {
+            StartError::WrongCloud(detail) | StartError::Setup(detail) => detail,
+        }
+    }
+
+    /// What the person is told, naming the app (`app` is its product name).
+    pub fn message(&self, app: &str) -> String {
+        match self {
+            StartError::WrongCloud(_) => format!(
+                "This copy of {app} was built for a different Dewee Cloud, so it cannot \
+                 start. Download {app} again from the Dewee releases page."
+            ),
+            StartError::Setup(_) => format!(
+                "{app} could not start. Open it again; if this keeps happening, download \
+                 {app} again from the Dewee releases page."
+            ),
+        }
+    }
+}
+
+/// The session the app starts with. A build that cannot start gets none, and the reason
+/// to tell the person before it closes.
+pub fn start(created: Result<Session, StartError>) -> (Session, Option<StartError>) {
+    match created {
+        Ok(session) => (session, None),
+        Err(reason) => (Session(None), Some(reason)),
+    }
+}
+
 /// The session manager for this app, with its stored session already loaded so the
 /// first `auth_session` answer is the real one.
-pub fn create(app: &AppHandle) -> Result<Session, String> {
-    if demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO")) {
+pub fn create(app: &AppHandle) -> Result<Session, StartError> {
+    let demo = demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO"));
+    let identifier = &app.config().identifier;
+    let Some(service) = session_service(demo, identifier, issuer::CLOUD_ISSUER)? else {
         return Ok(Session(None));
-    }
+    };
+    // Leaked once, at start, to give the store the `'static` name it keeps for the life of
+    // the process.
+    let service: &'static str = Box::leak(service.into_boxed_str());
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
-        api: Api::new()?,
-        accounts: Accounts::new(Arc::new(KeyringStore::default())),
+        api: Api::new().map_err(StartError::Setup)?,
+        accounts: Accounts::new(Arc::new(KeyringStore::new(service))),
         open_browser: Box::new(move |url: &str| {
             browser::open(
                 browser::SIGN_IN,
@@ -85,6 +169,7 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
         ),
         owner_lookups: peer::for_this_platform(),
         start_page: browser::START_PAGE,
+        secure_store_entry: service,
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();
@@ -294,11 +379,95 @@ pub async fn client_stream(
 #[cfg(test)]
 mod tests {
     use super::{
-        demo_build, forward, from_server, relay_turn, stream_end, ClientError, StreamFrame,
-        StreamRequest, STREAM_END,
+        demo_build, forward, from_server, identity_fits_target, relay_turn, session_service, start,
+        stream_end, ClientError, Session, StartError, StreamFrame, StreamRequest, BETA_IDENTIFIER,
+        STABLE_IDENTIFIER, STREAM_END,
     };
-    use serde_json::json;
+    use crate::auth::issuer::PRODUCTION_ISSUER;
+    use serde_json::{json, Value};
     use std::sync::Mutex;
+
+    /// A Dewee Cloud other than production, as a beta build is compiled with.
+    const STAGING: &str = "https://staging.example";
+
+    fn config(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// The identifiers the host checks are the ones the configs give each app.
+    #[test]
+    fn stable_and_beta_identities_match_their_configs() {
+        let stable = config(include_str!("../tauri.conf.json"));
+        let beta = config(include_str!("../tauri.beta.conf.json"));
+        assert_eq!(stable["identifier"], STABLE_IDENTIFIER);
+        assert_eq!(beta["identifier"], BETA_IDENTIFIER);
+    }
+
+    #[test]
+    fn signs_in_only_where_the_app_identity_belongs() {
+        assert!(identity_fits_target(STABLE_IDENTIFIER, false));
+        assert!(
+            !identity_fits_target(STABLE_IDENTIFIER, true),
+            "stable on staging"
+        );
+        assert!(identity_fits_target(BETA_IDENTIFIER, true));
+        assert!(
+            !identity_fits_target(BETA_IDENTIFIER, false),
+            "beta on production"
+        );
+        assert!(identity_fits_target("example.fork.desktop", false));
+    }
+
+    #[test]
+    fn names_the_secure_store_after_the_app_and_keeps_none_in_a_demo_build() {
+        let stable = session_service(false, STABLE_IDENTIFIER, PRODUCTION_ISSUER);
+        assert_eq!(stable, Ok(Some("sh.dewee.desktop".to_string())));
+        let beta = session_service(false, BETA_IDENTIFIER, STAGING);
+        assert_eq!(beta, Ok(Some("sh.dewee.desktop.beta".to_string())));
+        // Stable compiled with a staging target, and beta with production, refuse to start.
+        assert!(session_service(false, STABLE_IDENTIFIER, STAGING).is_err());
+        assert!(session_service(false, BETA_IDENTIFIER, PRODUCTION_ISSUER).is_err());
+        // A demo build touches no stored sign-in, whatever it was built as.
+        assert_eq!(session_service(true, STABLE_IDENTIFIER, STAGING), Ok(None));
+        assert_eq!(
+            session_service(true, BETA_IDENTIFIER, PRODUCTION_ISSUER),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_build_that_may_not_sign_in_starts_with_no_session_and_says_why() {
+        let refusal = StartError::WrongCloud("built for another Dewee Cloud".to_string());
+        let (session, refused) = start(Err(refusal));
+        assert_eq!(
+            refused.as_ref().map(StartError::detail),
+            Some("built for another Dewee Cloud")
+        );
+        assert!(session.auth().is_err(), "nothing can sign in");
+        assert!(session.relay().is_err(), "nothing can reach a workspace");
+        let (_, refused) = start(Ok(Session(None)));
+        assert_eq!(refused, None);
+    }
+
+    #[test]
+    fn says_a_different_cloud_only_when_that_is_why_the_app_cannot_start() {
+        let wrong = session_service(false, STABLE_IDENTIFIER, STAGING).unwrap_err();
+        assert!(matches!(wrong, StartError::WrongCloud(_)));
+        assert_eq!(
+            wrong.message("Dewee"),
+            "This copy of Dewee was built for a different Dewee Cloud, so it cannot start. \
+             Download Dewee again from the Dewee releases page."
+        );
+        let setup = StartError::Setup("TLS backend unavailable".to_string());
+        assert_eq!(
+            setup.message("Dewee Beta"),
+            "Dewee Beta could not start. Open it again; if this keeps happening, download \
+             Dewee Beta again from the Dewee releases page."
+        );
+        for message in [wrong.message("Dewee"), setup.message("Dewee Beta")] {
+            assert!(!message.contains("  "), "{message}");
+        }
+    }
 
     fn frame(event: &str) -> StreamFrame {
         StreamFrame {
@@ -339,7 +508,7 @@ mod tests {
     #[test]
     fn keeps_no_session_in_demo_builds() {
         assert!(demo_build(true, None), "tauri dev");
-        assert!(demo_build(false, Some("1")), "beta build");
+        assert!(demo_build(false, Some("1")), "a build with the demo flag");
         assert!(!demo_build(false, None), "stable build");
         assert!(
             !demo_build(false, Some("")),

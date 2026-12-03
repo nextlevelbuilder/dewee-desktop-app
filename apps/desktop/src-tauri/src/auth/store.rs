@@ -14,8 +14,6 @@ use sha2::{Digest, Sha256};
 
 use super::secret::Secret;
 
-/// The keychain service name, shared by every entry this app writes.
-pub const SERVICE: &str = "sh.dewee.desktop";
 const INDEX_KEY: &str = "accounts";
 /// Most accounts one device keeps; the list of their ids stays well under any entry cap.
 pub const MAX_ACCOUNTS: usize = 20;
@@ -51,13 +49,13 @@ pub struct KeyringStore {
     service: &'static str,
 }
 
-impl Default for KeyringStore {
-    fn default() -> Self {
-        Self { service: SERVICE }
-    }
-}
-
 impl KeyringStore {
+    /// Entries under `service`, the app's identifier, so stable and beta builds never share
+    /// a sign-in.
+    pub fn new(service: &'static str) -> Self {
+        Self { service }
+    }
+
     fn entry(&self, key: &str) -> Result<keyring::Entry, StoreError> {
         keyring::Entry::new(self.service, key).map_err(|_| StoreError::Unavailable)
     }

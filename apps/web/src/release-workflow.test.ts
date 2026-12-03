@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import workflow from "../../../.github/workflows/release.yml?raw";
 
@@ -40,5 +41,61 @@ describe("web release workflow", () => {
     // The attached release bundle is uploaded before staging's rebuild replaces dist.
     const attach = web.findIndex((s) => s.includes("gh release upload"));
     expect(attach).toBeLessThan(web.indexOf(lastBuild ?? ""));
+  });
+});
+
+describe("desktop release workflow", () => {
+  const desktop = () => steps(job("desktop"));
+  const BETA = "needs.version.outputs.channel == 'beta'";
+
+  it("builds beta as its own app signed in to staging, and stable as before", () => {
+    const build = desktop().find((s) => s.includes("tauri-apps/tauri-action"));
+    expect(build).toBeDefined();
+    // Real sign-in in every desktop build: no demo data.
+    expect(build).not.toContain("VITE_DEWEE_DEMO");
+    // One value, from repository configuration, only for beta; empty (production) otherwise.
+    expect(build).toContain(`VITE_DEWEE_CLOUD_ISSUER: \${{ ${BETA} && vars.DEWEE_STAGING_ISSUER || '' }}`);
+    // The beta identity under the same condition, and nowhere else.
+    expect(build).toContain(
+      `\${{ ${BETA} && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}`,
+    );
+    expect(workflow.match(/--config [^ ]*tauri\.beta\.conf\.json/g)).toHaveLength(1);
+  });
+
+  it("stops a beta release that has no staging issuer before building", () => {
+    const all = desktop();
+    const guard = all.findIndex((s) => s.includes("DEWEE_STAGING_ISSUER") && s.includes("exit 1"));
+    const build = all.findIndex((s) => s.includes("tauri-apps/tauri-action"));
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(build);
+    expect(all[guard]).toContain(`if: ${BETA}`);
+    expect(all[guard]).toContain('if [ -z "$STAGING_ISSUER" ]');
+    // A failing guard fails the release: bash runs it on every runner, and nothing lets it pass.
+    expect(all[guard]).toContain("shell: bash");
+    expect(all[guard]).not.toContain("continue-on-error");
+  });
+
+  it("lets a beta release build only with a staging issuer in the form the app compiles", () => {
+    const guard = desktop().find((s) => s.includes("name: Staging target")) ?? "";
+    const script = guard.split(/\n {8}run: \|\n/)[1]?.replace(/^ {10}/gm, "");
+    expect(script).toBeTruthy();
+    const passes = (issuer: string) =>
+      spawnSync("bash", ["-c", script ?? ""], { env: { ...process.env, STAGING_ISSUER: issuer } }).status === 0;
+    expect(passes("https://staging.example")).toBe(true);
+    expect(passes("https://app-1.staging.example")).toBe(true);
+    for (const bad of [
+      "",
+      "https://app.dewee.sh",
+      "http://staging.example",
+      "https://staging.example/",
+      "https://Staging.example",
+      "https://staging.example:8443",
+      "https://staging.example/path",
+      "https://staging..example",
+      "https://staging.example.",
+      " https://staging.example",
+    ]) {
+      expect(passes(bad), bad).toBe(false);
+    }
   });
 });

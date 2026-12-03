@@ -8,7 +8,7 @@ export const loginMessages = defineMessages({
     lead: "Sign in to Dewee Cloud or to your company's own Dewee server.",
     whereLegend: "Where is your Dewee?",
     cloud: "Dewee Cloud",
-    cloudHint: "dewee.sh · managed by dewee",
+    cloudHint: "{host} · managed by dewee",
     selfHosted: "Self-hosted",
     selfHostedHint: "Your company's server, on-prem or private cloud",
     address: "Server address",
@@ -67,7 +67,8 @@ export const loginMessages = defineMessages({
     noticeLocalCopyPending:
       "You're signed out. Dewee couldn't delete the saved sign-in from {store} yet. It won't sign this account back in, and deletes the copy the next time it can use {store}.",
     noticeLocalCopyKept:
-      "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from {store} or record that it should. If Dewee opens signed in to this account later, sign out again once {store} is unlocked. You can also delete the entries named sh.dewee.desktop in {store}.",
+      "You're signed out here, but this device may still hold the sign-in: Dewee couldn't delete it from {store} or record that it should. If Dewee opens signed in to this account later, sign out again once {store} is unlocked.",
+    noticeDeleteEntries: "You can also delete the entries named {entry} in {store}.",
     noticeRecordUnreadable:
       "Dewee couldn't read its record of signed-out accounts, so it signed out the accounts on this computer to be safe. Sign in again to continue.",
     noticeRecordUnavailable:
@@ -96,7 +97,7 @@ export const loginMessages = defineMessages({
     lead: "Đăng nhập Dewee Cloud hoặc máy chủ Dewee riêng của công ty bạn.",
     whereLegend: "Dewee của bạn ở đâu?",
     cloud: "Dewee Cloud",
-    cloudHint: "dewee.sh · do dewee quản lý",
+    cloudHint: "{host} · do dewee quản lý",
     selfHosted: "Tự vận hành",
     selfHostedHint: "Máy chủ của công ty, tại chỗ hoặc đám mây riêng",
     address: "Địa chỉ máy chủ",
@@ -155,7 +156,8 @@ export const loginMessages = defineMessages({
     noticeLocalCopyPending:
       "Bạn đã đăng xuất. Dewee chưa xóa được thông tin đăng nhập đã lưu trong {store}. Dewee sẽ không đăng nhập lại tài khoản này và sẽ xóa bản lưu vào lần tới dùng được {store}.",
     noticeLocalCopyKept:
-      "Bạn đã đăng xuất ở đây, nhưng thiết bị này có thể vẫn còn giữ thông tin đăng nhập: Dewee không xóa được khỏi {store} và cũng không ghi nhận được việc cần xóa. Nếu sau này Dewee mở ra vẫn đăng nhập tài khoản này, hãy đăng xuất lại khi {store} đã mở khóa. Bạn cũng có thể xóa các mục tên sh.dewee.desktop trong {store}.",
+      "Bạn đã đăng xuất ở đây, nhưng thiết bị này có thể vẫn còn giữ thông tin đăng nhập: Dewee không xóa được khỏi {store} và cũng không ghi nhận được việc cần xóa. Nếu sau này Dewee mở ra vẫn đăng nhập tài khoản này, hãy đăng xuất lại khi {store} đã mở khóa.",
+    noticeDeleteEntries: "Bạn cũng có thể xóa các mục tên {entry} trong {store}.",
     noticeRecordUnreadable:
       "Dewee không đọc được danh sách các tài khoản đã đăng xuất, nên đã đăng xuất các tài khoản trên máy tính này để đảm bảo an toàn. Hãy đăng nhập lại để tiếp tục.",
     noticeRecordUnavailable:

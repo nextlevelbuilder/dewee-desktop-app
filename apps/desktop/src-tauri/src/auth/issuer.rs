@@ -4,8 +4,57 @@
 
 use url::Url;
 
-/// Dewee Cloud's sign-in issuer (the console origin).
-pub const CLOUD_ISSUER: &str = "https://app.dewee.sh";
+/// Dewee Cloud's production sign-in issuer (the console origin).
+pub const PRODUCTION_ISSUER: &str = "https://app.dewee.sh";
+
+/// Dewee Cloud's sign-in issuer in this build. Stable builds use production. A beta build
+/// is compiled with the staging issuer as its cloud target. It is a constant: nothing at run
+/// time, the WebView included, can point Dewee Cloud anywhere else.
+pub const CLOUD_ISSUER: &str = cloud_issuer(option_env!("VITE_DEWEE_CLOUD_ISSUER"));
+
+// A build whose target is not in the form `is_cloud` compares fails to compile, instead of
+// labelling its Dewee Cloud accounts self-hosted.
+const _: () = assert!(
+    is_plain_origin(CLOUD_ISSUER),
+    "the Dewee Cloud target must be a lowercase https origin with no port, path or trailing slash"
+);
+
+/// Whether `origin` is an https origin exactly as `is_cloud` compares it: a host of lowercase
+/// letters, digits, `-` and `.`, with no empty label, port, path or trailing slash.
+const fn is_plain_origin(origin: &str) -> bool {
+    let bytes = origin.as_bytes();
+    let scheme = b"https://";
+    if bytes.len() <= scheme.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < scheme.len() {
+        if bytes[i] != scheme[i] {
+            return false;
+        }
+        i += 1;
+    }
+    // The host starts a label, and may not end one.
+    let mut previous = b'.';
+    while i < bytes.len() {
+        let b = bytes[i];
+        let in_label = b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        if !in_label && !(b == b'.' && previous != b'.') {
+            return false;
+        }
+        previous = b;
+        i += 1;
+    }
+    previous != b'.'
+}
+
+/// The cloud issuer for a build's target: none, or empty, means production.
+const fn cloud_issuer(target: Option<&'static str>) -> &'static str {
+    match target {
+        Some(origin) if !origin.is_empty() => origin,
+        _ => PRODUCTION_ISSUER,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issuer {
@@ -111,6 +160,40 @@ mod tests {
             "not a url",
         ] {
             assert!(Issuer::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn stable_signs_in_to_production_and_beta_to_the_target_it_was_built_with() {
+        assert_eq!(cloud_issuer(None), "https://app.dewee.sh");
+        assert_eq!(cloud_issuer(Some("")), "https://app.dewee.sh");
+        let staging = "https://staging.example";
+        assert_eq!(cloud_issuer(Some(staging)), staging);
+        // This build's issuer is the one its build environment named, fixed at compile time.
+        let built = cloud_issuer(option_env!("VITE_DEWEE_CLOUD_ISSUER"));
+        assert_eq!(CLOUD_ISSUER, built);
+        assert!(Issuer::parse(CLOUD_ISSUER).unwrap().is_cloud());
+    }
+
+    #[test]
+    fn a_cloud_target_must_be_a_plain_lowercase_https_origin() {
+        assert!(is_plain_origin(PRODUCTION_ISSUER));
+        assert!(is_plain_origin("https://app-1.staging.example"));
+        for bad in [
+            "",
+            "https://",
+            "http://staging.example",
+            "https://staging.example/",
+            "https://Staging.example",
+            "https://staging.example:8443",
+            "https://staging.example/path",
+            "https://user@staging.example",
+            "https://staging..example",
+            "https://.staging.example",
+            "https://staging.example.",
+            " https://staging.example",
+        ] {
+            assert!(!is_plain_origin(bad), "{bad:?}");
         }
     }
 

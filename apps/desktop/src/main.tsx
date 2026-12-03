@@ -22,9 +22,10 @@ async function loadSession(locale: () => Locale): Promise<DesktopSession | null>
 }
 
 async function boot(): Promise<void> {
-  // Development and beta builds show labelled demo data; stable builds sign in through
-  // the native host. The condition is a build-time constant, so stable bundles contain
-  // no demo module, and the host keeps its session off in the same builds.
+  // Development builds (and CI checks built with VITE_DEWEE_DEMO=1) show labelled demo
+  // data; stable and beta release builds sign in through the native host. The condition is
+  // a build-time constant, so release bundles contain no demo module, and the host keeps
+  // its session off in the same builds.
   const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
   const preferences = createPreferences(storage, detectLocale(navigator.languages));
   const session = demo ? null : await loadSession(() => preferences.getState().locale);
