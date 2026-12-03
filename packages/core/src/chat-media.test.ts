@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_MEDIA_BYTES,
   MAX_MEDIA_FILENAME,
@@ -9,7 +9,9 @@ import {
   parseMediaRef,
   uploadOfParams,
 } from "./chat-media";
-import { resolveFeature, SERVER_ENTRIES } from "./server-capabilities";
+import { createFixtureTransport } from "./fixture-transport";
+import { recheckOnRefusal, resolveFeature, SERVER_ENTRIES } from "./server-capabilities";
+import { RpcError } from "./transport";
 
 const REF = { path: "/uploads/u1/notes.txt", filename: "notes.txt", mimeType: "text/plain" };
 
@@ -70,5 +72,18 @@ describe("chat media", () => {
     expect(resolveFeature("attachments", { chat: "on" }).availability).toBe("gated");
     expect(resolveFeature("attachments", { chat: "on", "chat.attachments": "off" }).availability).toBe("gated");
     expect(resolveFeature("attachments", { chat: "off", "chat.attachments": "on" }).availability).toBe("gated");
+  });
+
+  it("has the capability map read again when the server refuses an upload", async () => {
+    const recheck = vi.fn();
+    const refusal = new RpcError({ code: "NOT_FOUND", message: "", details: { relayCode: "not_found" } });
+    const inner = createFixtureTransport({
+      "chat.media.upload": () => {
+        throw refusal;
+      },
+    });
+    const transport = recheckOnRefusal(inner, { recheck });
+    await expect(transport.request("chat.media.upload", { file: new Blob(["a"]), fileName: "a.txt" })).rejects.toBe(refusal);
+    expect(recheck).toHaveBeenCalledWith(refusal);
   });
 });

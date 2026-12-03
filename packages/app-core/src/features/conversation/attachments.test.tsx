@@ -172,10 +172,19 @@ describe("composer attachments", () => {
   it("add pasted files, and at most 10 to one message", async () => {
     const { uploads } = setup();
     const pasted = Array.from({ length: 11 }, (_, i) => text(`f${i}.txt`));
-    fireEvent.paste(box(), { clipboardData: { files: pasted } });
+    fireEvent.paste(box(), { clipboardData: { files: pasted, types: ["Files"] } });
     expect(within(files()).getAllByRole("listitem")).toHaveLength(10);
     expect(screen.getByRole("alert").textContent).toContain("up to 10 files");
     await waitFor(() => expect(uploads).toHaveLength(2));
+  });
+
+  it("leave a paste of text with a picture of itself to the text", () => {
+    const { uploads } = setup();
+    fireEvent.paste(box(), {
+      clipboardData: { files: [new File(["png"], "image.png", { type: "image/png" })], types: ["text/plain", "Files"] },
+    });
+    expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+    expect(uploads).toHaveLength(0);
   });
 
   it("speak Vietnamese", async () => {

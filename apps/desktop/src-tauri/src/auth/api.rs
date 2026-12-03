@@ -129,9 +129,10 @@ impl Api {
             .read_timeout(Duration::from_secs(90))
             .build()
             .map_err(|e| e.to_string())?;
-        // A file of up to 10 MiB still has to leave on a slow connection and be stored.
+        // A file of up to 10 MiB still has to leave on a slow connection (about 140 kbit/s
+        // within this bound) and be stored.
         let upload_http = base()
-            .timeout(Duration::from_secs(120))
+            .timeout(Duration::from_secs(600))
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self {

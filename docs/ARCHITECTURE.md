@@ -75,7 +75,7 @@ The composer attaches files only while the `attachments` id is live, which needs
 - **Web.** The page sends the file to the Worker (`/bff/api/workspaces/{id}/chat/media`) with the session's CSRF and account headers, and reports progress as its bytes leave the browser. The Worker reads the body only after the session and CSRF checks, counts its bytes whatever length it declares, and sends the upstream a new form with exactly one `file` part, never the browser's body as sent.
 - **Desktop.** The WebView hands the host the file's bytes (`client_upload`), never a path: the host reads no file the WebView names. The host sends them as a form and reports progress as they leave. The main window leaves file drops to the WebView (`dragDropEnabled: false`), so a dropped file reaches the composer as data and the host is never handed its path.
 - **Memory only.** Files and their references live in memory with the draft and the unsent message. A new conversation, account or workspace, a sign-out on purpose, or leaving the screen stops every upload and drops them. A reference is good only for the turn that uses it, so "Ask again" after a failed run sends the words only.
-- **Not yet.** Camera capture, resumable uploads, previews and playback of sent files, and voice. The server's upload pipeline has no content scan or type allowlist yet; that is tracked upstream, and the client does not work around it.
+- **Not yet.** Camera capture, resumable uploads, previews and playback of sent files, and voice.
 
 ## Federation-ready collaboration
 

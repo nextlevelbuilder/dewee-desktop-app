@@ -268,7 +268,8 @@ export function Composer({
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
               const pasted = [...e.clipboardData.files];
-              if (!attachOn || !pasted.length) return;
+              // Text with a picture of itself (a spreadsheet or document copy) pastes as text.
+              if (!attachOn || !pasted.length || [...e.clipboardData.types].includes("text/plain")) return;
               e.preventDefault();
               files.add(pasted);
             }}
