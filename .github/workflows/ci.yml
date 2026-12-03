@@ -190,14 +190,23 @@ jobs:
           }
           defaults write sh.dewee.desktop ServerOrigin -string https://user.example.com
           policy this_machine_has_no_policy
-          plist="/Library/Managed Preferences/sh.dewee.desktop"
+          # cfprefsd does not write managed preferences, so the file is written as an
+          # administrator's configuration profile would leave it.
+          plist="/Library/Managed Preferences/sh.dewee.desktop.plist"
           sudo mkdir -p "/Library/Managed Preferences"
-          sudo defaults write "$plist" ServerOrigin -string https://ci-preset.example.com
-          sudo defaults write "$plist" ServerCertificatePin -string 'sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
-          sudo defaults write "$plist" AllowUserCertificateTrust -bool false
-          sudo defaults write "$plist" LockServer -bool true
-          sudo chown root:wheel "$plist.plist"
-          sudo chmod 644 "$plist.plist"
+          sudo tee "$plist" > /dev/null <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>ServerOrigin</key><string>https://ci-preset.example.com</string>
+            <key>ServerCertificatePin</key><string>sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</string>
+            <key>AllowUserCertificateTrust</key><false/>
+            <key>LockServer</key><true/>
+          </dict></plist>
+          XML
+          sudo plutil -lint "$plist"
+          sudo chown root:wheel "$plist"
+          sudo chmod 644 "$plist"
           # cfprefsd caches preferences; restart it so the new managed values are read.
           sudo killall cfprefsd || true
           killall cfprefsd || true
