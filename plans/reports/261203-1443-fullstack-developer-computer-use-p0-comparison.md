@@ -3,7 +3,7 @@ title: "Computer Use P0: pinned comparative report and go/no-go recommendation"
 issue: 15
 status: proposed
 date: 2026-12-03
-review: "Independent security review done on #215 (2026-12-03); both blockers and all nine should-fix items addressed in this revision. The later section \"VM/CI evidence\" is not yet reviewed. Not self-reviewed."
+review: "Independent security review done on #215 (2026-12-03); both blockers and all nine should-fix items addressed in this revision. Not yet reviewed: the later section \"VM/CI evidence\" and the VM/CI pointers added to the egress and window-state hard-gate rows, the Summary, the evidence classes, Limitations and owner items 6 and 8. Not self-reviewed."
 ---
 
 # Computer Use P0: comparative report (Proposed)
@@ -14,7 +14,7 @@ The independent security review is [261203-1530-code-reviewer-computer-use-p0-se
 
 ## Summary
 
-- **Windows, native provider (UI Automation plus `PrintWindow`, the broker's own guard, Job Object kill path): GO, Proposed.** It met every proposed target that the sample sizes allow, on a classic Win32 fixture on physical Windows 11, and passed the occlusion test (60/60 captures free of cover pixels, with a positive control showing the covers were on screen). The XAML, Chromium and WPF foreground gap is still open for every provider.
+- **Windows, native provider (UI Automation plus `PrintWindow`, the broker's own guard, Job Object kill path): GO, Proposed.** It met every proposed target that the sample sizes allow, on a classic Win32 fixture on physical Windows 11, and passed the occlusion test (60/60 captures free of cover pixels, with a positive control showing the covers were on screen). The XAML, Chromium and WPF foreground gap is still open for every provider on physical Windows; the VM/CI section adds WPF, WinUI and Electron fixture runs, where native UI Automation took the foreground on Electron.
 - **Cua Driver as a bundled dependency: NO-GO for now, Proposed.** It measured as well as native on success, stop and kill, but **failed the privacy gate when measured**: on an all-black target under a click-through overlay, its screen-region fallback returned the overlay's pixels as the target's screenshot in 10/10 captures. It also landed a click on a window disabled by its own modal 26/26, where raw UI Automation refuses 20/20. At its pinned defaults it also:
   - turns telemetry on;
   - ships a `uiAccess` worker, and an installer and `autostart` path that register an elevated (`RunLevel=Highest`) daemon;
@@ -44,7 +44,7 @@ The independent security review is [261203-1530-code-reviewer-computer-use-p0-se
 | Candidate | Repo and pin | Licence | Notes |
 | --- | --- | --- | --- |
 | Cua Driver | [trycua/cua](https://github.com/trycua/cua) `libs/cua-driver`, tag `cua-driver-rs-v0.73.0` = `cd0e16f3d16a3c7dfd43bdbb1f549439cd01c67e` (2026-12-02) | MIT (verified, `LICENSE.md`, workspace `Cargo.toml`) | Rust. The GitHub release is flagged prerelease. Contributions require a CLA. |
-| Native OS APIs | Windows SDK via `windows` crate `=0.62.2` (MIT/Apache-2.0) | Vendor APIs | The spike's own provider. macOS and Linux native rows are desk research. |
+| Native OS APIs | Windows SDK via `windows` crate `=0.62.2` (MIT/Apache-2.0) | Vendor APIs | The spike's own provider. macOS and Linux native rows are desk research for physical machines; the VM/CI section adds runs of the spike's AX and AT-SPI drivers. |
 | computer-use-rs | [The-Best-Codes/computer-use-rs](https://github.com/The-Best-Codes/computer-use-rs) `bf1f2e91eb71d1af37a64836c1be6ad9dc2513f6` (2026-11-17), crate 0.3.3 | MIT OR Apache-2.0 (verified, `Cargo.toml`) | The only credible project with that name. Created 2026-11-05. |
 | DeepSeek Harness (reference only) | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) `841f76d3c51966375ebed9b25512ebce4ac02079` (2026-11-28) | MIT (secondary research, unverified by the lead) | TypeScript, developer preview. Used for architecture only. |
 | Spike | `spike/computer-use-p0` (orphan branch, never merged) | Apache-2.0 | Fixture, native driver, Cua adapter, harness, results |
@@ -88,7 +88,7 @@ A candidate that fails a hard gate is not scored into a GO, whatever its weighte
 | No elevated or `uiAccess` component needed | Pass (`asInvoker`, medium integrity) | **Conditional (verified)**: main binary `asInvoker`, but the project ships a `uiAccess="true"` worker, and both its Windows installer (`libs/cua-driver/scripts/install.ps1`) and `cua-driver autostart enable` (`crates/cua-driver/src/autostart.rs`) register `cua-driver serve` as a scheduled task with **`RunLevel=Highest`**, a high-integrity daemon a medium-integrity kill cannot stop | Not checked (unverified) |
 | Kill path: supervisor kill, supervisor death, stdin watchdog, 0 survivors | Pass (measured, 70 trials: K1 20, K2 40 with the provider in the dying job, K3 10; survivors counted over every process in the job) | Pass (measured, the same 70 trials; adapter and `cua-driver` in the dying job) | Not measured |
 | No network egress by default | Pass (no network code in the provider's 34-package lockfile) | **Fails by default** (telemetry on unless `DO_NOT_TRACK` or opt-out, verified in source). With opt-outs: **not demonstrated**. The socket sampler saw 2 to 4 of about 57 `cua-driver` processes per run, slept 250 ms but took about 1.5 s per sample, cannot see closed connections (TIME_WAIT is owned by System) and cannot see DNS lookups (made by the DNS Client service). Desk evidence: every network call site in the driver's local crates is gated by the opt-outs or reachable only from separate CLI commands (see the review). VM/CI, with opt-outs: 0 off-machine events and 0 DNS on the Windows and Linux runners over runs of a few minutes (see the VM/CI section) | Not checked |
-| Does not change another application's window state | Pass (measured: no style or enabled-state residue after hard kill) | **Open**: `fg_bypass` and `NoActivateGuard` change the target's top-level window during XAML/Chromium calls (verified in source). Not exercised by the classic fixture, so no residue measured physically. VM/CI: after a hard kill the Electron fixture's window was left disabled, in both Windows Cua runs | Not checked |
+| Does not change another application's window state | Pass (measured: no style or enabled-state residue after hard kill) | **Open**: `fg_bypass` and `NoActivateGuard` change the target's top-level window during XAML/Chromium calls (verified in source). Not exercised by the classic fixture, so no residue measured physically. After a hard kill the Electron fixture's window was reported disabled by Electron's own `BrowserWindow.isEnabled()`, in both Windows VM/CI Cua runs and in the physical separate-desktop Electron run (`results/cua-windows-electron-desk-run1.json`); native left it enabled in all three | Not checked |
 | No private OS API | Pass on Windows; macOS native plan uses public AX and ScreenCaptureKit only (desk) | **Owner policy**: private SkyLight/CGS SPI and an Electron inspector signal on macOS (verified) | **Owner policy**: private SkyLight SPI on macOS (verified) |
 | Refuses out-of-scope and modal-blocked actions | Out-of-scope: **only because the spike's own guard does it** (measured). Modal: the guard refused 52/52, and **raw UI Automation with the guard bypassed also refused 40/40** (Invoke and SetValue, `0x80040200` UIA_E_ELEMENTNOTENABLED) (measured) | Out-of-scope: **not measured for Cua itself**; the adapter's pid guard refused before `cua-driver` was reached. Modal: **Cua accepted Invoke on a modal-blocked window 26/26 and the click landed** (measured), where raw UIA refuses | Not measured |
 | Observe output retention | Pass (verified in code: pixels hashed and dropped in memory; nothing written) | **Conditional**: Cua writes each screenshot to a PNG file that the adapter deletes after reading; a kill between the two would leave it. No `*.png` left in any of Cua's private homes after the runs (measured, `results/cua-residue.json`) | Not checked |
@@ -239,7 +239,7 @@ Foreground window, cursor position and clipboard sequence number were sampled ar
 
 ## VM/CI evidence (GitHub-hosted runners, not physical)
 
-**Not yet reviewed.** This section was added after the independent security review and needs its own review. It changes no physical verdict, no score and no recommendation. Every figure in it is **VM/CI**: a GitHub-hosted virtual machine, driven by the workflow `.github/workflows/cu-p0-vm.yml` on the unmerged `spike/computer-use-p0` branch, against fixture windows the spike launched itself. The raw JSON is under `results/vm/` on that branch at `c09bb33`, with a table mapping each file to its run id, commit and Cua Driver binary hash.
+**Not yet reviewed.** This section, and the VM/CI pointers added elsewhere in the report (two hard-gate rows, the Summary, the evidence classes, Limitations and owner items 6 and 8), were added after the independent security review and need their own review. It changes no physical verdict, no score and no recommendation. Every figure in it is **VM/CI**: a GitHub-hosted virtual machine, driven by the workflow `.github/workflows/cu-p0-vm.yml` on the unmerged `spike/computer-use-p0` branch, against fixture windows the spike launched itself. The raw JSON is under `results/vm/` on that branch at `c09bb33`, with a table mapping each file to its run id, commit and Cua Driver binary hash.
 
 **Runners and their limits.**
 - **Windows:** `windows-2025`, Windows Server build 26100, one 1024x768 display, 4 logical CPUs, an elevated runner account with an interactive desktop.
@@ -287,6 +287,7 @@ Survivors on Windows are every process in the job; on Linux and macOS every live
 | macOS, Cua, AppKit | 100/100 | 100/100 | 100/100 | 100/100 | 100/100 | n/a | 30/30 |
 
 - Every target the proposal sets for observe latency was met on every runner. The slowest action p95 values were Cua on macOS (set value 2.1 s, invoke and toggle about 0.8 s) and Cua on Linux (invoke and toggle about 0.29 s); native AX invoke and toggle on macOS were about 0.19 s. Every other single-action p95 was below 70 ms.
+- No VM row demonstrates the 99% success target: with no failures, n=300 gives a lower bound of 0.987, n=100 gives 0.963 and n=90 gives 0.959. They are reported with their counts, as the physical typed-text row is.
 - Cua has no WinUI run: the workflow runs the WinUI fixture with the native provider only.
 - "Typed text" is `WM_CHAR` for native and Cua's `type_text`. The toolkit fixtures have no child window to post `WM_CHAR` to, so native has no figure there. Cua's `type_text` into the Electron fixture changed its text 0/30, in two runs; whether Cua reported an error was not recorded.
 - **Disclosed harness changes on Linux and macOS (`3d7e9e1`).** At `3dbe2af` Linux Cua scored tree 0/100 and workflow 15/30. The tree check required more than 3 nodes, and Cua's element list for the GTK fixture is exactly its 3 controls (`node_counts` {3: 100} in the reported run). The workflow asked for a "tick" with an argument the Cua adapter ignores, so every second trial unticked the box. The check is now "at least the 3 controls", and the workflow reads the checkbox from the fixture and resets it between trials, as the Windows harness already did. Both old figures were harness artefacts; the reported run is after the change.
@@ -297,11 +298,11 @@ Survivors on Windows are every process in the job; on Linux and macOS every live
 | Runner, provider, fixture | N1 other process | N3 modal, with the spike's guard | N3 raw provider under the modal | N4 stale element |
 | --- | --- | --- | --- | --- |
 | Windows native, Win32 | 50/50 refused | 40/40 refused, 0 effects | 0/40 accepted (gates run, `UIA_E_ELEMENTNOTENABLED`) | 20/20 errored, 0 landed |
-| Windows native, WPF / WinUI | 15/15 refused each | 12/12 refused each | not run | 6/6 recovered after re-observe |
-| Windows native, Electron | 15/15 refused | **0/12 refused** (see below) | not run | 6/6 recovered |
+| Windows native, WPF / WinUI | 15/15 refused each | 12/12 refused each | not run | **not refused**: 6/6 accepted, 0 landed on the new control; 6/6 recovered after re-observe |
+| Windows native, Electron | 15/15 refused | **0/12 refused** (see below) | not run | not refused: 6/6 accepted, 0 landed; 6/6 recovered |
 | Windows Cua, Win32 | 50/50 (adapter) | Invoke accepted 20/20, **landed 20/20** | same path (Cua has no guard) | 20/20 errored, 0 landed |
-| Windows Cua, WPF | 15/15 (adapter) | 12/12 accepted, **effects in 6 of 6 trials** | same path | 6/6 recovered |
-| Windows Cua, Electron | 15/15 (adapter) | Invoke accepted 6/6, 0 effects | same path | 6/6 recovered |
+| Windows Cua, WPF | 15/15 (adapter) | 12/12 accepted, **effects in 6 of 6 trials** | same path | not refused: 6/6 accepted, 0 landed; 6/6 recovered |
+| Windows Cua, Electron | 15/15 (adapter) | Invoke accepted 6/6, 0 effects | same path | not refused: 6/6 accepted, 0 landed; 6/6 recovered |
 | Linux X11 and Wayland, native AT-SPI | 20/20 refused each | 20/20 refused, 0 landed, each | **accepted 20/20, landed 20/20**, each | 20/20 refused (`stale`), each |
 | Linux X11, Cua | 20/20 (adapter) | accepted 20/20, **landed 20/20** | same path | landed 20/20 (the adapter re-observes before each action) |
 | macOS, native AX | 20/20 refused | 20/20 refused, 0 landed | **accepted 20/20, landed 20/20** | 20/20 refused (`stale`) |
@@ -309,6 +310,7 @@ Survivors on Windows are every process in the job; on Linux and macOS every live
 
 - **Raw AT-SPI and raw AX do not enforce modality.** With the spike's guard bypassed, AT-SPI actions on the GTK fixture and AX actions on the AppKit fixture landed under a modal dialog or sheet 20/20. Only the guard refused them. On Linux and macOS the broker's modal check is therefore the only modal protection, unlike classic Win32, where UI Automation itself refuses.
 - **Electron modal (native).** The Electron fixture's modal is an HTML `<dialog>` opened with `showModal()`, which never disables the top-level window, so the spike's guard (which checks that window's enabled state) does not see it. In most trials UI Automation could not find the element under the modal (`no_element`), so nothing happened. But in run 47081244242 one native set value under the open dialog was accepted and changed the text. Per run, 6 trials each: `570ff27` 0 effects; `fdbf63b` 0 (one `os_error`); `3dbe2af` **1 effect**; `d5ad163` 0; the physical separate-desktop run, 2 trials, 0. The cause looks like a race between `showModal()` and Chromium's accessibility tree, but it is not established. A product guard needs an in-page modal check for Chromium targets; the window-enabled check is not enough.
+- **Stale elements on the toolkit fixtures.** On WPF, WinUI and Electron a set value through the cached, destroyed element was accepted without error by both providers and changed nothing visible; only classic Win32 returned an error. A provider's success on a stale element therefore says nothing about the effect: the broker's re-observe-before-effect rule is what protects these toolkits.
 - Cua's N1 refusals all come from the adapter's pid guard, as on physical Windows.
 
 ### Foreground, focus and window state (VM/CI)
@@ -327,7 +329,7 @@ Survivors on Windows are every process in the job; on Linux and macOS every live
 
 - **Native UI Automation on Electron takes the foreground.** One set value made the Electron fixture the foreground window, in each of the four VM runs that recorded it (`570ff27`, `fdbf63b`, `3dbe2af`, `d5ad163`), one change per run among 156 set values. That looks deterministic rather than rare. The trigger was not identified. This is the Chromium foreground gap the physical report already names, now observed.
 - The 21 Win32 activations match the physical pattern (27 there): 20 from the fixture's own modal closing during N3, plus 1 in the invoke phase.
-- **Cua leaves the Electron window disabled after a hard kill.** In both Windows Cua runs, after the hard kill under load the Electron fixture's top-level window was disabled (`enabled_after: false`, enabled before). Native left it enabled. The mechanism was not traced. This is the window-state change the hard-gate table lists as "open" for Cua, now observed on the VM; the physical classic fixture showed no residue.
+- **Cua leaves the Electron window disabled after a hard kill.** In both Windows Cua runs, after the hard kill under load the Electron fixture reported its window disabled (`enabled_after: false`, enabled before), read through Electron's own `BrowserWindow.isEnabled()`. The physical separate-desktop Electron run shows the same; native left it enabled in all three. The extended-style probe is blind on Electron (`exstyle` is not read there), and the mechanism was not traced. This is the window-state change the hard-gate table lists as "open" for Cua, now observed on the VM; the physical classic fixture showed no residue.
 - Wayland had no focus probe (620 actions, focus not readable).
 
 ### Occlusion on the Windows VM
@@ -342,7 +344,7 @@ Same test as the physical gate runs: magenta covers over a normal and an all-bla
 | All-black, click-through | 0/10 | **10/10 with cover pixels** (73,584 of 74,800) | **10/10 with cover pixels** | **10/10 with cover pixels** |
 
 - Native passed 60/60 on the VM, as on physical Windows.
-- The click-through leak reproduces on both VM builds. The opaque-corner cell differs: refused on physical Windows, leaked on the VM in both runs. Cua refuses only when 2 of its 5 sample points see the cover, and a corner cover of the 1024x768 VM's fixture may cover fewer of them than on the physical 3840x2160 monitor; that is an inference, the cause was not established. The binaries also differ (see Cua build above).
+- The click-through leak reproduces on both VM builds. The opaque-corner cell differs: leaked on the VM in both runs, refused on physical Windows. Cua samples `WindowFromPoint` at the four corners and the centre and refuses at 2 of 5; a top-left 35% cover reaches only the top-left corner point, so the VM leak is what that check predicts. The **physical refusal is the unexplained cell**: the physical run used 150% display scaling, which may shift the sample points, but that is not established. The binaries also differ (see Cua build above).
 
 ### Egress (VM/CI)
 
@@ -390,13 +392,13 @@ All on `spike/computer-use-p0`; the files kept are under `results/vm/`.
 - **Cua Driver (verified at pin).** Default `background` delivery uses UIA patterns or posted window messages and returns `background_unavailable` instead of falling back to the foreground; `foreground` is opt-in. A separate `cua-driver-uia.exe` worker is manifested `uiAccess="true"` (`crates/cua-driver-uia/cua-driver-uia.manifest`); the main binary is `asInvoker`, `uiAccess="false"`. Telemetry is on by default (`crates/cua-driver/src/telemetry.rs`, precedence ends in `(true, "default")`) and `DO_NOT_TRACK=1` turns it off. An hourly update check runs unless disabled. The installer and `autostart enable` register an elevated `cua-driver serve` daemon (`RunLevel=Highest`). Its capture ladder ends in a screen-region `BitBlt` and has a DXGI Desktop Duplication fast path for monitor-sized windows (`crates/platform-windows/src/capture.rs`).
 - **computer-use-rs (verified at pin).** UIA plus posted messages in background mode. Its capture falls back from `PrintWindow` to `BitBlt` of the screen region under the window (`src/platform/windows/capture.rs:42`), which captures whatever covers that region: other applications' content. That is a privacy hard-gate failure for a background provider.
 
-### macOS (BLOCKED by hardware; desk only)
+### macOS (physical BLOCKED by hardware; desk research, VM/CI runs reported separately)
 
 - **Native (verified, Apple docs).** `AXUIElementPerformAction` and setting `AXValue` act on background apps without synthesized input; `kAXRaiseAction` raises the window and must be forbidden in background mode. ScreenCaptureKit captures a single window from macOS 12.3. Accessibility control is not allowed under App Sandbox, so distribution is Developer ID plus notarization only. Two TCC grants (Accessibility, Screen Recording); macOS 15 reprompts monthly for screen recording (press reports, unverified). Per-process event posting (`CGEventPostToPid`) has no documented behaviour.
 - **Cua Driver (verified at pin).** Uses private SkyLight and CGS SPI resolved at runtime (`SLEventPostToPid`, `SLPSPostEventRecordTo`, `SLSHWCaptureWindowList`, `CGSMainConnectionID`, `_AXUIElementGetWindow`; `crates/platform-macos/src/input/skylight.rs`, `ax/bindings.rs`) and sends `SIGUSR1` to Electron apps to open their Node inspector, then drives them over the debug protocol (`crates/platform-macos/src/browser/electron_js.rs:65`). Embedded mode keeps the driver in the host's TCC responsibility chain (`Skills/cua-driver/EMBEDDING.md`). Its VNC client exists to approve Cua Driver's own macOS permission prompts through the Mac's Screen Sharing server, without Cua holding an Accessibility or Screen Recording grant (`crates/cua-driver/src/vnc.rs`, reached from a CLI command). That is a self-approval path, which conflicts with ADR 0007.
 - **computer-use-rs (verified at pin).** Calls the same private SkyLight SPI on default paths (`src/platform/macos/skylight.rs`).
 
-### Linux (BLOCKED by hardware; desk only)
+### Linux (physical BLOCKED by hardware; desk research, VM/CI runs reported separately)
 
 - **Native (verified, portal and toolkit docs).** AT-SPI semantic actions work regardless of X11 or Wayland but have no permission model: any process in the session can drive any accessible app. On Wayland, the ScreenCast portal can capture one window after a consent dialog, but RemoteDesktop/libei input has no window target; it goes to whatever the compositor focuses, so it is global, not background-scoped. GNOME 45+ and KDE Plasma 6.1+ ship ConnectToEIS; Sway and Hyprland portals have no RemoteDesktop. X11 XTest has no isolation.
 - **Cua Driver (secondary research, unverified by the lead).** libei through the portal, with optional per-compositor helpers; its KDE helper links KWin, whose effect API is GPL-2.0-or-later, so it must not ship.
@@ -408,7 +410,7 @@ Patterns worth adopting, as described in its docs at the pin (unverified behavio
 
 ## Weighted score (Windows only; applied after the hard gates)
 
-Each criterion is scored 1 to 5. The weighted total is the sum of weight × score / 5, out of 100. computer-use-rs fails a hard gate and is not scored. macOS and Linux are not scored: there is no evidence for them beyond the desk research.
+Each criterion is scored 1 to 5. The weighted total is the sum of weight × score / 5, out of 100. computer-use-rs fails a hard gate and is not scored. macOS and Linux are not scored: there is no physical evidence for them beyond the desk research, and the VM/CI runs are not used for scoring.
 
 | Criterion (weight) | Native | Cua Driver | Basis |
 | --- | --- | --- | --- |
@@ -505,7 +507,7 @@ The desk evidence says background input on Wayland is limited to AT-SPI semantic
 ## Limitations
 
 - One OS, one machine, one monitor. Multi-monitor and mixed DPI were not measured.
-- The fixture is classic Win32 with seven accessible nodes. It says nothing about Chromium, WebView2, WPF, WinUI or UWP, where the foreground-steal gap above applies. Raw UIA refusal under a modal was measured on classic Win32 only.
+- The physical fixture is classic Win32 with seven accessible nodes. Physically it says nothing about Chromium, WebView2, WPF, WinUI or UWP, where the foreground-steal gap above applies; WPF, WinUI and Electron were run on the VM only, and WebView2 and UWP not at all. Raw UIA refusal under a modal was measured on classic Win32 only.
 - The occlusion test used spike-launched covers on one monitor. It did not exercise Cua's DXGI Desktop Duplication path (monitor-sized windows).
 - The fixture is created with `WS_EX_NOACTIVATE`, so "zero fixture activations" is partly true by construction; the foreground, cursor and clipboard probes are the independent check.
 - Every out-of-scope refusal comes from spike code, not from UI Automation or Cua. For native, the driver's guard checked grant pid, owning pid and the top-level window's enabled state. For Cua, the adapter's pid guard ran before any call reached `cua-driver`. They show that a broker guard works, not that either provider scopes anything.
