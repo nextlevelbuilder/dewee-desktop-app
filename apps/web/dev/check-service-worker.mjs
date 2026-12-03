@@ -353,11 +353,16 @@ async function replayUpdateRace() {
       "no-cors",
       "fetch-event",
     ]),
-    ...["/bff/session", "/bff/api/workspaces/w1/chat/stream", "/not-precached.txt", "/assetsx/a.js", "/icons/a:bb(c)*.png"].map((path) => [
-      `${ORIGIN}${path}`,
-      "cors",
-      "network",
-    ]),
+    // A different name where the `:` stands: a bare `:b` would be a URLPattern named group
+    // and match it, so this catches a `:` left unescaped.
+    ...[
+      "/bff/session",
+      "/bff/api/workspaces/w1/chat/stream",
+      "/not-precached.txt",
+      "/assetsx/a.js",
+      "/icons/a:bb(c)*.png",
+      "/icons/aZZ+(c)*{d}.png",
+    ].map((path) => [`${ORIGIN}${path}`, "cors", "network"]),
     ["https://other.example/assets/index-v2.js", "cors", null],
   ];
   const wrong = expected.filter(([url, mode, source]) => routeFor(routed, url, mode) !== source).map(([url, mode]) => `${mode} ${url}`);

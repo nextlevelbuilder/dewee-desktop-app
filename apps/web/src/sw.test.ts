@@ -190,6 +190,8 @@ describe("the service worker", () => {
       ["https://chat.example/favicon.svgx", "cors", "network"],
       ["https://chat.example/icons/icon1.png", "cors", "network"],
       ["https://chat.example/icons/a:bb(c)*{d}.png", "cors", "network"],
+      // A bare `:b` would be a named group and match this one.
+      ["https://chat.example/icons/aZZ+(c)*{d}.png", "cors", "network"],
       ["https://chat.example/assetsx/a.js", "cors", "network"],
       // Another origin: no rule, so the fetch listener sees it as before.
       ["https://other.example/assets/index-NEW.js", "cors", null],
