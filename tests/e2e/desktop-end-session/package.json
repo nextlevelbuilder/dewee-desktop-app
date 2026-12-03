@@ -1,0 +1,16 @@
+{
+  "name": "dewee-desktop-end-session-test",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Sends a debug Windows build of Dewee Desktop the messages Windows sends when a session ends, and checks that it asks before unsent work is lost.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.2"
+  }
+}

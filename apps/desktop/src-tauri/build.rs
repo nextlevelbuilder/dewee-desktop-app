@@ -19,6 +19,7 @@ const COMMANDS: [&str; 19] = [
     "client_cancel",
     "client_abort",
     "client_stream",
+    "report_unsent",
 ];
 
 fn main() {
