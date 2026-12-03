@@ -12,7 +12,7 @@ windows only. Times in milliseconds from `GetSystemTimePreciseAsFileTime`.
 | `native-windows-run4.json` | native | 1.3 | plus cursor landing check | Superseded: activation count lost on log clear |
 | `native-windows-run5.json` | native | 1.3 | final | **Reported** |
 | `cua-windows-run1.json` | Cua Driver | 1.3 | provider switch, re-observe in stale test | Superseded: activation count lost on log clear |
-| `cua-windows-run2.json` | Cua Driver | 1.3 | plus cursor landing check | Superseded; its 22 foreground changes all fell in read-only observe calls (person switching windows), not reproduced in run 3 |
+| `cua-windows-run2.json` | Cua Driver | 1.3 | plus cursor landing check | Superseded; its 22 foreground changes fell inside Cua calls and are unattributed (see below); not reproduced in run 3 |
 | `cua-windows-run3.json` | Cua Driver | 1.3 | final | **Reported** |
 | `cua-egress-run{1,2,3}.json` | Cua Driver | | | TCP/UDP endpoints owned by any `cua-driver.exe` from the pinned build, sampled roughly every 1.5 s during the matching run (`tools/egress-monitor.ps1`). Too coarse to show absence of egress: it saw 2 to 4 of about 57 `cua-driver` processes per run, misses closed connections and cannot see DNS lookups. **Not demonstrated.** |
 
@@ -67,3 +67,7 @@ is 0 in both: no fixture ever became the foreground window.
   the driver injects the transport's implicit session (`_session_id`), which every later tool call
   on the same connection also uses. A separate probe against the same binary confirmed the call
   returns success ("Agent cursor for session 'mcp-...' disabled").
+
+## Residue check
+
+`cua-residue.json`, written by `tools/residue_check.py` after all Cua runs (the homes were not touched in between). Each private home the harness gave Cua (`cua-home` for the main runs, `cua-home-gates1..3` for the gate runs) holds only `cua-stderr.log`, with no `*.png` left. No entry named `cua` under `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%` or `%TEMP%`, and no scheduled task, named pipe or process named `cua`.

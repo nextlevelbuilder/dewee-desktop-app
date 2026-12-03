@@ -1,0 +1,62 @@
+{
+  "checked_at": "2026-12-03T16:00:56+07:00",
+  "homes": {
+    "cua-home": {
+      "files": [
+        {
+          "path": "cua-stderr.log",
+          "bytes": 0
+        }
+      ],
+      "png_files": []
+    },
+    "cua-home-gates1": {
+      "files": [
+        {
+          "path": "cua-stderr.log",
+          "bytes": 16027
+        }
+      ],
+      "png_files": []
+    },
+    "cua-home-gates2": {
+      "files": [
+        {
+          "path": "cua-stderr.log",
+          "bytes": 16027
+        }
+      ],
+      "png_files": []
+    },
+    "cua-home-gates3": {
+      "files": [
+        {
+          "path": "cua-stderr.log",
+          "bytes": 15965
+        }
+      ],
+      "png_files": []
+    }
+  },
+  "named_entries": {
+    "APPDATA": {
+      "checked": true,
+      "entries": []
+    },
+    "LOCALAPPDATA": {
+      "checked": true,
+      "entries": []
+    },
+    "USERPROFILE": {
+      "checked": true,
+      "entries": []
+    },
+    "TEMP": {
+      "checked": true,
+      "entries": []
+    }
+  },
+  "scheduled_tasks_named_cua": [],
+  "pipes_named_cua": [],
+  "processes_named_cua": []
+}
