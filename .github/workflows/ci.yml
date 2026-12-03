@@ -126,7 +126,7 @@ jobs:
             --web-origin https://web.invalid --idp-origin https://idp.invalid \
             --allowed-origins https://web.invalid,https://idp.invalid \
             --workspace dummy --idp-password-path /dummy --out "$RUNNER_TEMP/smoke-invalid"
-          test $? -ne 0
+          test $? -eq 1
       - name: Typecheck and test affected packages
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

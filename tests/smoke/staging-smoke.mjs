@@ -37,6 +37,11 @@
 // Output is statuses, body shapes, event names and key sets only. Cookies, tokens, passwords,
 // message text, file names and attachment references are never written. Staging hosts are written
 // to the evidence directory, which is git-ignored.
+//
+// Staging residue (accepted): each run that reaches step 5e leaves one unused 9 MiB paced upload and
+// one small text file in the staging media store, plus smoke.exe when that upload is kept. The media
+// API has no delete route, so the smoke does not clean up. Each run records the residue on the
+// tracking issue.
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -74,7 +79,7 @@ function originOfUrl(value) {
   try {
     const u = new URL(value);
     if (u.protocol !== "https:" || u.username || u.password) return null;
-    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    const host = u.hostname.toLowerCase().replace(/\.+$/, "");
     if (!host) return null;
     return u.port && u.port !== "443" ? `https://${host}:${u.port}` : `https://${host}`;
   } catch {
@@ -411,20 +416,17 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
     return info;
   }
 
-  // One upload through the BFF, as the web client sends it: one `file` part, the account and CSRF
-  // headers, no JSON content type. abortAfterMs stops it from the client side. Logs the status,
-  // the error code and the answer's key names only. The stored path and the file name are kept in
-  // memory for the turn and never logged.
-  // A paced multipart body: the same single `file` part, streamed in chunks with a delay before each,
-  // so an upload of PACED_TOTAL bytes takes about PACED_TOTAL / PACED_CHUNK * PACED_DELAY_MS. That
-  // makes a client-side abort at 150 ms land mid-upload, deterministically.
-  const PACED_TOTAL = 9 * 1024 * 1024;
+  // One upload to the chat media route: a single `file` part, the account and CSRF headers, and no
+  // JSON content type. Uploads are either a FormData body (`bytes`) or a paced multipart stream
+  // (`paced`, `total` bytes in chunks with a delay). The paced form lets a client-side abort at
+  // abortAfterMs land mid-upload, and reports how many bytes were sent before the request ended.
+  // Logs the status, the error code and the answer's key names only. The stored path and the file
+  // name are kept in memory for the turn and never logged.
   const PACED_CHUNK = 1024 * 1024;
   const PACED_DELAY_MS = 100;
-  function pacedMultipart(boundary, name, type) {
+  function pacedMultipart(boundary, name, type, total, progress) {
     const enc = new TextEncoder();
     let stage = "head";
-    let sent = 0;
     return new ReadableStream({
       async pull(controller) {
         if (stage === "head") {
@@ -435,10 +437,10 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
           return;
         }
         if (stage === "body") {
-          if (sent < PACED_TOTAL) {
+          if (progress.sent < total) {
             await new Promise((res) => setTimeout(res, PACED_DELAY_MS));
-            const n = Math.min(PACED_CHUNK, PACED_TOTAL - sent);
-            sent += n;
+            const n = Math.min(PACED_CHUNK, total - progress.sent);
+            progress.sent += n;
             controller.enqueue(new Uint8Array(n).fill(97));
             return;
           }
@@ -450,12 +452,13 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
     });
   }
 
-  async function uploadFile({ name, type, bytes, paced = false, abortAfterMs }) {
+  async function uploadFile({ name, type, bytes, paced = false, total = 0, abortAfterMs }) {
+    const progress = { sent: 0 };
     let payload;
     let headers;
     if (paced) {
       const boundary = `----smoke${crypto.randomUUID()}`;
-      payload = { body: pacedMultipart(boundary, name, type), duplex: "half" };
+      payload = { body: pacedMultipart(boundary, name, type, total, progress), duplex: "half" };
       headers = { ...Hform(), "content-type": `multipart/form-data; boundary=${boundary}` };
     } else {
       const form = new FormData();
@@ -482,7 +485,14 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
         ms: Date.now() - t0,
       };
     } catch (e) {
-      return { ok: false, status: null, aborted: ctl.signal.aborted, exception: String(e.name), ms: Date.now() - t0 };
+      return {
+        ok: false,
+        status: null,
+        aborted: ctl.signal.aborted,
+        exception: String(e.name),
+        sentBytes: paced ? progress.sent : null,
+        ms: Date.now() - t0,
+      };
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -724,15 +734,44 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
         results.attachSend = false;
         results.attachReuseRefused = false;
       }
-      const cancelled = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", paced: true, abortAfterMs: 150 });
-      rec({ step: "5e.cancel", aborted: cancelled.aborted === true, exception: cancelled.exception ?? null, status: cancelled.status });
+      const cancelled = await uploadFile({
+        name: "smoke-cancel.bin",
+        type: "application/octet-stream",
+        paced: true,
+        total: 9 * 1024 * 1024,
+        abortAfterMs: 150,
+      });
+      // A cancelled upload must hand back no reference. Whether the server kept a partial copy is not
+      // observable from the client, so the retry below is the server-side check that the name is still usable.
+      rec({
+        step: "5e.cancel",
+        aborted: cancelled.aborted === true,
+        exception: cancelled.exception ?? null,
+        status: cancelled.status,
+        sentBytes: cancelled.sentBytes,
+        refReturned: cancelled.ref != null,
+        serverPartialVisible: false,
+      });
       results.attachCancel = cancelled.aborted === true;
-      const retried = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", paced: true });
+      results.attachCancelNoRef = cancelled.ref == null;
+      const retried = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", paced: true, total: 9 * 1024 * 1024 });
       rec({ step: "5e.retry", status: retried.status, ok: retried.ok, ms: retried.ms });
       results.attachRetry = retried.ok;
-      const over = await uploadFile({ name: "smoke-over.bin", type: "application/octet-stream", bytes: new Uint8Array(11 * 1024 * 1024) });
-      rec({ step: "5e.over-cap", status: over.status, code: over.code, cap: MEDIA_CAP });
-      results.attachOverCap = over.status === 413;
+      // 11 MiB is streamed, so the server may answer 413 or drop the connection once it passes the cap.
+      // Either counts, but a reset only counts when more than the cap was sent first.
+      const over = await uploadFile({ name: "smoke-over.bin", type: "application/octet-stream", paced: true, total: 11 * 1024 * 1024 });
+      const overReset = over.status === null && over.aborted === false && over.sentBytes > MEDIA_CAP;
+      const overVia = over.status === 413 ? "413" : overReset ? "reset-after-cap" : null;
+      rec({
+        step: "5e.over-cap",
+        status: over.status,
+        code: over.code,
+        cap: MEDIA_CAP,
+        sentBytes: over.sentBytes,
+        exception: over.exception ?? null,
+        via: overVia,
+      });
+      results.attachOverCap = overVia !== null;
       const exe = await uploadFile({ name: "smoke.exe", type: "application/x-msdownload", bytes: new Uint8Array([77, 90, 0, 0]) });
       rec({ step: "5e.exe-recorded", status: exe.status, code: exe.code });
     }
@@ -778,6 +817,7 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
       attachSend: gates.attachments,
       attachReuseRefused: gates.attachments,
       attachCancel: gates.attachments,
+      attachCancelNoRef: gates.attachments,
       attachRetry: gates.attachments,
       attachOverCap: gates.attachments,
     };
