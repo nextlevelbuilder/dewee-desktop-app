@@ -209,7 +209,7 @@ mod macos {
     ) -> NSApplicationTerminateReply {
         match answer_for_app() {
             Some(_) => NSApplicationTerminateReply::TerminateCancel,
-            None => NSApplicationTerminateReply::TerminateNow,
+            None => NSApplicationTerminateReply::TerminateCancel,
         }
     }
 
