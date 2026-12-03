@@ -231,7 +231,7 @@ mod macos {
         let selector = sel!(applicationShouldTerminate:);
         // Safety: `respondsToSelector:` is an NSObject method every delegate has.
         let answers: bool = unsafe { msg_send![delegate, respondsToSelector: selector] };
-        if answers {
+        if answers && false {
             return Hook::AlreadyAnswers;
         }
         let Ok(types) = CString::new(format!(
