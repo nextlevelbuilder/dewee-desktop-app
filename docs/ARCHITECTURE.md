@@ -56,6 +56,15 @@ Existing channel-derived rooms coordinate agent membership for an external conve
 
 See [ONBOARDING.md](ONBOARDING.md): use a first-party web BFF session or native OIDC client and separately audience-bound desktop session, then canonical workspace provisioning, setup plan and readiness. SSO access tokens are not API tokens. Do not duplicate identity/setup state. Hosted and self-hosted capabilities differ.
 
+## Capability map
+
+Which features a signed-in client shows comes from the server's capability read, `GET /api/client/v1/workspaces/{id}/capabilities`, for the signed-in principal and the open workspace. The web BFF reads it server-side through the Worker allowlist, and the desktop through the typed `client_capabilities` host command. `packages/core/src/server-capabilities.ts` holds the resolution table (`SERVER_ENTRIES`) and the map both hosts build.
+
+- **Fail closed.** An id is `live` only when every server entry it needs is reported `on`. Signed out, a read in flight, a failed read, an entry the server does not report and an unknown state all leave it `gated`, with the reason the screen explains: pending (skeleton), off, forbidden, sign in again, no workspace open, or could not check (Try again). The map never resolves an id to `demo`.
+- **Entries.** Chat, agents and conversations need the `chat` group. A kept id needs its own child entry (`group.child`, a proposal until the server reports it) and that entry's group, so a group flag alone never turns it on. An id without a wired client route is not in the table and stays `gated`.
+- **Scope and re-reads.** The map is keyed by principal and workspace. A change drops the map at once, before the change is announced, so no previous workspace's or account's state is shown, and an answer for an earlier scope is ignored. It is read again after a new sign-in, and when a route answers `client_unavailable`, `scope_required` or 403.
+- **Advisory only.** A route's refusal always reaches the screen, whatever the map says, and every route re-checks its scope, permission and flags. A server without the route leaves every id `gated`, chat included.
+
 ## Federation-ready collaboration
 
 See [FEDERATION.md](FEDERATION.md): room ownership/home cell and issuer-qualified principals/resources in initial contracts; native local rooms remain default. Shared contexts use explicit bilateral relationships and resource-owner grants, not foreign tenant membership. Same-cell first, cross-cell relay later. Single authority per room, no global database or implicit cross-workspace access.
