@@ -951,7 +951,7 @@ impl SessionManager {
         Ok(account_view(&record))
     }
 
-    /// The signed-in person and the workspace to open: the first ready one, else the first.
+    /// The signed-in person and the workspace to open: the first one open now, if any.
     async fn identify(
         &self,
         issuer: &Issuer,
@@ -980,18 +980,12 @@ impl SessionManager {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let pick = list
-            .iter()
-            .find(|w| w["status"] == "ready")
-            .or_else(|| list.first())
-            .and_then(|w| {
-                let id = w["id"].as_str()?;
-                valid_segment(id).then(|| WorkspaceRef {
-                    id: id.to_string(),
-                    name: w["name"].as_str().unwrap_or(id).to_string(),
-                })
-            });
-        Ok(AccountRecord::new(issuer.as_str(), user_id, name, pick))
+        Ok(AccountRecord::new(
+            issuer.as_str(),
+            user_id,
+            name,
+            first_open(&list),
+        ))
     }
 
     /// Stop the pending sign-in; its listener closes and nothing is stored.
@@ -1483,6 +1477,20 @@ pub struct StreamRequest {
     pub message: String,
     pub agent_key: Option<String>,
     pub session_key: Option<String>,
+}
+
+/// The first workspace this member can open now (active or ready), as the web app picks.
+/// One still being set up is skipped: the app lists workspaces again until one opens.
+pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
+    list.iter()
+        .filter(|w| w["status"] == "active" || w["status"] == "ready")
+        .find_map(|w| {
+            let id = w["id"].as_str()?;
+            valid_segment(id).then(|| WorkspaceRef {
+                id: id.to_string(),
+                name: w["name"].as_str().unwrap_or(id).to_string(),
+            })
+        })
 }
 
 fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
