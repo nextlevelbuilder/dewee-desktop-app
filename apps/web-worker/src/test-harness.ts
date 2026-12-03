@@ -40,6 +40,8 @@ export interface UpstreamCall {
   path: string;
   headers: Headers;
   body: unknown;
+  /** A streamed body (chat media uploads), read to its end as the network reads it. */
+  bytes?: Uint8Array;
   /** The caller's redirect mode, as it asked for it (`undefined` means fetch's default, `follow`). */
   redirect: RequestInit["redirect"];
 }
@@ -99,12 +101,15 @@ export class FakeUpstream {
   }
 
   readonly fetch: typeof fetch = async (input, init) => {
+    init?.signal?.throwIfAborted();
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
     if (url.origin !== ISSUER) throw new Error(`unexpected host ${url.origin}`);
     const method = init?.method ?? "GET";
     const headers = new Headers(init?.headers);
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
-    const call = { method, path: `${url.pathname}${url.search}`, headers, body, redirect: init?.redirect };
+    // A failed stream fails the call, as on the network, and so does an abort while it is read.
+    const bytes = init?.body instanceof ReadableStream ? await readAll(init.body, init.signal ?? undefined) : undefined;
+    const call = { method, path: `${url.pathname}${url.search}`, headers, body, bytes, redirect: init?.redirect };
     this.calls.push(call);
     if (!headers.has("authorization") && url.pathname.startsWith("/api/client/v1/") && !url.pathname.startsWith("/api/client/v1/auth/"))
       return this.anonymous(call);
@@ -114,6 +119,26 @@ export class FakeUpstream {
 
   callsTo(path: string): UpstreamCall[] {
     return this.calls.filter((c) => c.path.split("?")[0] === path);
+  }
+}
+
+/** A request body read to its end, failing when it errors or `signal` aborts first. */
+async function readAll(body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const stop = () => void reader.cancel(signal?.reason).catch(() => undefined);
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+      signal?.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      chunks.push(value);
+    }
+    return new Uint8Array(await new Blob(chunks).arrayBuffer());
+  } finally {
+    signal?.removeEventListener("abort", stop);
   }
 }
 

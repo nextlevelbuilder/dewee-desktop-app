@@ -3,7 +3,7 @@
  * transport boundary (see parse.ts); UI code never reads raw Gateway frames.
  */
 
-import type { ClientReason } from "@dewee/core";
+import type { ClientReason, MediaRef } from "@dewee/core";
 
 /** Delivery state of a message the user typed on this device. */
 export type DeliveryState =
@@ -50,6 +50,17 @@ export interface ChatMessage {
   checkFailed?: boolean;
   /** Agent this message was addressed to when it differs from the conversation's own. */
   toAgentId?: string;
+  /**
+   * Files sent with a message typed on this device, by the server's references to its
+   * uploads. Memory only, like every unsettled message: a reference is good only for the
+   * turn that uses it.
+   */
+  media?: MediaRef[];
+  /**
+   * The names of the files sent with an own message in history, carried over from its copy
+   * typed on this device: history does not list a turn's files. Memory only.
+   */
+  fileNames?: string[];
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
   ownBefore?: number;
   /**

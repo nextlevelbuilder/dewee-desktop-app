@@ -17,6 +17,9 @@ vi.mock("workbox-precaching", () => {
       calls.push({ name: "activate", args: [event] });
       return Promise.resolve();
     }
+    getCacheKeyForURL(url: string) {
+      return url === "https://chat.example/assets/index-NEW.js" ? `${url}?k` : undefined;
+    }
     matchPrecache(url: string) {
       calls.push({ name: "matchPrecache", args: [url] });
       return Promise.resolve(undefined);
@@ -57,6 +60,7 @@ beforeEach(async () => {
   vi.stubGlobal("self", {
     __WB_MANIFEST: MANIFEST,
     skipWaiting,
+    location: { href: "https://chat.example/sw.js" },
     addEventListener: (type: string, listener: (event: unknown) => void) => {
       listeners[type] = listener;
     },
@@ -123,5 +127,24 @@ describe("the service worker", () => {
     expect(skipWaiting).not.toHaveBeenCalled();
     listeners.message?.({ data: { type: "SKIP_WAITING" } });
     expect(skipWaiting).toHaveBeenCalledTimes(1);
+    listeners.message?.({ data: null });
+    listeners.message?.({ data: "SKIP_WAITING" });
+    expect(skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells a page whether it precaches a URL, on the port the page sent, without activating", () => {
+    const ask = (url: unknown) => {
+      const port = { postMessage: vi.fn() };
+      listeners.message?.({ data: { type: "PRECACHES", url }, ports: [port] });
+      return port.postMessage.mock.calls;
+    };
+    expect(ask("/assets/index-NEW.js")).toEqual([[true]]);
+    expect(ask("/assets/index-OLD.js")).toEqual([[false]]);
+    expect(ask("http://[bad")).toEqual([[false]]);
+    // Not a question it answers: no URL.
+    expect(ask(42)).toEqual([]);
+    // No port: nothing to answer on, and nothing breaks.
+    listeners.message?.({ data: { type: "PRECACHES", url: "/assets/index-NEW.js" }, ports: [] });
+    expect(skipWaiting).not.toHaveBeenCalled();
   });
 });

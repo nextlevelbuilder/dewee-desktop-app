@@ -44,6 +44,11 @@ export interface HostBridge {
   listen<T>(event: string, handler: (payload: T) => void): Promise<() => void>;
   /** A channel the host sends values on while a command runs. */
   channel<T>(onMessage: (value: T) => void): unknown;
+  /**
+   * Runs `command` with `body` as its raw bytes and `meta` as its form-encoded metadata;
+   * values the host sends while it runs go to `onProgress`.
+   */
+  invokeBytes<T>(command: string, body: Uint8Array, meta: Record<string, string>, onProgress: (value: unknown) => void): Promise<T>;
 }
 
 /** The event the host sends on every session change, including expiry and revocation. */
@@ -90,6 +95,9 @@ export interface StreamFrame {
 /** How a read is asked for: its `signal` stops the wait and cancels the host's request. */
 export type ReadOptions = Pick<RequestOptions, "signal">;
 
+/** How an upload is asked for: its `signal` stops it, and `onProgress` follows its bytes. */
+export type UploadOptions = Pick<RequestOptions, "signal" | "onProgress">;
+
 /**
  * The client API relay, run by the native host with the session's credentials. Answers
  * are the server's JSON; failures reject with `RpcError` in the client's error codes.
@@ -109,9 +117,21 @@ export interface ClientRelay {
    * delivered. Never resent on failure.
    */
   stream(
-    request: { workspaceId: string; message: string; agentKey?: string; sessionKey?: string },
+    request: {
+      workspaceId: string;
+      message: string;
+      agentKey?: string;
+      sessionKey?: string;
+      media?: { path: string; filename: string; mime_type?: string }[];
+    },
     onFrame: (frame: StreamFrame) => void,
   ): Promise<void>;
+  /**
+   * Upload one chat file; resolves with the server's answer (its reference to the stored
+   * file). Its signal stops it, like a read's.
+   */
+  /** `type`: the file's type as the WebView knows it (`File.type`); the host guesses one from the name when it is empty. */
+  upload(request: { workspaceId: string; fileName: string; type?: string; bytes: Uint8Array }, options?: UploadOptions): Promise<unknown>;
 }
 
 export interface DesktopSession {
@@ -357,7 +377,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     async signOut(accountId, signal) {
       if (signal.aborted) throw abortError();
       try {
-        await bridge.invoke("auth_sign_out", { accountId });
+        const notice = await bridge.invoke<unknown>("auth_sign_out", { accountId });
+        return notice === "local-copy-pending" || notice === "local-copy-kept" ? notice : undefined;
       } catch (error) {
         throw toSignInError(error);
       } finally {
@@ -417,6 +438,31 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     }
   };
 
+  /**
+   * One chat file to the host, as raw bytes: the WebView never names a path for the host to
+   * read. It always runs under a request id, so its signal cancels it as it cancels a read.
+   * Progress values that are not two whole numbers are ignored.
+   */
+  const uploaded = async (request: Parameters<ClientRelay["upload"]>[0], options: UploadOptions = {}): Promise<unknown> => {
+    const { signal, onProgress } = options;
+    if (signal?.aborted) throw abortError();
+    const requestId = newRequestId();
+    const meta: Record<string, string> = { workspace: request.workspaceId, name: request.fileName, request: requestId };
+    if (request.type) meta.type = request.type;
+    const progress = (value: unknown) => {
+      if (typeof value !== "object" || value === null) return;
+      const { sent, total } = value as { sent?: unknown; total?: unknown };
+      if (Number.isSafeInteger(sent) && Number.isSafeInteger(total)) onProgress?.(sent as number, total as number);
+    };
+    const sent = bridge.invokeBytes<unknown>("client_upload", request.bytes, meta, progress).catch((error: unknown) => {
+      throw toRpcError(error, locale());
+    });
+    if (!signal) return sent;
+    const cancel = () => void bridge.invoke("client_cancel", { requestId }).catch(() => undefined);
+    signal.addEventListener("abort", cancel, { once: true });
+    return untilAborted(sent, signal).finally(() => signal.removeEventListener("abort", cancel));
+  };
+
   const clientRelay: ClientRelay = {
     workspaces: (options) => read("client_workspaces", {}, options?.signal),
     agents: (workspaceId, options) => read("client_agents", { workspaceId }, options?.signal),
@@ -425,6 +471,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     history: (request, options) => read("client_history", { request }, options?.signal),
     abort: (request) => relay("client_abort", { request }),
     stream: streamed,
+    upload: uploaded,
   };
   const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
   chat = conversation;

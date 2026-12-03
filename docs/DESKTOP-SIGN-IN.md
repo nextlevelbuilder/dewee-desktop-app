@@ -292,7 +292,12 @@ refused, and revokes the sign-in on the server with the token it held in memory 
   store is unlocked, or delete the `sh.dewee.desktop` entries in the store.
 - When the server cannot be reached, the local deletion still happens; that sign-in then expires
   on the server without any holder.
-- Signing out a stored account that is not in use needs the store, to read its token.
+- Signing out a stored account that is not in use needs the store, to read its token; when the
+  store cannot be read, `auth_sign_out` fails with `secure-store` and nothing is signed out.
+  Otherwise the same deletion, tombstone and revoke apply, and `auth_sign_out` resolves with what
+  is left on the device: `local-copy-pending`, `local-copy-kept`, or nothing when the copy was
+  deleted. The active session is not touched, so it carries no notice; the WebView names the
+  account in the same words instead.
 
 Several accounts can be stored; one is active. Switching refreshes the chosen account first; a
 stored account whose sign-in ended is removed.
@@ -327,7 +332,7 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
 - **Locked.** The lock covers every session.
   - Discovery, sign-in and switching to an account fail with `managed-server` for any other server, before a browser opens.
   - At start, an active account on another server is not restored or refreshed, and the person starts at sign-in.
-  - Accounts already on the device for other servers stay stored and listed. Each has **Sign out and remove** on the sign-in screen (after a confirmation): the host signs it out (`auth_sign_out`), revoking it on its server when that server answers and deleting the device's copy, or marking it for deletion when the secure store refuses. The app counts it removed, and discards what it kept for the account, only once the account is gone from the stored list; otherwise it says it is still on the device. When the store refused, it says the account is signed out but its saved sign-in is not deleted yet. Focus stays on the button while the removal runs, then moves to the list heading; the outcome is announced. A removed account leaves the list at once, and the list reloads in place, so other rows, an open confirmation and focus on them stay; each account's removal keeps its state meanwhile.
+  - Accounts already on the device for other servers stay stored and listed. Each has **Sign out and remove** on the sign-in screen (after a confirmation): the host signs it out (`auth_sign_out`), revoking it on its server when that server answers and deleting the device's copy, or marking it for deletion when the secure store refuses. The app counts it removed, and discards what it kept for the account, only once the account is gone from the stored list; otherwise it says it is still on the device. When the store refused, it says so in the words of the sign-out notice, naming the account: with `local-copy-pending`, that the saved sign-in is deleted later and never signed back in; with `local-copy-kept`, that the account may be listed again after a restart, and to sign it out and remove it again once the store is unlocked. Focus stays on the button while the removal runs, then moves to the list heading; the outcome is announced. A removed account leaves the list at once, and the list reloads in place, so other rows, an open confirmation and focus on them stay; each account's removal keeps its state meanwhile. A list that fails to load closes an open confirmation, which never reopens by itself, and keeps any "Couldn't remove" line. When focus was in the list and what held it goes away (a row, a confirmation, or Try again once the list loads), it moves to the list heading.
 - **Not usable.** A policy is present but cannot be used if it has:
   - an unknown setting;
   - a value of the wrong type or form;
@@ -378,11 +383,12 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `auth_discover` | Check a server (`origin`, `kind`) |
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
-| `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts |
+| `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts. `auth_sign_out` resolves with `local-copy-pending`, `local-copy-kept` or null (see [Session changes](#session-changes)) |
 | `client_workspaces`, `client_agents`, `client_capabilities`, `client_sessions` | Client API reads; optional `requestId`. `client_capabilities` is the workspace's advisory capability read |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
-| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end` |
-| `client_cancel` | Cancel the read sent with `requestId`, or the next read under it |
+| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end`. Its `media` names files uploaded for it (at most 10) |
+| `client_upload` | Upload one chat file. The raw body is the file's bytes (1 byte to 10 MiB), never a path; the `x-dewee-upload` header carries `workspace`, `name`, `request` (its id for `client_cancel`) and `progress` (a channel that receives `{sent, total}`), and optionally `type`, the file's media type (when missing or malformed the host guesses one from the name, else `application/octet-stream`). An empty body with the header `probe` sends nothing and answers `{raw: true}`: the WebView asks it before its first upload, so a file is never serialized into JSON where raw bodies do not reach the host. A failed probe is asked again on the next upload; only a yes is kept |
+| `client_cancel` | Cancel the read (or upload) sent with `requestId`, or the next one under it |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
 `cancelled`, `secure-store`, `account-limit`, `local-check` or `failed`. Relay failures use the client error shape

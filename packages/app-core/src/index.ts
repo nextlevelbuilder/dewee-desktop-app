@@ -27,6 +27,7 @@ export {
   useRuntime,
   useT,
 } from "./runtime";
+export { guardFileDrops } from "./shell/file-drop-guard";
 export { type DockApp, useDock } from "./shell/mini-app-dock";
 export { confirmActiveWorkspace, type SessionWorkspace, useSession, type WorkspaceSwitcher, WorkspaceSwitchRefused } from "./shell/session";
 export { createSignedOutParts } from "./signed-out";

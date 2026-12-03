@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::client::WebPkiServerVerifier;
 use rustls::{HandshakeKind, RootCertStore};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::api::{Api, ApiError, Probe, StreamEnd};
 use super::issuer::Issuer;
@@ -94,6 +94,18 @@ async fn stream(api: &Api, issuer: &Issuer) -> Result<StreamEnd, ApiError> {
     .await
 }
 
+async fn upload(api: &Api, origin: &Issuer) -> Result<Value, ApiError> {
+    api.upload(
+        origin,
+        "/api/client/v1/workspaces/ws_1/chat/media",
+        &super::media::parse_upload_meta("workspace=w&name=a.txt&request=r&progress=p").unwrap(),
+        bytes::Bytes::from_static(b"hello"),
+        &Secret::new("t".into()),
+        Arc::new(|_, _| {}),
+    )
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_matching_pin_reaches_the_server_for_reads_and_the_stream() {
     let world = World::new();
@@ -105,7 +117,12 @@ async fn a_matching_pin_reaches_the_server_for_reads_and_the_stream() {
     assert_eq!(api.probe(&origin).await, Probe::Available);
     assert_eq!(read(&api, &origin).await.unwrap(), json!({ "ok": true }));
     assert_eq!(stream(&api, &origin).await, Ok(StreamEnd::Finished));
-    assert_eq!(server.requests().len(), 3);
+    // The upload client is pinned like the others: its answer is the fake's, not a refusal.
+    assert!(!matches!(
+        upload(&api, &origin).await,
+        Err(ApiError::CertificateChanged | ApiError::Network)
+    ));
+    assert_eq!(server.requests().len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -127,6 +144,10 @@ async fn an_interceptor_the_system_trusts_is_refused_for_every_client_before_any
     );
     let tokens = api.refresh(&origin, &Secret::new("r".into())).await;
     assert!(matches!(tokens, Err(ApiError::CertificateChanged)));
+    assert_eq!(
+        upload(&api, &origin).await,
+        Err(ApiError::CertificateChanged)
+    );
     assert_eq!(interceptor.requests().len(), before, "nothing reached it");
 
     // Removing the pin returns the origin to the system's trust.
