@@ -22,7 +22,8 @@ interface Common<T extends string> {
  * - `radio`: one choice, as native radio inputs in a fieldset. One tab stop, and the browser
  *   moves the choice with the arrow keys.
  * - `tabs`: a WAI-ARIA tab list that switches what is shown. Only the selected tab is in the
- *   Tab order; Left/Right wrap, Home/End jump, and moving selects. `tabId` and `controls`
+ *   Tab order; Left/Right wrap (following the reading direction), Home/End jump, and moving
+ *   selects. Keys pressed with a modifier are left to the browser. `tabId` and `controls`
  *   tie the tabs to their panel.
  * - `toggles`: buttons that are pressed or not, each its own tab stop.
  */
@@ -58,7 +59,7 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
     const { tabId, controls } = props;
     const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
       const target = rovingTarget(
-        e.key,
+        e,
         options.findIndex((o) => o.value === value),
         options.length,
       );

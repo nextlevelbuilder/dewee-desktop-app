@@ -57,6 +57,8 @@ describe("one segmented control", () => {
     const radios = screen.getAllByRole("radio") as HTMLInputElement[];
     expect(radios).toHaveLength(3);
     expect(new Set(radios.map((r) => r.name)).size).toBe(1);
+    // Visually hidden, so the focus ring is drawn on the segment (`.seg > label:has(input:focus-visible)`).
+    expect(radios.every((r) => r.classList.contains("sr") && r.parentElement?.matches(".seg > label"))).toBe(true);
     expect(radios.map((r) => r.checked)).toEqual([true, false, false]);
     fireEvent.click(radios[2]!);
     expect((screen.getByRole("radio", { name: "System" }) as HTMLInputElement).checked).toBe(true);
@@ -86,6 +88,46 @@ describe("one segmented control", () => {
     // Other keys are left to the page.
     expect(fireEvent.keyDown(tab("Daylight"), { key: "ArrowDown" })).toBe(true);
     expect(selected()).toBe(tab("Daylight"));
+  });
+
+  it("tabs: cancels the browser's own action for the keys it handles, so Home/End and the arrows do not scroll the page", () => {
+    render(<Control kind="tabs" />);
+    for (const key of ["ArrowRight", "ArrowLeft", "Home", "End"]) {
+      const current = screen.getAllByRole("tab").find((t) => t.getAttribute("aria-selected") === "true");
+      // fireEvent returns false when the handler called preventDefault.
+      expect(fireEvent.keyDown(current!, { key }), key).toBe(false);
+    }
+  });
+
+  it.each([
+    ["altKey", "ArrowLeft"],
+    ["ctrlKey", "End"],
+    ["metaKey", "ArrowRight"],
+    ["shiftKey", "Home"],
+  ] as const)("tabs: leaves %s with %s to the browser", (modifier, key) => {
+    render(<Control kind="tabs" />);
+    const tab = screen.getByRole("tab", { name: "Lamplight" });
+    fireEvent.click(tab);
+    tab.focus();
+    expect(fireEvent.keyDown(tab, { key, [modifier]: true })).toBe(true);
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab);
+  });
+
+  it("tabs: Left and Right follow the reading direction in a right-to-left page", () => {
+    render(
+      <div dir="rtl">
+        <Control kind="tabs" />
+      </div>,
+    );
+    const tab = (name: string) => screen.getByRole("tab", { name });
+    tab("Daylight").focus();
+    fireEvent.keyDown(tab("Daylight"), { key: "ArrowLeft" });
+    expect(tab("Lamplight").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("Lamplight"));
+    fireEvent.keyDown(tab("Lamplight"), { key: "ArrowRight" });
+    expect(tab("Daylight").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("Daylight"));
   });
 
   it("tabs: ties each tab to its panel when given ids", () => {

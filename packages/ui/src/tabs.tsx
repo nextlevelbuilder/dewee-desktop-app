@@ -17,11 +17,16 @@ export function tabPanelProps(prefix: string, id: string) {
 
 /**
  * The tab a key moves to in a tab list of `count` tabs with `index` selected (WAI-ARIA tabs):
- * Left/Right wrap, Home/End jump. Undefined for any other key. The caller wraps the index.
+ * Left/Right wrap, Home/End jump. Left and Right follow the reading direction, so in a
+ * right-to-left list Left moves to the next tab. Undefined for any other key and for keys
+ * pressed with Alt, Ctrl, Meta or Shift, which belong to the browser and the system
+ * (Alt+Left is Back). The caller wraps the index.
  */
-export function rovingTarget(key: string, index: number, count: number): number | undefined {
-  const keys: Record<string, number> = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: count - 1 };
-  return keys[key];
+export function rovingTarget(e: KeyboardEvent<Element>, index: number, count: number): number | undefined {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return undefined;
+  const step = e.currentTarget.closest("[dir]")?.getAttribute("dir")?.toLowerCase() === "rtl" ? -1 : 1;
+  const keys: Record<string, number> = { ArrowRight: index + step, ArrowLeft: index - step, Home: 0, End: count - 1 };
+  return keys[e.key];
 }
 
 /**
@@ -49,9 +54,9 @@ export function Tabs<T extends string>({
     onChange(next.id);
     listRef.current?.ownerDocument.getElementById(tabId(idPrefix, next.id))?.focus();
   };
-  const onKey = (e: KeyboardEvent) => {
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const target = rovingTarget(
-      e.key,
+      e,
       tabs.findIndex((t) => t.id === value),
       tabs.length,
     );
