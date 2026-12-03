@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(get(b"").await, Err(ApiError::Network));
         let html: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
         assert_eq!(get(html).await, Err(ApiError::Unreadable));
-        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"work";
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n[\"ws_acme\", ";
         assert_eq!(get(cut).await, Err(ApiError::Unreadable));
     }
 
