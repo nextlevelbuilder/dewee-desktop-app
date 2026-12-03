@@ -208,8 +208,9 @@ fn pin_list(pins: &[CertificatePin]) -> String {
     pins.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// The organization's pinned origin and pins, when its policy sets any.
-fn organization_pins(managed: &ManagedConfig) -> Option<(Issuer, &[CertificatePin])> {
+/// The organization's pinned origin (as `Issuer::as_str` writes it) and pins, when its
+/// policy sets any.
+fn organization_pins(managed: &ManagedConfig) -> Option<(&str, &[CertificatePin])> {
     match managed {
         ManagedConfig::Set {
             policy:
@@ -219,16 +220,14 @@ fn organization_pins(managed: &ManagedConfig) -> Option<(Issuer, &[CertificatePi
                     ..
                 },
             ..
-        } if !certificate_pins.is_empty() => {
-            Some((Issuer::parse(server).ok()?, certificate_pins.as_slice()))
-        }
+        } if !certificate_pins.is_empty() => Some((server.as_str(), certificate_pins.as_slice())),
         _ => None,
     }
 }
 
 /// Whether the organization's pins cover `origin`: the capability's `off` never lifts them.
 pub fn organization_pins_origin(managed: &ManagedConfig, origin: &Issuer) -> bool {
-    organization_pins(managed).is_some_and(|(pinned, _)| pinned == *origin)
+    organization_pins(managed).is_some_and(|(pinned, _)| pinned == origin.as_str())
 }
 
 /// The pins to apply. The build decides first; an administrator's pins for the managed
@@ -241,23 +240,24 @@ pub fn plan(
 ) -> Plan {
     let mut plan = Plan::default();
     let organization = organization_pins(managed);
-    if let Some((origin, pins)) = &organization {
+    if let Some((origin, pins)) = organization {
         if build_allows {
             plan.log.push(format!(
-                "TLS pins: {} pinned by the organization to {}",
-                origin.as_str(),
+                "TLS pins: {origin} pinned by the organization to {}",
                 pin_list(pins)
             ));
-            plan.applied.push(Applied {
-                origin: origin.clone(),
-                pins: pins.to_vec(),
-                source: PinSource::Organization,
-            });
+            // The policy's origin was read through `Issuer::parse`, so it parses again.
+            if let Ok(issuer) = Issuer::parse(origin) {
+                plan.applied.push(Applied {
+                    origin: issuer,
+                    pins: pins.to_vec(),
+                    source: PinSource::Organization,
+                });
+            }
         } else {
             plan.organization_pin_not_enforced = true;
             plan.log.push(format!(
-                "TLS pins: the organization's pins for {} are not enforced: this version is built without certificate pinning",
-                origin.as_str()
+                "TLS pins: the organization's pins for {origin} are not enforced: this version is built without certificate pinning"
             ));
         }
     }
@@ -289,10 +289,7 @@ pub fn plan(
         return plan;
     }
     for entry in stored {
-        if organization
-            .as_ref()
-            .is_some_and(|(origin, _)| *origin == entry.origin)
-        {
+        if organization.is_some_and(|(origin, _)| origin == entry.origin.as_str()) {
             plan.log.push(format!(
                 "TLS pins: the person's pins for {} are not applied: the organization pins it",
                 entry.origin.as_str()

@@ -28,6 +28,9 @@ use super::session::{
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
+use super::managed::CertificatePin;
+use super::pinning_tests::World;
+use super::tls_pins::PinStore;
 use super::tombstones::{test_path, Tombstones};
 
 #[derive(Clone, Copy)]
@@ -53,6 +56,16 @@ struct Harness {
     table_unreadable: Arc<AtomicBool>,
     /// The browser opens the listener's `/start` instead of the authorization URL.
     start_page: bool,
+    /// Lines the host wrote to its local log.
+    logs: Arc<Mutex<Vec<String>>>,
+}
+
+/// A server other than the fake one, and the clients that reach it.
+struct Elsewhere {
+    api: Api,
+    issuer: Issuer,
+    /// Whether the build applies pins.
+    pinning: bool,
 }
 
 impl Harness {
@@ -102,6 +115,7 @@ impl Harness {
             tombstones,
             start_page,
             ManagedConfig::Absent,
+            None,
         )
     }
 
@@ -113,8 +127,10 @@ impl Harness {
         tombstones: PathBuf,
         start_page: bool,
         managed: ManagedConfig,
+        elsewhere: Option<Elsewhere>,
     ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
+        let logs = Arc::new(Mutex::new(Vec::new()));
         let opened = Arc::new(Mutex::new(Vec::new()));
         let table_unreadable = Arc::new(AtomicBool::new(false));
         // Listener ports whose connections come from another account.
@@ -128,8 +144,17 @@ impl Harness {
             }
             Ok(!others.lock().unwrap().contains(&local.port()))
         });
+        let (api, resolved, pinning) = match elsewhere {
+            Some(Elsewhere {
+                api,
+                issuer,
+                pinning,
+            }) => (api, issuer, pinning),
+            None => (Api::new().unwrap(), Issuer::local_for_tests(port), true),
+        };
+        let logged = logs.clone();
         let host = Host {
-            api: Api::new().unwrap(),
+            api,
             accounts: Accounts::new(Arc::new(store.clone())),
             open_browser: Box::new(move |url: &str| {
                 browsed.lock().unwrap().push(url.to_string());
@@ -143,13 +168,16 @@ impl Harness {
             notify: Box::new(move |snapshot: &SessionSnapshot| {
                 seen.lock().unwrap().push(snapshot.session.clone())
             }),
-            resolve_issuer: Box::new(move |_, _| Ok(Issuer::local_for_tests(port))),
+            resolve_issuer: Box::new(move |_, _| Ok(resolved.clone())),
             callback_timeout,
             tombstones: Tombstones::new(Some(tombstones.clone())),
             owner_lookups: vec![peer::fixed(same_user)],
             start_page,
             secure_store_entry: "sh.dewee.desktop.test",
             managed,
+            pins: PinStore::new(None),
+            pinning,
+            log: Box::new(move |line: &str| logged.lock().unwrap().push(line.to_string())),
         };
         Self {
             server,
@@ -160,6 +188,7 @@ impl Harness {
             opened,
             table_unreadable,
             start_page,
+            logs,
         }
     }
 
@@ -190,6 +219,21 @@ impl Harness {
             self.tombstones.clone(),
             self.start_page,
             managed,
+            None,
+        )
+    }
+
+    /// Sign-in against `elsewhere` instead of the fake server.
+    async fn elsewhere(browser: Browser, managed: ManagedConfig, elsewhere: Elsewhere) -> Self {
+        Self::build_managed(
+            FakeServer::start().await,
+            MemoryStore::default(),
+            browser,
+            Duration::from_secs(10),
+            test_path(),
+            false,
+            managed,
+            Some(elsewhere),
         )
     }
 
@@ -1981,4 +2025,166 @@ fn opens_the_first_workspace_open_now_and_none_still_being_set_up() {
         Some("ws_1")
     );
     assert_eq!(pick(&["suspended", "ready"]).as_deref(), Some("ws_1"));
+}
+
+/// A policy that pins `server`, as an organization sets one.
+fn pinned_by_organization(server: &str) -> ManagedConfig {
+    pinned_by_organization_to(server, CertificatePin([9; 32]))
+}
+
+fn pinned_by_organization_to(server: &str, pin: CertificatePin) -> ManagedConfig {
+    ManagedConfig::Set {
+        source: "test",
+        policy: ManagedPolicy {
+            server: Some(server.to_string()),
+            certificate_pins: vec![pin],
+            allow_user_certificate_trust: true,
+            lock_server: false,
+        },
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capability_read_with_tls_server_trust_off_removes_the_persons_pins_only() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let issuer = Issuer::local_for_tests(h.server.port);
+    h.manager.api().set_pins(&issuer, &[CertificatePin([1; 32])]);
+    // `on`, or no entry, leaves the pin.
+    h.server.with(|s| s.tls_server_trust = Some("on"));
+    h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert!(h.manager.api().is_pinned(&issuer));
+    h.server.with(|s| s.tls_server_trust = Some("off"));
+    let read = h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert_eq!(read["features"]["tls_server_trust"]["state"], "off");
+    assert!(!h.manager.api().is_pinned(&issuer));
+    assert!(h
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("turned tls_server_trust off")));
+
+    // An organization's pins stay: the server cannot lower the device's policy.
+    let managed = h.restart_managed(Browser::Ignore, pinned_by_organization(&h.origin()));
+    managed.manager.restore().await;
+    managed.manager.api().set_pins(&issuer, &[CertificatePin([9; 32])]);
+    managed.manager.capabilities("ws_acme", None).await.unwrap();
+    assert!(managed.manager.api().is_pinned(&issuer));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_that_fails_its_preflight_never_opens_the_browser() {
+    let world = World::new();
+    let interceptor = world.interceptor();
+    let api = world.api();
+    let issuer = Issuer::parse(&interceptor.origin()).unwrap();
+    api.set_pins(&issuer, &[world.pin()]);
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api,
+            issuer,
+            pinning: true,
+        },
+    )
+    .await;
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::CertificateChanged);
+    assert!(h.opened.lock().unwrap().is_empty(), "the browser did not open");
+    assert!(interceptor.requests().is_empty(), "nothing reached it");
+    assert!(h
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("does not match its pins")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
+    let world = World::new();
+    let server = world.server();
+    let api = world.api();
+    let issuer = Issuer::parse(&server.origin()).unwrap();
+    api.set_pins(&issuer, &[world.pin()]);
+    // The browser goes nowhere; the sign-in is cancelled once it has opened.
+    let h = Harness::elsewhere(
+        Browser::Ignore,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api,
+            issuer,
+            pinning: true,
+        },
+    )
+    .await;
+    let manager = h.manager.clone();
+    let begun = tokio::spawn(async move {
+        manager
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .await
+    });
+    for _ in 0..200 {
+        if !h.opened.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(h.opened.lock().unwrap().len(), 1, "the browser opened");
+    assert_eq!(server.requests(), vec!["GET /api/client/v1/me HTTP/1.1".to_string()]);
+    begun.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins() {
+    let world = World::new();
+    let interceptor = world.interceptor();
+    let issuer = Issuer::parse(&interceptor.origin()).unwrap();
+    let policy = || pinned_by_organization_to(issuer.as_str(), world.pin());
+
+    let pinned = Harness::elsewhere(
+        Browser::Approve,
+        policy(),
+        Elsewhere {
+            api: world.api(),
+            issuer: issuer.clone(),
+            pinning: true,
+        },
+    )
+    .await;
+    assert!(pinned.manager.api().is_pinned(&issuer));
+    assert!(!pinned.manager.organization_pin_not_enforced());
+    let failed = pinned
+        .manager
+        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::CertificateChanged);
+    assert!(pinned.opened.lock().unwrap().is_empty());
+
+    // Without pinning in the build, nothing is applied, and it is said, not silent.
+    let unpinned = Harness::elsewhere(
+        Browser::Ignore,
+        policy(),
+        Elsewhere {
+            api: world.api(),
+            issuer: issuer.clone(),
+            pinning: false,
+        },
+    )
+    .await;
+    assert!(!unpinned.manager.api().is_pinned(&issuer));
+    assert!(unpinned.manager.organization_pin_not_enforced());
+    assert!(unpinned
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("not enforced")));
 }

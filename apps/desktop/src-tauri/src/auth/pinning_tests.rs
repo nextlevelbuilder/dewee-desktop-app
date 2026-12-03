@@ -17,14 +17,14 @@ use super::secret::Secret;
 use super::tls_server::TlsServer;
 
 /// What the operating system trusts in these tests: the company root and an interceptor.
-struct World {
+pub(super) struct World {
     root: Ca,
     ca: Ca,
     interceptor: Ca,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = Ca::root("Company Root");
         let ca = root.intermediate("Company Issuing CA");
         Self {
@@ -46,23 +46,23 @@ impl World {
         .unwrap()
     }
 
-    fn api(&self) -> Api {
+    pub(super) fn api(&self) -> Api {
         Api::with_base_verifier(self.base()).unwrap()
     }
 
     /// The real server: a leaf under the company's issuing CA, which it sends.
-    fn server(&self) -> TlsServer {
+    pub(super) fn server(&self) -> TlsServer {
         let (leaf, key) = self.ca.leaf("localhost");
         TlsServer::start(vec![leaf, self.ca.cert.clone()], key)
     }
 
     /// An interceptor the operating system trusts, answering for the same name.
-    fn interceptor(&self) -> TlsServer {
+    pub(super) fn interceptor(&self) -> TlsServer {
         let (leaf, key) = self.interceptor.leaf("localhost");
         TlsServer::start(vec![leaf, self.interceptor.cert.clone()], key)
     }
 
-    fn pin(&self) -> CertificatePin {
+    pub(super) fn pin(&self) -> CertificatePin {
         pin_of(&self.ca.cert).unwrap()
     }
 }

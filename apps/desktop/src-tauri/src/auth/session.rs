@@ -31,6 +31,7 @@ use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
+use super::tls_pins::{self, PinStore};
 use super::tombstones::{LoadError, Mark, Tombstones};
 
 /// Refresh this long before the access token's stated expiry.
@@ -374,6 +375,8 @@ pub(crate) async fn unless_cancelled<T>(
 type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type Notifier = Box<dyn Fn(&SessionSnapshot) + Send + Sync>;
 type Resolver = Box<dyn Fn(&str, &str) -> Result<Issuer, String> + Send + Sync>;
+/// Writes one line to the app's local log.
+pub type Logger = Box<dyn Fn(&str) + Send + Sync>;
 
 /// What the session manager needs from its host: a browser, a way to announce
 /// session changes, the secure store and the issuer rules.
@@ -397,6 +400,12 @@ pub struct Host {
     /// The organization's managed policy (`auth::managed`), read once at start. It decides
     /// which servers this device may use: sign in, switch to or restore an account there.
     pub managed: ManagedConfig,
+    /// The person's certificate pins (`auth::tls_pins`).
+    pub pins: PinStore,
+    /// Whether this build applies certificate pins (`tls_pins::BUILD_ALLOWS`).
+    pub pinning: bool,
+    /// The app's local log, for each pin decision.
+    pub log: Logger,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -477,6 +486,8 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
+    /// The organization set certificate pins that this build does not enforce.
+    organization_pin_not_enforced: bool,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -491,7 +502,16 @@ impl SessionManager {
             secure_store_entry: Some(host.secure_store_entry),
             ..SessionSnapshot::signed_out()
         };
+        // Pins apply before any request: every client to a pinned origin is built with them.
+        let plan = tls_pins::plan(host.pinning, &host.managed, host.pins.load());
+        for line in &plan.log {
+            (host.log)(line);
+        }
+        for applied in &plan.applied {
+            host.api.set_pins(&applied.origin, &applied.pins);
+        }
         Self {
+            organization_pin_not_enforced: plan.organization_pin_not_enforced,
             host,
             active: Mutex::new(None),
             view: SyncMutex::new(view),
@@ -505,6 +525,60 @@ impl SessionManager {
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
         }
+    }
+
+    /// Whether the organization set certificate pins this build does not enforce.
+    pub fn organization_pin_not_enforced(&self) -> bool {
+        self.organization_pin_not_enforced
+    }
+
+    /// The server turned `tls_server_trust` off for `issuer`: the person's pins for it are
+    /// removed, here and on disk, so its connections are checked by the operating system
+    /// alone. An organization's pins stay until its policy changes.
+    fn server_trust_off(&self, issuer: &Issuer) {
+        if tls_pins::organization_pins_origin(&self.host.managed, issuer) {
+            return;
+        }
+        let stored = match self.host.pins.remove(issuer) {
+            Ok(removed) => removed,
+            Err(problem) => {
+                (self.host.log)(&format!("TLS pins: {problem}"));
+                false
+            }
+        };
+        if stored || self.host.api.is_pinned(issuer) {
+            self.host.api.set_pins(issuer, &[]);
+            (self.host.log)(&format!(
+                "TLS pins: the person's pins for {} removed: the server turned tls_server_trust off",
+                issuer.as_str()
+            ));
+        }
+    }
+
+    /// Before the browser opens for a pinned origin, check that the host still reaches it
+    /// through its pins. The browser's own connection cannot be pinned; this shows only that
+    /// the host saw a pinned CA a moment earlier, and stops sign-in when it did not.
+    async fn pin_preflight(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if !self.host.api.is_pinned(issuer) {
+            return Ok(());
+        }
+        match self.host.api.probe(issuer).await {
+            Probe::Available => Ok(()),
+            Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => {
+                (self.host.log)(&format!(
+                    "TLS pins: sign-in to {} stopped: its certificate does not match its pins",
+                    issuer.as_str()
+                ));
+                Err(AuthFailure::CertificateChanged)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn api(&self) -> &Api {
+        &self.host.api
     }
 
     /// Refuses a server the managed policy does not allow. Accounts there stay listed and
@@ -822,6 +896,7 @@ impl SessionManager {
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
         self.check_server(&issuer)?;
+        self.pin_preflight(&issuer).await?;
         // Refuse before the browser opens: a session we could not keep is no session,
         // and a full device is explained before the person consents.
         self.store(|a| a.check_can_add())
@@ -1374,7 +1449,16 @@ impl SessionManager {
         let answer = self
             .call(Call::Read(read.as_ref()), |issuer, token| {
                 let path = path.clone();
-                async move { api.get_json_if_json(&issuer, &path, &token).await }
+                async move {
+                    let answer = api.get_json_if_json(&issuer, &path, &token).await;
+                    // Only for the server this read went to.
+                    if let Ok(Some(read)) = &answer {
+                        if tls_pins::capability_off(read) {
+                            self.server_trust_off(&issuer);
+                        }
+                    }
+                    answer
+                }
             })
             .await?;
         answer.ok_or_else(|| {
