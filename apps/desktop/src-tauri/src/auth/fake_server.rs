@@ -40,8 +40,9 @@ pub struct State {
     /// The server lets this client reach workspaces (its operator switch).
     pub gateway_on: bool,
     pub suspended: bool,
-    /// Answer the capability read with a page, as a server without the route may.
-    pub capabilities_page: bool,
+    /// Answer the capability read with a page of this status, as a server without the
+    /// route does (its generic 404 page, or a success page).
+    pub capabilities_page: Option<u16>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -151,7 +152,7 @@ impl FakeServer {
                 enabled: true,
                 gateway_on: true,
                 suspended: false,
-                capabilities_page: false,
+                capabilities_page: None,
                 user: "lan".into(),
                 rate_limited: false,
                 run_in_progress: false,
@@ -439,8 +440,9 @@ impl FakeServer {
                 )
                 .await
             }
-            ("GET", Some("capabilities")) if self.with(|s| s.capabilities_page) => {
-                let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+            ("GET", Some("capabilities")) if self.with(|s| s.capabilities_page.is_some()) => {
+                let status = self.with(|s| s.capabilities_page).unwrap_or(200);
+                let page = format!("HTTP/1.1 {status} Page\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>");
                 let _ = stream.write_all(page.as_bytes()).await;
                 let _ = stream.shutdown().await;
             }
