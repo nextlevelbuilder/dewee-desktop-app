@@ -4,7 +4,6 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { earlyPreferences } from "../../packages/core/src/early-preferences-plugin";
 import { appViewSandbox } from "./dev/app-view-sandbox";
-import { navigationCaching } from "./src/pwa-navigation";
 
 export default defineConfig({
   build: { target: "es2022" },
@@ -34,14 +33,16 @@ export default defineConfig({
           { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
       },
+      // Our own service worker (src/sw.ts): every page navigation reaches the network before
+      // the precache is consulted, so each page has the Worker's current content policy;
+      // offline, the precached shell is used with frames off (src/pwa-navigation.ts).
+      strategies: "injectManifest",
+      srcDir: "src",
+      filename: "sw.ts",
       // Cache only the public app shell (including the self-hosted fonts); never API
-      // responses or user content. Server-owned paths always reach the network.
-      workbox: {
+      // responses or user content.
+      injectManifest: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
-        // Page loads reach the network, so each page has the Worker's current content policy;
-        // offline, the precached shell is used with frames off (src/pwa-navigation.ts).
-        // `/api`, `/api/…` and `/api?…` (likewise auth and bff) never get the app shell.
-        ...navigationCaching,
       },
     }),
   ],
