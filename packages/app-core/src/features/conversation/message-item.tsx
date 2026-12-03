@@ -4,7 +4,7 @@ import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
-import { PROBLEM_COPY } from "./composer";
+import { PROBLEM_COPY } from "./file-problem-copy";
 import { clientReasonMessages, convMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { splitMentions } from "./ui-helpers";
