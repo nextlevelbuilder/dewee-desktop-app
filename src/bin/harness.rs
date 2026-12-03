@@ -370,25 +370,39 @@ mod win {
 
     // ---------- measured session ----------
 
+    /// Global UI changes observed around each action, per operation. Read-only
+    /// operations (observe_*) are the control group: they cannot move the cursor,
+    /// so their rate is the background rate of the person using the machine.
+    #[derive(Default)]
     struct Tally {
         actions: usize,
         fg_changed: usize,
         cursor_moved: usize,
         clip_changed: usize,
+        per_op: std::collections::BTreeMap<String, [usize; 4]>,
     }
 
     impl Tally {
         fn add(&mut self, r: &Value) {
+            let e = self.per_op.entry(r["op"].as_str().unwrap_or("?").to_string()).or_default();
             self.actions += 1;
+            e[0] += 1;
             if r["fg_before"] != r["fg_after"] {
                 self.fg_changed += 1;
+                e[1] += 1;
             }
             if r["cursor_moved"] == true {
                 self.cursor_moved += 1;
+                e[2] += 1;
             }
             if r["clip_changed"] == true {
                 self.clip_changed += 1;
+                e[3] += 1;
             }
+        }
+        fn per_op_json(&self) -> Value {
+            Value::Object(self.per_op.iter().map(|(k, v)| (k.clone(), json!({"actions": v[0], "fg_changed": v[1], "cursor_moved": v[2], "clip_changed": v[3],
+                "cursor_moved_rate": v[2] as f64 / v[0].max(1) as f64}))).collect())
         }
     }
 
@@ -425,7 +439,7 @@ mod win {
         ready(&mut d)?;
         let bind = |d: &mut Proc, pid: u32| d.req(json!({"op": "bind", "pid": pid}));
         bind(&mut d, a.pid)?;
-        let mut tally = Tally { actions: 0, fg_changed: 0, cursor_moved: 0, clip_changed: 0 };
+        let mut tally = Tally::default();
 
         // Observe.
         eprintln!("observe...");
@@ -731,6 +745,7 @@ mod win {
             "cursor_moved_during_action": tally.cursor_moved,
             "clipboard_changed_during_action": tally.clip_changed,
             "fixture_activations": activations,
+            "per_op": tally.per_op_json(),
             "note": "foreground/cursor/clipboard are global and the person using this machine kept working, so a change here is a candidate, not proof; fixture_activations counts the fixture becoming active",
         });
 
