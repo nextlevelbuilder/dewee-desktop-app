@@ -31,7 +31,7 @@ if [ -z "$EXE_NAME" ] || [ ! -x "$EXE" ]; then
 fi
 
 # UI strings (packages/app-core/src/features/conversation/messages.ts, the shell's rail).
-TITLE="Close Dewee with unsent messages or drafts?"
+TITLE="Close Dewee with unsent messages, drafts or files?"
 STAY="=Stay"
 DISCARD="=Discard and close"
 CHAT_LINK="=Chat"

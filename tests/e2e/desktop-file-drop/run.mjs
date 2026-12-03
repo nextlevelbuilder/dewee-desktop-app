@@ -6,11 +6,17 @@
 // the app and everything unsent. Two guards stop that, and this test checks both:
 //
 //   1. A file dropped outside any drop zone (the window's middle, its left edge and its
-//      top), with attachments off as in the demo build, leaves the app loaded: the same
-//      document, still at the app's origin. Drops are real ones, sent through the
-//      DevTools protocol with a file from disk (`Input.dispatchDragEvent`).
-//   2. With the page's guard removed, a top-level navigation to a `file:` URL, an
-//      `https:` page or a `data:` URL is refused by the native navigation guard.
+//      top), with attachments off as in the demo build, reaches the page as a file drop
+//      and is cancelled there (its `dragover` and `drop` are default-prevented, which is
+//      what stops WebView2 opening the file), and the app stays loaded: the same document,
+//      still at the app's origin. Drops are sent through the DevTools protocol with a
+//      file from disk (`Input.dispatchDragEvent`).
+//   2. A top-level navigation the page starts to a `file:` URL, an `https:` page or a
+//      `data:` URL is refused, and the app stays loaded (the native navigation guard).
+//
+// A drop injected through the DevTools protocol does not make WebView2 open the file even
+// when the page leaves it uncancelled, so check 1 asserts the cancellation itself; the
+// navigation a real drag from Explorer causes is covered by check 2's guard as well.
 //
 // Launches the same debug demo build as the escape test (built with the loopback DevTools
 // port from `../desktop-escape/debug-port-config.mjs`), with a throwaway WebView2 profile.
@@ -140,9 +146,24 @@ async function main() {
     ["the left edge", 24, Math.round(size.height / 2)],
     ["the top", Math.round(size.width / 2), 12],
   ];
+  // Listeners on the window, added after the app's own, see each event once every handler
+  // (the page's guard included) has run.
+  await page.evaluate(() => {
+    window.__fileDrops = [];
+    for (const type of ["dragover", "drop"]) {
+      window.addEventListener(type, (event) => {
+        window.__fileDrops.push({
+          type,
+          files: [...(event.dataTransfer?.types ?? [])].includes("Files"),
+          cancelled: event.defaultPrevented,
+        });
+      });
+    }
+  });
   for (const [where, x, y] of spots) {
     await page.evaluate((spot) => {
       window.__fileDropMark = spot;
+      window.__fileDrops.length = 0;
     }, where);
     const data = { items: [], files: [dropped], dragOperationsMask: 1 | 2 | 16 };
     for (const type of ["dragEnter", "dragOver", "drop"]) {
@@ -150,10 +171,18 @@ async function main() {
     }
     await sleep(SETTLE_MS);
     const seen = await stillTheApp(page);
+    const events = await page.evaluate(() => window.__fileDrops ?? []).catch(() => []);
+    const drop = events.find((e) => e.type === "drop");
+    const over = events.filter((e) => e.type === "dragover");
     check(
-      `1. a file dropped on ${where} leaves the app loaded`,
-      seen.url.startsWith(HOST_ORIGIN) && seen.mark === where,
-      JSON.stringify(seen),
+      `1. a file dropped on ${where} is cancelled by the page and leaves the app loaded`,
+      seen.url.startsWith(HOST_ORIGIN) &&
+        seen.mark === where &&
+        drop?.files === true &&
+        drop.cancelled === true &&
+        over.length > 0 &&
+        over.every((e) => e.cancelled),
+      JSON.stringify({ ...seen, events }),
     );
   }
   await page.screenshot({ path: join(options.out, "after-drops.png") }).catch(() => {});
@@ -172,6 +201,8 @@ async function main() {
       seen.url.startsWith(HOST_ORIGIN) && seen.mark === target,
       JSON.stringify(seen),
     );
+    // Back to the app, so a failure does not decide the next check.
+    if (!seen.url.startsWith(HOST_ORIGIN)) await page.goto(`${HOST_ORIGIN}/`, { waitUntil: "load" }).catch(() => {});
   }
 }
 
