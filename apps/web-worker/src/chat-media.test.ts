@@ -182,6 +182,28 @@ describe("chat media upload", () => {
     expect((await res.json()) as unknown).toMatchObject({ error: { code: "invalid_request" } });
   });
 
+  it("passes a refused file type through with its reason", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () =>
+      Response.json(
+        {
+          error: {
+            code: "media_type_refused",
+            message: "This file type is not allowed.",
+            details: { reason: "Executables are not allowed" },
+          },
+        },
+        { status: 415 },
+      ),
+    );
+    const c = await signIn(h);
+    const res = await handle(upload(c, [["file", file("a"), "run.exe"]]), h.deps);
+    expect(res.status).toBe(415);
+    expect((await res.json()) as unknown).toMatchObject({
+      error: { code: "media_type_refused", details: { reason: "Executables are not allowed" } },
+    });
+  });
+
   it("refuses a body that is not a form, or declares more than the cap, before reading it", async () => {
     const h = createHarness();
     const c = await signIn(h);

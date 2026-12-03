@@ -41,6 +41,9 @@ pub enum ApiError {
         code: String,
         message: String,
         retry_after_seconds: Option<u64>,
+        /// `details.reason` when the server gave one as text (a refused file type says
+        /// why); the app decides whether it is fit to show.
+        reason: Option<String>,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
     /// TLS, a timeout before the status line, or a connection reset). A timeout while the
@@ -618,6 +621,9 @@ struct EnvelopeError {
     #[serde(default)]
     message: String,
     retry_after_seconds: Option<u64>,
+    /// Any shape: only a text `reason` in it is kept, and anything else leaves the code intact.
+    #[serde(default)]
+    details: Option<Value>,
 }
 
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
@@ -634,6 +640,12 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             code: error.code,
             message: error.message,
             retry_after_seconds: error.retry_after_seconds,
+            reason: error
+                .details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         },
         // Not the server's envelope (a proxy, or a plain 404): no code to act on.
         None => ApiError::Status {
@@ -641,6 +653,7 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             code: String::new(),
             message: String::new(),
             retry_after_seconds: None,
+            reason: None,
         },
     }
 }
@@ -720,6 +733,47 @@ mod tests {
             let _ = stream.write_all(answer).await;
         });
         port
+    }
+
+    async fn error_of(answer: &'static [u8]) -> ApiError {
+        let port = serve_once(answer).await;
+        let resp = build_client(Kind::Http, None)
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        read_error(resp).await
+    }
+
+    #[tokio::test]
+    async fn an_error_keeps_a_text_reason_and_its_code_whatever_the_details_hold() {
+        let refused = error_of(
+            b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"message\":\"no\",\"details\":{\"reason\":\"Executables are not allowed\"}}}",
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            ApiError::Status { status: 415, ref code, reason: Some(ref r), .. }
+                if code == "media_type_refused" && r == "Executables are not allowed"
+        ));
+        // An older server, or details of another shape: the code still counts, with no reason.
+        let other = error_of(
+            b"HTTP/1.1 400 Bad Request
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"invalid_request\",\"details\":\"text\"}}",
+        )
+        .await;
+        assert!(matches!(
+            other,
+            ApiError::Status { status: 400, ref code, reason: None, .. } if code == "invalid_request"
+        ));
     }
 
     #[tokio::test]

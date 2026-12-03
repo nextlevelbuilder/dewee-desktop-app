@@ -5,11 +5,12 @@
 // drop the page does not cancel: it opens the file as the page (`file:///…`), replacing
 // the app and everything unsent. Two guards stop that, and this test checks both:
 //
-//   1. A file dropped outside any drop zone (the window's middle, its left edge and its
-//      top), with attachments off as in the demo build, reaches the page as a file drop
-//      and is cancelled there (its `dragover` and `drop` are default-prevented, which is
-//      what stops WebView2 opening the file), and the app stays loaded: the same document,
-//      still at the app's origin. Drops are sent through the DevTools protocol with a
+//   1. A file dragged and dropped outside any drop zone (the window's middle, its left edge
+//      and its top), with attachments off as in the demo build, reaches the page as a file
+//      drag and is cancelled there: every `dragover` is default-prevented (shown as not
+//      droppable, so no drop follows; a `drop` that does arrive must be cancelled too),
+//      which is what stops WebView2 opening the file. The app stays loaded: the same
+//      document, still at the app's origin. Drops are sent through the DevTools protocol with a
 //      file from disk (`Input.dispatchDragEvent`).
 //   2. A top-level navigation the page starts to a `file:` URL, an `https:` page or a
 //      `data:` URL is refused, and the app stays loaded (the native navigation guard).
@@ -178,10 +179,9 @@ async function main() {
       `1. a file dropped on ${where} is cancelled by the page and leaves the app loaded`,
       seen.url.startsWith(HOST_ORIGIN) &&
         seen.mark === where &&
-        drop?.files === true &&
-        drop.cancelled === true &&
         over.length > 0 &&
-        over.every((e) => e.cancelled),
+        over.every((e) => e.files && e.cancelled) &&
+        (drop === undefined || drop.cancelled),
       JSON.stringify({ ...seen, events }),
     );
   }

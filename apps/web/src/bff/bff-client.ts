@@ -87,6 +87,8 @@ const CODE_MAP: Record<string, string> = {
   sign_in_unavailable: "UNAVAILABLE",
   invalid_request: "INVALID_REQUEST",
   unsupported_media_type: "INVALID_REQUEST",
+  // The server does not take this kind of file (`details.reason` may say why).
+  media_type_refused: "INVALID_REQUEST",
   request_too_large: "REQUEST_TOO_LARGE",
   method_not_allowed: "METHOD_NOT_FOUND",
   rate_limited: "RATE_LIMITED",
@@ -97,7 +99,13 @@ const CODE_MAP: Record<string, string> = {
 };
 
 /** Retrying will not help: a feature switched off until an admin turns it on, or a page that must reload. */
-const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable", CLIENT_OUTDATED_CODE]);
+const PERMANENTLY_OFF = new Set([
+  "client_unavailable",
+  "client_api_unavailable",
+  "sign_in_unavailable",
+  "media_type_refused",
+  CLIENT_OUTDATED_CODE,
+]);
 
 /** Bounds for a server-requested wait, so a bad value never leaves Retry idle for long. */
 export const MIN_RETRY_AFTER_MS = 1_000;
@@ -114,6 +122,8 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const e = isRec(body) && isRec(body.error) ? body.error : {};
   const relayCode = str(e.code) ?? "";
   const message = str(e.message) ?? "";
+  // Only a text reason is passed on; the screen decides whether it is fit to show.
+  const reason = isRec(e.details) ? str(e.details.reason) : undefined;
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
       ? boundedWait(e.retry_after_seconds * 1000)
@@ -133,7 +143,7 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   return new RpcError({
     code,
     message,
-    details: relayCode ? { relayCode } : undefined,
+    details: relayCode ? { relayCode, ...(reason === undefined ? {} : { reason }) } : undefined,
     retryAfterMs: retryAfter,
     // The relay never sends a retryable flag; only a switched-off feature is known not to recover by retrying.
     ...(PERMANENTLY_OFF.has(relayCode) ? { retryable: false } : {}),

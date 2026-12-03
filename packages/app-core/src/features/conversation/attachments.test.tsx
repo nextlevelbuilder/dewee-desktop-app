@@ -273,6 +273,25 @@ describe("composer attachments", () => {
     }
   });
 
+  it("explain a refused file type with the server's reason, with no Retry", async () => {
+    const { uploads } = setup();
+    choose(text("run.exe"), text("b.sh"));
+    await waitFor(() => expect(uploads).toHaveLength(2));
+    const refusal = (reason?: string) =>
+      new RpcError({
+        code: "INVALID_REQUEST",
+        message: "",
+        details: { relayCode: "media_type_refused", ...(reason ? { reason } : {}) },
+        retryable: false,
+      });
+    await act(async () => uploads[0]?.reject(refusal("Executables are not allowed")));
+    await act(async () => uploads[1]?.reject(refusal()));
+    expect(within(files()).getByText(/This file type isn't allowed: Executables are not allowed/)).toBeTruthy();
+    expect(within(files()).getByText(/· This file type isn't allowed$/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+    expect(said()).toMatch(/^b\.sh: This file type isn't allowed$/);
+  });
+
   it("explain a changed server certificate, with no Retry", async () => {
     const { uploads } = setup();
     choose(text("a.txt"));
@@ -359,6 +378,22 @@ describe("an upload's failure", () => {
       problem: "off",
     });
     expect(uploadProblem(new RpcError({ code: "INVALID_REQUEST", message: "" }))).toEqual({ problem: "refused" });
+    // A refused file type, from the web (`relayCode`) or the desktop (`relay_code`), with a reason only when it is plain text.
+    const typeRefused = (details: Record<string, unknown>) =>
+      uploadProblem(new RpcError({ code: "INVALID_REQUEST", message: "", details }));
+    expect(typeRefused({ relayCode: "media_type_refused", reason: " Executables are not allowed " })).toEqual({
+      problem: "type-refused",
+      reason: "Executables are not allowed",
+    });
+    expect(typeRefused({ relay_code: "media_type_refused", status: 415, reason: "No scripts" })).toEqual({
+      problem: "type-refused",
+      reason: "No scripts",
+    });
+    for (const reason of [undefined, 7, "", "x".repeat(161), "evil\u202etxt.exe", "line\nbreak"]) {
+      expect(typeRefused({ relayCode: "media_type_refused", reason })).toEqual({ problem: "type-refused" });
+    }
+    // An older server refuses the type without the code: a plain refusal.
+    expect(typeRefused({ relayCode: "invalid_request" })).toEqual({ problem: "refused" });
     expect(
       uploadProblem(new RpcError({ code: "UNAVAILABLE", message: "", details: { relay_code: "no_answer", certificate_changed: true } })),
     ).toEqual({ problem: "certificate" });

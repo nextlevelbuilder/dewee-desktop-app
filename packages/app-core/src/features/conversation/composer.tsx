@@ -78,6 +78,7 @@ const PROBLEM_COPY = {
   empty: "fileEmpty",
   off: "fileOff",
   refused: "fileRefused",
+  "type-refused": "fileTypeRefused",
   "rate-limited": "fileRateLimited",
   certificate: "fileCertificate",
   failed: "fileFailed",
@@ -101,6 +102,12 @@ function useSecondsUntil(at: number | undefined): number {
   return seconds;
 }
 
+/** Why a file is not attached, with the server's reason for a refused type when it has one. */
+const problemCopy = (t: ConvT, file: Attachment) =>
+  file.problem === "type-refused" && file.reason
+    ? t("fileTypeRefusedBecause", { reason: file.reason })
+    : t(PROBLEM_COPY[file.problem ?? "failed"]);
+
 const percentOf = (file: Attachment) => (file.size > 0 ? Math.min(100, Math.floor((file.sent / file.size) * 100)) : 0);
 
 /** One attached file: its name, size and state, with Stop, Retry or Remove. */
@@ -122,7 +129,7 @@ function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemove(): v
           ? t("fileFinishing")
           : file.state === "ready"
             ? t("fileReady")
-            : t(PROBLEM_COPY[file.problem ?? "failed"]);
+            : problemCopy(t, file);
   return (
     <li className={`cv-file${file.state === "failed" ? " cv-file-bad" : ""}`} data-file={file.id}>
       <div className="grow" style={{ minWidth: 0 }}>
@@ -194,7 +201,7 @@ function announcements(
     reached.set(f.id, mark);
     if (mark === said.get(f.id) || mark === "") continue;
     if (mark === "ready") lines.push(t("announceReady", { name: f.name }));
-    else if (mark.startsWith("failed:")) lines.push(t("announceFailed", { name: f.name, reason: t(PROBLEM_COPY[f.problem ?? "failed"]) }));
+    else if (mark.startsWith("failed:")) lines.push(t("announceFailed", { name: f.name, reason: problemCopy(t, f) }));
     else lines.push(t("announceProgress", { name: f.name, percent: quarter }));
   }
   return { lines, reached };

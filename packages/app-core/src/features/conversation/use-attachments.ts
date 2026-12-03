@@ -11,12 +11,13 @@ export const PARALLEL_UPLOADS = 2;
  * - empty:        no bytes, never sent.
  * - off:          attachments are not available for this sign-in or workspace now.
  * - refused:      the server would not take this file.
+ * - type-refused: the server does not take this kind of file (`reason` may say why).
  * - rate-limited: too many uploads for now; Retry queues it until `retryAt`.
  * - certificate:  the server's certificate no longer matches the one pinned for it; nothing
  *                 was sent, and Retry cannot help.
  * - failed:       no answer or a server failure; Retry sends it again.
  */
-export type AttachmentProblem = "too-large" | "empty" | "off" | "refused" | "rate-limited" | "certificate" | "failed";
+export type AttachmentProblem = "too-large" | "empty" | "off" | "refused" | "type-refused" | "rate-limited" | "certificate" | "failed";
 
 export interface Attachment {
   id: string;
@@ -30,6 +31,8 @@ export interface Attachment {
   problem?: AttachmentProblem;
   /** When a rate-limited file may be sent again (epoch ms); a waiting file is held until then. */
   retryAt?: number;
+  /** The server's reason for refusing the file's type, when it is fit to show. */
+  reason?: string;
 }
 
 const RETRYABLE: ReadonlySet<AttachmentProblem> = new Set(["rate-limited", "failed"]);
@@ -49,8 +52,22 @@ function field(err: unknown, key: string): unknown {
   return typeof err === "object" && err !== null ? (err as Record<string, unknown>)[key] : undefined;
 }
 
+/** Longest server reason shown as is. */
+const MAX_REASON = 160;
+/** Control, bidi and invisible format characters: a reason holding any is not shown. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this refuses
+const REASON_UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/;
+
+/** The server's reason when it is short plain text, else nothing: the file's copy stands alone. */
+export function safeReason(reason: unknown): string | undefined {
+  if (typeof reason !== "string") return undefined;
+  const text = reason.trim();
+  if (!text || text.length > MAX_REASON || REASON_UNSAFE.test(text)) return undefined;
+  return text;
+}
+
 /** What an upload's failure means for the person, and when to try again if the server said. */
-export function uploadProblem(err: unknown): { problem: AttachmentProblem; retryAt?: number } {
+export function uploadProblem(err: unknown): { problem: AttachmentProblem; retryAt?: number; reason?: string } {
   const code = field(err, "code");
   const details = field(err, "details");
   const relayCode = field(details, "relayCode") ?? field(details, "relay_code");
@@ -60,6 +77,11 @@ export function uploadProblem(err: unknown): { problem: AttachmentProblem; retry
     return { problem: "rate-limited", retryAt: Date.now() + clampRetryAfter(typeof after === "number" ? after : undefined) };
   }
   if (code === "REQUEST_TOO_LARGE" || status === 413) return { problem: "too-large" };
+  // A server without this code refuses the type as a plain refusal, explained as "refused".
+  if (relayCode === "media_type_refused") {
+    const reason = safeReason(field(details, "reason"));
+    return reason === undefined ? { problem: "type-refused" } : { problem: "type-refused", reason };
+  }
   if (field(details, "certificate_changed") === true || field(details, "certificateChanged") === true) return { problem: "certificate" };
   if (relayCode === "client_unavailable" || relayCode === "client_api_unavailable" || (typeof code === "string" && OFF_CODES.has(code)))
     return { problem: "off" };
@@ -109,7 +131,7 @@ export function useAttachments(transport: Transport, resetKey: string) {
       if (!file || running.current.has(id)) return;
       const controller = new AbortController();
       running.current.set(id, controller);
-      patch(id, { state: "uploading", sent: 0, problem: undefined, retryAt: undefined });
+      patch(id, { state: "uploading", sent: 0, problem: undefined, retryAt: undefined, reason: undefined });
       // Every byte taken is not done: the server still stores the file. A send that starts
       // again (a refreshed sign-in, a short rate limit) counts from nothing, back to uploading.
       const onProgress = (sent: number, total: number) => {

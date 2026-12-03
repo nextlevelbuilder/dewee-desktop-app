@@ -317,6 +317,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         code,
         message,
         retry_after_seconds,
+        reason,
     } = error
     else {
         if matches!(error, ApiError::CertificateChanged) {
@@ -372,9 +373,19 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         out.retryable = Some(true);
         out.retry_after_ms = retry_after_seconds.map(|s| s.saturating_mul(1000));
     }
-    out.details = Some(json!({ "relay_code": code, "status": status }));
+    if code == MEDIA_TYPE_REFUSED {
+        // The server will not take this kind of file: sending it again cannot help.
+        out.retryable = Some(false);
+    }
+    out.details = Some(match reason {
+        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
+        None => json!({ "relay_code": code, "status": status }),
+    });
     out
 }
+
+/// Relay code of an upload whose file type the server does not take.
+pub const MEDIA_TYPE_REFUSED: &str = "media_type_refused";
 
 /// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";

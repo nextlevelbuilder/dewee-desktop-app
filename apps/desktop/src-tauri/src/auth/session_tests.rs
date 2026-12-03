@@ -2073,10 +2073,31 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
         code: String::new(),
         message: "busy".to_string(),
         retry_after_seconds: None,
+        reason: None,
     };
     for side_effect in [false, true] {
         assert_ne!(map_api_error(&answered, side_effect).details, marked);
     }
+}
+
+#[test]
+fn a_refused_file_type_is_final_and_carries_the_servers_reason() {
+    let refused = ApiError::Status {
+        status: 415,
+        code: "media_type_refused".to_string(),
+        message: "This file type is not allowed.".to_string(),
+        retry_after_seconds: None,
+        reason: Some("Executables are not allowed".to_string()),
+    };
+    let mapped = map_api_error(&refused, true);
+    assert_eq!(mapped.code, "INVALID_REQUEST");
+    assert_eq!(mapped.retryable, Some(false));
+    assert_eq!(
+        mapped.details,
+        Some(
+            json!({ "relay_code": "media_type_refused", "status": 415, "reason": "Executables are not allowed" })
+        )
+    );
 }
 
 #[test]
