@@ -25,6 +25,7 @@ on:
       - "tests/e2e/desktop-linux-logout/**"
       - "tests/e2e/desktop-density/**"
       - ".github/workflows/linux-logout-e2e.yml"
+      - ".github/scripts/apt-install.sh"
   push:
     branches: [dev]
     paths:
@@ -37,6 +38,7 @@ on:
       - "tests/e2e/desktop-linux-logout/**"
       - "tests/e2e/desktop-density/**"
       - ".github/workflows/linux-logout-e2e.yml"
+      - ".github/scripts/apt-install.sh"
   workflow_dispatch:
 
 permissions:
@@ -75,10 +77,13 @@ jobs:
           workspaces: apps/desktop/src-tauri
           key: linux-logout-e2e
           save-if: ${{ github.ref == 'refs/heads/dev' }}
+      # Each apt attempt has one deadline and is retried once on another mirror
+      # (.github/scripts/apt-install.sh), so a crawling mirror fails here with an ::error::
+      # line instead of at the job limit.
       - name: Install the build and session packages
+        timeout-minutes: 20
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+          .github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
             webkit2gtk-driver gnome-session-bin gnome-shell xvfb dbus-x11 libfuse2
       - run: pnpm install --frozen-lockfile
       - name: Build the debug demo app (${{ matrix.package }})
