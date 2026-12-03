@@ -29,17 +29,39 @@ export async function offlineAppShell(): Promise<Response | undefined> {
   return new Response(shell.body, { status: shell.status, statusText: shell.statusText, headers });
 }
 
+/** Where the app shell is precached: `index.html` under a query no page or link uses. */
+export const SHELL_PRECACHE_URL = "index.html?app-shell";
+
+interface PrecacheEntry {
+  url: string;
+  revision: string | null;
+  size: number;
+}
+
+/** A GenerateSW manifest transform: precaches `index.html` as `SHELL_PRECACHE_URL`. */
+export async function precacheShellApart(entries: PrecacheEntry[]): Promise<{ manifest: PrecacheEntry[]; warnings: string[] }> {
+  if (!entries.some((entry) => entry.url === "index.html")) {
+    return { manifest: entries, warnings: ["index.html is not precached, so there is no offline app shell"] };
+  }
+  return { manifest: entries.map((entry) => (entry.url === "index.html" ? { ...entry, url: SHELL_PRECACHE_URL } : entry)), warnings: [] };
+}
+
 /**
  * The service worker's navigation handling, spread into the workbox options in
- * `vite.config.ts`: no navigation is answered from the precache (not even `/`), and the one runtime route
+ * `vite.config.ts`: no navigation is answered from the precache (not even `/`,
+ * `/index` or `/index.html`), and the one runtime route
  * sends every app navigation to the network, with the frames-off shell when that fails.
  */
 export const navigationCaching = {
   navigateFallback: null,
-  // The precache route runs before the navigation route and by default answers `/` with the
-  // precached `index.html`, so a reload at the app's root would keep the old version and
-  // its old content policy. With no directory index, `/` reaches the network like any page.
+  // The precache route runs before the navigation route, and it answers any request for a
+  // precached URL: `/` (its directory index), `/index` (clean URLs) and `/index.html`. A page
+  // it answered would keep the old version and its old content policy. So `/` has no
+  // directory index, and the shell is precached under a query no page uses
+  // (`SHELL_PRECACHE_URL`), which `/index` and `/index.html` never match; GenerateSW has no
+  // clean-URLs option. `offlineAppShell` finds it whatever its query.
   directoryIndex: null,
+  manifestTransforms: [precacheShellApart],
   runtimeCaching: [
     {
       urlPattern: isAppNavigation,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isAppNavigation, navigationCaching, offlineAppShell } from "./pwa-navigation";
+import { isAppNavigation, navigationCaching, offlineAppShell, precacheShellApart, SHELL_PRECACHE_URL } from "./pwa-navigation";
 
 const APP_POLICY =
   "default-src 'self'; script-src 'self'; connect-src 'self'; frame-src https://old-sandbox.example; frame-ancestors 'none'; base-uri 'none'";
@@ -24,6 +24,37 @@ describe("service worker page navigations", () => {
     const routes = navigationCaching.runtimeCaching.filter((route) => route.urlPattern(navigation));
     expect(routes.map((route) => route.handler)).toEqual(["NetworkOnly"]);
     expect(routes[0]?.options.plugins).toEqual([{ handlerDidError: offlineAppShell }]);
+  });
+
+  it("precache the shell under a URL that `/index` and `/index.html` never match", async () => {
+    expect(navigationCaching.manifestTransforms).toEqual([precacheShellApart]);
+    const entries = [
+      { url: "index.html", revision: "r1", size: 10 },
+      { url: "assets/index-abc.js", revision: null, size: 20 },
+    ];
+    const { manifest, warnings } = await precacheShellApart(entries);
+    expect(manifest).toEqual([
+      { url: SHELL_PRECACHE_URL, revision: "r1", size: 10 },
+      { url: "assets/index-abc.js", revision: null, size: 20 },
+    ]);
+    expect(warnings).toEqual([]);
+    // Workbox matches a navigation to a precached URL by the URL itself, the URL plus its
+    // directory index (off), and the URL plus `.html` (clean URLs, always on in GenerateSW).
+    const shell = new URL(SHELL_PRECACHE_URL, "https://chat.example/").href;
+    for (const path of ["/", "/index", "/index.html"]) {
+      const url = new URL(path, "https://chat.example/");
+      const variations = [url.href, `${url.origin}${url.pathname}.html${url.search}`];
+      expect([path, variations.includes(shell)]).toEqual([path, false]);
+    }
+    // The offline fallback still finds the shell: it matches /index.html whatever the query.
+    expect(new URL(shell).pathname).toBe("/index.html");
+  });
+
+  it("warn when the build has no index.html to keep as the offline shell", async () => {
+    const entries = [{ url: "assets/index-abc.js", revision: null, size: 20 }];
+    const { manifest, warnings } = await precacheShellApart(entries);
+    expect(manifest).toEqual(entries);
+    expect(warnings).toHaveLength(1);
   });
 
   it("are the app's page loads only, never the server's own paths", () => {
