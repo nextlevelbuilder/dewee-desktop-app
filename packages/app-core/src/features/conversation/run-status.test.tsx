@@ -164,18 +164,52 @@ describe("re-attaching to a run in flight", () => {
     ["not_found", notFound("not_found")],
     ["the flag off", new RpcError({ code: "NOT_IMPLEMENTED", message: "No.", details: { relayCode: "client_unavailable" } })],
     ["a page from an older server", new RpcError({ code: "NOT_FOUND", message: "No." })],
-  ])("treats %s as off for the conversation: the run stays and nothing asks again", async (_name, refusal) => {
+  ])("treats %s as off for the conversation: the followed run gives way to history and nothing asks again", async (_name, refusal) => {
     const status = answers(RUNNING, refusal);
-    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    const history = vi.fn(() => ({ messages: [] }));
+    const send = vi.fn(() => ({ runId: "x" }));
+    const { result, setState } = harness({ "chat.history": history, "chat.session.status": status, "chat.send": send });
     await advance(0);
+    const reads = history.mock.calls.length;
     await advance(RUN_RECHECK_FIRST_MS);
     expect(status).toHaveBeenCalledTimes(2);
-    // Unknown is never idle.
-    expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+    // Its end can never be seen now: the placeholder goes (the composer is free) and history shows what it wrote.
+    expect(result.current.run).toBeNull();
+    expect(history.mock.calls.length).toBeGreaterThan(reads);
     act(() => setState("offline"));
     act(() => setState("connected"));
     await advance(RUN_RECHECK_MAX_MS * 3);
     expect(status).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("leaves a run this page started alone when the read is refused", async () => {
+    let release: (v: unknown) => void = () => {};
+    const status = vi.fn(() => new Promise((_resolve, reject) => (release = reject)));
+    const send: FixtureHandler = (_params, emit) => {
+      emit("agent", { type: "run.started", runId: "mine", sessionKey: target.sessionKey, agentId: "a1" });
+      return { runId: "mine" };
+    };
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => result.current.send("xin chào"));
+    await advance(0);
+    await act(async () => release(notFound("unsupported")));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "mine", status: "running" });
+  });
+
+  it("lets a followed run give way to history once the server stops reporting the read", async () => {
+    const status = answers(RUNNING);
+    const history = vi.fn(() => ({ messages: [] }));
+    const { result, setCapabilities } = harness({ "chat.history": history, "chat.session.status": status });
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    const reads = history.mock.calls.length;
+    act(() => setCapabilities({ chat: "live" }));
+    await advance(0);
+    expect(result.current.run).toBeNull();
+    expect(history.mock.calls.length).toBeGreaterThan(reads);
   });
 
   it("asks nothing for a conversation whose first read answered not found", async () => {
@@ -188,15 +222,21 @@ describe("re-attaching to a run in flight", () => {
     expect(status).toHaveBeenCalledTimes(1);
   });
 
-  it("never clears a run on an answer it cannot read, or on a failed read", async () => {
+  it("never clears a run on an answer it cannot read or a failed read, and keeps asking until it ends", async () => {
     for (const bad of [{ isRunning: "false" }, new RpcError({ code: "UNAVAILABLE", message: "Down." })]) {
-      const status = answers(RUNNING, bad);
+      const status = answers(RUNNING, bad, bad, IDLE);
       const { result, unmount } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
       await advance(0);
       await advance(RUN_RECHECK_FIRST_MS);
-      expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
-      await advance(RUN_RECHECK_MAX_MS * 2);
       expect(status).toHaveBeenCalledTimes(2);
+      expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+      // Backing off as for a running answer: 10 s, then 20 s.
+      await advance(10_000);
+      expect(status).toHaveBeenCalledTimes(3);
+      expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+      await advance(20_000);
+      expect(status).toHaveBeenCalledTimes(4);
+      expect(result.current.run).toBeNull();
       unmount();
     }
   });

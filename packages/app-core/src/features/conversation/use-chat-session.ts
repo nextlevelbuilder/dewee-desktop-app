@@ -117,8 +117,12 @@ function statusOff(error: unknown): boolean {
   return routeMissing(error) || (error instanceof RpcError && STATUS_ABSENT_CODES.has(error.code));
 }
 
-/** What one status read decided: keep following the run, it ended, stop asking, or ask again after a rate limit's wait. */
-type RunCheck = "running" | "ended" | "stop" | { waitMs: number };
+/**
+ * What one status read decided: the run is in flight or ended; the server refused the read for
+ * this conversation; the answer could not be had or read (ask again later); the answer is about
+ * a run or conversation no longer on screen; or ask again after a rate limit's wait.
+ */
+type RunCheck = "running" | "ended" | "refused" | "unknown" | "stale" | { waitMs: number };
 
 /** The run a status answer is about: the active run's id and whether this page started it, or null for none. */
 function activeRunKey(run: RunState | null): string | null {
@@ -281,30 +285,50 @@ export function useChatSession(target: ChatTarget | null) {
   const statusRefused = useRef(new Set<string>());
 
   /**
+   * Once the status read is refused or no longer reported, a run this page did not start can
+   * never be seen to end, so its placeholder goes and history shows what the run wrote. A run
+   * this page started keeps its own stream; nothing is sent again either way.
+   */
+  const dropResumed = useCallback(() => {
+    const run = stateRef.current.run;
+    if (!run?.resumed || !isRunActive(run)) return;
+    dispatch({ type: "serverIdle" });
+    void history.refetch();
+  }, [history.refetch]);
+
+  useEffect(() => {
+    if (!statusOn) dropResumed();
+  }, [statusOn, dropResumed]);
+
+  /**
    * Asks the server whether a run is in flight: resume it, or clear one that lost its end event
    * and read history for its answer. Nothing is ever sent again. An answer counts only for the
    * conversation and the run it was asked about; one that arrives after either changed, or that
    * cannot be read, changes nothing.
    */
   const checkRun = useCallback(async (): Promise<RunCheck> => {
-    if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "stop";
+    if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
     const from = ownerNow.current;
     const asked = activeRunKey(stateRef.current.run);
     let raw: unknown;
     try {
       raw = await transport.request("chat.session.status", { agentId, sessionKey });
     } catch (error) {
-      if (statusOff(error)) statusRefused.current.add(base);
-      else if (classifyError(error).kind === "rate-limited")
+      if (statusOff(error)) {
+        statusRefused.current.add(base);
+        if (ownerNow.current === from) dropResumed();
+        return "refused";
+      }
+      if (classifyError(error).kind === "rate-limited")
         return { waitMs: clampRetryAfter(error instanceof RpcError ? error.retryAfterMs : undefined) };
-      // Status is an optional enhancement: history and streaming work without it, and a failed
-      // read never ends a run on screen.
-      return "stop";
+      // A failed read never ends a run on screen; a followed run is asked about again later.
+      return "unknown";
     }
     const run = stateRef.current.run;
-    if (ownerNow.current !== from || activeRunKey(run) !== asked) return "stop";
+    if (ownerNow.current !== from || activeRunKey(run) !== asked) return "stale";
     const status = parseRunStatus(raw);
-    if (!status) return "stop";
+    // Unknown is never idle.
+    if (!status) return "unknown";
     if (status.running) {
       if (!run || !isRunActive(run)) dispatch({ type: "resume", runId: status.runId });
       else if (run.resumed && status.runId && run.runId && status.runId !== run.runId) {
@@ -320,7 +344,7 @@ export function useChatSession(target: ChatTarget | null) {
       void history.refetch();
     }
     return "ended";
-  }, [transport, agentId, sessionKey, base, history.refetch]);
+  }, [transport, agentId, sessionKey, base, history.refetch, dropResumed]);
 
   // On opening a conversation, after every reset (which clears the run), and once the server
   // reports the status read. A rate limit's wait is honoured before asking again.
@@ -340,9 +364,10 @@ export function useChatSession(target: ChatTarget | null) {
   }, [checkRun, state.owner, statusOn]);
 
   // A run this page did not start sends it no events, so the status read is asked again until
-  // it ends: 5 s, then twice as long each time, at most 30 s apart. One timer, stopped when the
-  // conversation, account or workspace changes, the connection drops, the status read is no
-  // longer reported, or the page closes.
+  // it ends: 5 s, then twice as long each time, at most 30 s apart, also after an answer that
+  // could not be had or read. One timer, stopped when the conversation, account or workspace
+  // changes, the connection drops, the status read is refused or no longer reported, or the page
+  // closes.
   const followed =
     current && statusOn && connection === "connected" && state.run?.resumed && isRunActive(state.run) ? (state.run.runId ?? "") : null;
   useEffect(() => {
@@ -355,7 +380,7 @@ export function useChatSession(target: ChatTarget | null) {
       timer = setTimeout(async () => {
         const result = await checkRun();
         if (stopped) return;
-        if (result === "running") after(Math.min(delay * 2, RUN_RECHECK_MAX_MS));
+        if (result === "running" || result === "unknown") after(Math.min(delay * 2, RUN_RECHECK_MAX_MS));
         else if (typeof result === "object") after(Math.max(delay, result.waitMs));
       }, delay);
     };
