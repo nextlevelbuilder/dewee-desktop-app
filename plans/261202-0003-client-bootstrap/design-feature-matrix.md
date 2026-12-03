@@ -1049,7 +1049,7 @@ Decision (D23, 2026-12-02): all of these are kept. None is marked out of scope. 
 2. Which mini-app types (catalog widgets, isolated apps, MCP Apps) are in MVP scope, given §5.2? **Answered (D23):** all three are in scope. Isolated apps run under the invariant in §5.2.
 3. Is "Agent approvals" a workspace page, a room setting, or both (with ceiling inheritance)? **Answered (D23):** a workspace policy page with an admin ceiling; a room may only narrow it.
 4. Should Home ship in G4 with only server-backed cards, hiding DEMO metrics and calendar? **Answered (D23):** every card is kept. Each renders only from a real source and otherwise shows its unavailable state.
-5. Who owns search (R11) and knowledge (R18) gating before G7? **Answered (D23):** search is #138 (dewee#3411); knowledge is #128.
+5. Who owns search (R11) and knowledge (R18) gating before G7? **Answered (D23):** search is #138 (an upstream request); knowledge is #128.
 6. Verify vi strings and dark rendering from the 96 variant boards before i18n catalog work.
 
 ### 5.6 Owners of kept features (D23)
@@ -1059,31 +1059,31 @@ Client issues are in this repository. Upstream owners are in nextlevelbuilder/de
 | Rows | Class | Client issue | Upstream owner |
 | --- | --- | --- | --- |
 | Capability ids for every kept feature | a | #111 | none |
-| Capability map from the server's read | a | #135 | dewee#3366 |
-| A03 per-server certificate trust | a, c, d | #112 | dewee#3404 (capability and kill switch) |
+| Capability map from the server's read | a | #135 | an upstream request |
+| A03 per-server certificate trust | a, c, d | #112 | an upstream request (capability and kill switch) |
 | A07 managed server preset | a, d | #139 | none |
-| X28 isolated publisher apps; C17 community app card in a message | c, d | #113 | dewee#3233 and dewee#3416 (review pipeline, slice of dewee#2615), then dewee#3390 |
+| X28 isolated publisher apps; C17 community app card in a message | c, d | #113 | upstream requests (review pipeline, slice of an upstream request), then an upstream request |
 | X29 hot reload | a, d | #114 | none |
 | Mini-app panels on macOS / Linux | a, d | #115 / #116 | none (Windows is #85) |
-| X01–X05, X07, A16, A24, X30 community catalog, card actions, app header and publishing | c, d | #117 | dewee#3417 (catalog), dewee#3416 (review), both slices of dewee#2615; dewee#3233 |
-| C25, A22, X10 official stock, orders, calendar, notes and board apps | c | #118 | dewee#3395 (Google Calendar and Sheets), dewee#3233, dewee#3232, dewee#3374, dewee#3387, dewee#3368 |
-| X11 refund from a widget | b, c, d | #119 | dewee#3367 (decide), dewee#3397 (refund continuation adapter) |
-| C07, C15, C16, C26, C35, X22, X23, X25 pins and widgets | c | #120 | dewee#3230 |
-| S10, C24, Z13, C44, X08, X27, X09, X13 dock, panel, room bindings, SDK, app settings, data and access | a, c | #121 | dewee#3233, dewee#3232, dewee#3374 |
-| C38 agent commands, C22 extension commands | b, c | #122 | dewee#3371, dewee#3233 |
-| C45 channel bridge | c, d | #123 | dewee#3400 (dewee#2618 is closed) |
-| Z09 undo send | c, d | #124 | dewee#3230 |
-| W08 undo acceptance | c, d | #137 | dewee#3231 |
-| C14 edit approval draft | c, d | #125 | dewee#3398 |
-| W20 pause, Z08 templates | c | #126 | dewee#3401, dewee#3402 (relay after dewee#3368) |
-| A21, W18, K06, M12, M13 metrics and spend; W30 run budget; board 28 neutral headline | c, d | #127 | dewee#3403 (server-computed), dewee#3418 (run budget), dewee#3231, dewee#3369, dewee#2865, dewee#2757 |
-| K10, K11, K15 sources, filters, reader-only answers; K13 add document, K14 connect Drive | b, c, d | #128 | dewee#3370, dewee#3411 (K15 search), dewee#3387 (text), dewee#3410 (upload), dewee#3388 (Drive) |
-| K03 new agent, K08 change permissions | b | #129 | dewee#3409 |
-| M07, M08 audit table and filters, M09 export, M10 parity note | b, c | #130 | dewee#3373, dewee#3386, dewee#3393 (activity MCP parity) |
-| U20 agent approval policy | c, d | #131 | dewee#3399 (related dewee#2804) |
-| C36, C37 search | c, d | #138 | dewee#3411 |
+| X01–X05, X07, A16, A24, X30 community catalog, card actions, app header and publishing | c, d | #117 | an upstream request (catalog), an upstream request (review), both slices of upstream requests |
+| C25, A22, X10 official stock, orders, calendar, notes and board apps | c | #118 | an upstream request (Google Calendar and Sheets), upstream requests |
+| X11 refund from a widget | b, c, d | #119 | an upstream request (decide), an upstream request (refund continuation adapter) |
+| C07, C15, C16, C26, C35, X22, X23, X25 pins and widgets | c | #120 | an upstream request |
+| S10, C24, Z13, C44, X08, X27, X09, X13 dock, panel, room bindings, SDK, app settings, data and access | a, c | #121 | upstream requests |
+| C38 agent commands, C22 extension commands | b, c | #122 | upstream requests |
+| C45 channel bridge | c, d | #123 | an upstream request (an upstream request is closed) |
+| Z09 undo send | c, d | #124 | an upstream request |
+| W08 undo acceptance | c, d | #137 | an upstream request |
+| C14 edit approval draft | c, d | #125 | an upstream request |
+| W20 pause, Z08 templates | c | #126 | upstream requests (relay after an upstream request) |
+| A21, W18, K06, M12, M13 metrics and spend; W30 run budget; board 28 neutral headline | c, d | #127 | an upstream request (server-computed), an upstream request (run budget), upstream requests |
+| K10, K11, K15 sources, filters, reader-only answers; K13 add document, K14 connect Drive | b, c, d | #128 | upstream requests (K15 search), an upstream request (text), an upstream request (upload), an upstream request (Drive) |
+| K03 new agent, K08 change permissions | b | #129 | an upstream request |
+| M07, M08 audit table and filters, M09 export, M10 parity note | b, c | #130 | upstream requests (activity MCP parity) |
+| U20 agent approval policy | c, d | #131 | an upstream request (related an upstream request) |
+| C36, C37 search | c, d | #138 | an upstream request |
 | M18 density | a | #140 | none |
-| M23 crash reports | c, d | #141 | dewee#3415 (Gateway intake; local export fallback) |
-| M04 change role | b, d | #147 | dewee#3372, dewee#3408 |
-| M11 period, M14 edit caps, M15 agents pause at the cap | b, d | #148 | dewee#3369, dewee#3407 |
-| CLI/MCP parity for the relay domains | b | none | dewee#3405, dewee#3406, dewee#3407, dewee#3408 (tracker dewee#3389) |
+| M23 crash reports | c, d | #141 | an upstream request (Gateway intake; local export fallback) |
+| M04 change role | b, d | #147 | upstream requests |
+| M11 period, M14 edit caps, M15 agents pause at the cap | b, d | #148 | upstream requests |
+| CLI/MCP parity for the relay domains | b | none | upstream requests (tracker an upstream request) |
