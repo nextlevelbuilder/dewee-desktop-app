@@ -455,6 +455,37 @@ describe("signing out an account the organization excludes", () => {
   }
   const failedToLoad = () => screen.findByText("Couldn't load the accounts on this device.");
 
+  it("closes an open confirmation when a loaded list no longer has its account", async () => {
+    // What the host stores, as each list reads it: Hoa is removed in another window while
+    // its confirmation is open here, then comes back.
+    let view = [TEST_ACCOUNT, OTHER, THIRD];
+    const first = deferred();
+    const second = deferred();
+    const signOut = vi.fn<SignInAdapter["signOut"]>((id) => (id === OTHER.id ? first.promise : second.promise));
+    const { adapter } = createFakeAdapter({
+      signOut,
+      listAccounts: () => new Promise((resolve) => setTimeout(() => resolve(view), 20)),
+    });
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
+    await remove("Minh · Other");
+    await remove("Lan · Test Workspace");
+    fireEvent.click(removeButton("Hoa"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    view = [TEST_ACCOUNT];
+    await act(async () => first.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Hoa")).toBeNull());
+    await settled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // A later list has Hoa again: its old question does not come back by itself.
+    view = [THIRD];
+    await act(async () => second.resolve());
+    await screen.findByLabelText("Switch to Hoa");
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Lan · Test Workspace")).toBeNull());
+    await settled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(signOut.mock.calls.filter(([id]) => id === THIRD.id)).toHaveLength(0);
+  });
+
   it("does not reopen a confirmation by itself after a failed reload and Try again", async () => {
     const out = deferred();
     const fake = storing([OTHER, THIRD], async (id, drop) => {
