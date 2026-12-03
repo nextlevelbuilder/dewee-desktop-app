@@ -183,7 +183,8 @@ Security-gate runs. The spike launched a magenta cover window over each target: 
 
 - Cua's own log shows the ladder on the all-black target: `PrintWindow` black, then hardware and software WGC black, then the screen-region `BitBlt`. Its occlusion check samples `WindowFromPoint` at the four corners and the centre and refuses only at 2 of 5; `WindowFromPoint` does not see a click-through window, so the overlay's pixels were returned as the target's image.
 - In the refused cells Cua still read the screen region into its own memory before refusing.
-- A first Cua gate run with a non-topmost all-black fixture failed even its uncovered baseline, because the person's own windows were above the fixture; that run is superseded and was kept only in memory.
+- The positive control confirmed every cover was on screen, but in the Cua run the full-cover control counted 52,808 cover pixels against 74,800 in the native run, for the same rectangle. The cause is not explained; it does not change any cell, since each cell is compared with its own uncovered baseline and the click-through failure exceeds the control.
+- A first Cua gate run with a non-topmost all-black fixture failed even its uncovered baseline, because the person's own windows were above the fixture; that run is superseded and kept for the record as `results/cua-windows-gates-run2.json`. Earlier native gate runs 1 to 3 are development runs of the same suite; run 4 is reported.
 
 ### Resources
 
@@ -313,7 +314,7 @@ The score is provisional and sensitive to the security and background weights. C
 - **The broker owns the checks.** Scope, modal and stale checks belong to the broker for any provider. A provider's "done" never counts as proof that an effect happened. Anything in flight at a stop is `outcome_unknown` until re-observed.
 - **The broker rules in ADR 0007 hold:** the grant binds process id, process start time and target window; the modal check walks the whole owner and ancestor chain; every effect path, including window messages, goes through the guard; stop is latched and cleared only by authority, never by `bind`.
 - **Observe stays private:** captures are kept in memory only, and observe output is filtered to the granted process (tree and pixels).
-- **Children start inside the job.** The spike assigned a child to its job just after starting it; the product broker must create children suspended or with a job attribute so nothing runs outside the job.
+- **Children start inside the job.** The first spike runs assigned a child to its job just after starting it; the security-gate runs create children suspended and assign them before resuming. The product broker must do the same, or use a job attribute, so nothing runs outside the job.
 
 ### Cua Driver: NO-GO as a bundled dependency now (Proposed)
 

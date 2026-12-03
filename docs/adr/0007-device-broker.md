@@ -28,7 +28,7 @@ Requirements for any provider:
 - No network egress by default; a provider's egress is shown with a per-process method and a positive control before it ships.
 - No dependency with an open advisory without a recorded exception.
 
-Broker rules (the P0 spike guard did not meet these; the product guard must):
+Broker rules for the product guard (the P0 spike guard met none of the first five; the spike met the last only from its security-gate runs):
 - **Grant binding.** A grant binds process id, process start time and target window handle, so a recycled process id or a new window is out of scope.
 - **Modal check.** Walk the whole owner and ancestor chain of the target, including owners in other processes, and refuse if any is disabled or has an enabled modal owned window.
 - **One guard for every effect path.** Window messages and any other raw path go through the same scope, modal and stop checks as pattern actions.
