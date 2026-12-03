@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { onCloseRequested } from "./window-close";
+import main from "./main.tsx?raw";
+import { createUnsentReporter, onCloseRequested } from "./window-close";
 
 type CloseHandler = (event: { preventDefault(): void }) => Promise<void>;
 
@@ -79,5 +80,32 @@ describe("desktop window close", () => {
     const stop = onCloseRequested(async () => false);
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Could not guard the window close", expect.any(Error)));
     expect(() => stop()).not.toThrow();
+  });
+});
+
+describe("unsent work reported to the native host", () => {
+  it("numbers each report, so the host can drop one that arrives late", async () => {
+    const invoke = vi.fn(async () => undefined);
+    const report = createUnsentReporter(invoke);
+    report("Dewee has 1 draft that would be lost.");
+    report(null);
+    expect(invoke.mock.calls).toEqual([
+      ["report_unsent", { seq: 1, reason: "Dewee has 1 draft that would be lost." }],
+      ["report_unsent", { seq: 2, reason: null }],
+    ]);
+  });
+
+  it("logs a report the host refused, and keeps numbering", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const invoke = vi.fn().mockRejectedValueOnce("denied").mockResolvedValue(undefined);
+    const report = createUnsentReporter(invoke);
+    report(null);
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Could not tell the host about unsent work", "denied"));
+    report(null);
+    expect(invoke).toHaveBeenLastCalledWith("report_unsent", { seq: 2, reason: null });
+  });
+
+  it("is the desktop runtime's reportUnsent", () => {
+    expect(main).toContain("reportUnsent: createUnsentReporter(hostBridge.invoke),");
   });
 });

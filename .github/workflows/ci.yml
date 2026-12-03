@@ -50,7 +50,7 @@ jobs:
               - 'contracts/**'
             # What the desktop escape test exercises: the app, the view proxy contract and
             # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
-            # (it pins the Tauri packages), and the test and its workflows.
+            # (it pins the Tauri packages), and the tests and their workflows.
             escape:
               - 'apps/desktop/**'
               - 'contracts/app-view/**'
@@ -61,8 +61,12 @@ jobs:
               # demo view it renders.
               - 'packages/app-core/src/features/apps/panel/panel-body.tsx'
               - 'packages/app-core/src/features/apps/panel/demo-view*.ts'
+              # Report unsent work, which the end-session test checks on the same build.
+              - 'packages/app-core/src/features/conversation/window-close-guard.tsx'
+              - 'packages/app-core/src/features/conversation/unsent.ts'
               - 'pnpm-lock.yaml'
               - 'tests/e2e/desktop-escape/**'
+              - 'tests/e2e/desktop-end-session/**'
               - '.github/workflows/desktop-escape.yml'
               - '.github/workflows/ci.yml'
             workflows:

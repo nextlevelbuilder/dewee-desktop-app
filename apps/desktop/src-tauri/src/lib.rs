@@ -3,6 +3,7 @@
 //! The host owns credentials, network and OS integration. The WebView reaches only
 //! the commands registered here, each with typed and validated input.
 
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
@@ -12,6 +13,7 @@ mod app_view_scheme;
 mod auth;
 mod auth_commands;
 mod browser;
+mod end_session;
 
 use app_menu::{QUIT_MENU_ID, SETTINGS_MENU_ID};
 
@@ -202,13 +204,26 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 window.set_title(&app.package_info().name)?;
             }
+            // Before any page can report unsent work.
+            app.manage(end_session::Unsent::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
             app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
             }
+            // Ask before the OS ends the app (the macOS Dock's Quit, logging out, shutting
+            // down) while unsent work would be lost.
+            end_session::guard(app.handle());
             Ok(())
+        })
+        // A page that starts loading has lost the last one's unsent work, and reports again.
+        .on_page_load(|webview, payload| {
+            if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
+                if let Some(unsent) = webview.try_state::<end_session::Unsent>() {
+                    unsent.clear();
+                }
+            }
         })
         .register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)
         .invoke_handler(tauri::generate_handler![
@@ -229,6 +244,7 @@ pub fn run() {
             auth_commands::client_cancel,
             auth_commands::client_abort,
             auth_commands::client_stream,
+            end_session::report_unsent,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]
