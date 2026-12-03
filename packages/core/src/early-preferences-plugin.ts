@@ -64,7 +64,10 @@ export function earlyPreferences(): EarlyPreferencesPlugin {
     },
     transformIndexHtml(html) {
       const tag = `<script src="${base}${fileName}"></script>`;
-      const at = CHARSET.exec(html) ?? HEAD.exec(html);
+      // Matched with comments blanked out (same length, so positions hold): a commented-out
+      // tag is not where the page's head or charset is.
+      const live = html.replace(/<!--[\s\S]*?-->/g, (comment) => " ".repeat(comment.length));
+      const at = CHARSET.exec(live) ?? HEAD.exec(live);
       if (!at) return `${tag}\n${html}`;
       const end = at.index + at[0].length;
       return `${html.slice(0, end)}\n    ${tag}${html.slice(end)}`;

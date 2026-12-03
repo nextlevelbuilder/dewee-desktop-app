@@ -14,9 +14,12 @@ function plugins(option: unknown): unknown[] {
 
 describe("stored preferences before the first paint", () => {
   it("ships a start-up script that applies them, as Vite's own config loader builds it", async () => {
-    // Loaded the way `vite build` loads it (this app's `vite.config.ts`, found from the package
-    // directory the tests run in), so the script is the one the build emits, not a test transform.
-    const loaded = await loadConfigFromFile({ command: "build", mode: "production" });
+    // Loaded the way `vite build` loads it, so the script is the one the build emits, not a
+    // test transform. Found from this file, whatever directory the tests run in. Node's URL
+    // helpers are imported by name at run time: this app's sources are typed for the browser.
+    const { fileURLToPath } = (await import(["node", "url"].join(":"))) as { fileURLToPath(url: URL): string };
+    const configFile = fileURLToPath(new URL("../vite.config.ts", import.meta.url));
+    const loaded = await loadConfigFromFile({ command: "build", mode: "production" }, configFile);
     expect(loaded?.path.replaceAll("\\", "/")).toMatch(/apps\/desktop\/vite\.config\.ts$/);
     const plugin = plugins(loaded?.config.plugins).find(
       (p): p is EarlyPlugin => !!p && typeof p === "object" && "name" in p && p.name === "dewee:early-preferences",

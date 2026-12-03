@@ -212,6 +212,29 @@ describe("start-up script in the page", () => {
     expect(emitted[0]?.source).toBe(earlyPreferencesScript());
   });
 
+  it("ignores commented-out tags when placing it", () => {
+    const { plugin, src } = setUp("/");
+    const page = `<!doctype html>
+<!-- <head><meta charset="latin1"></head> -->
+<html>
+  <head>
+    <!-- <meta charset="utf-16" /> -->
+    <meta charset="utf-8" />
+    <title>Dewee</title>
+  </head>
+</html>`;
+    const html = plugin.transformIndexHtml(page);
+    expect(html).toContain(`<meta charset="utf-8" />
+    <script src="${src}"></script>
+    <title>`);
+    expect(html.match(/<script /g)).toHaveLength(1);
+    // With only a commented-out charset, right after the real <head>.
+    expect(plugin.transformIndexHtml(`<html><!-- <head> --><head><!-- <meta charset="x"> --><title>x</title></head></html>`)).toBe(
+      `<html><!-- <head> --><head>
+    <script src="${src}"></script><!-- <meta charset="x"> --><title>x</title></head></html>`,
+    );
+  });
+
   it("puts it at the start of <head>, or of the page, when there is no charset", () => {
     const { plugin, src } = setUp("/");
     expect(plugin.transformIndexHtml('<html><head lang="en"><title>x</title></head></html>')).toBe(
