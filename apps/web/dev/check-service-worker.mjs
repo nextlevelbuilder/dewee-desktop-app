@@ -3,7 +3,9 @@
 // - every page navigation reaches the network first, including URLs the precache holds;
 // - a navigation that fails on the network gets the precached shell, with frames off;
 // - other requests for precached files are still answered from the precache;
-// - the precache manifest has exactly one index.html, the offline shell.
+// - the precache manifest has exactly one index.html, the offline shell;
+// - an update keeps its shell and assets when an older waiting worker activates while it
+//   installs (two builds of the worker replayed over one shared CacheStorage).
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
@@ -140,6 +142,109 @@ if (!asset || network.length !== before || cachedAsset?.body !== `precached /${a
   problems.push("a precached asset was not answered from the precache");
 }
 
+// Two builds of this worker over one shared CacheStorage: v3 installs while v2 waits, the
+// older v2 activates (Reload now), then v3 activates. Workbox's activate cleanup in v2 removes
+// v3's entries and v3's removes v2's; v3 must end with its own shell and entry script.
+async function replayUpdateRace() {
+  const stores = new Map();
+  const keyOf = (r) => (typeof r === "string" ? new URL(r, ORIGIN).href : r.url);
+  const open = async (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const m = stores.get(name);
+    return {
+      match: async (r, options = {}) => {
+        const key = keyOf(r);
+        if (m.has(key)) return m.get(key).clone();
+        if (options.ignoreSearch) for (const [k, v] of m) if (k.split("?")[0] === key.split("?")[0]) return v.clone();
+        return undefined;
+      },
+      put: async (r, response) => void m.set(keyOf(r), response.clone()),
+      keys: async () => [...m.keys()].map((url) => new Request(url)),
+      delete: async (r) => m.delete(keyOf(r)),
+    };
+  };
+  const storage = {
+    open,
+    match: async (r, options) => {
+      for (const name of stores.keys()) {
+        const hit = await (await open(name)).match(r, options);
+        if (hit) return hit;
+      }
+    },
+    keys: async () => [...stores.keys()],
+    delete: async (name) => stores.delete(name),
+    has: async (name) => stores.has(name),
+  };
+  const entry = manifest.find((url) => /^assets\/index-[^/]+\.js$/.test(url));
+  const build = (tag) => {
+    const listeners = {};
+    class ExtendableEvent {
+      constructor(type) {
+        this.type = type;
+        this.pending = [];
+      }
+      waitUntil(promise) {
+        this.pending.push(promise);
+      }
+    }
+    const scope = {
+      console,
+      setTimeout,
+      clearTimeout,
+      URL,
+      Headers,
+      Request,
+      Response,
+      ExtendableEvent,
+      FetchEvent: class {},
+      location: new URL(`${ORIGIN}/sw.js`),
+      registration: { scope: `${ORIGIN}/` },
+      caches: storage,
+      fetch: async (r) => new Response(`${tag} ${new URL(keyOf(r)).pathname}`),
+      addEventListener: (type, listener) => (listeners[type] ??= []).push(listener),
+      skipWaiting: async () => {},
+    };
+    scope.self = scope;
+    const source = sw
+      .replace(/("revision":")[^"]+(","url":"index\.html")/, `$1${tag}$2`)
+      .replaceAll(`"url":"${entry}"`, `"url":"assets/index-${tag}.js"`);
+    vm.runInNewContext(source, scope, { filename: `dist/sw.js (${tag})` });
+    return async (type) => {
+      const event = new ExtendableEvent(type);
+      for (const listener of listeners[type] ?? []) listener(event);
+      await Promise.all(event.pending);
+    };
+  };
+  const stored = async () => {
+    const found = [];
+    for (const name of stores.keys()) {
+      for (const [key, response] of stores.get(name)) found.push({ key, line: `${new URL(key).pathname} ${await response.clone().text()}` });
+    }
+    return found;
+  };
+  const v2 = build("v2");
+  const v3 = build("v3");
+  await v2("install");
+  await v3("install");
+  await v2("activate");
+  await v3("activate");
+  const after = await stored();
+  for (const want of ["/index.html v3 /index.html", "/assets/index-v3.js v3 /assets/index-v3.js"]) {
+    if (!after.some(({ line }) => line === want)) {
+      problems.push(`after an older waiting worker activated during an update, the precache lacks "${want}"`);
+    }
+  }
+  // Files both versions share stay as either installed them; the older version's own entries go.
+  if (after.some(({ key }) => key.includes("__WB_REVISION__=v2") || key.endsWith("/assets/index-v2.js"))) {
+    problems.push("after the update, the precache still holds the older version's own shell or entry script");
+  }
+}
+try {
+  await replayUpdateRace();
+} catch (error) {
+  problems.push(`the update replay failed: ${error.message}`);
+}
+
 // The worker's Workbox modules (package.json) must match the workbox-build that vite-plugin-pwa
 // uses to inject the manifest, so the pins move together with the plugin.
 const web = createRequire(new URL("../package.json", import.meta.url));
@@ -154,5 +259,5 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; Workbox modules match workbox-build ${build}`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell when an older worker activates during its install; Workbox modules match workbox-build ${build}`,
 );

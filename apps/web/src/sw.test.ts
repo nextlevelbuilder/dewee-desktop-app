@@ -2,32 +2,58 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Every Workbox call the service worker makes, in order. */
 const calls = vi.hoisted(() => [] as { name: string; args: unknown[] }[]);
-const record =
-  (name: string) =>
-  (...args: unknown[]) => {
-    calls.push({ name, args });
-  };
+const repair = vi.hoisted(() => ({ restoreMissingEntries: vi.fn(async (_precache: unknown) => [] as string[]) }));
 
-vi.mock("workbox-precaching", () => ({
-  precacheAndRoute: record("precacheAndRoute"),
-  cleanupOutdatedCaches: record("cleanupOutdatedCaches"),
-  matchPrecache: vi.fn(),
-}));
-vi.mock("workbox-routing", () => ({ registerRoute: record("registerRoute") }));
+vi.mock("workbox-precaching", () => {
+  class PrecacheController {
+    addToCacheList(entries: unknown) {
+      calls.push({ name: "addToCacheList", args: [entries] });
+    }
+    install(event: unknown) {
+      calls.push({ name: "install", args: [event] });
+      return Promise.resolve();
+    }
+    activate(event: unknown) {
+      calls.push({ name: "activate", args: [event] });
+      return Promise.resolve();
+    }
+    matchPrecache(url: string) {
+      calls.push({ name: "matchPrecache", args: [url] });
+      return Promise.resolve(undefined);
+    }
+  }
+  class PrecacheRoute {
+    constructor(readonly controller: unknown) {}
+  }
+  return {
+    PrecacheController,
+    PrecacheRoute,
+    cleanupOutdatedCaches: () => calls.push({ name: "cleanupOutdatedCaches", args: [] }),
+  };
+});
+vi.mock("workbox-routing", () => ({ registerRoute: (...args: unknown[]) => calls.push({ name: "registerRoute", args }) }));
 vi.mock("workbox-strategies", () => ({
   NetworkOnly: class {
-    constructor(readonly options: unknown) {}
+    constructor(readonly options: { plugins: { handlerDidError: () => Promise<Response | undefined> }[] }) {}
   },
 }));
+vi.mock("./precache-repair", () => repair);
 
 const MANIFEST = [{ url: "index.html", revision: "r1" }];
 let listeners: Record<string, (event: unknown) => void>;
 const skipWaiting = vi.fn(async () => {});
 
+/** An install or activate event that collects what the worker waits on. */
+function extendable() {
+  const pending: Promise<unknown>[] = [];
+  return { pending, waitUntil: (p: Promise<unknown>) => pending.push(p) };
+}
+
 beforeEach(async () => {
   calls.length = 0;
   listeners = {};
   skipWaiting.mockClear();
+  repair.restoreMissingEntries.mockClear();
   vi.stubGlobal("self", {
     __WB_MANIFEST: MANIFEST,
     skipWaiting,
@@ -40,13 +66,40 @@ beforeEach(async () => {
 });
 
 describe("the service worker", () => {
-  it("registers the navigation route before the precache, so every navigation reaches the network first", async () => {
-    const { isAppNavigation, offlineAppShell } = await import("./pwa-navigation");
-    expect(calls.map((c) => c.name)).toEqual(["registerRoute", "precacheAndRoute", "cleanupOutdatedCaches"]);
-    const [match, strategy] = calls[0]?.args ?? [];
+  it("registers the navigation route before the precache route, so every navigation reaches the network first", async () => {
+    const { isAppNavigation } = await import("./pwa-navigation");
+    expect(calls.map((c) => c.name)).toEqual(["addToCacheList", "registerRoute", "registerRoute", "cleanupOutdatedCaches"]);
+    expect(calls[0]?.args).toEqual([MANIFEST]);
+    const [match, strategy] = calls[1]?.args ?? [];
     expect(match).toBe(isAppNavigation);
-    expect(strategy).toEqual({ options: { plugins: [{ handlerDidError: offlineAppShell }] } });
-    expect(calls[1]?.args).toEqual([MANIFEST]);
+    expect(strategy).toBeTruthy();
+    expect((calls[2]?.args[0] as { constructor: { name: string } }).constructor.name).toBe("PrecacheRoute");
+  });
+
+  it("answers a failed navigation with the shell from its own precache", async () => {
+    const strategy = calls[1]?.args[1] as { options: { plugins: { handlerDidError: () => Promise<Response | undefined> }[] } };
+    await strategy.options.plugins[0]?.handlerDidError();
+    expect(calls.at(-1)).toEqual({ name: "matchPrecache", args: ["index.html"] });
+  });
+
+  it("precaches on install, and puts back missing entries only after Workbox's activate cleanup", async () => {
+    const install = extendable();
+    listeners.install?.(install);
+    await Promise.all(install.pending);
+    expect(calls.at(-1)?.name).toBe("install");
+
+    let cleanupDone = false;
+    repair.restoreMissingEntries.mockImplementationOnce(async () => {
+      // The repair must see the cache as Workbox's cleanup left it.
+      expect(cleanupDone).toBe(true);
+      return [];
+    });
+    const activate = extendable();
+    listeners.activate?.(activate);
+    cleanupDone = calls.at(-1)?.name === "activate";
+    await Promise.all(activate.pending);
+    expect(repair.restoreMissingEntries).toHaveBeenCalledTimes(1);
+    expect(activate.pending).toHaveLength(1);
   });
 
   it("activates a waiting update only when the page sends SKIP_WAITING", () => {
