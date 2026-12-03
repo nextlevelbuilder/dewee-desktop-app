@@ -1,4 +1,4 @@
-// The PWA update flow in a real browser, across three simulated deploys of the web app.
+// The PWA update flow in a real browser, across four simulated deploys of the web app.
 //
 // Each "deploy" restarts the local Worker (`wrangler dev`, the web-worker package's own
 // config) over another build from `build.mjs`, on the same origin, so the browser sees what
@@ -16,15 +16,17 @@
 //   5. A is asked to update and presses Reload now, then runs v3, controlled by a service
 //      worker that is still registered after the activation fallback window (pwa.ts).
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
+//   7. Deploy v4; A is asked to update again.
 //
 //   It also checks that A's precached index.html (the offline shell) ends up v3's, and that
-//   A's page loads carry the Worker's current content policy rather than a stored one.
+//   A's page loads carry the Worker's current content policy rather than a stored one: each
+//   deploy names its own frame origin, so an earlier deploy's policy does not match.
 //   Because v3's worker is already waiting when A reloads, A is always asked (pwa.ts asks
 //   whenever the waiting worker was there at load), so a pass means Reload now was taken.
 //
 // Setup:  pnpm install at the repo root (web app and web-worker), then in this folder
 //         pnpm install --ignore-workspace && pnpm exec playwright-core install chromium webkit
-// Build:  node build.mjs            (three demo builds in ./builds)
+// Build:  node build.mjs            (four demo builds in ./builds)
 // Usage:  node run.mjs [--browsers chromium,webkit] [--path /] [--port 5173] [--headed] [--out <dir>]
 //         From Git Bash on Windows, set MSYS_NO_PATHCONV=1, or `--path /inbox` is rewritten
 //         into a Windows path and the page load fails with "invalid URL".
@@ -109,7 +111,7 @@ for (const version of VERSIONS) {
   entries[version] = entryOf(dir);
 }
 if (new Set(Object.values(entries)).size !== VERSIONS.length) {
-  console.error("The three builds share an entry script, so a page's version cannot be told apart.");
+  console.error("Two builds share an entry script, so a page's version cannot be told apart.");
   process.exit(2);
 }
 
@@ -121,10 +123,20 @@ const state = mkdtempSync(join(tmpdir(), "dewee-pwa-update-"));
 const profiles = new Set();
 let openContext = null;
 
-/** Removes this run's folders; a browser that has just exited may hold files for a moment. */
+/** Removes a folder of this run, logging rather than throwing if it cannot. */
+function removeFolder(dir) {
+  try {
+    // A browser or Worker that has just exited may hold files for a moment.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  } catch (error) {
+    console.error(`could not remove ${dir}: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/** Removes this run's folders. */
 function removeFolders() {
   for (const dir of [...profiles, state]) {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeFolder(dir);
     profiles.delete(dir);
   }
 }
@@ -185,12 +197,20 @@ async function stopWorker() {
   if (!worker) return;
   const child = worker;
   worker = null;
-  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-  else if (child.exitCode === null && child.signalCode === null) {
-    const exited = new Promise((done) => child.once("exit", () => done(true)));
+  const exited = (ms) =>
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve(true)
+      : Promise.race([
+          new Promise((done) => child.once("exit", () => done(true))),
+          new Promise((done) => setTimeout(() => done(false), ms)),
+        ]);
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    // Its state folder is removed next, which fails while the process still holds it.
+    if (!(await exited(STOP_GRACE_MS))) console.error(`[worker] still running ${STOP_GRACE_MS / 1000} s after taskkill`);
+  } else if (child.exitCode === null && child.signalCode === null) {
     signalGroup(child.pid, "SIGTERM");
-    const stopped = await Promise.race([exited, new Promise((done) => setTimeout(() => done(false), STOP_GRACE_MS))]);
-    if (!stopped) {
+    if (!(await exited(STOP_GRACE_MS))) {
       console.error(`[worker] still running ${STOP_GRACE_MS / 1000} s after SIGTERM; killing it`);
       signalGroup(child.pid, "SIGKILL");
     }
@@ -230,6 +250,11 @@ async function serving(version) {
   throw new Error(`The local Worker did not start serving ${version} within 60 s`);
 }
 
+/** A sandbox origin of each deploy's own, which the Worker writes into `frame-src`. */
+const frameOrigin = (version) => `http://127.0.0.1:91${VERSIONS.indexOf(version) + 1}0`;
+/** The deploy the local Worker serves now. */
+let deployed = "";
+
 /**
  * Stands in for a deploy, locally: the local Worker (`wrangler dev`, never `wrangler deploy`)
  * restarts over the next build, on the same localhost origin. Nothing leaves this machine.
@@ -253,6 +278,9 @@ async function serveBuild(version) {
       state,
       "--log-level",
       "warn",
+      // Each deploy sends its own content policy, so a stored page's policy stands out.
+      "--var",
+      `DEWEE_CHAT_APP_VIEW_ORIGIN:${frameOrigin(version)}`,
     ],
     {
       cwd: WORKER,
@@ -263,6 +291,7 @@ async function serveBuild(version) {
   );
   worker.stderr.on("data", (d) => process.stderr.write(`[worker] ${d}`));
   await serving(version);
+  deployed = version;
   log(`serving ${version} locally`);
 }
 
@@ -270,6 +299,8 @@ async function serveBuild(version) {
 
 let current = "";
 const results = [];
+/** What each browser showed beyond the checks, kept in results.json. */
+const observations = {};
 function log(message) {
   console.log(`[${current}] ${message}`);
 }
@@ -389,7 +420,13 @@ function livePolicy(path) {
 async function checkPolicy(what, response) {
   const got = (await response?.allHeaders().catch(() => undefined))?.["content-security-policy"] ?? null;
   const want = await livePolicy(options.path);
-  check(`${what} has the Worker's current content policy`, got !== null && got === want, got === want ? "" : `got ${got}, want ${want}`);
+  // The live policy names this deploy's frame origin; an earlier deploy's would not match.
+  const named = want?.includes(`frame-src ${frameOrigin(deployed)}`) === true;
+  check(
+    `${what} has the Worker's current content policy (${deployed}'s)`,
+    named && got === want,
+    !named ? `the Worker's policy does not name ${deployed}'s frame origin: ${want}` : got === want ? "" : `got ${got}, want ${want}`,
+  );
 }
 
 /** Resolves with the next top-level page load response of `page`. */
@@ -512,6 +549,7 @@ async function runIn(name) {
     // activating with "activating" for good, while every other page sees "activated".
     const sw = await a.evaluate(registration);
     const seenFromB = await b.evaluate(registration);
+    observations[name] = { activeStateSeenByA: sw.active, activeStateSeenByB: seenFromB.active };
     check(
       "the service worker is still registered and controls A",
       sw.registrations === 1 && sw.controlled && !sw.waiting && seenFromB.active === "activated",
@@ -534,6 +572,16 @@ async function runIn(name) {
     check("B keeps its unsent text", (await box.inputValue()) === DRAFT);
     check("B still runs v1 until its person reloads", (await versionOf(b)) === "v1");
 
+    // 7. The next deploy: A, whose page may have kept a stale worker state, is still asked.
+    await serveBuild("v4");
+    await checkForUpdate(a);
+    const askedAgain = await a
+      .getByText(TEXT.updateReady, { exact: true })
+      .waitFor({ timeout: FIRST_INSTALL_TIMEOUT })
+      .then(() => true)
+      .catch(() => false);
+    check("A is asked to update again when v4 is deployed", askedAgain && (await sameDocument(a)));
+
     mkdirSync(options.out, { recursive: true });
     await a.screenshot({ path: join(options.out, `${name}-tab-a.png`) });
     await b.screenshot({ path: join(options.out, `${name}-tab-b.png`) });
@@ -543,7 +591,7 @@ async function runIn(name) {
     openContext = null;
     await context.close().catch(() => undefined);
     await stopWorker();
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeFolder(profile);
     profiles.delete(profile);
   }
 }
@@ -559,11 +607,16 @@ try {
     }
   }
 } finally {
-  await stopWorker();
+  // The results come first: a cleanup problem is logged, never in their place.
+  const failed = results.filter((r) => !r.ok);
+  try {
+    mkdirSync(options.out, { recursive: true });
+    writeFileSync(join(options.out, "results.json"), `${JSON.stringify({ entries, observations, results }, null, 2)}\n`);
+  } catch (error) {
+    console.error(`could not write results.json: ${error instanceof Error ? error.message : error}`);
+  }
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+  await stopWorker().catch((error) => console.error(`could not stop the local Worker: ${error}`));
   removeFolders();
+  process.exit(code || (failed.length ? 1 : 0));
 }
-mkdirSync(options.out, { recursive: true });
-writeFileSync(join(options.out, "results.json"), `${JSON.stringify({ entries, results }, null, 2)}\n`);
-const failed = results.filter((r) => !r.ok);
-console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
-process.exit(code || (failed.length ? 1 : 0));

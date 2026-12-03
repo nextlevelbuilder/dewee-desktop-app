@@ -1,6 +1,6 @@
 name: PWA update e2e
 
-# The web app's update flow in real Chromium and WebKit across three local deploys
+# The web app's update flow in real Chromium and WebKit across four local deploys
 # (tests/e2e/pwa-update/run.mjs): Later, a reload onto a newer deploy, Reload now, a second
 # tab that keeps its unsent text, the offline shell's version and the page loads' content
 # policy. Each "deploy" is `wrangler dev` on localhost over another demo build: nothing is
@@ -10,24 +10,32 @@ on:
   pull_request:
     branches: [dev, main]
     paths:
+      - "apps/web/package.json"
+      - "apps/web/src/main.tsx"
       - "apps/web/src/pwa.ts"
       - "apps/web/src/sw.ts"
       - "apps/web/src/precache-repair.ts"
       - "apps/web/src/pwa-navigation.ts"
       - "apps/web/vite.config.ts"
       - "apps/web-worker/src/assets.ts"
+      - "apps/web-worker/src/config.ts"
+      - "apps/web-worker/src/handler.ts"
       - "apps/web-worker/wrangler.jsonc"
       - "tests/e2e/pwa-update/**"
       - ".github/workflows/pwa-update-e2e.yml"
   push:
     branches: [dev]
     paths:
+      - "apps/web/package.json"
+      - "apps/web/src/main.tsx"
       - "apps/web/src/pwa.ts"
       - "apps/web/src/sw.ts"
       - "apps/web/src/precache-repair.ts"
       - "apps/web/src/pwa-navigation.ts"
       - "apps/web/vite.config.ts"
       - "apps/web-worker/src/assets.ts"
+      - "apps/web-worker/src/config.ts"
+      - "apps/web-worker/src/handler.ts"
       - "apps/web-worker/wrangler.jsonc"
       - "tests/e2e/pwa-update/**"
       - ".github/workflows/pwa-update-e2e.yml"

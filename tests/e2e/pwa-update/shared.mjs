@@ -3,7 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const here = dirname(fileURLToPath(import.meta.url));
-export const VERSIONS = ["v1", "v2", "v3"];
+/** Three deploys for the case, and a fourth to check that A still takes the next update. */
+export const VERSIONS = ["v1", "v2", "v3", "v4"];
 
 /**
  * The 10 s window after Reload now in which the new worker must take control, or the page

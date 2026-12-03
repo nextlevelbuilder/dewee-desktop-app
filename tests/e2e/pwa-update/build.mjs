@@ -1,6 +1,6 @@
-// Builds the web app three times (v1, v2, v3) for the update test. The builds differ only
+// Builds the web app four times (v1 to v4) for the update test. The builds differ only
 // in one line the entry script gains, `globalThis.__deweeTestBuild = "<version>"`, which
-// gives each one its own content hashes, precache manifest and service worker, as three
+// gives each one its own content hashes, precache manifest and service worker, as four
 // deploys of a change would, and lets the test read which version a page runs.
 //
 // Usage: node build.mjs [--out <dir>]
