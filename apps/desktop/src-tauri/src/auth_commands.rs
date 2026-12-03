@@ -21,7 +21,7 @@ use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
     ManagedServerView, RunStatusRequest, ServerView, SessionManager, SessionSnapshot,
-    SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
+    SessionsRequest, SignedOutNotice, StreamRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -297,7 +297,7 @@ pub async fn auth_switch(
 pub async fn auth_sign_out(
     session: State<'_, Session>,
     account_id: String,
-) -> Result<(), AuthError> {
+) -> Result<Option<SignedOutNotice>, AuthError> {
     Ok(session.auth()?.sign_out(&account_id).await?)
 }
 

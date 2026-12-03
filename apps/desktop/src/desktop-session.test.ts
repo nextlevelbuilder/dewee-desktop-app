@@ -309,6 +309,20 @@ describe("desktop session", () => {
     expect(adapter.getSession()).toEqual({ status: "signed-out" });
   });
 
+  it.each([
+    ["local-copy-pending", "local-copy-pending"],
+    ["local-copy-kept", "local-copy-kept"],
+    [null, undefined],
+    ["record-unreadable", undefined],
+    [{ notice: "local-copy-kept" }, undefined],
+  ])("resolves a stored account's sign-out with what the host says is left: %j", async (answer, expected) => {
+    const host = fakeHost({ auth_session: () => signedIn(1), auth_sign_out: () => answer });
+    const { adapter } = await createDesktopSession(host.bridge);
+    await expect(adapter.signOut("acc_other", new AbortController().signal)).resolves.toBe(expected);
+    // The active session is not touched by a stored account's sign-out.
+    expect(adapter.getSession()).toEqual({ status: "signed-in", account: LAN });
+  });
+
   it("relays typed requests and turns host errors into client errors", async () => {
     const host = fakeHost({
       auth_session: () => signedIn(1),

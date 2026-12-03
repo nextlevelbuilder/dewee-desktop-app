@@ -70,20 +70,28 @@ describe("removeStoredAccount", () => {
     expect(discard).not.toHaveBeenCalled();
   });
 
-  it("reports a refused deletion as signed out with the local copy pending", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+  it.each(["local-copy-pending", "local-copy-kept"] as const)("reports a refused deletion as signed out with %s", async (notice) => {
     // As the host does: the store refuses the deletion, so it withholds the account from the
-    // list and deletes the copy later, then reports the refusal.
+    // list and resolves with what is left on the device.
     let stored = [OTHER];
     const adapter = host(
       () => stored,
       async (id) => {
         stored = stored.filter((a) => a.id !== id);
-        throw new SignInFailure("secure-store");
+        return notice;
       },
     );
-    expect(await removeStoredAccount(adapter, OTHER)).toBe("copy-pending");
+    expect(await removeStoredAccount(adapter, OTHER)).toBe(notice);
     expect(discard).toHaveBeenCalledExactlyOnceWith([verifiedKey(OTHER, "conv-1")]);
+  });
+
+  it("discards nothing when the host reports a notice but still lists the account", async () => {
+    const adapter = host(
+      () => [OTHER],
+      async () => "local-copy-pending",
+    );
+    expect(await removeStoredAccount(adapter, OTHER)).toBe("still-stored");
+    expect(discard).not.toHaveBeenCalled();
   });
 
   it("reports any other failure that left the account unlisted as removed", async () => {

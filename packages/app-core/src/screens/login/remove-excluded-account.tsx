@@ -2,20 +2,22 @@ import { Button } from "@dewee/ui";
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
 import { SignOutConfirm } from "../../features/conversation/sign-out-confirm";
 import { discardIfGone } from "../../features/conversation/verified-key";
-import type { SignInAdapter } from "../../features/start/sign-in-adapter";
-import { type SignedInAccount, SignInFailure } from "../../features/start/sign-in-flow";
+import type { LocalCopyNotice, SignInAdapter } from "../../features/start/sign-in-adapter";
+import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import { useT } from "../../runtime";
 import { loginMessages } from "./messages";
-import { useStoreName } from "./sign-in-text";
+import { useNoticeText } from "./sign-in-text";
 
 /**
  * How removing a stored account ended.
  * - `removed`: signed out and gone from the accounts stored here.
- * - `copy-pending`: signed out and no longer listed, but the secure store refused to delete
- *   the saved sign-in; the host withholds it and deletes it later when it can.
+ * - `local-copy-pending`: signed out and no longer listed, but the secure store refused to
+ *   delete the saved sign-in; the host recorded that and deletes it later.
+ * - `local-copy-kept`: the same, but the host could not record it either, so the account
+ *   may be listed again after a restart.
  * - `still-stored`: still listed, or the list could not be read; nothing was discarded.
  */
-export type RemovalOutcome = "removed" | "copy-pending" | "still-stored";
+export type RemovalOutcome = "removed" | LocalCopyNotice | "still-stored";
 
 /**
  * Signs `account` out and reports whether it is gone from the accounts stored here. It is
@@ -23,16 +25,16 @@ export type RemovalOutcome = "removed" | "copy-pending" | "still-stored";
  * (`discardIfGone`), and only then is what this device kept for it discarded.
  */
 export async function removeStoredAccount(adapter: SignInAdapter, account: SignedInAccount): Promise<RemovalOutcome> {
-  let storeRefused = false;
+  let left: LocalCopyNotice | undefined;
   try {
-    await adapter.signOut(account.id, new AbortController().signal);
+    left = (await adapter.signOut(account.id, new AbortController().signal)) ?? undefined;
   } catch (error) {
-    // The stored list below is the outcome; a store refusal only changes what is said.
-    storeRefused = error instanceof SignInFailure && error.reason === "secure-store";
+    // The stored list below is the outcome.
     console.warn("Sign-out did not complete", error);
   }
+  // A sign-out that resolved, with or without a notice, proves nothing until the list does.
   if (!(await discardIfGone(adapter, account))) return "still-stored";
-  return storeRefused ? "copy-pending" : "removed";
+  return left ?? "removed";
 }
 
 type Removal = { phase: "busy" | "failed"; label: string };
@@ -74,7 +76,7 @@ export function useAccountRemovals({
   heading: RefObject<HTMLElement | null>;
 }): AccountRemovals {
   const t = useT(loginMessages);
-  const store = useStoreName();
+  const noticeText = useNoticeText();
   const [removals, setRemovals] = useState<ReadonlyMap<string, Removal>>(new Map());
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [asking, setAsking] = useState<string | null>(null);
@@ -150,7 +152,7 @@ export function useAccountRemovals({
       }
       set(account.id, null);
       setGone((now) => new Set(now).add(account.id));
-      setSaid(outcome === "removed" ? t("removedExcluded", { account: label }) : t("removedExcludedPending", { account: label, store }));
+      setSaid(outcome === "removed" ? t("removedExcluded", { account: label }) : noticeText(outcome, label));
       if (lost || active?.id === buttonId(account.id)) wantFocus.current = { heading: true };
       reload();
     });
