@@ -68,7 +68,7 @@ for (const name of ["data", "config", "cache"]) mkdirSync(join(device, name), { 
 mkdirSync(join(device, "config", "gtk-3.0"), { recursive: true });
 writeFileSync(
   join(device, "config", "gtk-3.0", "settings.ini"),
-  "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-enable-animations=false\n",
+  "[Settings]\n",
 );
 const env = {
   ...process.env,
