@@ -1,5 +1,3 @@
-import { matchPrecache } from "workbox-precaching";
-
 /**
  * Page navigations in the service worker (`src/sw.ts`). A page's content policy, which
  * names the one origin the app may frame mini-app views from, arrives as a response header
@@ -15,8 +13,11 @@ export function isAppNavigation({ request, url }: { request: Request; url: URL }
   return request.mode === "navigate" && !/^\/(api|auth|bff)(\/|\?|$)/.test(url.pathname);
 }
 
-/** The precached app shell with frames switched off, or undefined when none is cached. */
-export async function offlineAppShell(): Promise<Response | undefined> {
+/**
+ * The precached app shell with frames switched off, or undefined when none is cached.
+ * `matchPrecache` reads the service worker's precache (`PrecacheController.matchPrecache`).
+ */
+export async function offlineAppShell(matchPrecache: (url: string) => Promise<Response | undefined>): Promise<Response | undefined> {
   const shell = await matchPrecache("index.html");
   if (!shell) return undefined;
   const headers = new Headers(shell.headers);
