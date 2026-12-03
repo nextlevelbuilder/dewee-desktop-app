@@ -1,0 +1,745 @@
+//! Governance: strict, session and adaptive modes, layered rules and trusted approvals.
+
+use dewee_device_protocol::{
+    ActionName, AgentId, DeviceId, FailureCode, PrincipalId, ResourceRef, TenantId,
+};
+use std::fmt;
+
+/// PROPOSAL: how much trusted approval a workspace asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GovernanceMode {
+    /// Every effectful action asks.
+    Strict,
+    /// Effectful actions inside an approved session grant run; outside it they ask.
+    Session,
+    /// Risk-based. The proposed default.
+    #[default]
+    Adaptive,
+}
+
+/// PROPOSAL: the risk of an action in its context, as classified by verified rules
+/// upstream of this module, never by a model alone. This module takes the class as input;
+/// it does not map action names to risk (that is the action table, which depends on P0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Risk {
+    /// Read or observe.
+    Low,
+    /// Scoped edit.
+    Medium,
+    /// Send, publish, export or delete.
+    High,
+    /// Financial or permission change; needs explicit step-up.
+    Critical,
+    /// Elevation, bypass or automated consent; always denied.
+    Restricted,
+    /// Not classified. Never allowed without approval.
+    Unknown,
+}
+
+/// What policy requires before an action may run. Ordered from least to most strict;
+/// when several apply, the strictest wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Verdict {
+    /// No further approval is needed. The grant check still applies.
+    Allow,
+    /// A trusted human approval is needed.
+    Ask,
+    /// A trusted human approval with explicit step-up is needed.
+    StepUp,
+    /// Not allowed; no approval can change that.
+    Deny,
+}
+
+/// PROPOSAL: what to do with [`Risk::Unknown`]. There is deliberately no allow option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub enum UnknownRisk {
+    /// Ask for a trusted approval.
+    #[default]
+    Ask,
+    /// Deny.
+    Deny,
+}
+
+/// What a matching rule imposes. Rules can only narrow: there is no allow rule, so no
+/// layer can loosen what another layer or the mode requires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Restriction {
+    /// Require approval.
+    Ask,
+    /// Require approval with step-up.
+    StepUp,
+    /// Deny.
+    Deny,
+}
+
+impl From<Restriction> for Verdict {
+    fn from(r: Restriction) -> Self {
+        match r {
+            Restriction::Ask => Self::Ask,
+            Restriction::StepUp => Self::StepUp,
+            Restriction::Deny => Self::Deny,
+        }
+    }
+}
+
+/// PROPOSAL: which requests a rule applies to. Each dimension is either unset (any) or
+/// compared exactly; there are no wildcards or prefixes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Matcher {
+    /// Workspace.
+    pub workspace: Option<TenantId>,
+    /// Agent.
+    pub agent: Option<AgentId>,
+    /// Device.
+    pub device: Option<DeviceId>,
+    /// App or resource.
+    pub resource: Option<ResourceRef>,
+    /// Action.
+    pub action: Option<ActionName>,
+    /// Risk class.
+    pub risk: Option<Risk>,
+}
+
+impl Matcher {
+    fn matches(&self, req: &PolicyRequest) -> bool {
+        fn dim<T: PartialEq>(want: &Option<T>, got: &T) -> bool {
+            want.as_ref().map_or(true, |w| w == got)
+        }
+        dim(&self.workspace, &req.workspace)
+            && dim(&self.agent, &req.agent)
+            && dim(&self.device, &req.device)
+            && dim(&self.resource, &req.resource)
+            && dim(&self.action, &req.action)
+            && dim(&self.risk, &req.risk)
+    }
+}
+
+/// PROPOSAL: one rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    /// Which requests it applies to.
+    pub when: Matcher,
+    /// What it imposes.
+    pub then: Restriction,
+}
+
+/// PROPOSAL: one policy layer, such as the platform or operator cap, the workspace, or a
+/// narrower scope inside it. Every layer applies; the strictest result wins, so a later
+/// layer can narrow but never widen an earlier one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PolicyLayer {
+    /// The mode this layer requires, if it sets one.
+    pub mode: Option<GovernanceMode>,
+    /// How this layer treats unknown risk.
+    pub unknown_risk: UnknownRisk,
+    /// Restrictions.
+    pub rules: Vec<Rule>,
+}
+
+/// PROPOSAL: the effective policy as sent by the Gateway, which owns it. The broker
+/// evaluates it locally as a second check.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Policy {
+    /// The epoch this policy belongs to.
+    pub epoch: u64,
+    /// Layers, broadest first. No layers means no known policy, which denies.
+    pub layers: Vec<PolicyLayer>,
+}
+
+/// PROPOSAL: one request for an effect, in every governance dimension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyRequest {
+    /// Workspace.
+    pub workspace: TenantId,
+    /// Acting agent.
+    pub agent: AgentId,
+    /// Device.
+    pub device: DeviceId,
+    /// App or resource.
+    pub resource: ResourceRef,
+    /// Action.
+    pub action: ActionName,
+    /// Classified risk.
+    pub risk: Risk,
+    /// Opaque digest of the exact parameters (and target revision) an approval binds to.
+    pub params_digest: String,
+    /// True when an approved session grant covers this exact resource and action.
+    pub within_session_grant: bool,
+}
+
+fn baseline(mode: GovernanceMode, req: &PolicyRequest, unknown: UnknownRisk) -> Verdict {
+    match req.risk {
+        Risk::Restricted => Verdict::Deny,
+        Risk::Critical => Verdict::StepUp,
+        Risk::Unknown => match unknown {
+            UnknownRisk::Ask => Verdict::Ask,
+            UnknownRisk::Deny => Verdict::Deny,
+        },
+        Risk::Low => Verdict::Allow,
+        Risk::Medium | Risk::High => {
+            let in_session = req.within_session_grant;
+            match (mode, req.risk) {
+                (GovernanceMode::Strict, _) => Verdict::Ask,
+                (GovernanceMode::Session, _) if in_session => Verdict::Allow,
+                (GovernanceMode::Adaptive, Risk::Medium) if in_session => Verdict::Allow,
+                _ => Verdict::Ask,
+            }
+        }
+    }
+}
+
+/// Evaluates `req` against every layer of `policy` and returns the strictest verdict.
+///
+/// Each layer's mode gives a baseline for the request's risk (a layer without a mode uses
+/// [`GovernanceMode::Adaptive`], the proposed default), each matching rule adds its
+/// restriction, and the maximum wins: deny overrides everything, and the strictest
+/// approval requirement applies. A policy with no layers is unknown and denies.
+pub fn evaluate(policy: &Policy, req: &PolicyRequest) -> Verdict {
+    if policy.layers.is_empty() {
+        return Verdict::Deny;
+    }
+    // Unknown risk is handled by the strictest setting of any layer.
+    let unknown = policy
+        .layers
+        .iter()
+        .map(|l| l.unknown_risk)
+        .max()
+        .unwrap_or_default();
+    policy
+        .layers
+        .iter()
+        .flat_map(|layer| {
+            let base = baseline(layer.mode.unwrap_or_default(), req, unknown);
+            let rules = layer
+                .rules
+                .iter()
+                .filter(|r| r.when.matches(req))
+                .map(|r| Verdict::from(r.then));
+            std::iter::once(base).chain(rules)
+        })
+        .max()
+        .unwrap_or(Verdict::Deny)
+}
+
+/// PROPOSAL: who answered a trusted approval prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ApproverKind {
+    /// A verified person, through trusted native UI.
+    Human,
+    /// An agent. Never accepted.
+    Agent,
+}
+
+/// PROPOSAL: a trusted approval. It binds the exact request, the policy epoch and an
+/// expiry; it is revalidated at the effect, after any wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    /// Who approved.
+    pub approver_id: PrincipalId,
+    /// What kind of party approved.
+    pub approver_kind: ApproverKind,
+    /// Whether the approver passed explicit step-up.
+    pub step_up: bool,
+    /// Workspace approved for.
+    pub workspace: TenantId,
+    /// Agent approved for.
+    pub agent: AgentId,
+    /// Device approved for.
+    pub device: DeviceId,
+    /// Resource approved for.
+    pub resource: ResourceRef,
+    /// Action approved for.
+    pub action: ActionName,
+    /// Exact parameters approved.
+    pub params_digest: String,
+    /// Policy epoch at approval.
+    pub policy_epoch: u64,
+    /// Expiry, Unix milliseconds; invalid at and after.
+    pub expires_at_ms: u64,
+}
+
+/// Why an approval was not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalError {
+    /// An agent answered the prompt.
+    AgentApprover,
+    /// The approver is the acting agent.
+    SelfApproval,
+    /// It was given for a different request.
+    WrongSubject,
+    /// The policy epoch moved since approval.
+    StaleEpoch,
+    /// It has expired.
+    Expired,
+    /// The verdict needs step-up and the approval did not include it.
+    StepUpRequired,
+}
+
+impl fmt::Display for ApprovalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AgentApprover => "approver is an agent",
+            Self::SelfApproval => "approver is the acting agent",
+            Self::WrongSubject => "approval is for a different request",
+            Self::StaleEpoch => "policy changed since approval",
+            Self::Expired => "approval expired",
+            Self::StepUpRequired => "step-up required",
+        })
+    }
+}
+
+impl std::error::Error for ApprovalError {}
+
+/// Checks that `approval` answers exactly `req` under the current policy and time.
+pub fn validate_approval(
+    approval: &Approval,
+    req: &PolicyRequest,
+    verdict: Verdict,
+    policy_epoch: u64,
+    now_ms: u64,
+) -> Result<(), ApprovalError> {
+    if approval.approver_kind != ApproverKind::Human {
+        return Err(ApprovalError::AgentApprover);
+    }
+    if approval.approver_id.as_str() == req.agent.as_str() {
+        return Err(ApprovalError::SelfApproval);
+    }
+    let same = approval.workspace == req.workspace
+        && approval.agent == req.agent
+        && approval.device == req.device
+        && approval.resource == req.resource
+        && approval.action == req.action
+        && approval.params_digest == req.params_digest;
+    if !same {
+        return Err(ApprovalError::WrongSubject);
+    }
+    if approval.policy_epoch != policy_epoch {
+        return Err(ApprovalError::StaleEpoch);
+    }
+    if now_ms >= approval.expires_at_ms {
+        return Err(ApprovalError::Expired);
+    }
+    if verdict == Verdict::StepUp && !approval.step_up {
+        return Err(ApprovalError::StepUpRequired);
+    }
+    Ok(())
+}
+
+/// Decides whether `req` may proceed now: allowed by policy, or needing approval and
+/// carrying a valid one. Deny is final whatever the approval.
+pub fn decide(
+    policy: &Policy,
+    req: &PolicyRequest,
+    approval: Option<&Approval>,
+    now_ms: u64,
+) -> Result<(), FailureCode> {
+    match evaluate(policy, req) {
+        Verdict::Allow => Ok(()),
+        Verdict::Deny => Err(FailureCode::PolicyDenied),
+        verdict @ (Verdict::Ask | Verdict::StepUp) => {
+            approval.ok_or(FailureCode::ApprovalRequired).and_then(|a| {
+                validate_approval(a, req, verdict, policy.epoch, now_ms)
+                    .map_err(|_| FailureCode::ApprovalRequired)
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_000_000;
+
+    fn req(risk: Risk) -> PolicyRequest {
+        PolicyRequest {
+            workspace: TenantId::new("ws-1").unwrap(),
+            agent: AgentId::new("agent-1").unwrap(),
+            device: DeviceId::new("dev-1").unwrap(),
+            resource: ResourceRef::new("folder:reports").unwrap(),
+            action: ActionName::new("files.write").unwrap(),
+            risk,
+            params_digest: "digest-1".into(),
+            within_session_grant: false,
+        }
+    }
+
+    fn policy(layers: Vec<PolicyLayer>) -> Policy {
+        Policy { epoch: 7, layers }
+    }
+
+    fn mode(m: GovernanceMode) -> PolicyLayer {
+        PolicyLayer {
+            mode: Some(m),
+            ..Default::default()
+        }
+    }
+
+    fn approval(r: &PolicyRequest) -> Approval {
+        Approval {
+            approver_id: PrincipalId::new("user-1").unwrap(),
+            approver_kind: ApproverKind::Human,
+            step_up: false,
+            workspace: r.workspace.clone(),
+            agent: r.agent.clone(),
+            device: r.device.clone(),
+            resource: r.resource.clone(),
+            action: r.action.clone(),
+            params_digest: r.params_digest.clone(),
+            policy_epoch: 7,
+            expires_at_ms: NOW + 60_000,
+        }
+    }
+
+    fn verdicts(m: GovernanceMode, in_session: bool) -> [Verdict; 6] {
+        [
+            Risk::Low,
+            Risk::Medium,
+            Risk::High,
+            Risk::Critical,
+            Risk::Restricted,
+            Risk::Unknown,
+        ]
+        .map(|risk| {
+            let mut r = req(risk);
+            r.within_session_grant = in_session;
+            evaluate(&policy(vec![mode(m)]), &r)
+        })
+    }
+
+    #[test]
+    fn adaptive_is_the_default_mode() {
+        assert_eq!(GovernanceMode::default(), GovernanceMode::Adaptive);
+        let unset = policy(vec![PolicyLayer::default()]);
+        let explicit = policy(vec![mode(GovernanceMode::Adaptive)]);
+        for risk in [
+            Risk::Low,
+            Risk::Medium,
+            Risk::High,
+            Risk::Critical,
+            Risk::Restricted,
+            Risk::Unknown,
+        ] {
+            assert_eq!(
+                evaluate(&unset, &req(risk)),
+                evaluate(&explicit, &req(risk))
+            );
+        }
+    }
+
+    #[test]
+    fn mode_baselines() {
+        use Verdict::*;
+        // Low, Medium, High, Critical, Restricted, Unknown
+        assert_eq!(
+            verdicts(GovernanceMode::Strict, false),
+            [Allow, Ask, Ask, StepUp, Deny, Ask]
+        );
+        assert_eq!(
+            verdicts(GovernanceMode::Strict, true),
+            [Allow, Ask, Ask, StepUp, Deny, Ask]
+        );
+        assert_eq!(
+            verdicts(GovernanceMode::Session, false),
+            [Allow, Ask, Ask, StepUp, Deny, Ask]
+        );
+        assert_eq!(
+            verdicts(GovernanceMode::Session, true),
+            [Allow, Allow, Allow, StepUp, Deny, Ask]
+        );
+        assert_eq!(
+            verdicts(GovernanceMode::Adaptive, false),
+            [Allow, Ask, Ask, StepUp, Deny, Ask]
+        );
+        assert_eq!(
+            verdicts(GovernanceMode::Adaptive, true),
+            [Allow, Allow, Ask, StepUp, Deny, Ask]
+        );
+    }
+
+    #[test]
+    fn unknown_risk_asks_or_denies_never_allows() {
+        let mut deny = mode(GovernanceMode::Session);
+        deny.unknown_risk = UnknownRisk::Deny;
+        let mut r = req(Risk::Unknown);
+        r.within_session_grant = true;
+        assert_eq!(
+            evaluate(&policy(vec![mode(GovernanceMode::Session)]), &r),
+            Verdict::Ask
+        );
+        // Any layer choosing deny makes unknown risk deny for all.
+        assert_eq!(
+            evaluate(&policy(vec![mode(GovernanceMode::Session), deny]), &r),
+            Verdict::Deny
+        );
+    }
+
+    #[test]
+    fn unknown_policy_denies() {
+        assert_eq!(evaluate(&Policy::default(), &req(Risk::Low)), Verdict::Deny);
+        assert_eq!(
+            decide(&Policy::default(), &req(Risk::Low), None, NOW),
+            Err(FailureCode::PolicyDenied)
+        );
+    }
+
+    #[test]
+    fn a_narrower_layer_cannot_widen_a_stricter_one() {
+        let mut r = req(Risk::High);
+        r.within_session_grant = true;
+        // Platform requires strict; the workspace choosing session cannot loosen it.
+        let p = policy(vec![
+            mode(GovernanceMode::Strict),
+            mode(GovernanceMode::Session),
+        ]);
+        assert_eq!(evaluate(&p, &r), Verdict::Ask);
+        // The other order gives the same answer: strictest wins regardless of position.
+        let p = policy(vec![
+            mode(GovernanceMode::Session),
+            mode(GovernanceMode::Strict),
+        ]);
+        assert_eq!(evaluate(&p, &r), Verdict::Ask);
+    }
+
+    #[test]
+    fn deny_overrides_and_strictest_restriction_wins() {
+        let r = req(Risk::Low);
+        let deny_agent = Rule {
+            when: Matcher {
+                agent: Some(r.agent.clone()),
+                ..Default::default()
+            },
+            then: Restriction::Deny,
+        };
+        let ask_all = Rule {
+            when: Matcher::default(),
+            then: Restriction::Ask,
+        };
+        let step_up_device = Rule {
+            when: Matcher {
+                device: Some(r.device.clone()),
+                ..Default::default()
+            },
+            then: Restriction::StepUp,
+        };
+
+        let layer = |rules| PolicyLayer {
+            rules,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate(&policy(vec![layer(vec![ask_all.clone()])]), &r),
+            Verdict::Ask
+        );
+        assert_eq!(
+            evaluate(
+                &policy(vec![layer(vec![ask_all.clone(), step_up_device.clone()])]),
+                &r
+            ),
+            Verdict::StepUp
+        );
+        assert_eq!(
+            evaluate(
+                &policy(vec![
+                    layer(vec![ask_all]),
+                    layer(vec![deny_agent, step_up_device])
+                ]),
+                &r
+            ),
+            Verdict::Deny
+        );
+    }
+
+    #[test]
+    fn rules_match_each_dimension_exactly() {
+        let r = req(Risk::Medium);
+        let other_ws = TenantId::new("ws-2").unwrap();
+        let cases = [
+            (
+                Matcher {
+                    workspace: Some(r.workspace.clone()),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                Matcher {
+                    workspace: Some(other_ws),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Matcher {
+                    agent: Some(AgentId::new("agent-2").unwrap()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Matcher {
+                    device: Some(DeviceId::new("dev-2").unwrap()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Matcher {
+                    resource: Some(ResourceRef::new("folder:report").unwrap()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Matcher {
+                    resource: Some(r.resource.clone()),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                Matcher {
+                    action: Some(ActionName::new("files.read").unwrap()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Matcher {
+                    risk: Some(Risk::Medium),
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                Matcher {
+                    risk: Some(Risk::High),
+                    ..Default::default()
+                },
+                false,
+            ),
+            (
+                Matcher {
+                    workspace: Some(r.workspace.clone()),
+                    action: Some(r.action.clone()),
+                    risk: Some(Risk::Medium),
+                    ..Default::default()
+                },
+                true,
+            ),
+        ];
+        for (m, want) in cases {
+            assert_eq!(m.matches(&r), want, "{m:?}");
+            let p = policy(vec![PolicyLayer {
+                rules: vec![Rule {
+                    when: m,
+                    then: Restriction::Deny,
+                }],
+                ..Default::default()
+            }]);
+            assert_eq!(evaluate(&p, &r) == Verdict::Deny, want);
+        }
+    }
+
+    #[test]
+    fn decide_happy_paths() {
+        let p = policy(vec![mode(GovernanceMode::Adaptive)]);
+        assert_eq!(decide(&p, &req(Risk::Low), None, NOW), Ok(()));
+        let high = req(Risk::High);
+        assert_eq!(
+            decide(&p, &high, None, NOW),
+            Err(FailureCode::ApprovalRequired)
+        );
+        assert_eq!(decide(&p, &high, Some(&approval(&high)), NOW), Ok(()));
+        let critical = req(Risk::Critical);
+        let mut stepped = approval(&critical);
+        stepped.step_up = true;
+        assert_eq!(decide(&p, &critical, Some(&stepped), NOW), Ok(()));
+    }
+
+    #[test]
+    fn deny_is_final_even_with_an_approval() {
+        let p = policy(vec![mode(GovernanceMode::Adaptive)]);
+        let r = req(Risk::Restricted);
+        let mut a = approval(&r);
+        a.step_up = true;
+        assert_eq!(
+            decide(&p, &r, Some(&a), NOW),
+            Err(FailureCode::PolicyDenied)
+        );
+    }
+
+    #[test]
+    fn approvals_that_do_not_answer_this_request_are_refused() {
+        let r = req(Risk::High);
+        let v = Verdict::Ask;
+        type Case = (ApprovalError, Box<dyn Fn(&mut Approval)>);
+        let cases: Vec<Case> = vec![
+            (
+                ApprovalError::AgentApprover,
+                Box::new(|a| a.approver_kind = ApproverKind::Agent),
+            ),
+            (
+                ApprovalError::SelfApproval,
+                Box::new(|a| a.approver_id = PrincipalId::new("agent-1").unwrap()),
+            ),
+            (
+                ApprovalError::WrongSubject,
+                Box::new(|a| a.workspace = TenantId::new("ws-2").unwrap()),
+            ),
+            (
+                ApprovalError::WrongSubject,
+                Box::new(|a| a.agent = AgentId::new("agent-2").unwrap()),
+            ),
+            (
+                ApprovalError::WrongSubject,
+                Box::new(|a| a.device = DeviceId::new("dev-2").unwrap()),
+            ),
+            (
+                ApprovalError::WrongSubject,
+                Box::new(|a| a.resource = ResourceRef::new("folder:other").unwrap()),
+            ),
+            (
+                ApprovalError::WrongSubject,
+                Box::new(|a| a.action = ActionName::new("files.read").unwrap()),
+            ),
+            (
+                ApprovalError::WrongSubject,
+                Box::new(|a| a.params_digest = "digest-2".into()),
+            ),
+            (ApprovalError::StaleEpoch, Box::new(|a| a.policy_epoch = 6)),
+            (ApprovalError::Expired, Box::new(|a| a.expires_at_ms = NOW)),
+        ];
+        for (want, mutate) in cases {
+            let mut a = approval(&r);
+            mutate(&mut a);
+            assert_eq!(validate_approval(&a, &r, v, 7, NOW), Err(want), "{want}");
+            let p = policy(vec![mode(GovernanceMode::Adaptive)]);
+            assert_eq!(
+                decide(&p, &r, Some(&a), NOW),
+                Err(FailureCode::ApprovalRequired)
+            );
+        }
+        assert_eq!(
+            validate_approval(&approval(&r), &r, Verdict::StepUp, 7, NOW),
+            Err(ApprovalError::StepUpRequired)
+        );
+    }
+
+    #[test]
+    fn an_approval_expires_between_decision_and_effect() {
+        let p = policy(vec![mode(GovernanceMode::Strict)]);
+        let r = req(Risk::Medium);
+        let a = approval(&r);
+        assert_eq!(decide(&p, &r, Some(&a), NOW), Ok(()));
+        assert_eq!(
+            decide(&p, &r, Some(&a), a.expires_at_ms),
+            Err(FailureCode::ApprovalRequired)
+        );
+        let moved = Policy { epoch: 8, ..p };
+        assert_eq!(
+            decide(&moved, &r, Some(&a), NOW),
+            Err(FailureCode::ApprovalRequired)
+        );
+    }
+}
