@@ -26,13 +26,14 @@
 //
 // Usage: node run.mjs [--app <path> | --appimage <path>] [--out <dir>] [--driver tauri-driver]
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { endsWithin, startGroup, stopGroup, webdriver } from "./processes.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
@@ -55,6 +56,9 @@ const SM = ["org.gnome.SessionManager", "/org/gnome/SessionManager"];
 // gnome-session's AUTOMATIC_ACTION_TIMEOUT; the shell's dialog counts it down.
 const GNOME_COUNTDOWN_MS = 60_000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// Stopping everything normally takes under 30 s (the app's WebDriver session ends slowly once
+// its GNOME session is gone); past this limit the teardown is reported and the test exits.
+const TEARDOWN_LIMIT_MS = 3 * 60_000;
 
 mkdirSync(options.out, { recursive: true });
 // The desktop's own folders live outside --out: its runtime folder holds sockets, which
@@ -186,12 +190,13 @@ function shellScreenshot(name) {
   );
 }
 
-function started(child, name) {
-  const log = [];
-  child.stdout.on("data", (chunk) => log.push(chunk));
-  child.stderr.on("data", (chunk) => log.push(chunk));
-  child.ended = new Promise((done) => child.on("exit", (code, signal) => done(signal ?? code)));
-  child.saveLog = () => writeFileSync(join(options.out, `${name}.log`), Buffer.concat(log));
+/** Every GNOME process group the test started, so the teardown can stop what is left. */
+const groups = [];
+
+function started(command, args, name) {
+  const child = startGroup(command, args, { env: desktopEnv });
+  child.saveLog = () => writeFileSync(join(options.out, `${name}.log`), child.output());
+  groups.push(child);
   return child;
 }
 
@@ -206,13 +211,7 @@ async function waitFor(test, ms = 10_000) {
 
 /** A headless GNOME Shell, kept for both sessions. */
 async function startShell() {
-  const shell = started(
-    spawn("gnome-shell", ["--wayland", "--headless", "--unsafe-mode", "--virtual-monitor", "1280x800"], {
-      env: desktopEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
-    "gnome-shell",
-  );
+  const shell = started("gnome-shell", ["--wayland", "--headless", "--unsafe-mode", "--virtual-monitor", "1280x800"], "gnome-shell");
   if (!(await waitFor(() => owned("org.gnome.Shell"), 30_000))) throw new Error("gnome-shell did not start");
   await sleep(3000);
   return shell;
@@ -220,40 +219,23 @@ async function startShell() {
 
 /** gnome-session on the shell's display. */
 async function startSession(name) {
-  const session = started(
-    spawn("gnome-session", ["--session=dewee-test", "--builtin", "--disable-acceleration-check"], {
-      env: desktopEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
-    `gnome-session-${name}`,
-  );
+  const session = started("gnome-session", ["--session=dewee-test", "--builtin", "--disable-acceleration-check"], `gnome-session-${name}`);
   if (!(await waitFor(() => owned(SM[0]), 20_000))) throw new Error("gnome-session did not take its bus name");
   return session;
 }
 
-async function ended(child, ms) {
-  const result = await Promise.race([child.ended, sleep(ms).then(() => "running")]);
-  return result !== "running";
-}
+const ended = endsWithin;
 
+/** Stops a process and the helpers it started, and keeps its log. */
 async function stop(child) {
-  if (child.exitCode === null && child.signalCode === null) child.kill();
-  await ended(child, 5000);
+  const how = await stopGroup(child);
   child.saveLog();
+  return how;
 }
 
 // --- The app, over WebDriver.
 
-async function wd(method, path, body) {
-  const response = await fetch(`${DRIVER}${path}`, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const json = await response.json();
-  if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json.value)}`);
-  return json.value;
-}
+const wd = (method, path, body, ms) => webdriver(DRIVER, method, path, body, ms);
 
 async function launch() {
   const { sessionId } = await wd("POST", "/session", {
@@ -308,7 +290,8 @@ async function launch() {
       if (png) writeFileSync(join(options.out, `${name}.png`), Buffer.from(png, "base64"));
     },
     async quit() {
-      await wd("DELETE", base).catch(() => {});
+      // Once the app's GNOME session has ended this takes about 20 s; it is not a check.
+      await wd("DELETE", base, undefined, 30_000).catch(() => {});
     },
   };
   return app;
@@ -333,20 +316,15 @@ async function main() {
         : `${DESKTOP_FILE} is not installed; install the built .deb first`,
     );
   }
-  const driverLog = [];
   // The app shares the shell's data folder, as on a desktop: an integrated AppImage's
   // desktop file is there.
-  const driver = spawn(options.driver, [], {
-    env: { ...process.env, XDG_DATA_HOME: data },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  driver.stdout.on("data", (chunk) => driverLog.push(chunk));
-  driver.stderr.on("data", (chunk) => driverLog.push(chunk));
-  let shell;
+  // tauri-driver starts WebKitWebDriver, which starts the app: one group to stop.
+  const driver = startGroup(options.driver, [], { env: { ...process.env, XDG_DATA_HOME: data } });
   try {
-    shell = await startShell();
+    // The shell is in `groups`; the teardown stops it last.
+    await startShell();
     for (let i = 0; i < 40; i += 1) {
-      const up = await fetch(`${DRIVER}/status`).then(
+      const up = await fetch(`${DRIVER}/status`, { signal: AbortSignal.timeout(2000) }).then(
         (r) => r.ok,
         () => false,
       );
@@ -423,18 +401,46 @@ async function main() {
       endedB && before.length === 0,
       `logout ${logoutB}; inhibitors before ${JSON.stringify(before)}; session ${endedB ? "ended" : "running"}`,
     );
-    await app.quit();
-    await stop(session);
+    await step("end the app's WebDriver session", () => app.quit());
+    await step("stop the second gnome-session", () => stop(session));
   } finally {
-    driver.kill();
-    if (shell) await stop(shell);
-    writeFileSync(join(options.out, "tauri-driver.log"), Buffer.concat(driverLog));
+    // The results first: nothing after this can lose them.
     writeFileSync(join(options.out, "results.json"), JSON.stringify(results, null, 2));
+    const watchdog = setTimeout(() => {
+      console.log(`::warning::the teardown stalled at "${current}"; open: ${JSON.stringify(process.getActiveResourcesInfo())}`);
+      process.exit(verdict());
+    }, TEARDOWN_LIMIT_MS);
+    watchdog.unref();
+    await step("stop tauri-driver, WebKitWebDriver and the app", () => stopGroup(driver));
+    writeFileSync(join(options.out, "tauri-driver.log"), driver.output());
+    // Any session a failed check left running, then the shell.
+    for (const child of groups.reverse()) await step(`stop ${child.spawnargs[0]} (pid ${child.pid})`, () => stop(child));
+    clearTimeout(watchdog);
   }
-  if (results.length !== 6 || results.some((r) => !r.ok)) process.exit(1);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+let current = "the checks";
+/** Runs one teardown step and logs how long it took, so a slow step names itself. */
+async function step(name, run) {
+  current = name;
+  const started = Date.now();
+  const how = await run();
+  console.log(`teardown: ${name}: ${((Date.now() - started) / 1000).toFixed(1)} s${typeof how === "string" ? `, ${how}` : ""}`);
+}
+
+/** 0 when all six checks ran and passed. A slow teardown does not change it. */
+const verdict = () => (results.length === 6 && results.every((r) => r.ok) ? 0 : 1);
+
+// The exit is explicit: nothing still open (a pipe, a socket, a timer) may keep the job
+// waiting once the checks are done. Anything left is named first.
+main().then(
+  () => {
+    const open = process.getActiveResourcesInfo();
+    if (open.length > 0) console.log(`teardown: still open at exit: ${open.join(", ")}`);
+    process.exit(verdict());
+  },
+  (error) => {
+    console.error(error);
+    process.exit(1);
+  },
+);
