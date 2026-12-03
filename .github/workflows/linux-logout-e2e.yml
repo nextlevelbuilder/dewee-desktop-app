@@ -1,7 +1,8 @@
 name: Linux logout hold e2e
 
 # Builds the debug demo app on Ubuntu as a .deb and installs it, so its desktop file is
-# where GNOME looks. It then runs the app under a real GNOME desktop on its own session
+# where GNOME looks; a second leg builds the AppImage instead and integrates it the way
+# AppImageLauncher does. It then runs the app under a real GNOME desktop on its own session
 # bus: a headless GNOME Shell and gnome-session with an empty session. The WebView is
 # driven through tauri-driver and WebKitWebDriver; the session manager's inhibitors and the
 # shell's log-out screen are read over D-Bus, and logouts are requested with and without
@@ -43,8 +44,13 @@ concurrency:
 
 jobs:
   logout-hold:
+    name: logout-hold (${{ matrix.package }})
     # The ci.yml Linux image.
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [deb, appimage]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -69,14 +75,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
-            webkit2gtk-driver gnome-session-bin gnome-shell xvfb dbus-x11
+            webkit2gtk-driver gnome-session-bin gnome-shell xvfb dbus-x11 libfuse2
       - run: pnpm install --frozen-lockfile
-      - name: Build the debug demo app as a .deb
+      - name: Build the debug demo app (${{ matrix.package }})
         id: build
         env:
           VITE_DEWEE_DEMO: "1"
-        run: pnpm --filter @dewee/desktop tauri build --debug --bundles deb
+        run: pnpm --filter @dewee/desktop tauri build --debug --bundles ${{ matrix.package }}
       - name: Install the .deb
+        if: ${{ matrix.package == 'deb' }}
         run: |
           sudo apt-get install -y ./apps/desktop/src-tauri/target/debug/bundle/deb/*.deb
           ls -l /usr/share/applications/ /usr/bin/dewee-desktop
@@ -88,13 +95,18 @@ jobs:
           Xvfb :99 -screen 0 1280x800x24 >"$RUNNER_TEMP/xvfb.log" 2>&1 &
           export DISPLAY=:99
           sleep 2
+          if [ "${{ matrix.package }}" = appimage ]; then
+            target=(--appimage "$(ls "$GITHUB_WORKSPACE"/apps/desktop/src-tauri/target/debug/bundle/appimage/*.AppImage)")
+          else
+            target=(--app /usr/bin/dewee-desktop)
+          fi
           dbus-run-session -- node tests/e2e/desktop-linux-logout/run.mjs \
-            --app /usr/bin/dewee-desktop --out "$RUNNER_TEMP/linux-logout"
+            "${target[@]}" --out "$RUNNER_TEMP/linux-logout"
       - name: Keep the evidence
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-logout-evidence
+          name: linux-logout-evidence-${{ matrix.package }}
           path: ${{ runner.temp }}/linux-logout
           if-no-files-found: warn
           retention-days: 30
