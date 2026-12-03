@@ -215,6 +215,7 @@ pub fn run() {
             open_external,
             app_view_scheme::app_view_origin,
             auth_commands::auth_session,
+            auth_commands::auth_managed_server,
             auth_commands::auth_discover,
             auth_commands::auth_begin,
             auth_commands::auth_cancel,

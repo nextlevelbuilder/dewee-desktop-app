@@ -16,6 +16,7 @@ import { UiLocaleContext } from "@dewee/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
+import type { ManagedServer } from "./features/start/managed-server";
 import type { PwaHost } from "./shell/pwa";
 
 export type Platform = "web" | "desktop";
@@ -43,6 +44,11 @@ export interface Runtime {
    * proxy is served and its isolation has passed review for that platform.
    */
   appViewOrigin?: string;
+  /**
+   * Desktop only: the server policy the organization set for this device, as the native
+   * host read it at start. The host enforces it; screens only show it. Unset: no policy.
+   */
+  managedServer?: ManagedServer;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);

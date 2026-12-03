@@ -1,6 +1,7 @@
+import { lockedServer } from "../../features/start/managed-server";
 import { type SecureStoreKind, type SignedOutNotice, useSignInAdapter } from "../../features/start/sign-in-adapter";
 import type { ServerInfo, SignInError } from "../../features/start/sign-in-flow";
-import { useT } from "../../runtime";
+import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
 
 const STORE_NAME = {
@@ -44,6 +45,8 @@ export function useNoticeText() {
 export function useErrorText() {
   const t = useT(loginMessages);
   const store = useStoreName();
+  // The server the organization allows, not the one the person tried.
+  const allowed = lockedServer(useRuntime().managedServer);
   return (error: SignInError, host: string | null, server?: ServerInfo | null): string => {
     switch (error) {
       case "invalid-address":
@@ -66,6 +69,8 @@ export function useErrorText() {
         return t("errAccountLimit");
       case "local-check":
         return t("errLocalCheck");
+      case "managed-server":
+        return allowed ? t("errManagedServer", { host: allowed.host }) : t("errManagedServerNone");
       case "failed":
         return t("errFailed");
     }

@@ -1,6 +1,7 @@
 import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
 import { type Ref, useId } from "react";
 import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
+import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
@@ -135,8 +136,14 @@ export function HandoffCard({
 export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const t = useT(loginMessages);
   const ts = useT(startMessages);
-  const { platform } = useRuntime();
+  const { platform, managedServer } = useRuntime();
   const busy = signIn.status === "starting" || signIn.status === "waiting-browser" || signIn.status === "done";
+  // Accounts on a server the organization excludes stay listed and can be signed out
+  // (Settings), but not switched to; the host refuses that too.
+  const excluded = new Set(managedServer?.excludedAccounts ?? []);
+  const allowed = lockedServer(managedServer);
+  const lockedNote = allowed ? t("accountLocked", { host: allowed.host }) : t("accountLockedNone");
+  const lockedNoteId = useId();
   return (
     <div className="card pad col">
       <div className="row">
@@ -157,6 +164,7 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
       ) : (
         signIn.accounts.map((a) => {
           const label = a.workspace ? `${a.user.name} · ${a.workspace.name}` : a.user.name;
+          const isExcluded = excluded.has(a.id);
           return (
             <div key={a.id} className="row">
               <Avatar name={a.user.name} hue={a.server === "self-hosted" ? "orange" : undefined} />
@@ -165,8 +173,19 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
                 <div className="small muted">
                   {a.server === "cloud" ? `${t("cloud")} · ${a.where}` : `${a.where} · ${t("selfHostedLabel")}`}
                 </div>
+                {isExcluded && (
+                  <div id={`${lockedNoteId}-${a.id}`} className="small muted">
+                    {lockedNote}
+                  </div>
+                )}
               </div>
-              <Button small disabled={busy} aria-label={t("switchTo", { account: label })} onClick={() => signIn.switchTo(a.id)}>
+              <Button
+                small
+                disabled={busy || isExcluded}
+                aria-label={t("switchTo", { account: label })}
+                aria-describedby={isExcluded ? `${lockedNoteId}-${a.id}` : undefined}
+                onClick={() => signIn.switchTo(a.id)}
+              >
                 {t("switch")}
               </Button>
             </div>
@@ -180,10 +199,12 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
 
 export function HelpCard() {
   const t = useT(loginMessages);
+  const { platform } = useRuntime();
   return (
     <div className="card pad col s13" style={{ gap: 6 }}>
       <b>{t("helpTitle")}</b>
       <div className="sub">{t("helpBody")}</div>
+      {platform !== "desktop" && <div className="small muted">{t("webPresetExplain")}</div>}
     </div>
   );
 }
