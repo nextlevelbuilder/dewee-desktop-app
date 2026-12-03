@@ -19,4 +19,8 @@ pub mod tombstones;
 #[cfg(test)]
 mod fake_server;
 #[cfg(test)]
+mod pinning_tests;
+#[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod tls_server;

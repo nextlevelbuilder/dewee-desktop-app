@@ -2,12 +2,18 @@
 //! structs, because the server refuses unknown keys. Redirects are never followed: a
 //! redirected POST would resend a code or refresh token to another location.
 
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use rustls::client::danger::ServerCertVerifier;
+use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::issuer::Issuer;
+use super::managed::CertificatePin;
+use super::pinning::{pin_refusal, PinnedVerifier};
 use super::secret::Secret;
 
 pub const CLIENT_ID: &str = "dewee-desktop";
@@ -35,13 +41,16 @@ pub enum ApiError {
     /// The server answered with a success status, but its body could not be read: not
     /// JSON, too large, broken off, or not a valid event stream.
     Unreadable,
+    /// The server's chain did not run through a CA pinned for its origin, so the
+    /// connection was refused before any request was sent.
+    CertificateChanged,
 }
 
 impl ApiError {
     pub fn status(&self) -> Option<u16> {
         match self {
             ApiError::Status { status, .. } => Some(*status),
-            ApiError::Network | ApiError::Unreadable => None,
+            ApiError::Network | ApiError::Unreadable | ApiError::CertificateChanged => None,
         }
     }
 }
@@ -88,6 +97,8 @@ pub enum Probe {
     Available,
     NotOffered,
     Unreachable,
+    /// The server's chain does not run through the CA pinned for it.
+    CertificateChanged,
 }
 
 /// One server-sent event from `chat/stream`, forwarded to the WebView unchanged.
@@ -97,39 +108,201 @@ pub struct StreamFrame {
     pub data: Value,
 }
 
+/// The two clients every request to one origin goes through.
 #[derive(Clone)]
-pub struct Api {
+struct Clients {
     http: reqwest::Client,
     stream_http: reqwest::Client,
 }
 
-impl Api {
-    pub fn new() -> Result<Self, String> {
-        let user_agent = concat!("DeweeDesktop/", env!("CARGO_PKG_VERSION"));
-        let base = || {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent(user_agent)
-                .connect_timeout(Duration::from_secs(10))
-        };
-        let http = base()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| e.to_string())?;
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Requests and reads: 30 s in total.
+    Http,
+    /// The chat stream: no total timeout, 90 s between reads.
+    Stream,
+}
+
+/// How clients verify servers. Production uses the operating system's verifier, which
+/// reqwest builds itself for unpinned origins; tests pass their own base verifier.
+#[derive(Clone)]
+struct Tls {
+    provider: Arc<CryptoProvider>,
+    /// `None`: the operating system's verifier (`rustls-platform-verifier`).
+    base: Option<Arc<dyn ServerCertVerifier>>,
+}
+
+/// One pinned origin's clients, or `None` when they could not be built: that origin is
+/// then refused, never sent through the unpinned clients.
+type PinnedClients = Option<Clients>;
+
+#[derive(Clone)]
+pub struct Api {
+    default: Clients,
+    tls: Tls,
+    /// Clients of each pinned origin, by origin as `Issuer::as_str` writes it.
+    pinned: Arc<RwLock<HashMap<String, PinnedClients>>>,
+}
+
+/// The only place a `reqwest` client is built (a test in `tests/capabilities.rs` holds
+/// this), so no client can skip an origin's pin. `tls` is a rustls config for that client
+/// alone; `None` lets reqwest use the operating system's verifier.
+fn build_client(kind: Kind, tls: Option<rustls::ClientConfig>) -> Result<reqwest::Client, String> {
+    let user_agent = concat!("DeweeDesktop/", env!("CARGO_PKG_VERSION"));
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(10));
+    builder = match kind {
+        Kind::Http => builder.timeout(Duration::from_secs(30)),
         // A stream may be quiet while an agent works; the server sends frames at least
         // every few seconds, so a long silence means the connection is gone.
-        let stream_http = base()
-            .read_timeout(Duration::from_secs(90))
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Self { http, stream_http })
+        Kind::Stream => builder.read_timeout(Duration::from_secs(90)),
+    };
+    if let Some(tls) = tls {
+        builder = builder.tls_backend_preconfigured(tls);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+impl Tls {
+    /// A fresh rustls config with `verifier`: its own session cache, so a TLS session set
+    /// up under one verifier is never resumed under another (a resumed session skips
+    /// certificate verification).
+    fn config(&self, verifier: Arc<dyn ServerCertVerifier>) -> Result<rustls::ClientConfig, String> {
+        let mut config = rustls::ClientConfig::builder_with_provider(self.provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        // reqwest sets these itself only for configs it builds.
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(config)
+    }
+
+    fn base_verifier(&self) -> Result<Arc<dyn ServerCertVerifier>, String> {
+        match &self.base {
+            Some(base) => Ok(base.clone()),
+            None => Ok(Arc::new(
+                rustls_platform_verifier::Verifier::new(self.provider.clone())
+                    .map_err(|e| e.to_string())?,
+            )),
+        }
+    }
+
+    /// The unpinned clients: unchanged in production; over the test verifier in tests.
+    fn default_clients(&self) -> Result<Clients, String> {
+        let config = || match &self.base {
+            None => Ok(None),
+            Some(base) => self.config(base.clone()).map(Some),
+        };
+        Ok(Clients {
+            http: build_client(Kind::Http, config()?)?,
+            stream_http: build_client(Kind::Stream, config()?)?,
+        })
+    }
+
+    /// An origin's clients: the base verifier narrowed to `pins`.
+    fn pinned_clients(&self, pins: &[CertificatePin]) -> Result<Clients, String> {
+        let config = || -> Result<rustls::ClientConfig, String> {
+            let verifier = PinnedVerifier::new(self.base_verifier()?, pins.to_vec(), &self.provider);
+            self.config(Arc::new(verifier))
+        };
+        Ok(Clients {
+            http: build_client(Kind::Http, Some(config()?))?,
+            stream_http: build_client(Kind::Stream, Some(config()?))?,
+        })
+    }
+}
+
+/// A request that got no answer: refused by an origin's pin, or no answer at all.
+fn send_error(error: reqwest::Error) -> ApiError {
+    if pin_refusal(&error).is_some() {
+        ApiError::CertificateChanged
+    } else {
+        ApiError::Network
+    }
+}
+
+impl Api {
+    pub fn new() -> Result<Self, String> {
+        let provider = CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+        Self::with_tls(Tls {
+            provider,
+            base: None,
+        })
+    }
+
+    /// Clients that check servers with `base` instead of the operating system.
+    #[cfg(test)]
+    pub fn with_base_verifier(base: Arc<dyn ServerCertVerifier>) -> Result<Self, String> {
+        Self::with_tls(Tls {
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            base: Some(base),
+        })
+    }
+
+    fn with_tls(tls: Tls) -> Result<Self, String> {
+        Ok(Self {
+            default: tls.default_clients()?,
+            tls,
+            pinned: Arc::new(RwLock::new(HashMap::new())),
+        })
+    }
+
+    /// Pin `origin` to `pins` (1 to 3), or, with none, remove its pins. New clients are
+    /// built each time, so nothing set up before carries over. If they cannot be built,
+    /// the origin is refused rather than left unpinned.
+    pub fn set_pins(&self, origin: &str, pins: &[CertificatePin]) {
+        let mut pinned = self.pinned.write().unwrap_or_else(PoisonError::into_inner);
+        if pins.is_empty() {
+            pinned.remove(origin);
+        } else {
+            pinned.insert(origin.to_string(), self.tls.pinned_clients(pins).ok());
+        }
+    }
+
+    /// Whether `issuer` has pins.
+    pub fn is_pinned(&self, issuer: &Issuer) -> bool {
+        self.pinned
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(issuer.as_str())
+    }
+
+    /// The clients for `issuer`: its pinned pair, or the default pair if it has no pins.
+    fn clients(&self, issuer: &Issuer) -> Result<Clients, ApiError> {
+        match self
+            .pinned
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(issuer.as_str())
+        {
+            None => Ok(self.default.clone()),
+            Some(Some(clients)) => Ok(clients.clone()),
+            // Pinned, but its clients could not be built: refused, never unpinned.
+            Some(None) => Err(ApiError::Network),
+        }
+    }
+
+    fn http(&self, issuer: &Issuer) -> Result<reqwest::Client, ApiError> {
+        self.clients(issuer).map(|c| c.http)
     }
 
     pub async fn probe(&self, issuer: &Issuer) -> Probe {
+        let Ok(http) = self.http(issuer) else {
+            return Probe::Unreachable;
+        };
         // Without a token, an enabled client API answers 401 `unauthenticated`; a
         // server without it (switched off, older, self-hosted without it) answers 404.
-        match self.http.get(issuer.url("/api/client/v1/me")).send().await {
-            Err(_) => Probe::Unreachable,
+        match http.get(issuer.url("/api/client/v1/me")).send().await {
+            Err(error) => match send_error(error) {
+                ApiError::CertificateChanged => Probe::CertificateChanged,
+                _ => Probe::Unreachable,
+            },
             Ok(resp) => match resp.status().as_u16() {
                 401 => match read_error(resp).await {
                     ApiError::Status { code, .. } if code == "unauthenticated" => Probe::Available,
@@ -176,12 +349,12 @@ impl Api {
             token_type_hint: "refresh_token",
         };
         let resp = self
-            .http
+            .http(issuer)?
             .post(issuer.url("/api/client/v1/auth/revoke"))
             .json(&body)
             .send()
             .await
-            .map_err(|_| ApiError::Network)?;
+            .map_err(send_error)?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -196,12 +369,12 @@ impl Api {
         body: &B,
     ) -> Result<TokenSet, ApiError> {
         let resp = self
-            .http
+            .http(issuer)?
             .post(issuer.url(path))
             .json(body)
             .send()
             .await
-            .map_err(|_| ApiError::Network)?;
+            .map_err(send_error)?;
         if !resp.status().is_success() {
             return Err(read_error(resp).await);
         }
@@ -227,12 +400,12 @@ impl Api {
                 .extend_pairs(query.iter().map(|(k, v)| (*k, v.as_str())));
         }
         let resp = self
-            .http
+            .http(issuer)?
             .get(url)
             .bearer_auth(token.expose())
             .send()
             .await
-            .map_err(|_| ApiError::Network)?;
+            .map_err(send_error)?;
         json_answer(resp).await
     }
 
@@ -244,13 +417,13 @@ impl Api {
         token: &Secret,
     ) -> Result<Value, ApiError> {
         let resp = self
-            .http
+            .http(issuer)?
             .post(issuer.url(path))
             .bearer_auth(token.expose())
             .json(body)
             .send()
             .await
-            .map_err(|_| ApiError::Network)?;
+            .map_err(send_error)?;
         json_answer(resp).await
     }
 
@@ -267,6 +440,7 @@ impl Api {
         on_frame: &mut (dyn FnMut(StreamFrame) + Send),
     ) -> Result<StreamEnd, ApiError> {
         let mut resp = self
+            .clients(issuer)?
             .stream_http
             .post(issuer.url(path))
             .bearer_auth(token.expose())
@@ -274,7 +448,7 @@ impl Api {
             .json(body)
             .send()
             .await
-            .map_err(|_| ApiError::Network)?;
+            .map_err(send_error)?;
         if !resp.status().is_success() {
             return Err(read_error(resp).await);
         }
@@ -312,12 +486,12 @@ impl Api {
         token: &Secret,
     ) -> Result<Option<Value>, ApiError> {
         let resp = self
-            .http
+            .http(issuer)?
             .get(issuer.url(path))
             .bearer_auth(token.expose())
             .send()
             .await
-            .map_err(|_| ApiError::Network)?;
+            .map_err(send_error)?;
         if !resp.status().is_success() {
             return Err(read_error(resp).await);
         }

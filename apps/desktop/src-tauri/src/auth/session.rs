@@ -179,6 +179,8 @@ pub enum AuthFailure {
     LocalCheck,
     /// The organization's managed policy allows only its own server on this device.
     ManagedServer,
+    /// The server's chain does not run through the CA pinned for it, so nothing was sent.
+    CertificateChanged,
     Failed,
 }
 
@@ -284,6 +286,14 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         retry_after_seconds,
     } = error
     else {
+        if matches!(error, ApiError::CertificateChanged) {
+            // Refused before any request was sent, so the outcome is known: nothing happened.
+            return ClientError::new(
+                "UNAVAILABLE",
+                "Nothing was sent: the server's certificate does not match the CA pinned for it.",
+            )
+            .with_relay_code(NO_ANSWER);
+        }
         let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
             (
                 "The server gave an unexpected answer.",
@@ -794,6 +804,7 @@ impl SessionManager {
             }),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
             Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => Err(AuthFailure::CertificateChanged),
         }
     }
 
@@ -913,6 +924,7 @@ impl SessionManager {
             .await
             .map_err(|e| match e {
                 ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
+                ApiError::CertificateChanged => AuthFailure::CertificateChanged,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
             })?;
@@ -1104,6 +1116,9 @@ impl SessionManager {
             }
             Err(RefreshError::Other(ApiError::Network | ApiError::Unreadable)) => {
                 Err(AuthFailure::Unreachable)
+            }
+            Err(RefreshError::Other(ApiError::CertificateChanged)) => {
+                Err(AuthFailure::CertificateChanged)
             }
             Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
         }
