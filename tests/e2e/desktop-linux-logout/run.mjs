@@ -24,7 +24,8 @@
 // Usage: node run.mjs [--app <path>] [--out <dir>] [--driver tauri-driver]
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -55,8 +56,11 @@ const GNOME_COUNTDOWN_MS = 60_000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 mkdirSync(options.out, { recursive: true });
-const data = join(options.out, "xdg-data");
-const runtime = join(options.out, "xdg-runtime");
+// The desktop's own folders live outside --out: its runtime folder holds sockets, which
+// are not evidence.
+const desktopHome = mkdtempSync(join(tmpdir(), "dewee-gnome-"));
+const data = join(desktopHome, "data");
+const runtime = join(desktopHome, "runtime");
 mkdirSync(join(data, "gnome-session", "sessions"), { recursive: true });
 mkdirSync(runtime, { recursive: true, mode: 0o700 });
 writeFileSync(join(data, "gnome-session", "sessions", "dewee-test.session"), "[GNOME Session]\nName=Dewee test\nRequiredComponents=\n");
@@ -64,7 +68,7 @@ writeFileSync(join(data, "gnome-session", "sessions", "dewee-test.session"), "[G
 const desktopEnv = {
   ...process.env,
   XDG_DATA_HOME: data,
-  XDG_CONFIG_HOME: join(options.out, "xdg-config"),
+  XDG_CONFIG_HOME: join(desktopHome, "config"),
   XDG_RUNTIME_DIR: runtime,
   DISPLAY: ":0",
   WAYLAND_DISPLAY: "wayland-0",
