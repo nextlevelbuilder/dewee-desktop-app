@@ -174,6 +174,9 @@ export function MessageList({
   const anchor = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
   /** Focus is in the earlier-messages control, so it moves to the log when the control goes away. */
   const olderFocused = useRef(false);
+  /** An earlier page was being read as of the last render. */
+  const olderLoading = useRef(false);
+  const olderSaid = useRef(0);
   const hasOlder = !!older;
 
   // Earlier messages added above keep the ones on screen where they were. Runs after every
@@ -185,10 +188,18 @@ export function MessageList({
     const kept = prev.first === undefined || first?.id === prev.first ? -1 : messages.findIndex((m) => m.id === prev.first);
     if (kept > 0) {
       el.scrollTop = prev.top + (el.scrollHeight - prev.height);
-      // The log stays where it was, so say what arrived above it.
-      setAnnounce(t(hasOlder ? "olderLoaded" : "olderStart", { n: kept }));
+      // The log stays where it was, so say what arrived above it, but only for a read the
+      // person asked for (history landing above a message sent early is not news).
+      if (olderLoading.current) {
+        const key = hasOlder ? (kept === 1 ? "olderLoadedOne" : "olderLoaded") : kept === 1 ? "olderStartOne" : "olderStart";
+        // Alternate a trailing no-break space so the same words are read again on a second load.
+        olderSaid.current += 1;
+        setAnnounce(`${t(key, { n: kept })}${olderSaid.current % 2 ? "" : "\u00a0"}`);
+      }
     }
     anchor.current = { first: first?.id, height: el.scrollHeight, top: el.scrollTop };
+    // Seen loading in this render or the one before: a page arriving with the end of its read counts.
+    olderLoading.current = !!older?.loading;
   });
 
   // The control went away (the first message is shown) while focused: focus the log, not the page.

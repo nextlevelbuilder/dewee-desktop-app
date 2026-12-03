@@ -158,6 +158,58 @@ describe("conversation list paging", () => {
     expect(shown).toContain("Conversation s-0");
   });
 
+  it("counts reading the moved list again as loading, so neither Show more nor a search cuts it short", async () => {
+    const lists = { "ws-a": ["s-0", "s-1", "s-2", "s-3", "s-4", "s-5"] };
+    const list = pagedSessions(lists);
+    let release: (() => void) | null = null;
+    const handler: FixtureHandler = (params, emit, options) => {
+      // The list's first page, read again once the second showed it moved, is slow to answer.
+      if (list.cursors.length !== 2) return list.handler(params, emit, options);
+      const answer = list.handler(params, emit, options);
+      return new Promise((resolve) => {
+        release = () => resolve(answer);
+      });
+    };
+    setup("/chat/s-0", handler);
+    await flush(50);
+    lists["ws-a"].unshift("s-new");
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await flush(50);
+    expect(release).not.toBeNull();
+    expect(list.cursors).toEqual([undefined, "2", undefined]);
+    fireEvent.click(screen.getByRole("button", { name: "Loading more…" }));
+    await flush(50);
+    expect(list.cursors).toEqual([undefined, "2", undefined]);
+    act(() => release?.());
+    await flush(100);
+    expect(list.cursors).toEqual([undefined, "2", undefined, "2"]);
+    expect(listed()).toContain("Conversation s-new");
+  });
+
+  it("does not search on while the moved list is read again", async () => {
+    const lists = { "ws-a": ["s-0", "s-1", "s-2", "s-3", "s-4", "s-5"] };
+    const list = pagedSessions(lists);
+    let release: (() => void) | null = null;
+    const handler: FixtureHandler = (params, emit, options) => {
+      const n = list.cursors.length;
+      // A conversation is started just before the search reads the second page.
+      if (n === 1) lists["ws-a"].unshift("s-new");
+      if (n !== 2) return list.handler(params, emit, options);
+      const answer = list.handler(params, emit, options);
+      return new Promise((resolve) => {
+        release = () => resolve(answer);
+      });
+    };
+    setup("/chat/s-5", handler);
+    await flush(200);
+    expect(release).not.toBeNull();
+    expect(list.cursors).toEqual([undefined, "2", undefined]);
+    act(() => release?.());
+    await flush(300);
+    expect(await screen.findByRole("heading", { name: "Conversation s-5" })).toBeTruthy();
+    expect(list.cursors.slice(0, 4)).toEqual([undefined, "2", undefined, "2"]);
+  });
+
   it("does not read the list again when the next page only adds new conversations", async () => {
     const list = pagedSessions({ "ws-a": ["s-0", "s-1", "s-2", "s-3"] });
     setup("/chat/s-0", list.handler);
@@ -315,5 +367,22 @@ describe("conversation list paging", () => {
     await flush(50);
     expect(listed()).toEqual(["Conversation s-0", "Conversation b-1", "Conversation b-2"]);
     expect(list.cursors).toEqual([undefined, "2", undefined, "2"]);
+  });
+
+  it("reads no further page of a cached list on a switch to its workspace", async () => {
+    const list = pagedSessions({ "ws-a": ["s-0", "s-1", "s-2", "s-3"], "ws-b": ["b-0", "b-1", "b-2"] });
+    setup("/chat/s-0", list.handler);
+    await flush(50);
+    act(() => useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-b", name: "B" }));
+    await flush(100);
+    fireEvent.click(screen.getByRole("link", { name: "Conversation b-0" }));
+    await flush(100);
+    const before = list.cursors.length;
+    // The list of the first workspace is still cached, with more pages, and the open
+    // conversation is not on it: it belongs to the last workspace, so it is not searched for.
+    act(() => useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-a", name: "A" }));
+    await flush(200);
+    expect(list.cursors.slice(before)).not.toContain("2");
+    expect(await screen.findByText("This room isn't available")).toBeTruthy();
   });
 });

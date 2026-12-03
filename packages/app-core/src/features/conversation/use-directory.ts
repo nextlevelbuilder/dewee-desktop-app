@@ -1,5 +1,5 @@
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { convMessages } from "./messages";
@@ -73,6 +73,7 @@ export function useSessions(enabled = true) {
   const moreFailed = query.isFetchNextPageError;
   const { fetchNextPage, refetch } = query;
   const queryClient = useQueryClient();
+  const [rereading, setRereading] = useState(false);
   const keyNow = useRef(queryKey);
   keyNow.current = queryKey;
   // Pages are read by offset, so a list that changed between reads shifts under them. A next
@@ -88,7 +89,15 @@ export function useSessions(enabled = true) {
     const last = data?.pages.at(-1);
     if (!data || !last || data.pages.length < 2) return;
     const earlier = new Set(data.pages.slice(0, -1).flatMap((p) => p.sessions.map((s) => s.key)));
-    if (last.sessions.some((s) => earlier.has(s.key))) await refetch();
+    if (!last.sessions.some((s) => earlier.has(s.key))) return;
+    // Counted as loading: a next page read meanwhile (Show more, or the search for a linked
+    // conversation) would cancel this read and leave the list as it was.
+    setRereading(true);
+    try {
+      await refetch();
+    } finally {
+      setRereading(false);
+    }
   }, [fetchNextPage, refetch, queryClient]);
   return {
     ...query,
@@ -97,7 +106,7 @@ export function useSessions(enabled = true) {
     error: moreFailed ? null : query.error,
     queryKey,
     more: query.hasNextPage
-      ? { loading: query.isFetchingNextPage, failed: moreFailed, error: moreFailed ? query.error : undefined, load: loadMore }
+      ? { loading: query.isFetchingNextPage || rereading, failed: moreFailed, error: moreFailed ? query.error : undefined, load: loadMore }
       : undefined,
   };
 }

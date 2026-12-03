@@ -483,16 +483,40 @@ describe("MessageList earlier messages", () => {
     expect(screen.queryByRole("button", { name: /earlier/ })).toBeNull();
   });
 
+  const region = () => document.querySelector('[aria-live="polite"]')?.textContent ?? "";
+
   it("says what arrived above, and keeps focus in the log when the control goes away", () => {
     const view = render(list([msg("m4", "four")], control()));
     const button = screen.getByRole("button", { name: "Load earlier messages" });
     button.focus();
+    view.rerender(list([msg("m4", "four")], control({ loading: true })));
     view.rerender(list([msg("m2"), msg("m3"), msg("m4", "four")], control()));
-    expect(screen.getByText("2 earlier messages loaded.")).toBeTruthy();
+    expect(region().trim()).toBe("2 earlier messages loaded.");
     expect(document.activeElement).toBe(button);
+    view.rerender(list([msg("m2"), msg("m3"), msg("m4", "four")], control({ loading: true })));
     view.rerender(list([msg("m1"), msg("m2"), msg("m3"), msg("m4", "four")]));
-    expect(screen.getByText("1 earlier messages loaded. This is the start of the conversation.")).toBeTruthy();
+    expect(region().trim()).toBe("1 earlier message loaded. This is the start of the conversation.");
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Messages" }));
+  });
+
+  it("says one earlier message in the singular, and reads the same words again on the next load", () => {
+    const view = render(list([msg("m4")], control()));
+    view.rerender(list([msg("m4")], control({ loading: true })));
+    view.rerender(list([msg("m3"), msg("m4")], control()));
+    const first = region();
+    expect(first.trim()).toBe("1 earlier message loaded.");
+    view.rerender(list([msg("m3"), msg("m4")], control({ loading: true })));
+    view.rerender(list([msg("m2"), msg("m3"), msg("m4")], control()));
+    // The same words, but not the same text, so the live region speaks again.
+    expect(region().trim()).toBe(first.trim());
+    expect(region()).not.toBe(first);
+  });
+
+  it("says nothing when history lands above a message sent before it loaded", () => {
+    const sent = { ...msg("c1", "hello", "me"), delivery: "sending" as const };
+    const view = render(list([sent], control()));
+    view.rerender(list([msg("m5"), msg("m6"), sent], control()));
+    expect(region()).toBe("");
   });
 
   it("keeps focus in the log in a browser that reports the removed control as blurred", () => {

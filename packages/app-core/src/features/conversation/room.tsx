@@ -1,5 +1,5 @@
 import { StateNotice } from "@dewee/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
@@ -67,19 +67,18 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   // looking"). A conversation left open across an account or workspace switch is not looked
   // for in the new list at all: it belongs to the one before.
   const more = demo ? undefined : sessionsQ.more;
-  const [seekPages, setSeekPages] = useState(SEEK_PAGES);
-  const opened = useRef({ id: selectedId, scope });
-  useEffect(() => {
-    const prev = opened.current;
-    if (prev.id !== selectedId) setSeekPages(SEEK_PAGES);
-    else if (prev.scope !== scope) setSeekPages(0);
-    opened.current = { id: selectedId, scope };
-  }, [selectedId, scope]);
+  // Set while rendering, not in an effect, so a switch never lets one more page be read first.
+  const [seek, setSeek] = useState({ id: selectedId, scope, pages: SEEK_PAGES });
+  let seekPages = seek.pages;
+  if (seek.id !== selectedId || seek.scope !== scope) {
+    seekPages = seek.id !== selectedId ? SEEK_PAGES : 0;
+    setSeek({ id: selectedId, scope, pages: seekPages });
+  }
   const unlisted = !demo && !!selectedId && !session;
   const seeking = unlisted && sessionsQ.status === "success" && !!more && !more.failed && seekPages > 0;
   useEffect(() => {
     if (!seeking || !more || more.loading) return;
-    setSeekPages((n) => n - 1);
+    setSeek((s) => ({ ...s, pages: s.pages - 1 }));
     void more.load();
   }, [seeking, more]);
   // Never fall back to another agent: a conversation without its agent stays unopened.
@@ -210,7 +209,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
               action={
                 <span className="row wrap" style={{ gap: 8 }}>
                   {more && (
-                    <button type="button" className="btn" onClick={() => setSeekPages(SEEK_PAGES)}>
+                    <button type="button" className="btn" onClick={() => setSeek((s) => ({ ...s, pages: SEEK_PAGES }))}>
                       {t("keepLooking")}
                     </button>
                   )}
