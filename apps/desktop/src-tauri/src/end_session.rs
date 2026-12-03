@@ -671,7 +671,8 @@ mod tests {
                     cmd: "report_unsent".into(),
                     callback: tauri::ipc::CallbackFn(0),
                     error: tauri::ipc::CallbackFn(1),
-                    url: "http://tauri.localhost".parse().unwrap(),
+                    // The app's own origin, which differs by platform.
+                    url: webview.url().unwrap(),
                     body: tauri::ipc::InvokeBody::Json(body),
                     headers: Default::default(),
                     invoke_key: tauri::test::INVOKE_KEY.to_string(),
@@ -679,9 +680,11 @@ mod tests {
             )
         };
         let reason = || app.state::<Unsent>().reason();
-        assert!(report(serde_json::json!({ "seq": 1, "reason": "Dewee has 1 draft." })).is_ok());
+        let sent = report(serde_json::json!({ "seq": 1, "reason": "Dewee has 1 draft." }));
+        assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(reason().as_deref(), Some("Dewee has 1 draft."));
-        assert!(report(serde_json::json!({ "seq": 2, "reason": null })).is_ok());
+        let sent = report(serde_json::json!({ "seq": 2, "reason": null }));
+        assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(reason(), None);
         assert!(report(serde_json::json!({ "seq": 3, "reason": "" })).is_err());
         assert_eq!(reason().as_deref(), Some(FALLBACK_REASON));
