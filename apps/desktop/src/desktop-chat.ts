@@ -62,7 +62,14 @@ const noWorkspace = () =>
 
 const closedEarly = () => new ClientError("closed-early", { code: "UNAVAILABLE", message: "The server closed the answer early." });
 
-/** Codes the host ends a turn with when the session changed: the turn is dropped silently. */
+/** The session changed while a send or stop waited for its workspace: nothing went out. */
+const accountChanged = () => new RpcError({ code: "ACCOUNT_CHANGED", message: "The account changed before this was sent. Nothing was sent." });
+
+/**
+ * Codes the host ends a turn with when its session changed. The turn says nothing more
+ * when the WebView saw that change too; otherwise (the host only re-published the same
+ * account) it ends as interrupted, so the screen is not left waiting.
+ */
 const SESSION_ENDS: ReadonlySet<string> = new Set(["ACCOUNT_CHANGED", "UNAUTHENTICATED"]);
 
 function params(v: unknown): { agentId?: string; sessionKey?: string; message?: string } {
@@ -70,10 +77,13 @@ function params(v: unknown): { agentId?: string; sessionKey?: string; message?: 
   return { agentId: str(v.agentId), sessionKey: str(v.sessionKey), message: str(v.message) };
 }
 
-/** The first ready workspace in a relay list, else the first, as the host picks at sign-in. */
+/**
+ * The first workspace in a relay list this member can open now (active or ready), as the
+ * host picks at sign-in and the web app does. One still being set up is not used.
+ */
 function pickWorkspace(raw: unknown): string | null {
   const list = isRec(raw) && Array.isArray(raw.workspaces) ? raw.workspaces.filter(isRec) : [];
-  const pick = list.find((w) => w.status === "ready") ?? list[0];
+  const pick = list.find((w) => (w.status === "active" || w.status === "ready") && str(w.id));
   return str(pick?.id) ?? null;
 }
 
@@ -86,7 +96,11 @@ export interface DesktopChat {
   dispose(): void;
 }
 
-export function createDesktopChat(relay: ClientRelay, session: () => SignInSession): DesktopChat {
+/**
+ * `session` is the session the WebView last saw; `refresh` asks the host for it again,
+ * applying any change (and so cutting running turns) before it resolves.
+ */
+export function createDesktopChat(relay: ClientRelay, session: () => SignInSession, refresh: () => Promise<void>): DesktopChat {
   const agentEvents = new Emitter<unknown>();
   const turns = new Set<{ cut: boolean }>();
   /** A workspace read for a session whose account has none, kept for that session. */
@@ -119,6 +133,17 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
   };
 
   /**
+   * The workspace for a side effect, as long as the session is still the one the request
+   * was made in: a session change while the list was read means nothing is sent.
+   */
+  const sideEffectWorkspace = async (): Promise<string> => {
+    const before = session();
+    const id = await workspace();
+    if (session() !== before) throw accountChanged();
+    return id;
+  };
+
+  /**
    * Sends a message and delivers the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that, or
    * when no answer came, in which case the outcome is unknown and the turn is never resent.
@@ -127,7 +152,7 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
     if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
     if (!p.sessionKey) throw newConversationUnavailable();
     const { agentId, sessionKey, message } = p;
-    const workspaceId = await workspace();
+    const workspaceId = await sideEffectWorkspace();
     const turn = { cut: false };
     const ctx: RelayTurn = { agentId, sessionKey };
     turns.add(turn);
@@ -150,18 +175,28 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
           resolve({ runId: ctx.runId });
         }
       };
-      const finish = (error?: unknown) => {
-        turns.delete(turn);
+      const finish = async (error?: unknown) => {
+        // The turn has settled: a frame that still arrives is not delivered.
+        const wasEnded = ended;
+        ended = true;
         if (!started) {
+          turns.delete(turn);
           started = true;
           reject(error ?? closedEarly());
           return;
         }
-        const sessionEnded = error instanceof RpcError && SESSION_ENDS.has(error.code);
-        if (ended || turn.cut || sessionEnded) return;
+        if (!wasEnded && !turn.cut && error instanceof RpcError && SESSION_ENDS.has(error.code)) {
+          // Learn whether the session really changed; if it did, the turn was cut meanwhile.
+          await refresh().catch(() => undefined);
+        }
+        turns.delete(turn);
+        if (wasEnded || turn.cut) return;
         agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
       };
-      relay.stream({ workspaceId, message, agentKey: agentId, sessionKey }, onFrame).then(() => finish(), finish);
+      void relay.stream({ workspaceId, message, agentKey: agentId, sessionKey }, onFrame).then(
+        () => finish(),
+        (error: unknown) => finish(error),
+      );
     });
   };
 
@@ -186,7 +221,8 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
         case "chat.abort": {
           if (!p.sessionKey) throw invalid("A conversation is required.");
           const agentKey = p.agentId && AGENT_KEY.test(p.agentId) ? p.agentId : undefined;
-          return (await relay.abort({ workspaceId: await workspace(), sessionKey: p.sessionKey, ...(agentKey ? { agentKey } : {}) })) as T;
+          const workspaceId = await sideEffectWorkspace();
+          return (await relay.abort({ workspaceId, sessionKey: p.sessionKey, ...(agentKey ? { agentKey } : {}) })) as T;
         }
         default:
           throw new RpcError({ code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });

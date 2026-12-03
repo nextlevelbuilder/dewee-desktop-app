@@ -1,6 +1,7 @@
 import { SignInFailure } from "@dewee/app-core";
 import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
+import { createDesktopChat } from "./desktop-chat";
 import {
   type ClientRelay,
   createDesktopSession,
@@ -536,14 +537,21 @@ describe("desktop chat over the relay", () => {
   function hostTurn() {
     let channel: { send: (value: unknown) => void } | null = null;
     let settle: { resolve: () => void; reject: (e: unknown) => void } | null = null;
+    let open: () => void = () => {};
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
     const handler: Handler = (args) => {
       channel = channelArg<unknown>(args, "onEvent");
+      open();
       return new Promise<void>((resolve, reject) => {
         settle = { resolve, reject };
       });
     };
     return {
       handler,
+      /** Resolves once the host received the turn. */
+      opened,
       frame: (event: string, data: Record<string, unknown> = {}) => channel?.send({ event, data }),
       end: () => settle?.resolve(),
       fail: (error: unknown) => settle?.reject(error),
@@ -602,6 +610,8 @@ describe("desktop chat over the relay", () => {
       { workspaceId: "ws_acme", sessionKey: "s1", cursor: "999999999", limit: 1 },
       { workspaceId: "ws_acme", sessionKey: "s1", cursor: "50", limit: 200 },
     ]);
+    // Both history reads can be cancelled: each carries a request id.
+    for (const read of host.calls.filter((c) => c.command === "client_history")) expect(read.args?.requestId).toEqual(expect.any(String));
   });
 
   it("finds the workspace when the account has none, and says so when none is open", async () => {
@@ -624,6 +634,43 @@ describe("desktop chat over the relay", () => {
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(clientReasonOf(error)).toBe("no-workspace");
     expect(classifyError(error, { operation: "read" })).toMatchObject({ kind: "not-found", retryable: true });
+
+    // Only a workspace open now (active or ready) is used, as on the web.
+    host.emit(signedIn(3, { ...LAN, id: "third" }));
+    list = { workspaces: [{ id: "ws_setup", status: "setting_up" }] };
+    expect(clientReasonOf(await transport.request("agents.list").catch((e: unknown) => e))).toBe("no-workspace");
+    list = {
+      workspaces: [
+        { id: "ws_setup", status: "setting_up" },
+        { id: "ws_live", status: "active" },
+        { id: "ws_open", status: "ready" },
+      ],
+    };
+    await transport.request("agents.list");
+    expect(host.calls.at(-1)).toMatchObject({ command: "client_agents", args: { workspaceId: "ws_live" } });
+  });
+
+  it.each([
+    ["a send", "chat.send", { agentId: "lan-bot", sessionKey: "s1", message: "hi" }],
+    ["a stop", "chat.abort", { sessionKey: "s1" }],
+  ] as const)("sends nothing of %s when the session changed while its workspace was read", async (_name, method, args) => {
+    let answer: (list: unknown) => void = () => {};
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_workspaces: () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const seen = agentEvents(transport);
+    const pending = transport.request(method, args);
+    await vi.waitFor(() => expect(host.calls.at(-1)?.command).toBe("client_workspaces"));
+    host.emit(signedIn(2, { ...LAN, id: "dewee.acme.example|user_minh" }));
+    answer({ workspaces: [{ id: "ws_acme", status: "ready" }] });
+    await expect(pending).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
+    expect(seen).toEqual([]);
   });
 
   it("explains a revoked membership on a read and on a send", async () => {
@@ -644,7 +691,7 @@ describe("desktop chat over the relay", () => {
     const { transport } = await createDesktopSession(host.bridge);
     const seen = agentEvents(transport);
     const sent = transport.request("chat.send", { ...SEND, stream: true });
-    await Promise.resolve();
+    await turn.opened;
     turn.frame("chat.started", { run_id: "r1" });
     await expect(sent).resolves.toEqual({ runId: "r1" });
     turn.frame("message.delta", { delta: "Xin " });
@@ -670,7 +717,7 @@ describe("desktop chat over the relay", () => {
     const { transport } = await createDesktopSession(host.bridge);
     const seen = agentEvents(transport);
     const sent = transport.request("chat.send", SEND);
-    await Promise.resolve();
+    await turn.opened;
     turn.frame("chat.error", { code: "rate_limited", message: "Slow down.", retry_after_seconds: 7 });
     turn.end();
     await expect(sent).rejects.toMatchObject({ code: "RATE_LIMITED", retryAfterMs: 7000, details: { relayCode: "rate_limited" } });
@@ -701,7 +748,7 @@ describe("desktop chat over the relay", () => {
     const { transport } = await createDesktopSession(host.bridge);
     const seen = agentEvents(transport);
     const sent = transport.request("chat.send", SEND);
-    await Promise.resolve();
+    await empty.opened;
     empty.end();
     expect(clientReasonOf(await sent.catch((e: unknown) => e))).toBe("closed-early");
 
@@ -710,7 +757,7 @@ describe("desktop chat over the relay", () => {
     const second = await createDesktopSession(again.bridge);
     const events = agentEvents(second.transport);
     const turn = second.transport.request("chat.send", SEND);
-    await Promise.resolve();
+    await cut.opened;
     cut.frame("chat.started", { run_id: "r2" });
     await turn;
     cut.fail({ code: "UNAVAILABLE", message: "The server could not be reached.", details: { relay_code: "no_answer" } });
@@ -729,7 +776,7 @@ describe("desktop chat over the relay", () => {
     const { transport } = await createDesktopSession(host.bridge);
     const seen = agentEvents(transport);
     const sent = transport.request("chat.send", SEND);
-    await Promise.resolve();
+    await turn.opened;
     turn.frame("chat.started", { run_id: "r1" });
     await sent;
     host.emit(next);
@@ -743,25 +790,46 @@ describe("desktop chat over the relay", () => {
     "says nothing more of a running turn the host ended with %s before the session event came",
     async (code) => {
       const turn = hostTurn();
-      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      let now = signedIn(1, WS_LAN);
+      const host = fakeHost({ auth_session: () => now, client_stream: turn.handler });
       const { transport } = await createDesktopSession(host.bridge);
       const seen = agentEvents(transport);
       const sent = transport.request("chat.send", SEND);
-      await Promise.resolve();
+      await turn.opened;
       turn.frame("chat.started", { run_id: "r1" });
       await sent;
+      now = code === "UNAUTHENTICATED" ? signedOut(2) : signedIn(2, MINH);
       turn.fail({ code, message: "cut off", details: {} });
+      await vi.waitFor(() => expect(transport.state()).toBe(code === "UNAUTHENTICATED" ? "signed-out" : "connected"));
+      await vi.waitFor(() => expect(host.calls.at(-1)?.command).toBe("auth_session"));
       await new Promise((r) => setTimeout(r, 0));
       expect(seen.map((e) => e.type)).toEqual(["run.started"]);
     },
   );
+
+  it("reports a turn the host ended as an account change as interrupted when the account stayed the same", async () => {
+    const turn = hostTurn();
+    let generation = 1;
+    const host = fakeHost({ auth_session: () => signedIn(generation, WS_LAN), client_stream: turn.handler });
+    const { transport } = await createDesktopSession(host.bridge);
+    const seen = agentEvents(transport);
+    const sent = transport.request("chat.send", SEND);
+    await turn.opened;
+    turn.frame("chat.started", { run_id: "r1" });
+    await sent;
+    // The host published the same account again: a new generation, the same view.
+    generation = 2;
+    turn.fail({ code: "ACCOUNT_CHANGED", message: "cut off", details: { relay_code: "account_changed" } });
+    await vi.waitFor(() => expect(seen.map((e) => e.type)).toEqual(["run.started", "run.failed"]));
+    expect(seen.at(-1)).toMatchObject({ runId: "r1", payload: { message: "The answer was interrupted." } });
+  });
 
   it("fails a send cut off by an account switch before it started as the switch it was", async () => {
     const turn = hostTurn();
     const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
     const { transport } = await createDesktopSession(host.bridge);
     const sent = transport.request("chat.send", SEND);
-    await Promise.resolve();
+    await turn.opened;
     host.emit(signedIn(2, MINH));
     turn.frame("chat.started", { run_id: "r1" });
     turn.fail({ code: "ACCOUNT_CHANGED", message: "cut off", details: { relay_code: "account_changed" } });
@@ -841,6 +909,58 @@ describe("a chat turn's end", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("delivers no frame that arrives after the marker was overdue", async () => {
+    vi.useFakeTimers();
+    try {
+      let channel: { send: (value: unknown) => void } | null = null;
+      const bridge: HostBridge = {
+        async invoke<T>(command: string, args?: Record<string, unknown>) {
+          if (command === "auth_session") return signedIn(1) as T;
+          channel = channelArg<unknown>(args, "onEvent");
+          return undefined as T;
+        },
+        listen: async () => () => {},
+        channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
+      };
+      const { relay } = await createDesktopSession(bridge);
+      const frames: unknown[] = [];
+      const done = relay.stream({ workspaceId: "ws_acme", message: "hi" }, (f) => frames.push(f));
+      await vi.advanceTimersByTimeAsync(STREAM_END_GRACE_MS);
+      await done;
+      (channel as { send: (value: unknown) => void } | null)?.send({ event: "chat.started", data: { run_id: "r1" } });
+      expect(frames).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["after it started", true],
+    ["before it started", false],
+  ])("emits nothing of a turn that settled %s when a frame still comes", async (_name, startFirst) => {
+    type Frame = { event: string; data: unknown };
+    let late: (frame: Frame) => void = () => {};
+    const relay = {
+      stream: async (_request: unknown, onFrame: (frame: Frame) => void) => {
+        if (startFirst) onFrame({ event: "chat.started", data: { run_id: "r1" } });
+        late = onFrame;
+      },
+    } as unknown as ClientRelay;
+    const session = { status: "signed-in" as const, account: { ...LAN, server: "self-hosted" as const, workspace: { id: "ws_acme", name: "Acme" } } };
+    const chat = createDesktopChat(relay, () => session, async () => {});
+    const seen: { type?: string }[] = [];
+    chat.onAgent((p) => seen.push(p as { type?: string }));
+    const sent = chat.request("chat.send", { agentId: "lan-bot", sessionKey: "s1", message: "hi" }, {});
+    if (startFirst) await expect(sent).resolves.toEqual({ runId: "r1" });
+    else expect(clientReasonOf(await sent.catch((e: unknown) => e))).toBe("closed-early");
+    await new Promise((r) => setTimeout(r, 0));
+    const settled = seen.map((e) => e.type);
+    expect(settled).toEqual(startFirst ? ["run.started", "run.failed"] : []);
+    late({ event: "chat.started", data: { run_id: "r2" } });
+    late({ event: "message.completed", data: { message: { content: "late" } } });
+    expect(seen.map((e) => e.type)).toEqual(settled);
   });
 
   it("never hands the end marker to the turn", async () => {

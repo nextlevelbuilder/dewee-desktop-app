@@ -21,9 +21,9 @@ use super::peer::{self, SameUser, Unchecked};
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
-    map_api_error, unless_cancelled, AccountView, AuthError, AuthFailure, ClientError, Host,
-    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
-    NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    first_open, map_api_error, unless_cancelled, AccountView, AuthError, AuthFailure, ClientError,
+    Host, SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice,
+    StreamRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -253,7 +253,7 @@ async fn signs_in_through_the_loopback_and_restores_on_the_next_start() {
     let h = Harness::new(Browser::Approve).await;
     let account = h.sign_in().await;
     assert_eq!(account.user.name, "lan");
-    // The first ready workspace, not merely the first.
+    // The first workspace open now, not one still being set up.
     assert_eq!(
         account.workspace.as_ref().map(|w| w.id.as_str()),
         Some("ws_acme")
@@ -1752,4 +1752,20 @@ async fn a_read_cancelled_before_it_starts_is_never_polled() {
         assert_eq!(outcome.unwrap_err().code, "CANCELLED");
         assert!(!polled.load(Ordering::SeqCst), "the work started");
     }
+}
+
+#[test]
+fn opens_the_first_workspace_open_now_and_none_still_being_set_up() {
+    let pick = |statuses: &[&str]| {
+        let list: Vec<Value> = statuses
+            .iter()
+            .enumerate()
+            .map(|(i, status)| json!({ "id": format!("ws_{i}"), "status": status }))
+            .collect();
+        first_open(&list).map(|w| w.id)
+    };
+    assert_eq!(pick(&["setting_up"]), None);
+    assert_eq!(pick(&[]), None);
+    assert_eq!(pick(&["setting_up", "active", "ready"]).as_deref(), Some("ws_1"));
+    assert_eq!(pick(&["suspended", "ready"]).as_deref(), Some("ws_1"));
 }

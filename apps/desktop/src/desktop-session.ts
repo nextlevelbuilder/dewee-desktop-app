@@ -381,7 +381,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     const ended = new Promise<void>((resolve) => {
       marked = resolve;
     });
+    let settled = false;
     const onEvent = bridge.channel<StreamFrame>((frame) => {
+      if (settled) return;
       if (typeof frame === "object" && frame !== null && frame.event === STREAM_END) marked();
       else onFrame(frame);
     });
@@ -394,6 +396,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       });
       await Promise.race([ended, overdue]);
       clearTimeout(timer);
+      // A frame later than the marker's grace belongs to a turn that already ended.
+      settled = true;
     }
   };
 
@@ -405,7 +409,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     abort: (request) => relay("client_abort", { request }),
     stream: streamed,
   };
-  const conversation = createDesktopChat(clientRelay, () => current.session);
+  const conversation = createDesktopChat(clientRelay, () => current.session, sync);
   chat = conversation;
 
   const transport: Transport = {
