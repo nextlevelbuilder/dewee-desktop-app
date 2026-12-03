@@ -1,6 +1,6 @@
 # Results
 
-All runs: physical Windows 11 (build 26300.9974), one 2560x1440 monitor, 28 logical CPUs, the
+All runs: physical Windows 11 (build 26300.9974), one 3840x2160 monitor at 150% display scale (logical 2560x1440, which the main runs record because they were not DPI-aware; the DPI-aware gate runs record 3840x2160), 28 logical CPUs, the
 lead's own machine with its normal workload and its user working at the same time. Fixture
 windows only. Times in milliseconds from `GetSystemTimePreciseAsFileTime`.
 
