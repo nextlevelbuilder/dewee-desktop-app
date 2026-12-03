@@ -82,7 +82,8 @@ const desktopEnv = {
  */
 function integrate(appimage) {
   const extracted = mkdtempSync(join(tmpdir(), "dewee-appimage-"));
-  execFileSync(appimage, ["--appimage-extract", "*.desktop"], { cwd: extracted, stdio: "ignore" });
+  // Whole: the desktop file at its root is a link into usr/share/applications.
+  execFileSync(appimage, ["--appimage-extract"], { cwd: extracted, stdio: "ignore" });
   const root = join(extracted, "squashfs-root");
   const file = readdirSync(root).find((name) => name.endsWith(".desktop"));
   if (!file) throw new Error(`${appimage} has no desktop file at its root`);
