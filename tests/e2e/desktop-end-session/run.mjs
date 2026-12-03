@@ -12,8 +12,9 @@
 //      app's words, and shows the app's own close prompt.
 //   3. When the session end is cancelled, the app stays and Stay keeps the draft.
 //   4. Moving to another screen keeps the report, so the session is still held open.
-//   5. Once the draft is gone, it lets the session end again.
-//   6. When the session ends, the process exits cleanly.
+//   5. Once the draft is gone, it lets the session end again and withdraws the reason,
+//      even when no WM_ENDSESSION came after the refusal.
+//   6. When the session ends, the runtime's own exit is not held back.
 //
 // Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
@@ -193,7 +194,9 @@ async function main() {
   answer = win32("query", hwnd);
   await sleep(SETTLE);
   const askedThere = await promptShows(page);
-  win32("end", hwnd, 0);
+  // No WM_ENDSESSION follows this time, as when Windows does not send it to a window that
+  // refused: item 5 checks that the reason is withdrawn anyway.
+  const reasonThere = win32("reason", hwnd);
   const stayedThere = await page
     .getByRole("button", { name: STAY })
     .click({ timeout: 10_000 })
@@ -203,8 +206,12 @@ async function main() {
     );
   check(
     "4. after moving to Settings: the session is still held open, and the prompt shows",
-    answer === "sent=true result=0" && askedThere && stayedThere && app.exitCode === null,
-    `route ${route}; ${answer}; prompt ${askedThere ? "shown" : "not shown"}`,
+    answer === "sent=true result=0" &&
+      REASONS.some((r) => reasonThere === `reason=${r}`) &&
+      askedThere &&
+      stayedThere &&
+      app.exitCode === null,
+    `route ${route}; ${answer}; ${reasonThere}; prompt ${askedThere ? "shown" : "not shown"}`,
   );
   await page
     .getByRole("link", { name: /^(Chat|Trò chuyện)$/ })
@@ -216,19 +223,21 @@ async function main() {
   await composer.fill("");
   await sleep(SETTLE);
   answer = win32("query", hwnd);
+  const reasonAfter = win32("reason", hwnd);
   await sleep(SETTLE);
   check(
-    "5. the draft is gone: the session may end again, and nothing asks",
-    answer === "sent=true result=1" && !(await promptShows(page)),
-    answer,
+    "5. the draft is gone: the session may end again, the earlier reason is withdrawn, and nothing asks",
+    answer === "sent=true result=1" && reasonAfter.startsWith("none") && !(await promptShows(page)),
+    `${answer}; ${reasonAfter}`,
   );
 
-  // 6. The session ends.
+  // 6. The session ends. The runtime (tao) ends the process on WM_ENDSESSION itself; this
+  // checks that nothing here keeps it from doing so.
   await browser.close().catch(() => {});
   browser = undefined;
   const ended = win32("end-all", app.pid).replaceAll(/\s+/g, " ");
   const code = await Promise.race([exited, sleep(15_000).then(() => "still running")]);
-  check("6. the session ends: the process exits cleanly", code === 0, `${ended}; exit ${code}`);
+  check("6. the session ends: the runtime exits cleanly, nothing holds it back", code === 0, `${ended}; exit ${code}`);
 }
 
 let status = 0;

@@ -84,25 +84,37 @@ describe("desktop window close", () => {
 });
 
 describe("unsent work reported to the native host", () => {
-  it("numbers each report, so the host can drop one that arrives late", async () => {
+  it("numbers each report from the page's start, so numbers grow across page loads", async () => {
     const invoke = vi.fn(async () => undefined);
-    const report = createUnsentReporter(invoke);
+    // A page that started at this time (ms since the epoch, as performance.timeOrigin).
+    const report = createUnsentReporter(invoke, 1_780_000_000_000.25);
     report("Dewee has 1 draft that would be lost.");
     report(null);
     expect(invoke.mock.calls).toEqual([
-      ["report_unsent", { seq: 1, reason: "Dewee has 1 draft that would be lost." }],
-      ["report_unsent", { seq: 2, reason: null }],
+      ["report_unsent", { seq: 1_780_000_000_000_251, reason: "Dewee has 1 draft that would be lost." }],
+      ["report_unsent", { seq: 1_780_000_000_000_252, reason: null }],
     ]);
+    // The next page starts later, so its first report outnumbers every report of this one.
+    const next = vi.fn(async () => undefined);
+    createUnsentReporter(next, 1_780_000_000_001)(null);
+    expect(next).toHaveBeenCalledWith("report_unsent", { seq: 1_780_000_000_001_001, reason: null });
+    expect(Number.isSafeInteger(1_780_000_000_001_001)).toBe(true);
+  });
+
+  it("numbers from this page's start by default", () => {
+    const invoke = vi.fn(async () => undefined);
+    createUnsentReporter(invoke)(null);
+    expect(invoke).toHaveBeenCalledWith("report_unsent", { seq: Math.floor(performance.timeOrigin * 1000) + 1, reason: null });
   });
 
   it("logs a report the host refused, and keeps numbering", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const invoke = vi.fn().mockRejectedValueOnce("denied").mockResolvedValue(undefined);
-    const report = createUnsentReporter(invoke);
+    const report = createUnsentReporter(invoke, 1000);
     report(null);
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Could not tell the host about unsent work", "denied"));
     report(null);
-    expect(invoke).toHaveBeenLastCalledWith("report_unsent", { seq: 2, reason: null });
+    expect(invoke).toHaveBeenLastCalledWith("report_unsent", { seq: 1_000_002, reason: null });
   });
 
   it("is the desktop runtime's reportUnsent", () => {

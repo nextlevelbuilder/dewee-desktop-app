@@ -83,7 +83,8 @@ fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
     match menu_action(menu_id, window.is_some(), started) {
         Some(MenuAction::CloseMainWindow) => {
             if let Some(window) = window {
-                request_close(&window);
+                // A failure is logged; the app stays open and Quit can be chosen again.
+                let _ = request_close(&window);
             }
         }
         Some(MenuAction::Exit) => app.exit(0),
@@ -153,13 +154,15 @@ fn bring_forward(window: &impl MainWindow, item: &str) {
 /// Ask the window to close, as its close button does, so the WebView's unsent-work prompt
 /// answers. The window is brought forward first: a prompt inside a minimized or hidden
 /// window cannot be seen, and Quit would look like it did nothing.
-fn request_close(window: &impl MainWindow) {
+fn request_close(window: &impl MainWindow) -> tauri::Result<()> {
     bring_forward(window, "Quit");
     // Never end the app behind the prompt's back: if the close request cannot be sent,
     // the app stays open and the user can quit again.
-    if let Err(error) = window.close() {
+    let sent = window.close();
+    if let Err(error) = &sent {
         eprintln!("Quit: could not ask the main window to close: {error}");
     }
+    sent
 }
 
 /// Say that this build cannot start, then end the app once the message is answered. The
@@ -219,10 +222,8 @@ pub fn run() {
         })
         // A page that starts loading has lost the last one's unsent work, and reports again.
         .on_page_load(|webview, payload| {
-            if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
-                if let Some(unsent) = webview.try_state::<end_session::Unsent>() {
-                    unsent.clear();
-                }
+            if payload.event() == PageLoadEvent::Started {
+                end_session::page_started(webview);
             }
         })
         .register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)
@@ -370,7 +371,7 @@ mod tests {
     #[test]
     fn quit_brings_the_window_forward_before_its_prompt_opens() {
         let window = Recorder::new(None);
-        request_close(&window);
+        request_close(&window).unwrap();
         assert_eq!(
             *window.calls.borrow(),
             vec!["unminimize", "show", "set_focus", "close"]
@@ -380,8 +381,14 @@ mod tests {
     #[test]
     fn quit_still_asks_to_close_when_the_window_cannot_be_brought_forward() {
         let window = Recorder::new(Some("show"));
-        request_close(&window);
+        request_close(&window).unwrap();
         assert_eq!(window.calls.borrow().last(), Some(&"close"));
+    }
+
+    #[test]
+    fn quit_reports_a_close_request_that_could_not_be_sent() {
+        let window = Recorder::new(Some("close"));
+        assert!(request_close(&window).is_err());
     }
 
     #[test]

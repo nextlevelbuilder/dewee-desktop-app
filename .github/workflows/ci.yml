@@ -61,9 +61,15 @@ jobs:
               # demo view it renders.
               - 'packages/app-core/src/features/apps/panel/panel-body.tsx'
               - 'packages/app-core/src/features/apps/panel/demo-view*.ts'
-              # Report unsent work, which the end-session test checks on the same build.
+              # Report unsent work, which the end-session test checks on the same build: the
+              # guard, where it mounts, the counts it reports, their words and the runtime field.
               - 'packages/app-core/src/features/conversation/window-close-guard.tsx'
               - 'packages/app-core/src/features/conversation/unsent.ts'
+              - 'packages/app-core/src/features/conversation/messages.ts'
+              - 'packages/app-core/src/features/conversation/drafts.ts'
+              - 'packages/app-core/src/features/conversation/unsettled.ts'
+              - 'packages/app-core/src/runtime.tsx'
+              - 'packages/app-core/src/app.tsx'
               - 'pnpm-lock.yaml'
               - 'tests/e2e/desktop-escape/**'
               - 'tests/e2e/desktop-end-session/**'

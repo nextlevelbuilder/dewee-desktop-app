@@ -51,12 +51,13 @@ type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknow
 
 /**
  * `Runtime.reportUnsent` for the desktop host: hands each report to the `report_unsent`
- * command. Reports are numbered, so one that arrives after a newer one is ignored and the
- * host never keeps an old answer. A report that fails is logged; the host then keeps its
- * previous one.
+ * command. Reports are numbered from the page's start time in microseconds, one more each
+ * time, so the numbers keep growing across page loads: a report that arrives after a newer
+ * one, even from an earlier page, is ignored, and the host never keeps an old answer. A
+ * report that fails is logged; the host then keeps its previous one.
  */
-export function createUnsentReporter(invoke: Invoke): (reason: string | null) => void {
-  let seq = 0;
+export function createUnsentReporter(invoke: Invoke, pageStart: number = performance.timeOrigin): (reason: string | null) => void {
+  let seq = Math.floor(pageStart * 1000);
   return (reason) => {
     seq += 1;
     invoke("report_unsent", { seq, reason }).catch((error: unknown) => console.error("Could not tell the host about unsent work", error));

@@ -18,8 +18,11 @@
 //!   its "preventing shutdown" screen, where the user can still shut down anyway.
 //!
 //! The report is never trusted to stay true: a page load clears it, so a reloaded or hung
-//! page cannot hold a logout back. If the WebView stops answering with work reported, the
-//! OS still offers a way out (Windows' "Shut down anyway", macOS's Force Quit).
+//! page cannot hold a logout back. Reports are numbered from the page's start time, so a
+//! late report from an earlier page never replaces a newer page's. A report the host
+//! refuses still counts as unsent work, with a fixed sentence: a bad sentence must not let
+//! work be lost. If the WebView stops answering with work reported, the OS still offers a
+//! way out (Windows' "Shut down anyway", macOS's Force Quit).
 //!
 //! Linux is not handled: logging out there does not ask the app, and unsent work is lost.
 //! A logind delay inhibitor would only postpone the end by a few seconds, without a prompt.
@@ -35,13 +38,18 @@ use tauri::{AppHandle, Manager, Runtime};
 /// (256) including the terminating null.
 const MAX_REASON: usize = 255;
 
+/// The reason kept when the WebView's own sentence is refused: work was reported, so it
+/// still counts.
+const FALLBACK_REASON: &str = "Dewee has unsent work that would be lost.";
+
 /// The WebView's last report of unsent work.
 #[derive(Default)]
 pub(crate) struct Unsent(Mutex<Report>);
 
 #[derive(Default)]
 struct Report {
-    /// The report's number; a lower or equal one arrived late and is ignored.
+    /// The newest report's number. The WebView numbers from its page's start time, so it
+    /// grows across page loads too; a lower or equal one arrived late and is ignored.
     seq: u64,
     /// A sentence the OS may show, in the app's language; none means nothing unsent.
     reason: Option<String>,
@@ -55,18 +63,24 @@ impl Unsent {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Keeps the report if it is newer than the last one. A refused reason is kept as the
+    /// fixed one, and the refusal is returned.
     fn record(&self, seq: u64, reason: Option<String>) -> Result<(), String> {
-        let reason = checked_reason(reason)?;
+        let (reason, refused) = match checked_reason(reason) {
+            Ok(reason) => (reason, None),
+            Err(error) => (Some(FALLBACK_REASON.to_owned()), Some(error)),
+        };
         let mut report = self.report();
         if seq > report.seq {
             *report = Report { seq, reason };
         }
-        Ok(())
+        refused.map_or(Ok(()), Err)
     }
 
-    /// A new page has no unsent work yet, and starts numbering its reports again.
+    /// A new page has no unsent work yet. Its number is kept, so a late report from the
+    /// earlier page, numbered lower than any of the new page's, stays ignored.
     pub(crate) fn clear(&self) {
-        *self.report() = Report::default();
+        self.report().reason = None;
     }
 
     fn reason(&self) -> Option<String> {
@@ -93,7 +107,7 @@ fn checked_reason(reason: Option<String>) -> Result<Option<String>, String> {
 
 /// The WebView reports whether ending the app now would lose unsent work: `reason` is a
 /// short sentence in the app's language, or null when nothing would be lost. `seq` grows
-/// with each report of the page.
+/// with each report, and across page loads (`apps/desktop/src/window-close.ts`).
 #[tauri::command]
 pub(crate) fn report_unsent(
     unsent: tauri::State<'_, Unsent>,
@@ -120,9 +134,10 @@ fn end_reply(has_main_window: bool, started: bool, unsent: bool) -> EndReply {
     }
 }
 
-/// Answers the OS's request to end the app: none lets it end, a reason refuses it. When it
-/// refuses, the main window is asked to close right after this returns, so the WebView's
-/// prompt shows; the request is queued, because the OS is still waiting for the answer.
+/// Answers the OS's request to end the app: none lets it end, a reason refuses it. Before
+/// it refuses, the main window is brought forward and asked to close, so the WebView's
+/// prompt shows. The runtime posts that close request to its event loop, so the prompt
+/// opens once the OS has its answer.
 // Only the macOS and Windows callbacks (and the tests) ask; Linux has no such question.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn end_request<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
@@ -133,26 +148,34 @@ fn end_request<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
         EndReply::Allow => None,
         EndReply::AskFirst => {
             let window = window?;
-            refuse_if_queued(
-                reason,
-                app.run_on_main_thread(move || request_close(&window)),
-            )
+            refuse_if_asked(reason, request_close(&window))
         }
     }
 }
 
-/// Refusing with no prompt to follow would leave the user nothing to answer: if the close
-/// request could not be queued, the app ends.
-fn refuse_if_queued<E: std::fmt::Display>(
+/// Refusing with no prompt to follow would leave the user nothing to answer: if the main
+/// window could not be asked to close, the app ends.
+fn refuse_if_asked<E: std::fmt::Display>(
     reason: Option<String>,
-    queued: Result<(), E>,
+    asked: Result<(), E>,
 ) -> Option<String> {
-    match queued {
+    match asked {
         Ok(()) => reason,
         Err(error) => {
-            eprintln!("End session: could not ask the main window to close: {error}");
+            eprintln!("End session: the main window was not asked to close ({error}); letting the app end");
             None
         }
+    }
+}
+
+/// A page starts loading in `webview`: in the main window, the last page's unsent work is
+/// gone with it.
+pub(crate) fn page_started<R: Runtime>(webview: &tauri::Webview<R>) {
+    if webview.label() != MAIN_WINDOW {
+        return;
+    }
+    if let Some(unsent) = webview.try_state::<Unsent>() {
+        unsent.clear();
     }
 }
 
@@ -398,6 +421,12 @@ mod windows {
                     }
                     return 0;
                 }
+                // Nothing to keep: a reason left from an earlier refusal must not stay with
+                // Windows.
+                // Safety: as above; destroying a reason that was never set is harmless.
+                unsafe {
+                    ShutdownBlockReasonDestroy(hwnd);
+                }
             }
             // The session ends, or the user cancelled it: the reason is no longer needed.
             // Safety: as above; destroying a reason that was never set is harmless.
@@ -438,8 +467,8 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::{
-        checked_reason, end_reply, end_request, fail_open, refuse_if_queued, EndReply, Unsent,
-        MAX_REASON,
+        checked_reason, end_reply, end_request, fail_open, page_started, refuse_if_asked,
+        report_unsent, EndReply, Unsent, FALLBACK_REASON, MAX_REASON,
     };
     use crate::{Started, MAIN_WINDOW};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -464,14 +493,14 @@ mod tests {
     }
 
     #[test]
-    fn a_close_request_that_cannot_be_queued_lets_the_app_end() {
+    fn a_close_request_that_could_not_be_sent_lets_the_app_end() {
         let reason = || Some("Dewee has 1 draft.".to_owned());
         assert_eq!(
-            refuse_if_queued(reason(), Ok::<(), &str>(())).as_deref(),
+            refuse_if_asked(reason(), Ok::<(), &str>(())).as_deref(),
             Some("Dewee has 1 draft.")
         );
         assert_eq!(
-            refuse_if_queued(reason(), Err("the event loop is gone")),
+            refuse_if_asked(reason(), Err("the event loop is gone")),
             None
         );
     }
@@ -499,23 +528,34 @@ mod tests {
     }
 
     #[test]
-    fn a_new_page_starts_with_nothing_unsent_and_numbers_again() {
+    fn a_new_page_starts_with_nothing_unsent_and_a_late_report_from_the_last_one_is_ignored() {
+        // Numbers as the WebView sends them: the page's start time in microseconds, plus one
+        // per report.
+        let (old_page, new_page) = (1_780_000_000_000_000, 1_780_000_005_000_000);
         let unsent = Unsent::default();
-        unsent.record(7, Some("Dewee has 1 draft.".into())).unwrap();
+        unsent.record(old_page + 2, None).unwrap();
         unsent.clear();
         assert_eq!(unsent.reason(), None);
         unsent
-            .record(1, Some("Dewee còn 1 bản nháp.".into()))
+            .record(new_page + 1, Some("Dewee còn 1 bản nháp.".into()))
             .unwrap();
+        // The old page's report, sent before it went away, arrives late.
+        unsent.record(old_page + 1, None).unwrap();
         assert_eq!(unsent.reason().as_deref(), Some("Dewee còn 1 bản nháp."));
     }
 
     #[test]
-    fn a_refused_report_keeps_the_last_one() {
+    fn a_refused_report_still_counts_as_unsent_work() {
         let unsent = Unsent::default();
-        unsent.record(1, Some("Dewee has 1 draft.".into())).unwrap();
+        unsent.record(1, None).unwrap();
         assert!(unsent.record(2, Some("  ".into())).is_err());
-        assert_eq!(unsent.reason().as_deref(), Some("Dewee has 1 draft."));
+        assert_eq!(unsent.reason().as_deref(), Some(FALLBACK_REASON));
+        assert!(unsent.record(3, Some("x".repeat(MAX_REASON + 1))).is_err());
+        assert_eq!(unsent.reason().as_deref(), Some(FALLBACK_REASON));
+        // Late and refused: still ignored.
+        unsent.record(5, None).unwrap();
+        assert!(unsent.record(4, Some("\n".into())).is_err());
+        assert_eq!(unsent.reason(), None);
     }
 
     #[test]
@@ -604,10 +644,67 @@ mod tests {
         assert_eq!(seen, ["answered"]);
     }
 
-    /// The app keeps a report from the start, takes reports from the WebView, forgets the
-    /// last page's report when a page loads, and starts answering the OS once set up.
+    /// The WebView's command, called as the WebView calls it (`apps/desktop/src/window-close.ts`).
     #[test]
-    fn the_app_wires_the_report_and_the_answer() {
+    fn the_command_takes_the_webviews_reports() {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![report_unsent])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(Unsent::default());
+        let webview = WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
+            .build()
+            .unwrap();
+        let report = |body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &webview,
+                tauri::webview::InvokeRequest {
+                    cmd: "report_unsent".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "http://tauri.localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+            )
+        };
+        let reason = || app.state::<Unsent>().reason();
+        assert!(report(serde_json::json!({ "seq": 1, "reason": "Dewee has 1 draft." })).is_ok());
+        assert_eq!(reason().as_deref(), Some("Dewee has 1 draft."));
+        assert!(report(serde_json::json!({ "seq": 2, "reason": null })).is_ok());
+        assert_eq!(reason(), None);
+        assert!(report(serde_json::json!({ "seq": 3, "reason": "" })).is_err());
+        assert_eq!(reason().as_deref(), Some(FALLBACK_REASON));
+    }
+
+    #[test]
+    fn a_page_load_in_the_main_window_forgets_its_unsent_work() {
+        let app = tauri::test::mock_app();
+        let unsent = Unsent::default();
+        unsent.record(1, Some("Dewee has 1 draft.".into())).unwrap();
+        app.manage(unsent);
+        let other = WebviewWindowBuilder::new(&app, "other", WebviewUrl::default())
+            .build()
+            .unwrap();
+        page_started(other.as_ref());
+        assert_eq!(
+            app.state::<Unsent>().reason().as_deref(),
+            Some("Dewee has 1 draft."),
+            "another window's page"
+        );
+        let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
+            .build()
+            .unwrap();
+        page_started(main.as_ref());
+        assert_eq!(app.state::<Unsent>().reason(), None);
+    }
+
+    /// The app registers what the tests above check: the report state from the start, the
+    /// command, the page-load hook and the OS hooks. The end-session e2es exercise them
+    /// together in the built app.
+    #[test]
+    fn the_app_registers_the_report_and_the_answer() {
         let code: String = include_str!("lib.rs")
             .split("#[cfg(test)]")
             .next()
@@ -617,17 +714,11 @@ mod tests {
         for wiring in [
             "app.manage(end_session::Unsent::default());let(session,refused)=",
             "end_session::guard(app.handle());Ok(())",
-            "ifwebview.label()==MAIN_WINDOW&&payload.event()==PageLoadEvent::Started{ifletSome(unsent)=webview.try_state::<end_session::Unsent>(){unsent.clear();}}",
+            "ifpayload.event()==PageLoadEvent::Started{end_session::page_started(webview);}",
             "end_session::report_unsent,",
         ] {
             assert_eq!(code.matches(wiring).count(), 1, "{wiring}");
         }
-        let build: String = include_str!("../build.rs").split_whitespace().collect();
-        assert!(build.contains("\"report_unsent\","), "build.rs");
-        let capability: String = include_str!("../capabilities/window-close.json")
-            .split_whitespace()
-            .collect();
-        assert!(capability.contains("\"allow-report-unsent\""), "capability");
     }
 
     /// The runtime answers neither `applicationShouldTerminate:` nor `WM_QUERYENDSESSION`
