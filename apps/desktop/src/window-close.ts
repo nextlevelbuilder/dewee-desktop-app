@@ -17,7 +17,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * down), the host must answer at once and cannot wait for this prompt. It answers from the
  * last unsent-work report (`createUnsentReporter`): with nothing unsent the app ends; with
  * unsent work it refuses, then asks the main window to close so this prompt shows
- * (`src-tauri/src/end_session.rs`). Linux has no such refusal; see that file.
+ * (`src-tauri/src/end_session.rs`). Linux is not asked; there the host asks the desktop
+ * to inhibit logouts while unsent work is reported, and this prompt does not show (same
+ * file).
  */
 export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
   let unlisten: (() => void) | null = null;
@@ -50,16 +52,35 @@ export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
 type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 
 /**
- * `Runtime.reportUnsent` for the desktop host: hands each report to the `report_unsent`
- * command. Reports are numbered from the page's start time in microseconds, one more each
- * time, so the numbers keep growing across page loads: a report that arrives after a newer
- * one, even from an earlier page, is ignored, and the host never keeps an old answer. A
- * report that fails is logged; the host then keeps its previous one.
+ * `Runtime.reportUnsent` for the desktop host. It first opens the page with the host
+ * (`open_page`), which gives it an id newer than any earlier page's, then hands each report
+ * to the `report_unsent` command with that id and a number one higher each time. The host
+ * takes reports only from the open page and only newer ones: a report from a page that has
+ * gone, or one that arrives after a newer one, is ignored, and the host never keeps an old
+ * answer. Reports wait for the id, in order. Opening is tried twice. If the page still
+ * cannot open, that is logged (the host's error, never a report) and nothing the page
+ * reports counts: the host treats it as having nothing unsent, so a logout or shutdown is
+ * not held (fail-open, as when the host cannot answer). A failed report is logged too.
  */
-export function createUnsentReporter(invoke: Invoke, pageStart: number = performance.timeOrigin): (reason: string | null) => void {
-  let seq = Math.floor(pageStart * 1000);
+export function createUnsentReporter(invoke: Invoke): (reason: string | null) => void {
+  const open = async () => {
+    const id = await invoke("open_page", {});
+    if (typeof id !== "number") throw new Error(`open_page answered ${JSON.stringify(id)}`);
+    return id;
+  };
+  const page = open().catch(open);
+  page.catch((error: unknown) => console.error("Could not open this page with the host", error));
+  let seq = 0;
   return (reason) => {
     seq += 1;
-    invoke("report_unsent", { seq, reason }).catch((error: unknown) => console.error("Could not tell the host about unsent work", error));
+    const sent = seq;
+    page.then(
+      (id) =>
+        invoke("report_unsent", { page: id, seq: sent, reason }).catch((error: unknown) =>
+          console.error("Could not tell the host about unsent work", error),
+        ),
+      // Already logged once, above.
+      () => undefined,
+    );
   };
 }
