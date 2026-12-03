@@ -185,6 +185,8 @@ fn a_start_refusal_is_shown_before_the_app_closes() {
         .collect();
     for wiring in [
         "let(session,refused)=auth_commands::start(auth_commands::create(app.handle()));",
+        // The menu knows whether the app started before a refusal hides the window.
+        "app.manage(Started(refused.is_none()));app.manage(session);",
         "app.manage(session);ifletSome(error)=refused{refuse_to_start(app.handle(),&error);}",
         ".message(error.message(&name))",
         ".plugin(tauri_plugin_dialog::init())",
