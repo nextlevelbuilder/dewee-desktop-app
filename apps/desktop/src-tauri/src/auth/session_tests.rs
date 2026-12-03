@@ -346,8 +346,10 @@ async fn get(port: u16, target: &str) -> String {
 }
 
 /// A loopback port nothing answers on for as long as the returned socket is kept. The
-/// socket is bound but never listens, so a connection is refused, and no other `bind` (a
-/// `FakeServer` here or in a test running alongside) can be given the port meanwhile.
+/// socket is bound but never listens, so a connection is refused, and a `bind` to port 0
+/// (a `FakeServer` here or in a test running alongside) is never given the port meanwhile.
+/// On Windows a bind to this exact port with `SO_REUSEADDR` could still share it; nothing in
+/// this crate binds that way.
 fn refusing_port() -> (tokio::net::TcpSocket, u16) {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
