@@ -30,8 +30,9 @@
 // Usage:  node run.mjs [--browsers chromium,webkit] [--path /] [--port 5173] [--headed] [--out <dir>]
 //         From Git Bash on Windows, set MSYS_NO_PATHCONV=1, or `--path /inbox` is rewritten
 //         into a Windows path and the page load fails with "invalid URL".
-//         Folders (--out, --builds) are resolved by the script: a Git Bash path such as
-//         /d/Temp/x names drive D:, and an absolute path without a drive is refused.
+//         Folders (--out, --builds) are resolved by the script, as Git Bash maps them: a
+//         one-letter top folder is a drive (/d/Temp/x is D:\Temp\x). Any other absolute path
+//         without a drive, and an empty value, are refused.
 // CI:     .github/workflows/pwa-update-e2e.yml runs it on Linux with both browsers.
 // Everything runs on this machine: a local Worker on localhost serves the builds in turn;
 // nothing is deployed anywhere. WebKit gets the Worker over local https (see SCHEME).
