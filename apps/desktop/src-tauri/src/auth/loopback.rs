@@ -1574,6 +1574,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn times_out_while_its_accepts_work() {
+        let loopback = Loopback::bind(anyone()).await.unwrap();
+        let (_tx, rx) = oneshot::channel();
+        let outcome = loopback
+            .wait("s", Duration::from_millis(50), rx, PageLocale::En)
+            .await;
+        assert!(matches!(outcome, Err(CallbackError::Expired)));
+    }
+
+    #[tokio::test]
     async fn times_out_and_closes_the_port() {
         let loopback = Loopback::bind(anyone()).await.unwrap();
         // Nothing is accepted, so a connection made now waits in this listener's queue and
@@ -1589,7 +1599,7 @@ mod tests {
             .await;
         assert!(matches!(outcome, Err(CallbackError::Expired)));
         let mut rest = Vec::new();
-        let ended = tokio::time::timeout(Duration::from_secs(5), queued.read_to_end(&mut rest))
+        let ended = tokio::time::timeout(Duration::from_secs(2), queued.read_to_end(&mut rest))
             .await
             .expect("the queued connection outlived the listener");
         assert!(rest.is_empty(), "{ended:?}");
