@@ -45,9 +45,17 @@ libc = "0.2"
 # macOS: the sign-in address goes to the system's URL handler (NSWorkspace) directly,
 # not through a helper process's arguments. Same versions and features the opener
 # plugin already uses.
+# It also answers `applicationShouldTerminate:` (src/end_session.rs), with the objc2 runtime
+# tao already uses.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSApplication", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSString"] }
+
+# Windows: answers `WM_QUERYENDSESSION` before logging off or shutting down
+# (src/end_session.rs). Same version the runtime already uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Shutdown", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt-multi-thread"] }

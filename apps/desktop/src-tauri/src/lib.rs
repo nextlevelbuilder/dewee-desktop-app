@@ -3,6 +3,7 @@
 //! The host owns credentials, network and OS integration. The WebView reaches only
 //! the commands registered here, each with typed and validated input.
 
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
@@ -12,6 +13,7 @@ mod app_view_scheme;
 mod auth;
 mod auth_commands;
 mod browser;
+mod end_session;
 
 use app_menu::{QUIT_MENU_ID, SETTINGS_MENU_ID};
 
@@ -81,7 +83,8 @@ fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
     match menu_action(menu_id, window.is_some(), started) {
         Some(MenuAction::CloseMainWindow) => {
             if let Some(window) = window {
-                request_close(&window);
+                // A failure is logged; the app stays open and Quit can be chosen again.
+                let _ = request_close(&window);
             }
         }
         Some(MenuAction::Exit) => app.exit(0),
@@ -151,13 +154,15 @@ fn bring_forward(window: &impl MainWindow, item: &str) {
 /// Ask the window to close, as its close button does, so the WebView's unsent-work prompt
 /// answers. The window is brought forward first: a prompt inside a minimized or hidden
 /// window cannot be seen, and Quit would look like it did nothing.
-fn request_close(window: &impl MainWindow) {
+fn request_close(window: &impl MainWindow) -> tauri::Result<()> {
     bring_forward(window, "Quit");
     // Never end the app behind the prompt's back: if the close request cannot be sent,
     // the app stays open and the user can quit again.
-    if let Err(error) = window.close() {
+    let sent = window.close();
+    if let Err(error) = &sent {
         eprintln!("Quit: could not ask the main window to close: {error}");
     }
+    sent
 }
 
 /// Say that this build cannot start, then end the app once the message is answered. The
@@ -202,13 +207,24 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 window.set_title(&app.package_info().name)?;
             }
+            // Before any page can report unsent work.
+            app.manage(end_session::Unsent::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
             app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
             }
+            // Ask before the OS ends the app (the macOS Dock's Quit, logging out, shutting
+            // down) while unsent work would be lost.
+            end_session::guard(app.handle());
             Ok(())
+        })
+        // A page that starts loading has lost the last one's unsent work, and reports again.
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                end_session::page_started(webview);
+            }
         })
         .register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)
         .invoke_handler(tauri::generate_handler![
@@ -230,6 +246,7 @@ pub fn run() {
             auth_commands::client_cancel,
             auth_commands::client_abort,
             auth_commands::client_stream,
+            end_session::report_unsent,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]
@@ -354,7 +371,7 @@ mod tests {
     #[test]
     fn quit_brings_the_window_forward_before_its_prompt_opens() {
         let window = Recorder::new(None);
-        request_close(&window);
+        request_close(&window).unwrap();
         assert_eq!(
             *window.calls.borrow(),
             vec!["unminimize", "show", "set_focus", "close"]
@@ -364,8 +381,14 @@ mod tests {
     #[test]
     fn quit_still_asks_to_close_when_the_window_cannot_be_brought_forward() {
         let window = Recorder::new(Some("show"));
-        request_close(&window);
+        request_close(&window).unwrap();
         assert_eq!(window.calls.borrow().last(), Some(&"close"));
+    }
+
+    #[test]
+    fn quit_reports_a_close_request_that_could_not_be_sent() {
+        let window = Recorder::new(Some("close"));
+        assert!(request_close(&window).is_err());
     }
 
     #[test]
