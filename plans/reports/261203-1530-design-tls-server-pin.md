@@ -1,0 +1,217 @@
+# Per-server certificate pin and private-CA disclosure (#112)
+
+> **Design only.** Nothing here is implemented. Every module, command, error code, file and setting name not already on `dev` is a **proposal**. #112 says this note merges before any code. The code follows in its own PRs (§12) and needs a security review.
+
+Date: 2026-12-03 (Asia/Saigon). Client issue #112; design board 01, row A03. It builds on the managed preset (A07, #139), whose host reader is in #211.
+
+## 1. Decision this note implements
+
+Recorded on #112 on 2026-12-03 by the controller, in autonomous mode:
+
+- **Untrusted private CA (disclosure).** When the operating system does not trust a server's certificate, the host shows the CA's subject, key hash and validity in a native window, so the person can compare them with what their administrator gave them. The window explains how to install the CA through the operating system or device management. Nothing ever asks the person to click through a browser warning.
+- **"Trust this certificate for this server only" stays, as a narrowing pin.** D23 keeps this checkbox. Once the person confirms it, the server's chain must be trusted by the operating system **and** must also go through the pinned CA. A different CA is refused, even one the operating system trusts, for example an interception proxy. A CA change asks again (§6). When the server's capability is off, the narrowing is removed.
+- **The managed `ServerCertificatePin`** (#139) is the administrator-set form of the same pin.
+- **The person never adds trust.** No certificate is added to any trust store, the host's or the operating system's.
+
+Flagged for the owner: this keeps D23's checkbox but redefines it as narrowing, not added trust.
+
+## 2. Why the person cannot add trust
+
+Each point below was checked on `dev` at `d82bdff`:
+
+1. A self-hosted issuer is the origin the person types (`auth/issuer.rs:78`, `"self-hosted" => Self::parse(origin)`). The authorize page (`auth/session.rs:817`), the token exchange and every relay call (`auth/api.rs:131`, `:200`, `:224`, `:248`, `:271`, `:316`) are built from that one origin, so they share one certificate chain.
+2. The host's HTTP client already verifies with the operating system's verifier. The reqwest feature `rustls` (`Cargo.toml:27`) selects `rustls-platform-verifier` (reqwest 0.13.5, `async_impl/client.rs:759`), which works as follows on each system:
+   - Windows: `CertGetCertificateChain`, which also reads the person's own Root store.
+   - macOS: `SecTrust`, which honours keychain trust settings.
+   - Linux: the system bundle, read through `rustls-native-certs`.
+3. #112's browser-leg criterion stops sign-in unless the operating system trusts the authorize origin. By point 1 that origin is the server, and by point 2 the host's client already connects whenever the operating system trusts it.
+
+So the browser-leg criterion can only pass when the host already trusts the server, and a trust the person adds could never take effect. The plan's risk row ("require an OS or MDM-installed CA") leads to the same place. A pin can therefore only **narrow** what the operating system trusts.
+
+## 3. The pin
+
+- **Form.** A pin is `sha256/` plus the standard base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. This is the form `curl --pinnedpubkey` and HPKP use. #211 defines `ServerCertificatePin` the same way.
+  - rustls-webpki's `TrustAnchor.subject_public_key_info` leaves out the outer `SEQUENCE` header (rustls-pki-types `TrustAnchor`; webpki `spki_for_anchor` adds it back with `der::asn1_wrap`). Anything taken from an anchor must therefore be hashed through `spki_for_anchor`.
+  - The tests fix the form with a vector made by `openssl x509 -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`.
+- **Never the leaf.** A pin matches only a certificate that sits above the leaf on the verified path: an intermediate, or the anchor. A leaf renewal under the same CA therefore never asks again.
+- **Scope.** A pin belongs to one https origin (scheme, host and port). It is never applied to another origin, to Dewee Cloud or to the updater, and it is never shared between servers.
+- **Why the key and not the certificate.** A CA re-issued with the same key keeps matching, while a new key does not.
+
+## 4. Verifying a pinned origin
+
+### 4.1 One client per pinned origin
+
+`auth/api.rs` keeps its default client (`api.rs:110`) for every origin without a pin, unchanged. For each pinned origin, the host builds its own `reqwest::Client` through `ClientBuilder::tls_backend_preconfigured(rustls::ClientConfig)`, and uses it only for requests to that origin. Proposal: a map from origin to client, rebuilt whenever the pin store changes.
+
+reqwest recognises a preconfigured config only when it is built with **the same `rustls` version reqwest uses**; otherwise the backend becomes "unknown" (`client.rs:2209`). The direct dependency is therefore `rustls = 0.23` with `default-features = false` and only the `aws_lc_rs` feature that reqwest's `rustls` feature already turns on, so no second crypto provider is compiled in.
+
+### 4.2 The verifier (proposal: `auth/pinning.rs`)
+
+`PinnedVerifier` wraps a base `ServerCertVerifier`. In the app the base is `rustls_platform_verifier::Verifier`; in tests it is rustls's `WebPkiServerVerifier` over a test root. Accepting a handshake takes two checks, and both must pass:
+
+1. **The base verifier accepts the chain.** This is the operating system's decision, unchanged: trust, expiry, host name and revocation as the platform does them.
+2. **The chain goes through the pinned key.** Two candidates:
+
+| | A: a path to the pinned key among the certificates the server sends | B: A, then a second path build over the operating system's roots |
+| --- | --- | --- |
+| How | Among the presented intermediates, take each certificate whose SPKI hash equals a pin and use it as the only webpki trust anchor (`anchor_from_trusted_cert`). Then verify the leaf for the server name with `EndEntityCert::verify_for_usage` (rustls-webpki 0.103 returns the `VerifiedPath`) | When the server does not send the pinned CA (typically a root that signs the leaf directly), build the path again over the roots read with `rustls-native-certs`, and match the pin against the `VerifiedPath`'s anchor (`spki_for_anchor`) and intermediates |
+| Covers | A pinned intermediate, or a pinned root the server sends | Also a pinned root the server does not send |
+| New crates | `rustls-webpki` (already in the lockfile) | Also `rustls-native-certs` on Windows and macOS, which adds platform crates |
+| Risk | None beyond A | The root set it reads can differ from the platform verifier's. A miss must fail closed (refuse), never fall back |
+
+A certificate the server merely appends does not count. The pin must match a certificate on a path that webpki verified from the leaf, for this server name and at this time. That stops a server from adding the pinned CA beside an unrelated chain.
+
+**Recommendation (open decision 1):** ship A. The disclosure and confirmation windows show which certificates can be pinned. When the server sends no CA certificate, the checkbox explains that this server cannot be pinned yet. Add B only if real private-CA servers need it, as a separate reviewed change.
+
+### 4.3 Mismatch
+
+Suppose a pinned origin's chain is trusted by the operating system but does not go through the pin. The connection fails before any request is sent. Proposal: the host fails with a new `AuthFailure` code `certificate-changed`, and the native window in §6.3 opens.
+
+## 5. Policy and precedence
+
+The pin is checked locally first, because the server cannot be read before a connection the pin accepts.
+
+| Source | Effect |
+| --- | --- |
+| Build | The pin is compiled in only when the build allows it. Proposal: a Cargo feature, off until the security review passes. Without it there is no checkbox, no pin is applied, and disclosure still works (it adds no trust) |
+| Managed `ServerCertificatePin` (#139) | An administrator's pin for the managed `ServerOrigin`. No prompt. The person cannot remove it; Settings shows "set by your organization". A mismatch has no "ask again": the window tells the person to contact their administrator |
+| Managed `AllowUserCertificateTrust = false` | The person cannot add pins, and pins they added earlier are not applied. The reason: an organization that inspects TLS would see its own proxy refused by a pin the person set. The key keeps its name from #211, but here it means "the person may set a narrowing pin" (open decision 3) |
+| Server capability `tls_server_trust` (client id `tls-server-trust`, already in `packages/core/src/capabilities.ts` and `server-capabilities.ts`) | Read after sign-in. `off` removes the person's pin for that server, so the next connection is checked by the operating system alone. Whether `off` also lifts an administrator's pin is open decision 2 |
+
+**Open decision 2.** "The kill switch wins" would let the server lift an administrator's pin. That lets a server lower a managed device's policy, and an interception proxy that can answer for the server could fake `off`. Recommendation: `off` removes only the person's pins; an administrator's pin stays until the managed policy changes.
+
+## 6. Native windows
+
+All three are native message dialogs from `tauri-plugin-dialog` (2.9, already a dependency, used from Rust only). The WebView can ask for the review window to open, but it cannot answer any of the windows. `blocking_show` must not run on the main thread (plugin `lib.rs:372`), so each window is shown from a blocking task off the main thread.
+
+Every certificate field shown comes from an untrusted server. Each one is cut to 128 characters, and control, newline and bidirectional-override characters are removed, before it reaches a window or a log.
+
+### 6.1 Disclosure (the operating system does not trust the server)
+
+The discovery probe (`session.rs:756`) fails when the certificate is not trusted. To tell a TLS failure from other network failures, the host makes one more handshake to the origin with a **recording verifier**: it records the presented chain and then always rejects. The handshake therefore fails before any request bytes are sent, and a test proves that (§10).
+
+`ServerView.private_ca` (already a field, always `false` today) becomes `true`. The sign-in panel (`screens/login/server-panel.tsx`) shows the status and a "Review certificate" action. The native window shows:
+- the origin;
+- for each CA certificate the server sent: its subject, SPKI hash and validity;
+- the issuer name of the topmost certificate, when the CA itself was not sent.
+
+It explains that the CA must be installed by the operating system or the organization's device management (#139), and it offers one button: Close.
+
+### 6.2 Confirming a pin
+
+The checkbox appears only for an origin the operating system trusts. When the person ticks it, the host connects with the operating system's verifier plus a recorder, which accepts only after the base verifier accepts. It then shows a confirmation window:
+- the origin;
+- the CA to pin: the topmost certificate on the verified path that the server sent;
+- that CA's subject, SPKI hash and validity;
+- the buttons "Pin this CA" and **Cancel**, with Cancel as the default.
+
+Only "Pin this CA" stores the pin.
+
+The first confirmation is **trust on first use**: if the network already intercepts at that moment, the person pins the interceptor. The window says to compare the hash with the one the administrator gave.
+
+### 6.3 Pin mismatch
+
+The window shows the origin, the pinned hash and the hash now presented. Proposal (open decision 4): the default is **Keep blocked**, and the other choice is **Remove pin**, which returns the server to operating-system trust. Pinning the new CA is a separate, later confirmation (§6.2). That way, an interceptor that the operating system trusts cannot undo a pin with one click. For an administrator's pin there is no Remove; the window only says to contact the administrator.
+
+## 7. States
+
+| State | Behaviour |
+| --- | --- |
+| Denied | The operating system does not trust the server. The disclosure window and panel status appear, nothing is sent, and the browser does not open. If policy forbids a person's pin, the checkbox is absent and the panel says it is set by the organization |
+| Pending | A confirmation window is open. The probe handshake has completed, but no sign-in or relay request has been sent |
+| Pinned | Every connection to the origin needs operating-system trust plus the pin. A leaf renewal under the pinned CA passes with no prompt |
+| Mismatch | The connection fails closed before any request (§6.3) |
+| Recovery | The person removes the pin in Settings (Settings, Server) or in the mismatch window. Removing never adds trust, so it needs no confirmation |
+
+## 8. Storage
+
+- **File.** Proposal: the app data file `tls-pins.json`, next to the existing tombstones file (`auth_commands.rs`). Only the host writes it.
+- **Entries.** At most 20. Each holds the origin, the SPKI hash, the CA subject (cleaned as in §6) and the time it was pinned.
+- **Tampering.** Editing the file can only remove a pin, which returns the server to operating-system trust, or add one, which refuses connections to that server. It can never add trust, so the file is not kept in the secure store.
+
+An administrator's pin is never written to the file; it is read from the policy at each start.
+
+## 9. Trace
+
+There is one local log line per decision: pinned, removed, mismatch kept, mismatch removed, or capability off. It holds the origin and the SPKI hash, and never any key material or certificate body. No server trace exists for a local transport decision.
+
+## 10. Tests (slice 1 and 2)
+
+Fixtures are a test root, an intermediate and leaves made with `openssl` by a checked-in script. Verification takes a fixed `UnixTime`, so the fixtures do not age.
+
+- Pin form: the `openssl` test vector.
+- A wrong SPKI pin is refused, even though the base verifier accepts.
+- An expired pinned CA is refused.
+- A host-name mismatch under the pinned CA is refused.
+- A leaf renewal under the same CA is accepted, with no prompt.
+- A pinned CA appended beside an unrelated chain is refused.
+- A leaf-only chain gives "cannot be pinned" (candidate A).
+- The base verifier refusing wins over a matching pin.
+- Other origins are unchanged: the default client is still the one from `api.rs:110`, and a pinned origin's client is used only for that origin.
+- The recording verifier rejects, and the fake server receives no request bytes.
+- Untrusted text is cleaned (control, newline and bidi characters, and length).
+- Precedence: an administrator's pin over the person's; `AllowUserCertificateTrust = false`; capability `off` removes the person's pin only.
+- Mismatch: Keep blocked is the default; Remove returns the origin to operating-system trust.
+- Revocation from Settings.
+- The disclosure path never opens the browser.
+- Mutation checks on each refusal branch.
+
+End to end: a local server signed by a private CA, on each desktop system, with the CA installed by the operating system. #112 closes only with that run and the staging run of the capability read.
+
+## 11. Dependencies and shared files
+
+- **New direct dependencies, for the security review:**
+  - `rustls` 0.23, as in §4.1;
+  - `rustls-platform-verifier` 0.7, to wrap the base verifier;
+  - `rustls-webpki` 0.103;
+  - an X.509 parser for the subject and validity shown in the windows. Candidates are `x509-parser` and `x509-cert`; the review chooses. Nothing hand-parses ASN.1.
+
+  Candidate B would also add `rustls-native-certs`.
+- **Shared desktop files** (`Cargo.toml`, `Cargo.lock`, `lib.rs`, `build.rs`, `capabilities/default.json`): these have one owner at a time, per the plan's readiness rule. Slice 1 needs `Cargo.toml` and `Cargo.lock`; slice 2 needs the others for its commands.
+- **#139:** slice 1 reads the managed pin through #211's `auth/managed.rs`.
+
+## 12. Slices
+
+1. **Host verifier, pin store and policy, with no UI.**
+   - Files: `auth/pinning.rs`, the client map in `auth/api.rs`, the policy in `auth/session.rs`, and the dependencies.
+   - Tests: the §10 tests that need no window.
+2. **Windows and commands.**
+   - The recording probe, the three native windows and the `certificate-changed` code.
+   - Proposed commands: read the pin state, ask for review, ask to pin, remove a pin.
+   - The panel's status and "Review certificate" action, in en/vi.
+3. **Settings, Server.** The pin list and Remove, the capability-off removal, and the web explanation (the browser owns trust there, so web only explains).
+
+## 13. #112's criteria under this decision
+
+| Criterion | Under a narrowing pin |
+| --- | --- |
+| Invariant: per origin, CA or SPKI, never the leaf, never global | Kept (§3). "Applies to every connection for that server" holds, because authorize, token and API share the origin (§2) |
+| Browser leg: check with the operating-system verifier, stop if untrusted | Kept. It is now the disclosure path (§6.1), not a precondition for adding trust |
+| Trusted native UI | Kept (§6). The WebView requests and never answers |
+| Policy: build, then managed, then capability; `off` removes the pin and the next connection fails closed | `off` removes the narrowing. The next connection is then checked by the operating system alone; it does not fail closed. For an administrator's pin, see open decision 2 |
+| Pin mismatch fails closed and asks again | It fails closed. "Asks again" becomes Keep blocked or Remove, then a separate pin (open decision 4) |
+| Host only | Kept. Proposed modules are listed in §12 |
+| Web/PWA explains, with no bypass | Kept |
+| Tests | Rewritten in §10 |
+| Wired, not fixtures | Kept. The capability read is wired to the server's route, and the run against a private-CA server is real |
+
+## 14. Open decisions
+
+1. How the pin finds the CA: candidate A only (recommended), or A and B (§4.2).
+2. Whether capability `off` also lifts an administrator's pin. Recommended: no (§5).
+3. What `AllowUserCertificateTrust` now governs. Recommended: whether the person may set a narrowing pin (§5).
+4. Pin mismatch: Keep blocked as the default, then Remove, then a separate re-pin. Recommended (§6.3).
+5. Owner: keeping D23's checkbox as a narrowing pin rather than added trust (§1).
+
+## 15. Parity
+
+| Surface | Evidence |
+| --- | --- |
+| Gateway API/RPC | The server capability `tls_server_trust` and its kill switch only. The server grants no trust |
+| CLI | N/A: desktop-local transport state (`dewee` has its own TLS flags) |
+| MCP | N/A |
+| CCP / RGD / ACP | The capability's tenant narrowing on the feature flags page, owned upstream |
+| Dewee client | Desktop: sign-in panel status, the native windows, Settings, Server. Web/PWA: an explanation only |
+| Conversation | N/A: transport trust is never set from chat |
+| Docs | This note; `docs/DESKTOP-SIGN-IN.md` and `docs/SECURITY.md` when slice 1 lands |
+| Traces | A local log line per decision (§9), with no key material |
