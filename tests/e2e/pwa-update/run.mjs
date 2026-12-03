@@ -15,10 +15,14 @@
 //      10 s activation fallback. When A is asked to update, it presses Reload now first.
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
 //
+//   It also checks that A's precached index.html (the offline shell) ends up v3's.
+//
+// Setup:  pnpm install at the repo root (web app and web-worker), then in this folder
+//         pnpm install --ignore-workspace && pnpm exec playwright-core install chromium webkit
 // Build:  node build.mjs            (three demo builds in ./builds)
 // Usage:  node run.mjs [--browsers chromium,webkit] [--path /] [--port 5173] [--headed] [--out <dir>]
 // Everything runs on this machine: a local Worker on localhost serves the builds in turn;
-// nothing is deployed anywhere.
+// nothing is deployed anywhere. WebKit gets the Worker over local https (see SCHEME).
 // Exits 0 when every check passes in every browser, 1 when one fails, 2 when the run cannot start.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -303,6 +307,8 @@ async function runIn(name) {
     // Only the local Worker's self-signed certificate (WebKit runs on https).
     ignoreHTTPSErrors: SCHEME[name] === "https",
   });
+  // Page loads that wait on the local Worker or a first install take longer on a busy machine.
+  context.setDefaultNavigationTimeout(FIRST_INSTALL_TIMEOUT);
   try {
     // 1. v1 in two tabs; B has unsent text.
     await serveBuild("v1");
