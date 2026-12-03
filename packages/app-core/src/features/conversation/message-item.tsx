@@ -141,6 +141,13 @@ export const MessageItem = memo(function MessageItem({
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
         {m.text && <MessageText text={m.text} names={names} small={compact} />}
+        {m.media && m.media.length > 0 && (
+          <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
+            {m.media.map((f) => (
+              <li key={f.path}>{f.filename}</li>
+            ))}
+          </ul>
+        )}
         {m.widget && <WidgetView data={m.widget} />}
         {m.interrupted && <div className="small muted">{m.interrupted === "stopped" ? t("stoppedNote") : t("failedNote")}</div>}
         {m.thread &&

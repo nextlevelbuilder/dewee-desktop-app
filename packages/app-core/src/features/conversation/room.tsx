@@ -1,3 +1,4 @@
+import type { MediaRef } from "@dewee/core";
 import { StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
@@ -188,7 +189,10 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   const title = room ? `# ${room.name}` : (session?.title ?? "");
   const names = [...agents.map((a) => a.name), ...(samples?.DEMO_PEOPLE ?? []), me?.name ?? ""];
   const taskCount = chat.messages.filter((m) => m.widget?.kind === "task").length;
-  const model = { ...chat, send: (text: string) => chat.send(text, room ? mentionedAgent(text, agents)?.id : undefined) };
+  const model = {
+    ...chat,
+    send: (text: string, _to?: string, media?: MediaRef[]) => chat.send(text, room ? mentionedAgent(text, agents)?.id : undefined, media),
+  };
 
   return (
     <div className={appId && !compact ? "cv-room has-panel" : "cv-room"}>

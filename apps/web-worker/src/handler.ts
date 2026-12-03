@@ -33,7 +33,7 @@ import {
 } from "./http";
 import type { IssuerReadiness } from "./issuer-readiness";
 import { authorizeUrl, CLIENT_API, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
-import { type RelayOperation, resolveOperation } from "./relay";
+import { type RelayOperation, readUpload, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
 import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
@@ -62,6 +62,8 @@ export interface Deps {
 
 const LOGIN_TTL_MS = 10 * 60_000;
 const RELAY_TIMEOUT_MS = 30_000;
+/** An upload's deadline: the file still has to reach the server and be stored. */
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 const loginFailure = (reason: SignInFailure) => redirect(`/login?${SIGN_IN_QUERY}=${reason}`, 303);
 
@@ -414,10 +416,11 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
     return await deps.fetch(`${issuer}${CLIENT_API}${op.upstreamPath}`, {
       method: op.method,
       headers,
-      body: op.body ? JSON.stringify(op.body) : undefined,
+      // A form sets its own content type, with its boundary.
+      body: op.form ?? (op.body ? JSON.stringify(op.body) : undefined),
       redirect: "manual",
       // A stream runs as long as the answer; it ends when either side closes it.
-      signal: op.stream ? undefined : AbortSignal.timeout(RELAY_TIMEOUT_MS),
+      signal: op.stream ? undefined : AbortSignal.timeout(op.upload ? UPLOAD_TIMEOUT_MS : RELAY_TIMEOUT_MS),
     });
   } catch {
     return null;
@@ -546,6 +549,13 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   // another account is refused too; a read naming none (a page built before pages named it) is not.
   const refused = unsafe ? refuseStateChange(request, config, who, op.name) : refuseForAccount(request, account, op.name, false);
   if (refused) return refused;
+  // An upload's body is read only now, once the session and CSRF checks passed, and kept
+  // whole: a refused token sends the same form again.
+  if (op.upload) {
+    const form = await readUpload(request);
+    if (form instanceof Response) return form;
+    op.form = form;
+  }
 
   let access = await session.accessToken();
   if (!access.ok) return access.reason === "ended" ? sessionEnded() : upstreamUnavailable();

@@ -2,6 +2,7 @@
 //! structs, because the server refuses unknown keys. Redirects are never followed: a
 //! redirected POST would resend a code or refresh token to another location.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,11 @@ pub const CLIENT_ID: &str = "dewee-desktop";
 const MAX_JSON: usize = 4 * 1024 * 1024;
 /// Largest single server-sent event accepted during a chat stream.
 const MAX_EVENT: usize = 1024 * 1024;
+/// Bytes of a chat file handed to the connection at a time; progress moves by this much.
+const UPLOAD_CHUNK: usize = 64 * 1024;
+
+/// Told how many bytes of a file have left so far, and of how many.
+pub type Progress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 /// A failed call: an answer from the server, an answer that could not be read, or no
 /// answer at all.
@@ -101,6 +107,7 @@ pub struct StreamFrame {
 pub struct Api {
     http: reqwest::Client,
     stream_http: reqwest::Client,
+    upload_http: reqwest::Client,
 }
 
 impl Api {
@@ -122,7 +129,16 @@ impl Api {
             .read_timeout(Duration::from_secs(90))
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { http, stream_http })
+        // A file of up to 10 MiB still has to leave on a slow connection and be stored.
+        let upload_http = base()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            http,
+            stream_http,
+            upload_http,
+        })
     }
 
     pub async fn probe(&self, issuer: &Issuer) -> Probe {
@@ -248,6 +264,42 @@ impl Api {
             .post(issuer.url(path))
             .bearer_auth(token.expose())
             .json(body)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        json_answer(resp).await
+    }
+
+    /// Upload one chat file as a form with a single `file` part and read the JSON answer.
+    /// `progress` is told as each chunk is handed to the connection; all bytes handed over
+    /// is not done, the answer is.
+    pub async fn upload(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        file_name: &str,
+        bytes: Arc<[u8]>,
+        token: &Secret,
+        progress: Progress,
+    ) -> Result<Value, ApiError> {
+        let total = bytes.len();
+        let chunks = futures_util::stream::iter((0..total).step_by(UPLOAD_CHUNK).map(move |at| {
+            let end = (at + UPLOAD_CHUNK).min(total);
+            progress(end as u64, total as u64);
+            Ok::<Vec<u8>, std::io::Error>(bytes[at..end].to_vec())
+        }));
+        let part = reqwest::multipart::Part::stream_with_length(
+            reqwest::Body::wrap_stream(chunks),
+            total as u64,
+        )
+        .file_name(file_name.to_string())
+        .mime_str("application/octet-stream")
+        .map_err(|_| ApiError::Network)?;
+        let resp = self
+            .upload_http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .multipart(reqwest::multipart::Form::new().part("file", part))
             .send()
             .await
             .map_err(|_| ApiError::Network)?;

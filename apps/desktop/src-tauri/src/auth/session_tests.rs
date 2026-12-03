@@ -13,11 +13,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use super::api::{Api, ApiError, StreamFrame};
+use super::api::{Api, ApiError, Progress, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{ManagedConfig, ManagedPolicy};
+use super::media::{MediaRef, UploadMeta, MAX_MEDIA_BYTES};
 use super::peer::{self, SameUser, Unchecked};
 use super::reads::Reads;
 use super::secret::Secret;
@@ -938,6 +939,7 @@ fn chat() -> StreamRequest {
         message: "hi".into(),
         agent_key: Some("super-agent".into()),
         session_key: None,
+        media: None,
     }
 }
 
@@ -966,6 +968,119 @@ async fn streams_a_chat_turn_and_retries_only_a_refused_token() {
         bodies,
         vec![json!({ "message": "hi", "agent_key": "super-agent" })]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_names_its_files_and_a_plain_turn_names_none() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let file = MediaRef {
+        path: "/uploads/u1/notes.txt".into(),
+        filename: "notes.txt".into(),
+        mime_type: Some("text/plain".into()),
+    };
+    let with_file = StreamRequest {
+        media: Some(vec![file]),
+        ..chat()
+    };
+    let empty = StreamRequest {
+        media: Some(Vec::new()),
+        ..chat()
+    };
+    h.manager.stream(&with_file, &mut |_| {}).await.unwrap();
+    h.manager.stream(&empty, &mut |_| {}).await.unwrap();
+    let too_many = StreamRequest {
+        media: Some(vec![
+            MediaRef {
+                path: "/a".into(),
+                filename: "a".into(),
+                mime_type: None,
+            };
+            11
+        ]),
+        ..chat()
+    };
+    let refused = h.manager.stream(&too_many, &mut |_| {}).await.unwrap_err();
+    assert_eq!(refused.code, "INVALID_REQUEST");
+    let bodies = h.server.with(|s| s.stream_bodies.clone());
+    assert_eq!(
+        bodies,
+        vec![
+            json!({ "message": "hi", "agent_key": "super-agent", "media": [
+                { "path": "/uploads/u1/notes.txt", "filename": "notes.txt", "mime_type": "text/plain" }
+            ] }),
+            json!({ "message": "hi", "agent_key": "super-agent" }),
+        ]
+    );
+}
+
+fn upload_meta() -> UploadMeta {
+    UploadMeta {
+        workspace_id: "ws_acme".into(),
+        file_name: "notes.txt".into(),
+        request_id: "upload-1".into(),
+        progress: "__CHANNEL__:1".into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_a_file_as_one_form_part_and_reports_its_bytes() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.expire_access_tokens());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let progress: Progress = Arc::new(move |sent, total| log.lock().unwrap().push((sent, total)));
+    let bytes: Arc<[u8]> = Arc::from(&b"hello from the desktop"[..]);
+    let stored = h
+        .manager
+        .upload(&upload_meta(), bytes, progress)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        json!({ "path": "/uploads/u1/notes.txt", "filename": "notes.txt", "mime_type": "text/plain" })
+    );
+    // The refused token's request stored nothing; the same bytes went again with a fresh one.
+    let uploads = h.server.with(|s| s.uploads.clone());
+    assert_eq!(uploads.len(), 1);
+    let (content_type, body) = &uploads[0];
+    assert!(content_type.starts_with("multipart/form-data; boundary="));
+    assert!(body.contains("name=\"file\"; filename=\"notes.txt\""));
+    assert!(body.contains("hello from the desktop"));
+    assert_eq!(body.matches("Content-Disposition").count(), 1);
+    assert_eq!(seen.lock().unwrap().last(), Some(&(22, 22)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_outside_the_bounds_never_leaves() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let quiet: Progress = Arc::new(|_, _| {});
+    let empty = h
+        .manager
+        .upload(&upload_meta(), Arc::from(&b""[..]), quiet.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(empty.code, "INVALID_REQUEST");
+    let large: Arc<[u8]> = vec![0u8; MAX_MEDIA_BYTES + 1].into();
+    let too_large = h
+        .manager
+        .upload(&upload_meta(), large, quiet.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(too_large.code, "INVALID_REQUEST");
+    let elsewhere = UploadMeta {
+        workspace_id: "../ws_other".into(),
+        ..upload_meta()
+    };
+    let refused = h
+        .manager
+        .upload(&elsewhere, Arc::from(&b"x"[..]), quiet)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "INVALID_REQUEST");
+    assert!(h.server.with(|s| s.uploads.is_empty()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

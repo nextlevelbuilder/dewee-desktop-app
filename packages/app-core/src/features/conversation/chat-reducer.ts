@@ -1,4 +1,4 @@
-import type { AgentEvent } from "@dewee/core";
+import type { AgentEvent, MediaRef } from "@dewee/core";
 import { contentText, parseWidget } from "./parse";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
@@ -70,7 +70,7 @@ export type ChatAction =
   | { type: "dropOlder" }
   /** The server reports a run already in flight when the conversation opens (reload, second device). */
   | { type: "resume"; runId?: string }
-  | { type: "send"; id: string; text: string; at: number; author: Author; queued: boolean; toAgentId?: string }
+  | { type: "send"; id: string; text: string; at: number; author: Author; queued: boolean; toAgentId?: string; media?: MediaRef[] }
   | {
       type: "delivery";
       id: string;
@@ -207,6 +207,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             at: action.at,
             delivery: action.queued ? "queued" : "sending",
             toAgentId: action.toAgentId,
+            ...(action.media?.length ? { media: action.media } : {}),
             // Earlier identical messages still on their way (queued included) will land first;
             // one already counted in history is not counted twice.
             ownBefore:

@@ -1,3 +1,4 @@
+import type { MediaRef } from "@dewee/core";
 import { Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
@@ -30,7 +31,8 @@ export interface ConversationModel {
   historyBusy?: boolean;
   reloadHistory(): unknown;
   stopError: boolean;
-  send(text: string): void;
+  /** `media`: files already uploaded for the message; only agent conversations take them. */
+  send(text: string, toAgentId?: string, media?: MediaRef[]): void;
   retry?(id: string): void;
   discard?(id: string): void;
   stop(): void;
@@ -245,7 +247,7 @@ export function ConversationView({
         <Composer
           draftKey={draftKey}
           placeholder={placeholder}
-          onSend={model.send}
+          onSend={(text, media) => model.send(text, undefined, media)}
           running={isRunActive(model.run)}
           onStop={model.stop}
           agents={agents}

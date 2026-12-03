@@ -62,6 +62,13 @@ function fakeHost(handlers: Record<string, Handler>) {
       };
     },
     channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
+    async invokeBytes<T>(command: string, body: Uint8Array, meta: Record<string, string>, onProgress: (value: unknown) => void) {
+      const args = { meta, bytes: body, onProgress };
+      calls.push({ command, args });
+      const handler = handlers[command];
+      if (!handler) throw new Error(`unexpected command ${command}`);
+      return (await handler(args)) as T;
+    },
   };
   return { bridge, calls, capabilityReads, emit: (payload: unknown) => emit(payload) };
 }
@@ -584,6 +591,83 @@ describe("desktop chat over the relay", () => {
 
   const SEND = { agentId: "lan-bot", sessionKey: "s1", message: "hi" };
 
+  const STORED = { path: "/uploads/u1/notes.txt", filename: "notes.txt", mime_type: "text/plain" };
+
+  it("uploads a chat file's bytes through the host, never a path, and answers the reference", async () => {
+    let progress: (value: unknown) => void = () => {};
+    const host = fakeHost({
+      auth_session: ready(),
+      client_upload: (args) => {
+        progress = args?.onProgress as (value: unknown) => void;
+        progress({ sent: 2, total: 5 });
+        progress({ sent: "x", total: 5 });
+        progress({ sent: 5, total: 5 });
+        return STORED;
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const seen: [number, number][] = [];
+    const file = new Blob(["hello"]);
+    const ref = await transport.request("chat.media.upload", { file, fileName: "notes.txt" }, { onProgress: (s, t) => seen.push([s, t]) });
+    expect(ref).toEqual({ path: STORED.path, filename: STORED.filename, mimeType: "text/plain" });
+    expect(seen).toEqual([
+      [2, 5],
+      [5, 5],
+    ]);
+    const call = host.calls.find((c) => c.command === "client_upload");
+    const meta = call?.args?.meta as Record<string, string>;
+    expect(meta.workspace).toBe("ws_acme");
+    expect(meta.name).toBe("notes.txt");
+    expect(meta.request).toMatch(/\S/);
+    expect(Object.keys(meta).sort()).toEqual(["name", "request", "workspace"]);
+    expect(new TextDecoder().decode(call?.args?.bytes as Uint8Array)).toBe("hello");
+  });
+
+  it("cancels an upload in the host under its request id when its signal aborts", async () => {
+    const host = fakeHost({ auth_session: ready(), client_upload: () => new Promise(() => {}), client_cancel: () => undefined });
+    const { transport } = await createDesktopSession(host.bridge);
+    const controller = new AbortController();
+    const upload = transport.request("chat.media.upload", { file: new Blob(["a"]), fileName: "a.txt" }, { signal: controller.signal });
+    await vi.waitFor(() => expect(host.calls.some((c) => c.command === "client_upload")).toBe(true));
+    controller.abort();
+    await expect(upload).rejects.toMatchObject({ name: "AbortError" });
+    const meta = host.calls.find((c) => c.command === "client_upload")?.args?.meta as Record<string, string>;
+    expect(host.calls.find((c) => c.command === "client_cancel")?.args).toEqual({ requestId: meta.request });
+  });
+
+  it("sends nothing to the host for a file outside the bounds, and explains a refusal", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_upload: reject({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 7000 }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    await expect(transport.request("chat.media.upload", { file: new Blob([]), fileName: "a.txt" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(host.calls.some((c) => c.command === "client_upload")).toBe(false);
+    await expect(transport.request("chat.media.upload", { file: new Blob(["a"]), fileName: "a.txt" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+      retryAfterMs: 7000,
+    });
+  });
+
+  it("names a turn's files in its request, and a plain turn names none", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_stream: (args) => channelArg<unknown>(args, "onEvent").send({ event: "chat.started", data: { run_id: "r1" } }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const ref = { path: STORED.path, filename: STORED.filename, mimeType: "text/plain" };
+    await transport.request("chat.send", { ...SEND, media: [ref] });
+    await transport.request("chat.send", { ...SEND, media: [] });
+    await expect(transport.request("chat.send", { ...SEND, media: [{ path: "/a" }] })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    const requests = host.calls.filter((c) => c.command === "client_stream").map((c) => c.args?.request);
+    expect(requests).toEqual([
+      { workspaceId: "ws_acme", message: "hi", agentKey: "lan-bot", sessionKey: "s1", media: [STORED] },
+      { workspaceId: "ws_acme", message: "hi", agentKey: "lan-bot", sessionKey: "s1" },
+    ]);
+  });
+
   it("turns chat, agents and conversations on only while someone is signed in and the server says so", async () => {
     const host = fakeHost({ auth_session: () => signedOut(1), client_agents: () => ({ agents: [] }) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
@@ -1095,6 +1179,7 @@ describe("a chat turn's end", () => {
         return undefined as T;
       },
       listen: async () => () => {},
+      invokeBytes: () => Promise.reject(new Error("unexpected upload")),
       channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
     };
     return bridge;
@@ -1138,6 +1223,7 @@ describe("a chat turn's end", () => {
           return undefined as T;
         },
         listen: async () => () => {},
+        invokeBytes: () => Promise.reject(new Error("unexpected upload")),
         channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
       };
       const { relay } = await createDesktopSession(bridge);

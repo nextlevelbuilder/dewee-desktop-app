@@ -1,10 +1,13 @@
+import type { MediaRef } from "@dewee/core";
 import { Icon } from "@dewee/ui";
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
-import { useT } from "../../runtime";
+import { type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
+import { formatBytes } from "../start/build-info";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { convMessages } from "./messages";
 import { useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
+import { type Attachment, canRetry, useAttachments } from "./use-attachments";
 import { useVerifiedKey } from "./verified-key";
 
 export interface ComposerItem {
@@ -63,9 +66,79 @@ function Menu({
   );
 }
 
+/** True when a drag carries files (not text or a link). */
+const carriesFiles = (e: DragEvent) => [...e.dataTransfer.types].includes("Files");
+
+/** One attached file: its name, size and state, with Stop, Retry or Remove. */
+function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemove(): void; onRetry(): void }) {
+  const t = useT(convMessages);
+  const locale = useLocale();
+  const moving = file.state === "waiting" || file.state === "uploading" || file.state === "finishing";
+  const percent = file.size > 0 ? Math.min(100, Math.floor((file.sent / file.size) * 100)) : 0;
+  const status =
+    file.state === "waiting"
+      ? t("fileWaiting")
+      : file.state === "uploading"
+        ? t("fileUploading", { percent })
+        : file.state === "finishing"
+          ? t("fileFinishing")
+          : file.state === "ready"
+            ? t("fileReady")
+            : {
+                "too-large": t("fileTooLarge"),
+                empty: t("fileEmpty"),
+                off: t("fileOff"),
+                refused: t("fileRefused"),
+                "rate-limited": t("fileRateLimited"),
+                failed: t("fileFailed"),
+              }[file.problem ?? "failed"];
+  return (
+    <li className={`cv-file${file.state === "failed" ? " cv-file-bad" : ""}`}>
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className="cv-file-name" title={file.name}>
+          {file.name}
+        </div>
+        <div className="small muted" role={file.state === "failed" ? "alert" : undefined}>
+          {formatBytes(file.size, locale)} · {status}
+        </div>
+        {(file.state === "uploading" || file.state === "finishing") && (
+          <div
+            className="cv-file-bar"
+            role="progressbar"
+            aria-label={file.name}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={file.state === "finishing" ? 100 : percent}
+          >
+            <span style={{ width: `${file.state === "finishing" ? 100 : percent}%` }} />
+          </div>
+        )}
+      </div>
+      {canRetry(file) && (
+        <button type="button" className="btn btn-sm" aria-label={t("retryUpload", { name: file.name })} onClick={onRetry}>
+          {t("retry")}
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn-g btn-sm"
+        aria-label={moving ? t("stopUpload", { name: file.name }) : t("removeFile", { name: file.name })}
+        title={moving ? t("stopUpload", { name: file.name }) : t("removeFile", { name: file.name })}
+        onClick={onRemove}
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </li>
+  );
+}
+
 /**
  * Message composer. Enter sends, Shift+Enter adds a line, and IME composition (Vietnamese
  * Telex/VNI) is never interrupted. While an agent answers, Send becomes Stop.
+ *
+ * Where the server offers attachments (`attachments` live), files are added with Attach,
+ * by pasting or by dropping them on the composer, and upload at once. A message with files
+ * goes only once every file is uploaded and it has words: the server takes no file alone.
  */
 export function Composer({
   draftKey: localKey,
@@ -80,7 +153,8 @@ export function Composer({
 }: {
   draftKey: string;
   placeholder: string;
-  onSend(text: string): void;
+  /** `media`: the uploaded files the message names; absent for a message without files. */
+  onSend(text: string, media?: MediaRef[]): void;
   running?: boolean;
   onStop?(): void;
   /** Mention targets; omitted where messages cannot be routed to another agent. */
@@ -100,23 +174,39 @@ export function Composer({
   };
   const [menu, setMenu] = useState<"agent" | "app" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const menuId = useId();
   const hintId = useId();
+  const { transport } = useRuntime();
+  // Files only where the server offers them; a refused upload has the map read again.
+  const attachOn = useAvailability("attachments") === "live" && !minimal;
+  const files = useAttachments(transport, scopedKey);
+  const [dragging, setDragging] = useState(false);
+  const filesBlock =
+    files.items.length === 0 ? null : !text.trim() ? "filesNeedText" : files.busy ? "filesUploading" : files.failed ? "filesFailed" : null;
 
   useEffect(() => setTextState(adoptDraft(verified, scopedKey)), [verified, scopedKey]);
   // Signed out on purpose (in another window, say) while this composer is open: its text goes too.
   useEffect(
     () =>
       onDraftsDiscarded((keys) => {
-        if (verified && keys.includes(verified)) setTextState("");
+        if (!verified || !keys.includes(verified)) return;
+        setTextState("");
+        files.clear();
       }),
-    [verified],
+    [verified, files.clear],
   );
 
   const submit = () => {
-    if (running || !text.trim()) return;
-    onSend(text);
+    if (running || !text.trim() || files.busy || files.failed) return;
+    onSend(text, files.ready.length ? files.ready : undefined);
     setText("");
+    files.clear();
+  };
+  const onDrag = (e: DragEvent<HTMLDivElement>, over: boolean) => {
+    if (!attachOn || !carriesFiles(e)) return;
+    e.preventDefault();
+    setDragging(over);
   };
   const insert = (snippet: string, atStart = false) => {
     const el = area.current;
@@ -136,7 +226,36 @@ export function Composer({
 
   return (
     <div className="cv-composer">
-      <div className="card col" style={{ padding: "10px 12px", gap: 8, borderColor: "var(--rule-strong)", position: "relative" }}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: dropping files is a shortcut; Attach and paste do the same */}
+      <div
+        className={`card col${dragging ? " cv-dropping" : ""}`}
+        style={{ padding: "10px 12px", gap: 8, borderColor: dragging ? "var(--accent)" : "var(--rule-strong)", position: "relative" }}
+        onDragOver={(e) => onDrag(e, true)}
+        onDragLeave={(e) => onDrag(e, false)}
+        onDrop={(e) => {
+          if (!attachOn || !carriesFiles(e)) return;
+          e.preventDefault();
+          setDragging(false);
+          files.add([...e.dataTransfer.files]);
+        }}
+      >
+        {dragging && (
+          <div className="cv-drop small" aria-hidden="true">
+            {t("dropFiles")}
+          </div>
+        )}
+        {files.items.length > 0 && (
+          <ul className="cv-files" aria-label={t("attachedFiles")}>
+            {files.items.map((f) => (
+              <FileChip key={f.id} file={f} onRemove={() => files.remove(f.id)} onRetry={() => files.retry(f.id)} />
+            ))}
+          </ul>
+        )}
+        {files.tooMany && (
+          <div className="small" role="alert" style={{ color: "var(--danger)" }}>
+            {t("tooManyFiles")}
+          </div>
+        )}
         <label>
           <span className="sr">{t("messageLabel")}</span>
           <textarea
@@ -147,6 +266,12 @@ export function Composer({
             placeholder={placeholder}
             aria-describedby={hintId}
             onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              const pasted = [...e.clipboardData.files];
+              if (!attachOn || !pasted.length) return;
+              e.preventDefault();
+              files.add(pasted);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -208,14 +333,42 @@ export function Composer({
                   {t("chipMiniApp")}
                 </button>
               )}
-              <OffButton className="chip chip-n" reason={t("attachOffTitle")}>
-                {t("attachOff")}
-              </OffButton>
+              {attachOn ? (
+                <>
+                  <button type="button" className="chip chip-n" title={t("attachFiles")} onClick={() => picker.current?.click()}>
+                    <Icon name="attach" size={12} />
+                    {t("attach")}
+                    <span className="sr">. {t("attachFiles")}</span>
+                  </button>
+                  <input
+                    ref={picker}
+                    type="file"
+                    multiple
+                    hidden
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(e) => {
+                      files.add([...(e.target.files ?? [])]);
+                      e.target.value = "";
+                    }}
+                  />
+                </>
+              ) : (
+                <OffButton className="chip chip-n" reason={t("attachOffTitle")}>
+                  {t("attachOff")}
+                </OffButton>
+              )}
             </>
           )}
-          <span id={hintId} className="small muted cv-hint" style={{ marginLeft: "auto" }} title={t("shiftEnter")}>
-            {t("enterToSend")}
-            <span className="sr">. {t("shiftEnter")}</span>
+          <span id={hintId} className="small muted cv-hint" style={{ marginLeft: "auto" }} title={t("shiftEnter")} aria-live="polite">
+            {filesBlock ? (
+              t(filesBlock)
+            ) : (
+              <>
+                {t("enterToSend")}
+                <span className="sr">. {t("shiftEnter")}</span>
+              </>
+            )}
           </span>
           {running ? (
             <button
@@ -235,7 +388,7 @@ export function Composer({
               aria-label={t("send")}
               title={t("send")}
               onClick={submit}
-              disabled={!text.trim()}
+              disabled={!text.trim() || files.busy || files.failed}
               style={{ padding: "8px 10px" }}
             >
               <Icon name="send" size={16} strokeWidth={2} />

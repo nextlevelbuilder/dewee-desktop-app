@@ -20,4 +20,12 @@ export const hostBridge: HostBridge = {
     channel.onmessage = onMessage;
     return channel;
   },
+  invokeBytes<T>(command: string, body: Uint8Array, meta: Record<string, string>, onProgress: (value: unknown) => void) {
+    const channel = new Channel<unknown>();
+    channel.onmessage = onProgress;
+    // A raw body leaves no JSON arguments, so the metadata and the progress channel travel
+    // in one form-encoded header the command parses.
+    const header = new URLSearchParams({ ...meta, progress: channel.toJSON() }).toString();
+    return invoke<T>(command, body, { headers: { "x-dewee-upload": header } });
+  },
 };

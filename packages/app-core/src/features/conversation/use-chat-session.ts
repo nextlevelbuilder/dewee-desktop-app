@@ -1,4 +1,4 @@
-import type { RequestOptions, Transport } from "@dewee/core";
+import type { MediaRef, RequestOptions, Transport } from "@dewee/core";
 import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
@@ -284,14 +284,16 @@ export function useChatSession(target: ChatTarget | null) {
    * applied under it, never under whatever is open by then.
    */
   const dispatchSend = useCallback(
-    async (from: string | undefined, id: string, text: string, toAgentId?: string) => {
+    async (from: string | undefined, id: string, text: string, toAgentId?: string, media?: MediaRef[]) => {
       const to = (routing && toAgentId) || agentId;
       if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
       sendsInFlight.add(id);
       lastAsk.current = { text, to };
       settleSend(from, id, { delivery: "sending" });
       try {
-        await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true });
+        // A plain turn never names `media`: a server without attachments refuses the key.
+        const files = media?.length ? { media } : {};
+        await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true, ...files });
         settleSend(from, id, { delivery: "sent" });
       } catch (err) {
         const f = sendFailure(err, transport.state());
@@ -313,15 +315,29 @@ export function useChatSession(target: ChatTarget | null) {
     [transport, agentId, sessionKey, routing],
   );
 
+  /**
+   * Sends a message, with the files already uploaded for it (`media`). A message with files
+   * waiting for a connection keeps them in memory and names them when it goes out.
+   */
   const send = useCallback(
-    (raw: string, toAgentId?: string) => {
+    (raw: string, toAgentId?: string, media?: MediaRef[]) => {
       const text = raw.trim();
       if (!text || !agentId) return;
       const id = newClientId();
       const to = routing ? toAgentId : undefined;
       const queued = transport.state() !== "connected";
-      dispatch({ type: "send", id, text, at: Date.now(), author: { kind: "me", name: me?.name ?? "" }, queued, toAgentId: to });
-      if (!queued) void dispatchSend(stateRef.current.owner, id, text, to);
+      const files = media?.length ? media : undefined;
+      dispatch({
+        type: "send",
+        id,
+        text,
+        at: Date.now(),
+        author: { kind: "me", name: me?.name ?? "" },
+        queued,
+        toAgentId: to,
+        media: files,
+      });
+      if (!queued) void dispatchSend(stateRef.current.owner, id, text, to, files);
     },
     [transport, agentId, me?.name, dispatchSend, routing],
   );
@@ -331,7 +347,7 @@ export function useChatSession(target: ChatTarget | null) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the restored conversation changes
   useEffect(() => {
     if (!state.owner || transport.state() !== "connected") return;
-    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId);
+    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
   }, [state.owner]);
 
   // Back online: re-check the run, refresh history, then send what never left this device.
@@ -342,7 +358,7 @@ export function useChatSession(target: ChatTarget | null) {
       void checkRun();
       void history.refetch();
       const s = stateRef.current;
-      for (const m of s.local) if (m.delivery === "queued") void dispatchSend(s.owner, m.id, m.text, m.toAgentId);
+      for (const m of s.local) if (m.delivery === "queued") void dispatchSend(s.owner, m.id, m.text, m.toAgentId, m.media);
     }
     wasConnected.current = now;
   }, [connection, history.refetch, dispatchSend, checkRun]);
@@ -364,7 +380,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
       if (m.delivery === "failed") {
         if (m.failure?.retryable === false) return;
-        return dispatchSend(from, id, m.text, m.toAgentId);
+        return dispatchSend(from, id, m.text, m.toAgentId, m.media);
       }
       if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
@@ -398,7 +414,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.
       if (kept && !keptUnsettled(from).some((x) => x.id === id)) return;
-      await dispatchSend(from, id, m.text, m.toAgentId);
+      await dispatchSend(from, id, m.text, m.toAgentId, m.media);
     },
     [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
   );
@@ -415,7 +431,10 @@ export function useChatSession(target: ChatTarget | null) {
     }
   }, [transport, agentId, sessionKey]);
 
-  /** After a failed run: ask the agent that failed again, with what the user last asked. */
+  /**
+   * After a failed run: ask the agent that failed again, with what the user last asked. The
+   * words only: files sent with it were used by the run that failed, so they are attached again.
+   */
   const retryRun = useCallback(() => {
     const failed = stateRef.current.run;
     const lastMine = [...visibleMessages(stateRef.current)].reverse().find((m) => m.author.kind === "me");

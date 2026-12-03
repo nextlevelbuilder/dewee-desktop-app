@@ -8,6 +8,7 @@ pub mod api;
 pub mod issuer;
 pub mod loopback;
 pub mod managed;
+pub mod media;
 pub mod peer;
 pub mod reads;
 pub mod secret;

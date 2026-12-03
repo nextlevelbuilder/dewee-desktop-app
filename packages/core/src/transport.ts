@@ -134,6 +134,12 @@ export interface RequestOptions {
    * must not come from a short-lived cache a transport keeps in front of the server.
    */
   fresh?: boolean;
+  /**
+   * `chat.media.upload` only: called as the file's bytes leave this device, with the bytes
+   * sent so far and the total. All bytes sent is not done: the upload is done when the
+   * request resolves with the server's reference.
+   */
+  onProgress?: (sent: number, total: number) => void;
 }
 
 /**

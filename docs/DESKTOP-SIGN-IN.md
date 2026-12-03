@@ -359,8 +359,9 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts |
 | `client_workspaces`, `client_agents`, `client_capabilities`, `client_sessions` | Client API reads; optional `requestId`. `client_capabilities` is the workspace's advisory capability read |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
-| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end` |
-| `client_cancel` | Cancel the read sent with `requestId`, or the next read under it |
+| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end`. Its `media` names files uploaded for it (at most 10) |
+| `client_upload` | Upload one chat file. The raw body is the file's bytes (1 byte to 10 MiB), never a path; the `x-dewee-upload` header carries `workspace`, `name`, `request` (its id for `client_cancel`) and `progress` (a channel that receives `{sent, total}`) |
+| `client_cancel` | Cancel the read (or upload) sent with `requestId`, or the next one under it |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
 `cancelled`, `secure-store`, `account-limit`, `local-check` or `failed`. Relay failures use the client error shape

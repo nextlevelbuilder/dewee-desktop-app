@@ -2,17 +2,20 @@
 //! with validated input; there is no generic request or proxy command, and no command
 //! returns a token.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
+use serde::Serialize;
 use serde_json::Value;
-use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::ipc::{Channel, InvokeBody, JavaScriptChannelId};
+use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::auth::api::{Api, StreamFrame};
+use crate::auth::api::{Api, Progress, StreamFrame};
 use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::managed;
+use crate::auth::media::parse_upload_meta;
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
@@ -399,6 +402,49 @@ pub async fn client_stream(
         let _ = on_event.send(frame);
     };
     relay_turn(session.relay(), &request, &send).await
+}
+
+/// The header an upload's metadata travels in, form-encoded: a raw body leaves no JSON
+/// arguments for it.
+const UPLOAD_HEADER: &str = "x-dewee-upload";
+
+/// How much of a file has left, sent on the upload's progress channel.
+#[derive(Clone, Serialize)]
+struct UploadProgress {
+    sent: u64,
+    total: u64,
+}
+
+/// Upload one chat file and answer the server's reference to it. The WebView sends the
+/// file's bytes as the raw body, never a path, and its metadata (workspace, file name,
+/// request id, progress channel) in one header. Progress goes to that channel as
+/// `{sent, total}`; `client_cancel` with the request id stops the upload.
+#[tauri::command]
+pub async fn client_upload(
+    session: State<'_, Session>,
+    webview: Webview,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, ClientError> {
+    let meta = request
+        .headers()
+        .get(UPLOAD_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("invalid upload")
+        .and_then(parse_upload_meta)
+        .map_err(ClientError::invalid)?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(ClientError::invalid("invalid upload"));
+    };
+    let channel: Channel<UploadProgress> = JavaScriptChannelId::from_str(&meta.progress)
+        .map_err(ClientError::invalid)?
+        .channel_on(webview);
+    let progress: Progress = Arc::new(move |sent, total| {
+        let _ = channel.send(UploadProgress { sent, total });
+    });
+    session
+        .relay()?
+        .upload(&meta, Arc::from(bytes.as_slice()), progress)
+        .await
 }
 
 #[cfg(test)]
