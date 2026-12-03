@@ -276,7 +276,7 @@ describe("composer attachments", () => {
   // The server says why it refused a file's type with a code; the copy is always the app's own.
   const notAllowed = { en: "This file type isn't allowed", vi: "Loại tệp này không được phép" };
   const mismatch = { en: "This file's contents don't match its type", vi: "Nội dung tệp không khớp với loại tệp" };
-  const macros = { en: "Files with macros aren't allowed", vi: "Không cho phép tệp có macro" };
+  const macros = { en: "Files with macros aren't allowed", vi: "Không cho phép tệp chứa macro" };
   const typeRefusals: [string, string | undefined, { en: string; vi: string }][] = [
     ["type_not_allowed", "type_not_allowed", notAllowed],
     ["declared_type_mismatch", "declared_type_mismatch", mismatch],

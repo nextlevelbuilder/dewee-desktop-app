@@ -231,7 +231,7 @@ export const convMessages = defineMessages({
     fileCertificate: "Chưa gửi: chứng chỉ của máy chủ này đã thay đổi. Hãy hỏi bộ phận IT trước khi dùng tiếp",
     fileTypeRefused: "Loại tệp này không được phép",
     fileTypeMismatch: "Nội dung tệp không khớp với loại tệp",
-    fileMacros: "Không cho phép tệp có macro",
+    fileMacros: "Không cho phép tệp chứa macro",
     tooManyFiles: "Mỗi tin nhắn chỉ kèm được tối đa 10 tệp, nên các tệp còn lại chưa được thêm.",
     filesNeedText: "Hãy viết vài lời để gửi kèm tệp.",
     filesUploading: "Hãy chờ tệp tải lên xong.",

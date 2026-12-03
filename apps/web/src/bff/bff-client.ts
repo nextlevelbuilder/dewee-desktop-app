@@ -111,7 +111,11 @@ const PERMANENTLY_OFF = new Set([
 export const MIN_RETRY_AFTER_MS = 1_000;
 export const MAX_RETRY_AFTER_MS = 300_000;
 
-/** The codes a refused file type gives as `details.reason`; anything else is not passed on. */
+/**
+ * The codes a refused file type gives as `details.reason`; anything else is not passed on.
+ * Keep in step with `MEDIA_REFUSAL_REASONS` in the desktop host (apps/desktop/src-tauri/src/auth/api.rs)
+ * and `TYPE_REFUSALS` in app-core (packages/app-core/src/features/conversation/use-attachments.ts).
+ */
 const MEDIA_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   "type_not_allowed",
   "declared_type_mismatch",

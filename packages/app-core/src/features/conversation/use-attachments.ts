@@ -65,6 +65,8 @@ function field(err: unknown, key: string): unknown {
 /**
  * Why the server refused a file's type, by the code it sends as `details.reason`. Any other
  * code, or none, is the plain "type-refused": the server's words are never shown.
+ * Keep in step with `MEDIA_REFUSAL_REASONS` in the web client (apps/web/src/bff/bff-client.ts)
+ * and the desktop host (apps/desktop/src-tauri/src/auth/api.rs), which pass on only these codes.
  */
 const TYPE_REFUSALS: ReadonlyMap<string, AttachmentProblem> = new Map([
   ["type_not_allowed", "type-refused"],
