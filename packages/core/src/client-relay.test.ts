@@ -321,6 +321,15 @@ describe("agents and conversations", () => {
     });
     expect(mapSessions({ sessions: "x" })).toEqual({ sessions: [] });
   });
+
+  it("drops a conversation whose key no host would send, and pages past it", () => {
+    const ok = "agent:lan-bot:app:direct:u_1-1";
+    const bad = ["a/b", "..", "a%zz", "a%", "k".repeat(SESSION_KEY_MAX + 1), "a\u0085b", "", 7];
+    const raw = { sessions: [{ key: ok }, ...bad.map((key) => ({ key }))], total: 20 };
+    expect(mapSessions(raw).sessions.map((s) => s.key)).toEqual([ok]);
+    // The page still counts the dropped rows, so the next page starts after them.
+    expect(mapSessionsPage(raw, 0, 1000)).toMatchObject({ sessions: [{ key: ok }], nextCursor: String(bad.length + 1) });
+  });
 });
 
 describe("a session key in a path", () => {
