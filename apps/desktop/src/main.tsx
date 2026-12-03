@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { followAppMenu } from "./app-menu";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
 import { hostBridge, openUrl } from "./native";
-import { onCloseRequested } from "./window-close";
+import { createUnsentReporter, onCloseRequested } from "./window-close";
 
 const storage: PreferenceStorage = {
   get: (k) => window.localStorage.getItem(k),
@@ -44,6 +44,7 @@ async function boot(): Promise<void> {
     preferences,
     openExternal: (url) => void openUrl(url),
     onCloseRequested,
+    reportUnsent: createUnsentReporter(hostBridge.invoke),
     ...(appViewOrigin ? { appViewOrigin } : {}),
     // No `pwa`: the desktop app is installed and updated natively, so install and
     // service-worker prompts stay hidden.

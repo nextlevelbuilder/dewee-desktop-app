@@ -25,7 +25,7 @@ This is a new project, not a fork. Dewee is the authoritative service for identi
 
 **Experience criteria (proposed for review):** [UX/AX standards](docs/UX-AX-STANDARDS.md) captures Telegram-inspired responsiveness, smart defaults, intuitive permissions, agent-native actions and measurable milestone acceptance.
 
-**Execution priority:** [MVP roadmap](plans/MVP.md), [gap audit](docs/MVP-GAP-AUDIT.md) and [milestone evidence](plans/EVIDENCE.md). Track implementation in [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227).
+**Execution priority:** [MVP roadmap](plans/MVP.md), [gap audit](docs/MVP-GAP-AUDIT.md) and [milestone evidence](plans/EVIDENCE.md). Track implementation in [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and the upstream coordination epic.
 
 | Document | Purpose |
 | --- | --- |

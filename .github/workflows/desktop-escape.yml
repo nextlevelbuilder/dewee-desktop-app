@@ -6,6 +6,13 @@ name: Desktop escape test
 # the frame policy cannot stop yet (#158), are reported as known gaps. The evidence JSON
 # is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
 #
+# The same build then gets the messages Windows sends when a session ends (logging off,
+# shutting down), with and without unsent work: tests/e2e/desktop-end-session/run.mjs.
+#
+# Then the density check, on the same build: Settings, Appearance, Comfortable and
+# Compact, by keyboard, kept across a relaunch and applied before the first paint
+# (tests/e2e/desktop-density/run.mjs).
+#
 # Pull requests and pushes run it as the `escape` job of ci.yml, behind that workflow's
 # path filter, so `ci-ok` waits for it. The weekly run re-checks the default branch
 # against the runner's current WebView2, which updates without any change here, and is
@@ -50,6 +57,7 @@ jobs:
       # The test build carries a loopback DevTools port in its WebView2 arguments; the
       # runner's WebView2 ignores the environment variable for them. Never shipped.
       - name: Build the debug demo app with a DevTools port
+        id: build
         env:
           VITE_DEWEE_DEMO: "1"
         run: |
@@ -78,6 +86,42 @@ jobs:
         env:
           STRICT_GAPS: ${{ github.event_name == 'schedule' && '--strict-gaps' || '' }}
         run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-escape" $STRICT_GAPS
+      - name: Install the end-session test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-end-session
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      # Runs even when the escape test failed (it checks something else on the same build),
+      # but only on a build that succeeded.
+      - name: Run the end-session test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-end-session
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-end-session"
+      - name: Keep the end-session evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-end-session-evidence
+          path: ${{ runner.temp }}/desktop-end-session
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Install the density test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-density
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      # Runs even when the escape test failed (it checks something else on the same build),
+      # but only on a build that succeeded.
+      - name: Run the density test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-density
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-density"
+      - name: Keep the density evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-density-evidence
+          path: ${{ runner.temp }}/desktop-density
+          if-no-files-found: warn
+          retention-days: 30
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

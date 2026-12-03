@@ -93,14 +93,14 @@ Two further owner answers (2026-12-02, Asia/Saigon), verbatim:
    - The Drive and Sheets scopes on Dewee's app wait for Google's verification. Until then, a hosted workspace may bring its own OAuth client for Drive and Sheets.
    - Self-hosted deployments and workspaces may bring their own OAuth client. It is stored server-side in the vault, set up only by an owner or admin through the console's trusted credential flow, and never reaches the WebView.
    - The owner added: "Mở connector theo đúng phạm vi này, không để chúng tắt tối." The connectors are implemented for real and enabled within this scope, not left dark indefinitely. Enablement uses the normal flags: staging first, then production with the owner's go.
-   - Production on Dewee's Google app needs a registered Google Cloud OAuth app (client id and secret, consent screen). This is an owner prerequisite, tracked on dewee#3395.
+   - Production on Dewee's Google app needs a registered Google Cloud OAuth app (client id and secret, consent screen). This is an owner prerequisite, tracked on an upstream request.
 
 Coordinator decisions under the owner's delegation (2026-12-02, Asia/Saigon):
 
-5. **Crash reports (M23, #141).** Reports go only to the server's own Gateway (dewee#3415). They are opt-in only and scrubbed on the device before sending. When the server has no intake, the fallback is a local export the person shares by hand. No third-party processor is used.
+5. **Crash reports (M23, #141).** Reports go only to the server's own Gateway (an upstream request). They are opt-in only and scrubbed on the device before sending. When the server has no intake, the fallback is a local export the person shares by hand. No third-party processor is used.
 6. **Notes and kanban apps (#118).** Notes use Dewee knowledge documents, and the kanban app uses workspace tasks. They are not a Notion or CRM rebuild.
-7. **Google OAuth app (dewee#3395).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup. Its secret lives only in the server-side secret store.
-8. **Google connection confirm step (dewee#3395).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded. The client renders the pending state and the same-user confirm (#118, #128).
+7. **Google OAuth app (an upstream request).** The registered app stays an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup. Its secret lives only in the server-side secret store.
+8. **Google connection confirm step (an upstream request).** Every Google connection, personal or shared, is stored as `pending_confirmation` after the OAuth callback. It activates only when the same signed-in user confirms it through an authenticated request, within a TTL; otherwise it expires and its tokens are discarded. The client renders the pending state and the same-user confirm (#118, #128).
 
 ### Amendment to D23 (2026-12-02): mini-app direction
 
@@ -112,13 +112,13 @@ These seven points change or narrow earlier decisions, by the owner or under the
 2. **Shared-room consent is wider than the owner's choice (a).** Choice (a), made by the owner on 2026-12-02 and recorded on [#151](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/151#issuecomment-7333805580): in a shared room, the requester consents before each agent read of app data, and the consent is server-checked, single-use and bound to the requester, app, tool and argument digest. The requester now also consents when an app pushes context to the agent and when the agent writes to an app (host bridge, #151). These consents keep the same server-checked, single-use binding.
 3. **No review SLA for community packages in beta.** The reviewer roles in answer 3 are unchanged.
 4. **PRD R32 is widened.** The original D23 text above keeps "Other custom UI outside MCP Apps stays under R32 (Later)". This amendment brings generative-UI lanes 2 (core catalog) and 3 (declarative composition) into scope for beta, with option A as beta DONE; see the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui). The advisor decided it under the owner's authorization, and the coordinator instructed this change to record it.
-5. **Lane 3 runs only in personal DMs in beta** (U1, recorded on [dewee#3419](https://github.com/nextlevelbuilder/dewee/issues/3419), 2026-12-02, with its later `sendDataModel` correction there). This narrows point 4 and PRD R32.
+5. **Lane 3 runs only in personal DMs in beta** (U1, recorded on an upstream request, 2026-12-02, with its later `sendDataModel` correction there). This narrows point 4 and PRD R32.
    - **Personal DM** has the meaning in the [PRD mini-app direction](docs/PRD.md#mini-app-direction-generative-ui): a room whose only human member is the requester, with the agent as the other party, where the agent, the room and the app all belong to the same workspace. The Gateway decides this, never the client. A cross-workspace DM is never personal.
    - **Shared rooms.** They open for lane 3 only after its security controls (#165) pass an independent re-QA.
    - **Agent output.** When the agent writes paths on its own surface, that is agent output and needs no consent.
    - **Consent in shared rooms**, after that re-QA: consent (a) applies to every effect, and to `action.context`, `agent.message` events and pushed context.
    - **`sendDataModel`** is not consentable: the Gateway rejects it when it compiles a composition.
-6. **Bridge data is desktop-only in beta** (host bridge design §1.1, #169; recorded on #158 and dewee#3419). This narrows D23's shared web/PWA and desktop scope for lane 4.
+6. **Bridge data is desktop-only in beta** (host bridge design §1.1, #169; recorded on #158 and an upstream request). This narrows D23's shared web/PWA and desktop scope for lane 4.
    - Bridge data reaches lane-4 views only on desktop engines where #158 has closed the egress channels, WebView2 first.
    - On web/PWA, a reviewed package gets only the #133 baseline and no app data, or does not render at all, and untrusted lane-4 views stay off.
 7. **G5a's official MCP App is evidenced on desktop only in beta.** Decided by the coordinator on 2026-12-02 under the owner's mini-app delegation; reversible by the owner. This narrows the PRD rule that G0–G5b and G7 need shared web/PWA and desktop evidence. Web/PWA evidence for that sample is N/A, because third-party `ui://` views, including official MCP App samples, stay off there until #158 closes the egress channels. The rest of G5a keeps its web/PWA evidence.
