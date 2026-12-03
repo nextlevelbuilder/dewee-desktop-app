@@ -4,6 +4,7 @@
  */
 
 import type { ClientReason, MediaRef } from "@dewee/core";
+import type { TurnRefusal } from "./errors";
 
 /** Delivery state of a message the user typed on this device. */
 export type DeliveryState =
@@ -45,7 +46,7 @@ export interface ChatMessage {
    * `retryAt` (epoch ms) is when a rate limit allows sending it again; an "unknown" send
    * carries a failure only for that wait. Neither Retry nor "Check and retry" runs before then.
    */
-  failure?: { retryable: boolean; reason?: string; clientReason?: ClientReason; retryAt?: number };
+  failure?: { retryable: boolean; refused?: TurnRefusal; clientReason?: ClientReason; retryAt?: number };
   /** An "unknown" send whose check against history could not be completed. */
   checkFailed?: boolean;
   /** Agent this message was addressed to when it differs from the conversation's own. */

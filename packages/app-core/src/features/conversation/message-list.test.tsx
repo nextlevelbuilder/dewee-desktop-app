@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import conversationCss from "./conversation.css?raw";
+import type { TurnRefusal } from "./errors";
 import type { MessageHandlers } from "./message-item";
 import { MessageList } from "./message-list";
 import { parseHistory } from "./parse";
@@ -138,6 +139,56 @@ describe("delivery states", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Không được chấp nhận: Dewee Chat trên web chưa hỗ trợ bắt đầu cuộc trò chuyện mới.");
     expect(alert.textContent).not.toMatch(/Starting a new conversation/);
+  });
+});
+
+describe("a turn the server refused", () => {
+  afterEach(cleanup);
+
+  const copies: Record<TurnRefusal, { en: string; vi: string }> = {
+    "signed-out": { en: "You're signed out", vi: "Bạn đã bị đăng xuất" },
+    denied: { en: "You don't have permission to send this", vi: "Bạn không có quyền gửi tin nhắn này" },
+    "not-member": {
+      en: "You're no longer a member of this workspace",
+      vi: "Bạn không còn là thành viên của không gian làm việc này",
+    },
+    "not-found": { en: "This conversation or agent no longer exists", vi: "Cuộc trò chuyện hoặc agent này không còn tồn tại" },
+    unsupported: { en: "This server doesn't support sending this", vi: "Máy chủ này không hỗ trợ gửi tin nhắn này" },
+    outdated: {
+      en: "Dewee Chat was updated. Reload the page to continue",
+      vi: "Dewee Chat đã được cập nhật. Hãy tải lại trang để tiếp tục",
+    },
+    invalid: { en: "Dewee couldn't take this message as written", vi: "Dewee không nhận được tin nhắn này như đã viết" },
+    "rate-limited": { en: "Too many messages for now", vi: "Đang có quá nhiều tin nhắn, hãy chờ một chút" },
+  };
+  for (const refused of Object.keys(copies) as TurnRefusal[]) {
+    for (const locale of ["en", "vi"] as const) {
+      it(`explains ${refused} in the app's words in ${locale}`, () => {
+        const message: ChatMessage = {
+          id: "x",
+          author: { kind: "me", name: "Duy" },
+          text: "báo giá",
+          delivery: "failed",
+          failure: { retryable: false, refused },
+        };
+        render(list([message], { onRetry: () => {}, onDiscard: () => {} }, { locale }));
+        const notAccepted = locale === "en" ? "Not accepted" : "Không được chấp nhận";
+        // The whole line, so other words, the server's included, fail.
+        expect(within(screen.getByRole("alert")).getByText(`${notAccepted}: ${copies[refused][locale]}`)).toBeTruthy();
+      });
+    }
+  }
+
+  it("says nothing more than Not accepted when it has no reason to give", () => {
+    const message: ChatMessage = {
+      id: "x",
+      author: { kind: "me", name: "Duy" },
+      text: "báo giá",
+      delivery: "failed",
+      failure: { retryable: false },
+    };
+    render(list([message], { onDiscard: () => {} }));
+    expect(screen.getByRole("alert").textContent).not.toContain("Not accepted:");
   });
 });
 

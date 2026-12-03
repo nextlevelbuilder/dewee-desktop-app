@@ -312,7 +312,7 @@ export function useChatSession(target: ChatTarget | null) {
         const failure: ChatMessage["failure"] = filesUsed
           ? { retryable: false, clientReason: "files-used" }
           : f.delivery === "failed"
-            ? { retryable: f.retryable, reason: f.reason, clientReason: f.clientReason, ...wait }
+            ? { retryable: f.retryable, refused: f.refused, clientReason: f.clientReason, ...wait }
             : "retryAt" in wait
               ? { retryable: true, ...wait }
               : undefined;

@@ -164,7 +164,7 @@ describe("reconciling without clocks", () => {
       type: "delivery",
       id: "x",
       delivery,
-      failure: delivery === "failed" ? { retryable: false, reason: "No" } : undefined,
+      failure: delivery === "failed" ? { retryable: false, refused: "denied" } : undefined,
     });
     const both = (first: ChatAction[], second: ChatAction[]) => {
       const start = run(initialChatState, sendText("x", "ok"));
@@ -194,7 +194,7 @@ describe("reconciling without clocks", () => {
     it("keeps a refused message with its reason on a match in either order", () => {
       const [replyFirst, historyFirst] = both([outcome("failed"), match], [match, outcome("failed")]);
       expect(historyFirst).toEqual(replyFirst);
-      expect(visibleMessages(replyFirst).at(-1)).toMatchObject({ id: "x", delivery: "failed", failure: { reason: "No" } });
+      expect(visibleMessages(replyFirst).at(-1)).toMatchObject({ id: "x", delivery: "failed", failure: { refused: "denied" } });
     });
   });
 
@@ -246,8 +246,8 @@ describe("reconciling without clocks", () => {
     // A copy that looks like ours arrives while the send is still in flight.
     const hidden = run(sent, { type: "history", messages: [mine("ok", "h1")] });
     expect(visibleMessages(hidden).map((m) => m.id)).toEqual(["h1"]);
-    const refused = run(hidden, { type: "delivery", id: "x", delivery: "failed", failure: { retryable: false, reason: "No" } });
-    expect(visibleMessages(refused).at(-1)).toMatchObject({ id: "x", delivery: "failed", failure: { reason: "No" } });
+    const refused = run(hidden, { type: "delivery", id: "x", delivery: "failed", failure: { retryable: false, refused: "denied" } });
+    expect(visibleMessages(refused).at(-1)).toMatchObject({ id: "x", delivery: "failed", failure: { refused: "denied" } });
     // A later history load keeps the refused message visible.
     expect(visibleMessages(run(refused, { type: "history", messages: hidden.history })).at(-1)?.id).toBe("x");
   });
@@ -280,7 +280,7 @@ describe("sendFailure", () => {
 
   it("is failed only for a definitive refusal while connected; anything else is unknown", () => {
     const denied = new RpcError({ code: "PERMISSION_DENIED", message: "Not allowed here" });
-    expect(sendFailure(denied, "connected")).toEqual({ delivery: "failed", retryable: false, reason: "Not allowed here" });
+    expect(sendFailure(denied, "connected")).toEqual({ delivery: "failed", retryable: false, refused: "denied" });
     expect(sendFailure(denied, "offline").delivery).toBe("unknown");
     expect(sendFailure(denied, "reconnecting").delivery).toBe("unknown");
     expect(sendFailure(new RpcError({ code: "TIMEOUT", message: "t", retryable: true }), "connected").delivery).toBe("unknown");
@@ -299,7 +299,7 @@ describe("sendFailure", () => {
     expect(sendFailure(rpc("METHOD_NOT_FOUND"), "connected")).toEqual({
       delivery: "failed",
       retryable: false,
-      reason: "METHOD_NOT_FOUND reason",
+      refused: "unsupported",
     });
     // A signed-out answer took nothing.
     expect(sendFailure(rpc("IDENTITY_REQUIRED"), "connected")).toMatchObject({ delivery: "failed" });
@@ -307,7 +307,7 @@ describe("sendFailure", () => {
     expect(sendFailure(rpc("RATE_LIMITED", { retryable: true }), "connected")).toEqual({
       delivery: "failed",
       retryable: true,
-      reason: "RATE_LIMITED reason",
+      refused: "rate-limited",
     });
     // Without that flag nothing says the message was not taken: reconcile it before any resend.
     expect(sendFailure(rpc("RATE_LIMITED"), "connected")).toEqual({ delivery: "unknown", retryable: true });
@@ -348,7 +348,24 @@ describe("sendFailure", () => {
     expect(sendFailure(outdated, "connected")).toEqual({
       delivery: "failed",
       retryable: false,
-      reason: "Dewee Chat was updated. Reload to continue.",
+      refused: "outdated",
     });
+  });
+
+  it("keeps a refusal by its kind, never by the server's words", () => {
+    const byCode: [string, string][] = [
+      ["IDENTITY_REQUIRED", "signed-out"],
+      ["PERMISSION_DENIED", "denied"],
+      ["TENANT_ACCESS_REVOKED", "not-member"],
+      ["NOT_FOUND", "not-found"],
+      ["NOT_IMPLEMENTED", "unsupported"],
+      ["CLIENT_OUTDATED", "outdated"],
+      ["INVALID_REQUEST", "invalid"],
+    ];
+    for (const [code, refused] of byCode) {
+      const failure = sendFailure(new RpcError({ code, message: "Server words, maybe internal" }), "connected");
+      expect(failure, code).toMatchObject({ delivery: "failed", refused });
+      expect(JSON.stringify(failure), code).not.toContain("Server words");
+    }
   });
 });
