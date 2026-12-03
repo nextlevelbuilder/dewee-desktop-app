@@ -82,7 +82,7 @@ for (const name of ["data", "config", "cache"]) mkdirSync(join(device, name), { 
 mkdirSync(join(device, "config", "gtk-3.0"), { recursive: true });
 writeFileSync(
   join(device, "config", "gtk-3.0", "settings.ini"),
-  "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-enable-animations=false\n",
+  "[Settings]\ngtk-enable-animations=false\n",
 );
 const env = {
   ...process.env,
@@ -112,7 +112,6 @@ function preferDark() {
   // environment: point that at the device's folders first, so the setting is written under
   // --out, never to the user's own settings.
   execFileSync("dbus-update-activation-environment", [`XDG_CONFIG_HOME=${env.XDG_CONFIG_HOME}`]);
-  execFileSync("gsettings", ["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"], { env });
   try {
     return execFileSync(
       "gdbus",
