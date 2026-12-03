@@ -63,7 +63,7 @@ A certificate the server merely appends does not count. The pin must match a cer
 
 **Expiry of the pinned CA.** webpki checks the validity of each certificate on the path (`verify_cert.rs:75` and `:391`), but a trust anchor carries no validity, so a pinned CA used as the anchor is not time-checked there. Expiry is owned by the base verifier, which checks the whole chain the server sent. The pin check also reads the pinned certificate's `notAfter` with the X.509 parser (§11) and refuses after it, so the expired-CA test does not depend on the platform.
 
-**Recommendation (open decision 1):** ship A. The disclosure and confirmation windows show which certificates can be pinned. When the server sends no CA certificate, the checkbox explains that this server cannot be pinned yet. Add B only if real private-CA servers need it, as a separate reviewed change.
+**Decided (decision 1):** ship A. The disclosure and confirmation windows show which certificates can be pinned. When the server sends no CA certificate, the checkbox explains that this server cannot be pinned yet. Add B only if real private-CA servers need it, as a separate reviewed change.
 
 ### 4.3 Mismatch
 
@@ -77,10 +77,10 @@ The pin is checked locally first, because the server cannot be read before a con
 | --- | --- |
 | Build | The pin is compiled in only when the build allows it. Proposal: a Cargo feature, off until the security review passes. Without it there is no checkbox, no pin is applied, and disclosure still works (it adds no trust) |
 | Managed `ServerCertificatePin` (#139) | An administrator's pin for the managed `ServerOrigin`. No prompt. The person cannot remove it; Settings shows "set by your organization". A mismatch has no "ask again": the window tells the person to contact their administrator |
-| Managed `AllowUserCertificateTrust = false` | The person cannot add pins, and pins they added earlier are not applied. The reason: an organization that inspects TLS would see its own proxy refused by a pin the person set. The key keeps its name from #211, but here it means "the person may set a narrowing pin" (open decision 3) |
-| Server capability `tls_server_trust` (client id `tls-server-trust`, already in `packages/core/src/capabilities.ts` and `server-capabilities.ts`) | Read after sign-in. `off` removes the person's pin for that server, so the next connection is checked by the operating system alone. Whether `off` also lifts an administrator's pin is open decision 2 |
+| Managed `AllowUserCertificateTrust = false` | The person cannot add pins, and pins they added earlier are not applied. The reason: an organization that inspects TLS would see its own proxy refused by a pin the person set. The key keeps its name from #211, but here it means "the person may set a narrowing pin" (decision 3) |
+| Server capability `tls_server_trust` (client id `tls-server-trust`, already in `packages/core/src/capabilities.ts` and `server-capabilities.ts`) | Read after sign-in. `off` removes the person's pin for that server, so the next connection is checked by the operating system alone. `off` does not lift an administrator's pin (decision 2) |
 
-**Open decision 2.** "The kill switch wins" would let the server lift an administrator's pin. That lets a server, or anyone who controls that server's capability read, lower a managed device's policy. (While the pin holds, an interception proxy cannot answer for the server, so it cannot fake `off` itself.) Recommendation: `off` removes only the person's pins; an administrator's pin stays until the managed policy changes.
+**Decision 2.** "The kill switch wins" would let the server lift an administrator's pin. That lets a server, or anyone who controls that server's capability read, lower a managed device's policy. (While the pin holds, an interception proxy cannot answer for the server, so it cannot fake `off` itself.) Decided: `off` removes only the person's pins; an administrator's pin stays until the managed policy changes.
 
 ## 6. Native windows
 
@@ -113,7 +113,7 @@ The first confirmation is **trust on first use**: if the network already interce
 
 ### 6.3 Pin mismatch
 
-The window shows the origin, the pinned hash and the hash now presented, and it has one button: Close. The connection stays blocked. Proposal (open decision 4): the pin can be removed only in Settings, Server, as a separate, deliberate step, and pinning the new CA is a later confirmation (§6.2). That way, an interceptor that the operating system trusts cannot undo a pin from the window it causes, whichever button the platform makes the default. For an administrator's pin, the window says to contact the administrator, and Settings offers no Remove.
+The window shows the origin, the pinned hash and the hash now presented, and it has one button: Close. The connection stays blocked. Decided (decision 4): the pin can be removed only in Settings, Server, as a separate, deliberate step, and pinning the new CA is a later confirmation (§6.2). That way, an interceptor that the operating system trusts cannot undo a pin from the window it causes, whichever button the platform makes the default. For an administrator's pin, the window says to contact the administrator, and Settings offers no Remove.
 
 ## 7. States
 
@@ -191,20 +191,22 @@ End to end: a local server signed by a private CA, on each desktop system, with 
 | Invariant: per origin, CA or SPKI, never the leaf, never global | Kept (§3). "Applies to every connection for that server" holds, because authorize, token and API share the origin (§2) |
 | Browser leg: check with the operating-system verifier, stop if untrusted | Kept. It is now the disclosure path (§6.1), not a precondition for adding trust |
 | Trusted native UI | Kept (§6). The WebView requests and never answers |
-| Policy: build, then managed, then capability; `off` removes the pin and the next connection fails closed | `off` removes the narrowing. The next connection is then checked by the operating system alone; it does not fail closed. For an administrator's pin, see open decision 2 |
-| Pin mismatch fails closed and asks again | It fails closed. "Asks again" becomes: remove the pin in Settings, then pin again as a separate confirmation (open decision 4) |
+| Policy: build, then managed, then capability; `off` removes the pin and the next connection fails closed | `off` removes the narrowing. The next connection is then checked by the operating system alone; it does not fail closed. An administrator's pin is not lifted (decision 2) |
+| Pin mismatch fails closed and asks again | It fails closed. "Asks again" becomes: remove the pin in Settings, then pin again as a separate confirmation (decision 4) |
 | Host only | Kept. Proposed modules are listed in §12 |
 | Web/PWA explains, with no bypass | Kept |
 | Tests | Rewritten in §10 |
 | Wired, not fixtures | Kept. The capability read is wired to the server's route, and the run against a private-CA server is real |
 
-## 14. Open decisions
+## 14. Decisions
 
-1. How the pin finds the CA: candidate A only (recommended), or A and B (§4.2).
-2. Whether capability `off` also lifts an administrator's pin. Recommended: no (§5).
-3. What `AllowUserCertificateTrust` now governs. Recommended: whether the person may set a narrowing pin (§5).
-4. Pin mismatch: the window only explains; removal happens in Settings; re-pinning is a separate confirmation. Recommended (§6.3).
-5. Owner: keeping D23's checkbox as a narrowing pin rather than added trust (§1).
+Decisions 1 to 4 were recorded on #112 by the controller on 2026-12-03. Decision 5 stays open for the owner.
+
+1. **Decided:** candidate A only, for slice 1. The pin is matched only on a path to a CA the server sends (§4.2). B would be a separate, reviewed change if real servers need it.
+2. **Decided:** capability `off` removes only the person's pins. An administrator's pin stays until the managed policy changes (§5).
+3. **Decided:** `AllowUserCertificateTrust` governs whether the person may set a narrowing pin (§5).
+4. **Decided:** on a pin mismatch, the window only explains. The pin is removed only in Settings, and re-pinning is a separate confirmation (§6.3).
+5. **Open, for the owner:** keeping D23's checkbox as a narrowing pin rather than added trust (§1).
 
 ## 15. Parity
 
