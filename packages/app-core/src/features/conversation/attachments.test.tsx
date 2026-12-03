@@ -273,42 +273,44 @@ describe("composer attachments", () => {
     }
   });
 
-  it("explain a refused file type with the server's reason, with no Retry", async () => {
-    const { uploads } = setup();
-    choose(text("run.exe"), text("b.sh"));
-    await waitFor(() => expect(uploads).toHaveLength(2));
-    const refusal = (reason?: string) =>
-      new RpcError({
-        code: "INVALID_REQUEST",
-        message: "",
-        details: { relayCode: "media_type_refused", ...(reason ? { reason } : {}) },
-        retryable: false,
+  // The server says why it refused a file's type with a code; the copy is always the app's own.
+  const notAllowed = { en: "This file type isn't allowed", vi: "Loại tệp này không được phép" };
+  const mismatch = { en: "This file's contents don't match its type", vi: "Nội dung tệp không khớp với loại tệp" };
+  const macros = { en: "Files with macros aren't allowed", vi: "Không cho phép tệp có macro" };
+  const typeRefusals: [string, string | undefined, { en: string; vi: string }][] = [
+    ["type_not_allowed", "type_not_allowed", notAllowed],
+    ["declared_type_mismatch", "declared_type_mismatch", mismatch],
+    ["content_mismatch", "content_mismatch", mismatch],
+    ["macro_content", "macro_content", macros],
+    ["an unknown code", "archive_nested", notAllowed],
+    ["no reason", undefined, notAllowed],
+    ["free text", "Executables are not allowed", notAllowed],
+  ];
+  for (const [label, reason, copies] of typeRefusals) {
+    for (const locale of ["en", "vi"] as const) {
+      const copy = copies[locale];
+      it(`explain a refused file type for ${label} in ${locale}, with no Retry`, async () => {
+        const { uploads } = setup("live", locale);
+        choose(text("run.exe"));
+        await waitFor(() => expect(uploads).toHaveLength(1));
+        await act(async () =>
+          uploads[0]?.reject(
+            new RpcError({
+              code: "INVALID_REQUEST",
+              message: "",
+              details: { relayCode: "media_type_refused", ...(reason === undefined ? {} : { reason }) },
+              retryable: false,
+            }),
+          ),
+        );
+        expect(said()).toBe(`run.exe: ${copy}`);
+        // The file's chip says why after its size.
+        expect(screen.getByText(new RegExp(` · ${copy}$`))).toBeTruthy();
+        expect(screen.queryByRole("button", { name: /Retry|Thử lại/ })).toBeNull();
+        if (reason !== undefined) expect(document.body.textContent).not.toContain(reason);
       });
-    await act(async () => uploads[0]?.reject(refusal("Executables are not allowed")));
-    await act(async () => uploads[1]?.reject(refusal()));
-    expect(within(files()).getByText(/This file type isn't allowed: Executables are not allowed/)).toBeTruthy();
-    expect(within(files()).getByText(/· This file type isn't allowed$/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
-    expect(said()).toMatch(/^b\.sh: This file type isn't allowed$/);
-  });
-
-  it("explain a refused file type in Vietnamese without the server's reason, which is not translated", async () => {
-    const { uploads } = setup("live", "vi");
-    choose(text("run.exe"));
-    await waitFor(() => expect(uploads).toHaveLength(1));
-    await act(async () =>
-      uploads[0]?.reject(
-        new RpcError({
-          code: "INVALID_REQUEST",
-          message: "",
-          details: { relayCode: "media_type_refused", reason: "Executables are not allowed" },
-          retryable: false,
-        }),
-      ),
-    );
-    expect(said()).toBe("run.exe: Loại tệp này không được phép");
-    expect(document.body.textContent).not.toMatch(/Executables are not allowed/);
-  });
+    }
+  }
 
   it("explain a changed server certificate, with no Retry", async () => {
     const { uploads } = setup();
@@ -396,19 +398,22 @@ describe("an upload's failure", () => {
       problem: "off",
     });
     expect(uploadProblem(new RpcError({ code: "INVALID_REQUEST", message: "" }))).toEqual({ problem: "refused" });
-    // A refused file type, from the web (`relayCode`) or the desktop (`relay_code`), with a reason only when it is plain text.
+    // A refused file type, from the web (`relayCode`) or the desktop (`relay_code`), explained by the server's code.
     const typeRefused = (details: Record<string, unknown>) =>
       uploadProblem(new RpcError({ code: "INVALID_REQUEST", message: "", details }));
-    expect(typeRefused({ relayCode: "media_type_refused", reason: " Executables are not allowed " })).toEqual({
-      problem: "type-refused",
-      reason: "Executables are not allowed",
-    });
-    expect(typeRefused({ relay_code: "media_type_refused", status: 415, reason: "No scripts" })).toEqual({
-      problem: "type-refused",
-      reason: "No scripts",
-    });
-    for (const reason of [undefined, 7, "", "x".repeat(161), "evil\u202etxt.exe", "line\nbreak"]) {
-      expect(typeRefused({ relayCode: "media_type_refused", reason })).toEqual({ problem: "type-refused" });
+    const byCode = {
+      type_not_allowed: "type-refused",
+      declared_type_mismatch: "type-mismatch",
+      content_mismatch: "type-mismatch",
+      macro_content: "macro-content",
+    } as const;
+    for (const [reason, problem] of Object.entries(byCode)) {
+      expect(typeRefused({ relayCode: "media_type_refused", reason }), reason).toEqual({ problem });
+      expect(typeRefused({ relay_code: "media_type_refused", status: 415, reason }), reason).toEqual({ problem });
+    }
+    // An unknown code, none, or anything that is not one of the codes: the plain sentence, never the server's words.
+    for (const reason of [undefined, 7, "", "archive_nested", "constructor", "toString", " macro_content", "Executables are not allowed"]) {
+      expect(typeRefused({ relayCode: "media_type_refused", reason }), String(reason)).toEqual({ problem: "type-refused" });
     }
     // An older server refuses the type without the code: a plain refusal.
     expect(typeRefused({ relayCode: "invalid_request" })).toEqual({ problem: "refused" });
