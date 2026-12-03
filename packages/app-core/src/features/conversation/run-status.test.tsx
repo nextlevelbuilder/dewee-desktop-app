@@ -579,6 +579,23 @@ describe("re-attaching to a run in flight", () => {
     expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
   });
 
+  it("pauses asking again after a failed first read while offline, and asks once on coming back", async () => {
+    const down = new RpcError({ code: "UNAVAILABLE", message: "Down." });
+    const status = answers(down, down, RUNNING);
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    await advance(0);
+    act(() => setState("offline"));
+    await advance(RUN_RECHECK_MAX_MS * 2);
+    expect(status).toHaveBeenCalledTimes(1);
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    // Failed again: the 5 s backoff starts over.
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+  });
+
   it("asks again after failed first reads at most 30 s apart", async () => {
     const down = new RpcError({ code: "UNAVAILABLE", message: "Down." });
     const status = answers(down, down, down, down, down, down, RUNNING);

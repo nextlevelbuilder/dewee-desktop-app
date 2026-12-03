@@ -590,8 +590,17 @@ describe("transport", () => {
     });
     await vi.waitFor(() => expect(parts.parts.capabilities.get("run-status")).toBe("live"));
     const t = parts.parts.transport;
-    expect(await t.request("chat.session.status", { agentId: "super-agent", sessionKey: key })).toEqual({ running: true, run_id: "r1" });
-    expect(bff.calls.filter((c) => c.path === path).map((c) => c.method)).toEqual(["GET"]);
+    const reads = new AbortController();
+    expect(await t.request("chat.session.status", { agentId: "super-agent", sessionKey: key }, { signal: reads.signal })).toEqual({
+      running: true,
+      run_id: "r1",
+    });
+    const sent = bff.calls.filter((c) => c.path === path);
+    expect(sent.map((c) => c.method)).toEqual(["GET"]);
+    // The caller's signal reaches the request, so leaving the conversation cancels it.
+    expect(sent[0]?.signal).toBeDefined();
+    reads.abort();
+    expect(sent[0]?.signal?.aborted).toBe(true);
     for (const [sessionKey, relayCode] of [
       ["gone", "not_found"],
       ["old", "unsupported"],

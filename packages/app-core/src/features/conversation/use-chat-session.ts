@@ -372,12 +372,17 @@ export function useChatSession(target: ChatTarget | null) {
   // Once per opening of a conversation, and again once the server reports the status read. A
   // read that could not be had, or whose answer came after a run began here, is asked again
   // under the follow backoff (5 s, doubling to 30 s) while no run is on screen, and a rate
-  // limit's wait is honoured. Leaving the conversation cancels the read in flight.
+  // limit's wait is honoured. Leaving the conversation cancels the read in flight; going offline
+  // before an answer pauses it, and it asks again once back online.
   const openedFor = useRef<string | null>(null);
+  /** The opening read is still to be answered: coming back online leaves the asking to it. */
+  const openPending = useRef(false);
+  const online = connection === "connected";
   useEffect(() => {
     if (!statusOn) openedFor.current = null;
-    if (!current || !statusOn || !base || openedFor.current === base) return;
+    if (!current || !statusOn || !online || !base || openedFor.current === base) return;
     openedFor.current = base;
+    openPending.current = true;
     const reads = new AbortController();
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -396,10 +401,11 @@ export function useChatSession(target: ChatTarget | null) {
     return () => {
       reads.abort();
       clearTimeout(timer);
-      // Cut short (the owner was retagged, say): the next render of this conversation asks again.
+      openPending.current = false;
+      // Cut short (the owner was retagged, the connection dropped): this conversation asks again.
       if (!settled) openedFor.current = null;
     };
-  }, [current, statusOn, base, checkRun]);
+  }, [current, statusOn, online, base, checkRun]);
 
   // A run this page did not start sends it no events, so the status read is asked again until
   // it ends: 5 s, then twice as long each time, at most 30 s apart, also after an answer that
@@ -507,7 +513,8 @@ export function useChatSession(target: ChatTarget | null) {
   useEffect(() => {
     const now = connection === "connected";
     if (now && !wasConnected.current) {
-      void checkRun();
+      // Unless the opening read, paused while offline, is asking again now.
+      if (!openPending.current) void checkRun();
       void history.refetch();
       const s = stateRef.current;
       for (const m of s.local) if (m.delivery === "queued") void dispatchSend(s.owner, m.id, m.text, m.toAgentId);
