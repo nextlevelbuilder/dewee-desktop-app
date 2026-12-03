@@ -934,46 +934,50 @@ mod tests {
             .contains("larger than"));
     }
 
-    /// Reads the policy a CI runner wrote, through this system's real reader. Run only
-    /// there (`.github/workflows/ci.yml`), with `DEWEE_EXPECT_MANAGED_POLICY` saying what
-    /// the runner wrote: `set` (the values below, where only an administrator can write),
-    /// `absent` (only where a person can write, which is never read) or `refused` (a file
-    /// a person could change).
+    // The policy a CI runner wrote, read through this system's real reader. These run only
+    // there (`.github/workflows/ci.yml`), one by exact name after the runner writes what the
+    // test expects. The app never reads the environment, so the expectation is the test's
+    // name, not a variable.
+
     #[test]
-    #[ignore = "needs a policy written on a CI runner"]
-    fn reads_the_policy_this_machine_has() {
-        let expect = std::env::var("DEWEE_EXPECT_MANAGED_POLICY").unwrap_or_default();
+    #[ignore = "needs a CI runner with the policy written where only an administrator can"]
+    fn this_machine_has_the_ci_policy() {
         let config = read("sh.dewee.desktop");
-        println!("VM evidence ({expect}): {}", config.describe());
-        match expect.as_str() {
-            "set" => {
-                let ManagedConfig::Set { policy, .. } = &config else {
-                    panic!("no usable policy: {config:?}");
-                };
-                assert_eq!(
-                    policy.server.as_deref(),
-                    Some("https://ci-preset.example.com")
-                );
-                assert!(policy.lock_server);
-                assert!(!policy.allow_user_certificate_trust);
-                assert_eq!(policy.certificate_pin, Some(CertificatePin([0; 32])));
-                assert!(config.allows(&issuer("https://ci-preset.example.com")));
-                assert!(!config.allows(&issuer("https://other.example.com")));
-            }
-            "absent" => assert_eq!(config, ManagedConfig::Absent),
-            "refused" => {
-                let ManagedConfig::Invalid { problems, .. } = &config else {
-                    panic!("a policy a person could change was used: {config:?}");
-                };
-                assert!(
-                    problems.iter().any(|p| p.contains("can be changed")),
-                    "{problems:?}"
-                );
-                assert!(config.allows(&issuer("https://other.example.com")));
-            }
-            other => {
-                panic!("DEWEE_EXPECT_MANAGED_POLICY must be set, absent or refused, not {other:?}")
-            }
-        }
+        println!("VM evidence (set): {}", config.describe());
+        let ManagedConfig::Set { policy, .. } = &config else {
+            panic!("no usable policy: {config:?}");
+        };
+        assert_eq!(
+            policy.server.as_deref(),
+            Some("https://ci-preset.example.com")
+        );
+        assert!(policy.lock_server);
+        assert!(!policy.allow_user_certificate_trust);
+        assert_eq!(policy.certificate_pin, Some(CertificatePin([0; 32])));
+        assert!(config.allows(&issuer("https://ci-preset.example.com")));
+        assert!(!config.allows(&issuer("https://other.example.com")));
+    }
+
+    #[test]
+    #[ignore = "needs a CI runner with a policy written only where a person can"]
+    fn this_machine_has_no_policy() {
+        let config = read("sh.dewee.desktop");
+        println!("VM evidence (absent): {}", config.describe());
+        assert_eq!(config, ManagedConfig::Absent);
+    }
+
+    #[test]
+    #[ignore = "needs a CI runner with a policy file a person could change"]
+    fn this_machine_refuses_its_policy() {
+        let config = read("sh.dewee.desktop");
+        println!("VM evidence (refused): {}", config.describe());
+        let ManagedConfig::Invalid { problems, .. } = &config else {
+            panic!("a policy a person could change was used: {config:?}");
+        };
+        assert!(
+            problems.iter().any(|p| p.contains("can be changed")),
+            "{problems:?}"
+        );
+        assert!(config.allows(&issuer("https://other.example.com")));
     }
 }
