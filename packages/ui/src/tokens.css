@@ -89,7 +89,7 @@
 :root[data-density="compact"] {
   --space-card-y: 10px;
   --space-card-x: 12px;
-  --space-row-y: 5px;
+  --space-row-y: 8px; /* mutant: compact keeps the comfortable row */
   --space-row-x: 10px;
   --space-cell-y: 6px;
   --space-cell-x: 10px;
