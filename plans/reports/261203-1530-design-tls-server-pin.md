@@ -9,7 +9,7 @@ Date: 2026-12-03 (Asia/Saigon). Client issue #112; design board 01, row A03. It 
 Recorded on #112 on 2026-12-03 by the controller, in autonomous mode:
 
 - **Untrusted private CA (disclosure).** When the operating system does not trust a server's certificate, the host shows the CA's subject, key hash and validity in a native window, so the person can compare them with what their administrator gave them. The window explains how to install the CA through the operating system or device management. Nothing ever asks the person to click through a browser warning.
-- **"Trust this certificate for this server only" stays, as a narrowing pin.** D23 keeps this checkbox. Once the person confirms it, the server's chain must be trusted by the operating system **and** must also go through the pinned CA. A different CA is refused, even one the operating system trusts, for example an interception proxy. A CA change asks again (§6). When the server's capability is off, the narrowing is removed.
+- **"Trust this certificate for this server only" stays, as a narrowing pin.** D23 keeps this checkbox. Once the person confirms it, the server's chain must be trusted by the operating system **and** must also go through the pinned CA. A different CA is refused, even one the operating system trusts, for example an interception proxy. A CA change asks again (§6). When the server's capability is off, the person's narrowing is removed; an administrator's pin stays (decision 2).
 - **The managed `ServerCertificatePin`** (#139) is the administrator-set form of the same pin.
 - **The person never adds trust.** No certificate is added to any trust store, the host's or the operating system's.
 
@@ -30,18 +30,31 @@ So the browser-leg criterion can only pass when the host already trusts the serv
 
 ## 3. The pin
 
-- **Form.** A pin is `sha256/` plus the standard base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. This is the form `curl --pinnedpubkey` and HPKP use. #211 defines `ServerCertificatePin` the same way.
+- **Form.** A pin is `sha256/` (one slash) plus the standard base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. It is not curl's `--pinnedpubkey` value: curl writes `sha256//` and pins the server's own key. A value starting `sha256//` is refused with a message saying so.
+- **A set of 1 to 3 pins.** An origin carries 1 to 3 pins, and any one of them matching is enough. That lets a CA key be rotated: the new key's pin is added before the server changes, and the old one is removed after. #211's `ServerCertificatePin` takes the same set, written as one text value with the pins separated by `;`. Zero pins, more than 3, or a duplicate makes the value invalid.
   - rustls-webpki's `TrustAnchor.subject_public_key_info` leaves out the outer `SEQUENCE` header (rustls-pki-types `TrustAnchor`; webpki `spki_for_anchor` adds it back with `der::asn1_wrap`). Anything taken from an anchor must therefore be hashed through `spki_for_anchor`.
-  - The tests fix the form with a vector made by `openssl x509 -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`.
-- **Never the leaf.** A pin matches only a certificate that sits above the leaf on the verified path: an intermediate, or the anchor. A leaf renewal under the same CA therefore never asks again.
+  - The recipe for a CA certificate, which the tests also use to fix the form: `openssl x509 -in ca.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64`.
+- **Never the leaf.** A pin matches only a certificate that sits above the leaf on the verified path: an intermediate, or the anchor. A pin equal to the leaf's own key never matches (§10). A leaf renewal under the same CA therefore never asks again.
 - **Scope.** A pin belongs to one https origin (scheme, host and port). It is never applied to another origin, to Dewee Cloud or to the updater, and it is never shared between servers.
 - **Why the key and not the certificate.** A CA re-issued with the same key keeps matching, while a new key does not.
 
 ## 4. Verifying a pinned origin
 
-### 4.1 One client per pinned origin
+### 4.1 Every client to a pinned origin is pinned
 
-`auth/api.rs` keeps its default client (`api.rs:110`) for every origin without a pin, unchanged. For each pinned origin, the host builds its own `reqwest::Client` through `ClientBuilder::tls_backend_preconfigured(rustls::ClientConfig)`, and uses it only for requests to that origin. Proposal: a map from origin to client, rebuilt whenever the pin store changes.
+`Api` holds two clients, both built from one `base()` builder (`api.rs:107-126`): redirects off, the app's user agent and a 10 s connect timeout.
+
+| Client | Settings | Used for |
+| --- | --- | --- |
+| `http` | 30 s total timeout | Discovery probe, token exchange, revoke and every relay read and write |
+| `stream_http` | 90 s read timeout, no total timeout | The chat stream (`api.rs:270`) |
+
+These two are the only HTTP clients in the desktop host: no other `reqwest::Client` or `ClientBuilder` exists under `apps/desktop/src-tauri/src` on `dev`.
+
+- **Pinned pair.** For each pinned origin, the host builds a pinned **pair**, `http` and `stream_http`, from the same `base()` with the same settings, plus `ClientBuilder::tls_backend_preconfigured(rustls::ClientConfig)` carrying the pinned verifier. Every request to that origin, the stream included, goes through that origin's pair.
+- **Unpinned origins.** These keep the default pair unchanged.
+- **One factory.** Proposal: one factory function in `auth/api.rs` builds every client, pinned or not, and holds a map from origin to pair that is rebuilt whenever the pins change. A test fails if `reqwest::Client::builder` or `ClientBuilder` appears anywhere else under `src/`, so a later client cannot skip the pin (§10).
+- **No shared TLS state.** Each pinned origin gets a **fresh** `rustls::ClientConfig`, with its own session-resumption store, and its own `reqwest::Client`, with its own connection pool. A resumed TLS session skips certificate verification, so a session or connection set up without the pin must never be reused under it, or the reverse.
 
 reqwest recognises a preconfigured config only when it is built with **the same `rustls` version reqwest uses**; otherwise the backend becomes "unknown" (`client.rs:2209`). The direct dependency is therefore `rustls = 0.23` with `default-features = false` and only the `aws_lc_rs` feature that reqwest's `rustls` feature already turns on, so no second crypto provider is compiled in.
 
@@ -61,13 +74,29 @@ reqwest recognises a preconfigured config only when it is built with **the same 
 
 A certificate the server merely appends does not count. The pin must match a certificate on a path that webpki verified from the leaf, for this server name and at this time. That stops a server from adding the pinned CA beside an unrelated chain.
 
-**Expiry of the pinned CA.** webpki checks the validity of each certificate on the path (`verify_cert.rs:75` and `:391`), but a trust anchor carries no validity, so a pinned CA used as the anchor is not time-checked there. Expiry is owned by the base verifier, which checks the whole chain the server sent. The pin check also reads the pinned certificate's `notAfter` with the X.509 parser (§11) and refuses after it, so the expired-CA test does not depend on the platform.
+**Validity of the pinned CA.** webpki checks the validity of each certificate on the path (`verify_cert.rs:75` and `:391`), but a trust anchor carries no validity, so a pinned CA used as the anchor is not time-checked there. The base verifier cannot be relied on for this either: on Windows and macOS the platform builds its own chain, and it may use a renewed copy of the CA from its store, or one fetched through AIA, instead of the certificate the server sent. The pin check therefore checks validity itself:
+- **Which certificate.** The presented certificate whose SPKI matched the pin, on the path webpki verified. The store keeps only hashes (§8), so this is the only copy with dates.
+- **What.** Both `notBefore` and `notAfter`, read with the X.509 parser (§11). The check refuses before `notBefore` and after `notAfter`.
+- **Which clock.** The `now` rustls passes to `verify_server_cert`, which is the device clock. The platform verifier hands that same `now` to the operating system (rustls-platform-verifier 0.7: `pTime` on Windows, `windows.rs:440`; `SecTrustSetVerifyDate` on macOS, `apple.rs:143`; webpki on Linux).
+- **Skew.** None, which is the same rule those verifiers apply: the validity period is compared with `now` directly.
+
+In tests, the same check gets a fixed `UnixTime`, so fixtures and the real check run the same code.
 
 **Decided (decision 1):** ship A. The disclosure and confirmation windows show which certificates can be pinned. When the server sends no CA certificate, the checkbox explains that this server cannot be pinned yet. Add B only if real private-CA servers need it, as a separate reviewed change.
 
 ### 4.3 Mismatch
 
 Suppose a pinned origin's chain is trusted by the operating system but does not go through the pin. The connection fails before any request is sent. Proposal: the host fails with a new `AuthFailure` code `certificate-changed`, and the native window in §6.3 opens.
+
+### 4.4 The browser leg cannot be pinned
+
+Sign-in opens the authorize page in the system browser (`session.rs:817`, opened at `:843`). The browser makes its own connection, which the host cannot pin. An interceptor that the operating system trusts could therefore serve its own login page there and capture what the person types. PKCE protects the code exchange, which the host makes on the pinned client, but not the page.
+
+To narrow that gap, `SessionManager::begin` makes a **pinned preflight** before the browser opens. Proposal: a `GET` of the origin's discovery path on the pinned pair, with no credentials.
+- If the pin does not match, sign-in stops with the mismatch state (`certificate-changed`, §6.3), and the browser does not open.
+- If the preflight passes, the browser opens.
+
+The browser's own connection is still outside the pin, and the docs say so plainly. The preflight shows only that the host saw the pinned CA a moment earlier; it does not bind what the browser later receives.
 
 ## 5. Policy and precedence
 
@@ -128,10 +157,10 @@ The window shows the origin, the pinned hash and the hash now presented, and it 
 ## 8. Storage
 
 - **File.** Proposal: the app data file `tls-pins.json`, next to the existing tombstones file (`auth_commands.rs`). Only the host writes it.
-- **Entries.** At most 20. Each holds the origin, the SPKI hash, the CA subject (cleaned as in §6) and the time it was pinned.
-- **Tampering.** Editing the file can only remove a pin, which returns the server to operating-system trust, or add one, which refuses connections to that server. It can never add trust, so the file is not kept in the secure store.
+- **Entries.** At most 20 origins. Each holds the origin and its set of 1 to 3 pins. Each pin holds the SPKI hash, the CA subject (cleaned as in §6) and the time it was pinned. Confirming a new CA for an origin that already has a pin adds it to the set; removal works per pin or for the whole origin.
+- **Tampering.** Editing the file can only remove pins, which returns the server to operating-system trust, or add one. An added pin either refuses connections to that server or, inside a set, accepts one more CA that the operating system already trusts. It can never add trust beyond the operating system's, so the file is not kept in the secure store.
 
-An administrator's pin is never written to the file; it is read from the policy at each start.
+An administrator's pins are never written to the file; they are read from the policy at each start. When both exist for an origin, the administrator's set is used and the person's is not applied.
 
 ## 9. Trace
 
@@ -143,13 +172,19 @@ Fixtures are a test root, an intermediate and leaves made with `openssl` by a ch
 
 - Pin form: the `openssl` test vector.
 - A wrong SPKI pin is refused, even though the base verifier accepts.
-- An expired pinned CA is refused.
+- A pinned CA that is expired, or not yet valid, is refused at the given `now`, even when the base verifier accepts.
+- A pin equal to the leaf's own key never matches.
+- In a set of pins, any one matching is accepted, and none matching is refused. Zero pins, four pins, a duplicate, and the `sha256//` form are each refused.
 - A host-name mismatch under the pinned CA is refused.
 - A leaf renewal under the same CA is accepted, with no prompt.
 - A pinned CA appended beside an unrelated chain is refused.
 - A leaf-only chain gives "cannot be pinned" (candidate A).
 - The base verifier refusing wins over a matching pin.
-- Other origins are unchanged: the default client is still the one from `api.rs:110`, and a pinned origin's client is used only for that origin.
+- Every client to a pinned origin is pinned: a relay read **and the chat stream** to a pinned origin through an interceptor CA are both refused.
+- Only the factory builds clients: a test fails if `reqwest::Client::builder` or `ClientBuilder` appears elsewhere under `src/`.
+- A pinned origin's TLS session is not resumed from the default clients, and the reverse: each has its own `ClientConfig`.
+- Other origins are unchanged: the default pair keeps its settings, and a pinned origin's pair is used only for that origin.
+- The pinned preflight in `begin`: a mismatch stops sign-in with `certificate-changed`, and the browser does not open.
 - The recording verifier rejects, and the fake server receives no request bytes.
 - Untrusted text is cleaned (control, newline and bidi characters, and length).
 - Precedence: an administrator's pin over the person's; `AllowUserCertificateTrust = false`; capability `off` removes the person's pin only.
@@ -188,8 +223,8 @@ End to end: a local server signed by a private CA, on each desktop system, with 
 
 | Criterion | Under a narrowing pin |
 | --- | --- |
-| Invariant: per origin, CA or SPKI, never the leaf, never global | Kept (§3). "Applies to every connection for that server" holds, because authorize, token and API share the origin (§2) |
-| Browser leg: check with the operating-system verifier, stop if untrusted | Kept. It is now the disclosure path (§6.1), not a precondition for adding trust |
+| Invariant: per origin, CA or SPKI, never the leaf, never global | Kept (§3). "Applies to every connection for that server" holds for every connection the host makes: both clients, the chat stream included (§4.1). The system browser's connection is the exception, and it cannot be pinned (§4.4) |
+| Browser leg: check with the operating-system verifier, stop if untrusted | Kept. It is now the disclosure path (§6.1), not a precondition for adding trust. For a pinned origin, a pinned preflight runs before the browser opens, and a mismatch stops sign-in (§4.4) |
 | Trusted native UI | Kept (§6). The WebView requests and never answers |
 | Policy: build, then managed, then capability; `off` removes the pin and the next connection fails closed | `off` removes the narrowing. The next connection is then checked by the operating system alone; it does not fail closed. An administrator's pin is not lifted (decision 2) |
 | Pin mismatch fails closed and asks again | It fails closed. "Asks again" becomes: remove the pin in Settings, then pin again as a separate confirmation (decision 4) |
@@ -206,7 +241,13 @@ Decisions 1 to 4 were recorded on #112 by the controller on 2026-12-03. Decision
 2. **Decided:** capability `off` removes only the person's pins. An administrator's pin stays until the managed policy changes (§5).
 3. **Decided:** `AllowUserCertificateTrust` governs whether the person may set a narrowing pin (§5).
 4. **Decided:** on a pin mismatch, the window only explains. The pin is removed only in Settings, and re-pinning is a separate confirmation (§6.3).
-5. **Open, for the owner:** keeping D23's checkbox as a narrowing pin rather than added trust (§1).
+5. **Open, for the owner:** keeping D23's checkbox as a narrowing pin rather than added trust (§1). Slice 1 does not depend on it.
+
+The controller's ruling on the QA of this note (#112, 2026-12-03) adds the following:
+- every client to a pinned origin is pinned, the chat stream included, and a test guards the factory (§4.1);
+- the browser leg is stated as unpinned, with a pinned preflight before it (§4.4);
+- the pinned CA's `notBefore` and `notAfter` are checked against the device clock, with no skew (§4.2);
+- pins are a set of 1 to 3 (§3).
 
 ## 15. Parity
 
