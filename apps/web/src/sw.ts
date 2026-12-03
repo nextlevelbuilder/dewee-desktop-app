@@ -12,9 +12,27 @@ declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: Parameters<Contr
 const precache = new PrecacheController();
 precache.addToCacheList(self.__WB_MANIFEST);
 
-// An update waits until the person chooses Reload now (src/pwa.ts), which sends this message.
+// An update waits until the person chooses Reload now (src/pwa.ts), which sends SKIP_WAITING.
+// A page also asks a waiting worker whether it precaches the page's own entry script
+// (PRECACHES, answered on the port sent with it), to tell whether the page already runs the
+// waiting version. Asking this worker, not fetching `/sw.js`, keeps the question away from
+// the active worker: a fetch it serves just after SKIP_WAITING restarts it, and Chromium
+// then holds the waiting worker's activation until it is idle again, well past the page's
+// fallback.
 self.addEventListener("message", (event) => {
-  if (event.data?.type === "SKIP_WAITING") void self.skipWaiting();
+  const data: unknown = event.data;
+  if (typeof data !== "object" || data === null) return;
+  const { type, url } = data as { type?: unknown; url?: unknown };
+  if (type === "SKIP_WAITING") void self.skipWaiting();
+  if (type === "PRECACHES" && typeof url === "string") {
+    let listed = false;
+    try {
+      listed = precache.getCacheKeyForURL(new URL(url, self.location.href).href) !== undefined;
+    } catch {
+      /* not a URL: not listed */
+    }
+    event.ports[0]?.postMessage(listed);
+  }
 });
 
 // Routes match in the order they are registered, so this one comes before the precache:
