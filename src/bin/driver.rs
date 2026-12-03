@@ -33,28 +33,23 @@ mod win {
     use std::io::BufRead;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
-    use windows::core::{BOOL, BSTR};
-    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
         SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
     };
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
     use windows::Win32::UI::Accessibility::*;
     use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-        IsWindowVisible, PostMessageW, WM_CHAR,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW, WM_CHAR};
 
     static STOP: AtomicBool = AtomicBool::new(false);
     const PW_RENDERFULLCONTENT: u32 = 0x2;
-    const FIXTURE_CLASS: &str = "CuP0Fixture";
 
     struct Driver {
         uia: IUIAutomation,
@@ -74,57 +69,10 @@ mod win {
 
     type R<T> = Result<T, Fail>;
 
-    #[derive(Clone, Copy)]
-    struct Probe {
-        fg: isize,
-        cursor: (i32, i32),
-        clip: u32,
-    }
+    use cu_p0_spike::winutil::{probe, window_pid};
 
-    fn probe() -> Probe {
-        // SAFETY: read-only queries of global UI state; nothing is changed.
-        unsafe {
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            Probe { fg: GetForegroundWindow().0 as isize, cursor: (pt.x, pt.y), clip: GetClipboardSequenceNumber() }
-        }
-    }
-
-    fn window_pid(h: HWND) -> u32 {
-        let mut pid = 0u32;
-        // SAFETY: out-pointer to a local.
-        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-        pid
-    }
-
-    fn class_name(h: HWND) -> String {
-        let mut buf = [0u16; 128];
-        // SAFETY: buffer valid for its length.
-        let n = unsafe { GetClassNameW(h, &mut buf) };
-        String::from_utf16_lossy(&buf[..n.max(0) as usize])
-    }
-
-    /// The fixture's visible top-level window for `pid`.
     fn top_window(pid: u32) -> R<HWND> {
-        struct Search {
-            pid: u32,
-            found: Option<HWND>,
-        }
-        unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
-            // SAFETY: lp is the &mut Search passed below, alive for the call.
-            let s = unsafe { &mut *(lp.0 as *mut Search) };
-            // SAFETY: read-only window queries.
-            if window_pid(h) == s.pid && unsafe { IsWindowVisible(h) }.as_bool() && class_name(h) == FIXTURE_CLASS {
-                s.found = Some(h);
-                return BOOL(0);
-            }
-            BOOL(1)
-        }
-        let mut s = Search { pid, found: None };
-        // SAFETY: the callback only touches `s`, which outlives the call. EnumWindows
-        // reports an error when the callback stops early, which is the success case.
-        let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut s as *mut Search as isize)) };
-        s.found.ok_or_else(|| Fail("no_window", format!("no fixture window for pid {pid}")))
+        cu_p0_spike::winutil::top_window(pid).ok_or_else(|| Fail("no_window", format!("no fixture window for pid {pid}")))
     }
 
     impl Driver {
@@ -454,7 +402,8 @@ mod win {
             let after = probe();
             let mut out = json!({"id": cmd["id"], "op": cmd["op"], "t_start": t0, "dur_us": t1 - t0,
                 "fg_before": before.fg, "fg_after": after.fg,
-                "cursor_moved": before.cursor != after.cursor, "clip_changed": before.clip != after.clip});
+                "cursor_moved": before.cursor != after.cursor, "cursor_after": [after.cursor.0, after.cursor.1],
+                "clip_changed": before.clip != after.clip});
             match r {
                 Ok(v) => {
                     out["ok"] = json!(true);

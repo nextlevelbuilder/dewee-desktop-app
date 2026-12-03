@@ -14,6 +14,10 @@ history with `dev`, adds nothing to `apps/desktop`, and must never be merged.
   control, and captures only the bound window with `PrintWindow`. It uses no `SendInput`, no
   `SetForegroundWindow`, no cursor moves and no clipboard. Before every effect it checks the
   grant (bound pid), the element's owning pid, whether a modal blocks the window, and the stop flag.
+- `cua_adapter`: the same typed protocol, backed by a pinned, separately built Cua Driver
+  (`cua-driver mcp` over stdio, started inside the harness's job). It applies only a pid scope
+  check, so Cua's own modal and stale-element behaviour is what gets measured. Build provenance
+  and opt-outs are in `results/README.md`.
 - `harness`: the supervisor. It proves the kill path first (Job Object terminate, supervisor
   death with a kill-on-close job, stdin watchdog) and aborts before any action if a child
   survives. It then runs the primitives, a simple workflow, the negative tests, stop under load
@@ -28,8 +32,10 @@ sequence are sampled around every action.
 ```sh
 cargo build --release --locked
 target/release/harness --out results.json [--scale 0.05]
+target/release/harness --provider cua --cua <path-to-cua-driver.exe> --home <empty-dir> --out results.json
 ```
 
 ## Results
 
-`results/` holds the raw JSON of each run. The comparative report on the plan branch interprets them.
+`results/` holds the raw JSON of each run. `results/README.md` lists which runs are reported. The comparative report on the ADR docs
+branch interprets them.

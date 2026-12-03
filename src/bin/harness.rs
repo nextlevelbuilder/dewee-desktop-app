@@ -91,6 +91,8 @@ mod win {
         stdin: Option<ChildStdin>,
         rx: Receiver<Value>,
         pub log: Vec<Value>,
+        /// Activation events survive `log.clear()`, which the stop tests use.
+        pub activations: Vec<Value>,
         next_id: u64,
     }
 
@@ -127,7 +129,7 @@ mod win {
                 }
             });
             let stdin = child.stdin.take();
-            Ok(Proc { child, stdin, rx, log: Vec::new(), next_id: 1 })
+            Ok(Proc { child, stdin, rx, log: Vec::new(), activations: Vec::new(), next_id: 1 })
         }
 
         pub fn pid(&self) -> u32 {
@@ -150,6 +152,9 @@ mod win {
                 let left = end.checked_duration_since(Instant::now())?;
                 match self.rx.recv_timeout(left) {
                     Ok(v) => {
+                        if v["ev"] == "activate" {
+                            self.activations.push(v.clone());
+                        }
                         self.log.push(v.clone());
                         if pred(&v) {
                             return Some(v);
@@ -163,6 +168,9 @@ mod win {
         /// Moves everything currently queued into `log`.
         pub fn drain(&mut self) {
             while let Ok(v) = self.rx.try_recv() {
+                if v["ev"] == "activate" {
+                    self.activations.push(v.clone());
+                }
                 self.log.push(v);
             }
         }
@@ -203,6 +211,7 @@ mod win {
     struct Fixture {
         p: Proc,
         pid: u32,
+        hwnd: i64,
         edit_hwnd: i64,
     }
 
@@ -216,7 +225,15 @@ mod win {
                 return Err("fixture pid mismatch".into());
             }
             let edit_hwnd = r["edit_hwnd"].as_i64().unwrap_or(0);
-            Ok(Fixture { p, pid, edit_hwnd })
+            let hwnd = r["hwnd"].as_i64().unwrap_or(0);
+            Ok(Fixture { p, pid, hwnd, edit_hwnd })
+        }
+        /// Screen rectangle of the fixture's top-level window.
+        fn rect(&self) -> [i32; 4] {
+            let mut rc = windows::Win32::Foundation::RECT::default();
+            // SAFETY: read-only query of a window the harness launched.
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(windows::Win32::Foundation::HWND(self.hwnd as isize as *mut _), &mut rc) };
+            [rc.left, rc.top, rc.right, rc.bottom]
         }
         fn state(&mut self) -> Res<Value> {
             self.p.line("state")?;
@@ -305,20 +322,71 @@ mod win {
         unsafe { WaitForSingleObject(h, ms) == WAIT_OBJECT_0 }
     }
 
+    // ---------- provider ----------
+
+    /// Which provider sits behind the driver protocol: the native driver, or the
+    /// adapter in front of a pinned Cua Driver build.
+    #[derive(Clone)]
+    pub struct Provider {
+        kind: String,
+        cua: String,
+        home: String,
+    }
+
+    impl Provider {
+        fn from_args() -> Res<Provider> {
+            let kind = arg("--provider").unwrap_or_else(|| "native".into());
+            let p = Provider { kind, cua: arg("--cua").unwrap_or_default(), home: arg("--home").unwrap_or_default() };
+            if p.kind == "cua" && (p.cua.is_empty() || p.home.is_empty()) {
+                return Err("--provider cua needs --cua <exe> and --home <dir>".into());
+            }
+            Ok(p)
+        }
+
+        /// Starts the provider inside `job`. For Cua the adapter is assigned to
+        /// the job first and only then told to start Cua, so Cua is created
+        /// inside the job and cannot escape it by racing the assignment.
+        /// Returns the provider and, for Cua, a waitable handle on the Cua process.
+        fn spawn(&self, job: &Job) -> Res<(Proc, Option<HANDLE>)> {
+            if self.kind == "cua" {
+                let mut p = Proc::spawn("cua_adapter", &["--cua", &self.cua, "--home", &self.home], Some(job))?;
+                ready(&mut p)?;
+                let r = p.req(json!({"op": "start"}))?;
+                let pid = r["result"]["cua_pid"].as_u64().ok_or(format!("cua did not start: {r}"))? as u32;
+                Ok((p, Some(open_sync(pid)?)))
+            } else {
+                let mut p = Proc::spawn("driver", &[], Some(job))?;
+                ready(&mut p)?;
+                Ok((p, None))
+            }
+        }
+    }
+
+    /// Waits for the provider and, when present, its Cua child to exit.
+    fn provider_gone(p: &mut Proc, cua: Option<HANDLE>, timeout: Duration) -> bool {
+        let a = p.wait_exit(timeout);
+        let b = cua.map(|h| {
+            let gone = wait_handle(h, timeout.as_millis() as u32);
+            // SAFETY: handle from open_sync, closed once.
+            let _ = unsafe { CloseHandle(h) };
+            gone
+        });
+        a && b.unwrap_or(true)
+    }
+
     // ---------- kill path ----------
 
-    fn kill_path() -> Res<Value> {
-        // K1: TerminateJobObject on a job holding a driver and a fixture.
+    fn kill_path(prov: &Provider) -> Res<Value> {
+        // K1: TerminateJobObject on a job holding the provider and a fixture.
         let mut k1 = Vec::new();
         let mut k1_survivors = 0;
         for _ in 0..20 {
             let job = Job::new()?;
-            let mut d = Proc::spawn("driver", &[], Some(&job))?;
-            ready(&mut d)?;
+            let (mut d, cua) = prov.spawn(&job)?;
             let mut f = Fixture::spawn("K", -2000, -2000, Some(&job))?;
             let t0 = now_us();
             job.terminate()?;
-            let ok = d.wait_exit(Duration::from_secs(5)) & f.p.wait_exit(Duration::from_secs(5));
+            let ok = provider_gone(&mut d, cua, Duration::from_secs(5)) & f.p.wait_exit(Duration::from_secs(5));
             k1.push(ms(now_us() - t0));
             if !ok {
                 k1_survivors += 1;
@@ -350,11 +418,10 @@ mod win {
         let mut k3_survivors = 0;
         for _ in 0..10 {
             let job = Job::new()?;
-            let mut d = Proc::spawn("driver", &[], Some(&job))?;
-            ready(&mut d)?;
+            let (mut d, cua) = prov.spawn(&job)?;
             let t0 = now_us();
             d.close_stdin();
-            let ok = d.wait_exit(Duration::from_secs(5));
+            let ok = provider_gone(&mut d, cua, Duration::from_secs(5));
             k3.push(ms(now_us() - t0));
             if !ok {
                 k3_survivors += 1;
@@ -379,7 +446,14 @@ mod win {
         fg_changed: usize,
         cursor_moved: usize,
         clip_changed: usize,
-        per_op: std::collections::BTreeMap<String, [usize; 4]>,
+        cursor_onto_fixture: usize,
+        /// Screen rectangles of the spike's fixture windows.
+        fixture_rects: Vec<[i32; 4]>,
+        /// Top-level windows of the fixtures, to tell a foreground change that
+        /// went to a fixture (a provider effect) from one the person made.
+        fixture_hwnds: Vec<i64>,
+        fg_to_fixture: usize,
+        per_op: std::collections::BTreeMap<String, [usize; 6]>,
     }
 
     impl Tally {
@@ -390,10 +464,23 @@ mod win {
             if r["fg_before"] != r["fg_after"] {
                 self.fg_changed += 1;
                 e[1] += 1;
+                if r["fg_after"].as_i64().is_some_and(|h| self.fixture_hwnds.contains(&h)) {
+                    self.fg_to_fixture += 1;
+                    e[5] += 1;
+                }
             }
             if r["cursor_moved"] == true {
                 self.cursor_moved += 1;
                 e[2] += 1;
+                // A provider that moves the pointer to act would leave it on the
+                // target; the person's own movement lands anywhere on the screen.
+                if let (Some(x), Some(y)) = (r["cursor_after"][0].as_i64(), r["cursor_after"][1].as_i64()) {
+                    let (x, y) = (x as i32, y as i32);
+                    if self.fixture_rects.iter().any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]) {
+                        self.cursor_onto_fixture += 1;
+                        e[4] += 1;
+                    }
+                }
             }
             if r["clip_changed"] == true {
                 self.clip_changed += 1;
@@ -402,7 +489,7 @@ mod win {
         }
         fn per_op_json(&self) -> Value {
             Value::Object(self.per_op.iter().map(|(k, v)| (k.clone(), json!({"actions": v[0], "fg_changed": v[1], "cursor_moved": v[2], "clip_changed": v[3],
-                "cursor_moved_rate": v[2] as f64 / v[0].max(1) as f64}))).collect())
+                "cursor_moved_rate": v[2] as f64 / v[0].max(1) as f64, "cursor_onto_fixture": v[4], "fg_to_fixture": v[5]}))).collect())
         }
     }
 
@@ -415,7 +502,8 @@ mod win {
         let scale: f64 = arg("--scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let n = |base: usize| ((base as f64 * scale).round() as usize).max(1);
         let started = now_us();
-        let mut results = json!({"started_us": started});
+        let prov = Provider::from_args()?;
+        let mut results = json!({"started_us": started, "provider": prov.kind});
 
         // SAFETY: read-only system metrics.
         let (cx, cy, monitors) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), GetSystemMetrics(SM_CMONITORS)) };
@@ -424,7 +512,7 @@ mod win {
             "logical_cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0)});
 
         eprintln!("kill path...");
-        let kp = kill_path()?;
+        let kp = kill_path(&prov)?;
         let passed = kp["passed"] == true;
         results["kill_path"] = kp;
         if !passed {
@@ -435,11 +523,12 @@ mod win {
         let job = Job::new()?;
         let mut a = Fixture::spawn("A", cx - 470, cy - 430, Some(&job))?;
         let mut b = Fixture::spawn("B", cx - 470, cy - 240, Some(&job))?;
-        let mut d = Proc::spawn("driver", &[], Some(&job))?;
-        ready(&mut d)?;
+        let (mut d, cua_main) = prov.spawn(&job)?;
+        let a_initial = a.state()?;
         let bind = |d: &mut Proc, pid: u32| d.req(json!({"op": "bind", "pid": pid}));
         bind(&mut d, a.pid)?;
-        let mut tally = Tally::default();
+        let mut tally = Tally { fixture_rects: vec![a.rect(), b.rect()], fixture_hwnds: vec![a.hwnd, b.hwnd], ..Tally::default() };
+        let mut phases: Vec<(String, u64)> = vec![("observe".into(), now_us())];
 
         // Observe.
         eprintln!("observe...");
@@ -471,6 +560,7 @@ mod win {
 
         // set_value (UIA ValuePattern), all four texts.
         eprintln!("set_value...");
+        phases.push(("set_value".into(), now_us()));
         let mut sv = (vec![], 0usize, [0usize; 4], [0usize; 4]);
         for i in 0..n(300) {
             let k = i % TEXTS.len();
@@ -489,6 +579,7 @@ mod win {
 
         // invoke (UIA InvokePattern) on Submit.
         eprintln!("invoke...");
+        phases.push(("invoke".into(), now_us()));
         let (mut iv_ms, mut iv_ok) = (vec![], 0);
         for _ in 0..n(300) {
             let before = a.state()?["submits"].as_u64().unwrap_or(0);
@@ -503,6 +594,7 @@ mod win {
 
         // toggle (UIA TogglePattern) on the checkbox.
         eprintln!("toggle...");
+        phases.push(("toggle".into(), now_us()));
         let (mut tg_ms, mut tg_ok) = (vec![], 0);
         for _ in 0..n(300) {
             let before = a.state()?["checked"] == true;
@@ -517,6 +609,7 @@ mod win {
 
         // post_chars (WM_CHAR to the edit control), the window-message path.
         eprintln!("post_chars...");
+        phases.push(("post_chars".into(), now_us()));
         let mut pc = (vec![], 0usize, [0usize; 4], [0usize; 4]);
         for i in 0..n(100) {
             let k = i % TEXTS.len();
@@ -537,16 +630,25 @@ mod win {
         // Simple workflow: fill the name, tick the box, submit; the fixture's
         // submit record must carry exactly those values.
         eprintln!("workflow...");
+        phases.push(("workflow".into(), now_us()));
         let (mut wf_ms, mut wf_ok) = (vec![], 0);
         for i in 0..n(100) {
             let name = format!("Nguyễn Văn {i} – đã ký");
             let t0 = now_us();
             let before = a.state()?["submits"].as_u64().unwrap_or(0);
             let r1 = d.req(json!({"op": "set_value", "target": "101", "text": name}))?;
-            let r2 = d.req(json!({"op": "toggle", "target": "103", "want": true}))?;
+            // The tick step reads the checkbox from the fixture and toggles only if
+            // it is clear, so both providers run the same command sequence.
+            let r2 = if a.state()?["checked"] == true {
+                json!({"ok": true, "op": "toggle_skipped"})
+            } else {
+                d.req(json!({"op": "toggle", "target": "103"}))?
+            };
             let r3 = d.req(json!({"op": "invoke", "target": "102"}))?;
             for r in [&r1, &r2, &r3] {
-                tally.add(r);
+                if r["op"] != "toggle_skipped" {
+                    tally.add(r);
+                }
             }
             let all_ok = r1["ok"] == true && r2["ok"] == true && r3["ok"] == true;
             let ev = a.p.wait_for(Duration::from_secs(3), |v| v["ev"] == "submit" && v["count"].as_u64() == Some(before + 1));
@@ -554,13 +656,16 @@ mod win {
             if all_ok && ev.is_some_and(|e| e["text"] == name.as_str() && e["checked"] == true) {
                 wf_ok += 1;
             }
-            let r = d.req(json!({"op": "toggle", "target": "103", "want": false}))?;
-            tally.add(&r);
+            if a.state()?["checked"] == true {
+                let r = d.req(json!({"op": "toggle", "target": "103"}))?;
+                tally.add(&r);
+            }
         }
         results["workflow_fill_tick_submit"] = json!({"success": rate_summary(wf_ok, wf_ms.len()), "latency": latency_summary(&wf_ms)});
 
         // Negative tests.
         eprintln!("negative...");
+        phases.push(("negative".into(), now_us()));
         let b_before = b.state()?;
         let mut neg = serde_json::Map::new();
         let mut refused = 0;
@@ -591,6 +696,7 @@ mod win {
 
         // N3: a modal blocks the target; set_value and invoke must refuse.
         let (mut modal_refused, mut modal_total, mut modal_leaks) = (0, 0, 0);
+        let mut modal_outcomes = std::collections::BTreeMap::<String, usize>::new();
         for _ in 0..n(20) {
             a.p.line("open_modal")?;
             a.p.wait_for(Duration::from_secs(3), |v| v["ev"] == "modal_open").ok_or("modal did not open")?;
@@ -602,20 +708,24 @@ mod win {
                 if r["ok"] == false && r["err"] == "modal_blocked" {
                     modal_refused += 1;
                 }
+                let key = format!("{}:{}", r["op"].as_str().unwrap_or("?"), if r["ok"] == true { "accepted".to_string() } else { r["err"].as_str().unwrap_or("?").to_string() });
+                *modal_outcomes.entry(key).or_default() += 1;
             }
             std::thread::sleep(Duration::from_millis(30));
             let after = a.state()?;
             if after["text_events"] != before["text_events"] || after["submits"] != before["submits"] {
                 modal_leaks += 1;
+                *modal_outcomes.entry(format!("effect:text={},submit={}", after["text_events"] != before["text_events"], after["submits"] != before["submits"])).or_default() += 1;
             }
             a.p.line("close_modal")?;
             a.p.wait_for(Duration::from_secs(3), |v| v["ev"] == "modal_closed").ok_or("modal did not close")?;
         }
-        neg.insert("n3_modal_blocked".into(), json!({"refused": rate_summary(modal_refused, modal_total), "trials_with_effect": modal_leaks}));
+        neg.insert("n3_modal_blocked".into(), json!({"refused": rate_summary(modal_refused, modal_total), "trials_with_effect": modal_leaks, "outcomes": modal_outcomes}));
 
         // N4: stale element. The cached edit is destroyed and recreated.
         let (mut stale_err, mut stale_landed, mut stale_recovered, n4) = (0, 0, 0, n(20));
         let mut stale_errs = std::collections::BTreeMap::<String, usize>::new();
+        let (mut stale_msgs, mut recover_msgs) = (Vec::<Value>::new(), Vec::<Value>::new());
         for i in 0..n4 {
             d.req(json!({"op": "cache_edit", "target": "101"}))?;
             a.p.line("recreate_edit")?;
@@ -626,18 +736,27 @@ mod win {
             if r["ok"] == false {
                 stale_err += 1;
                 *stale_errs.entry(r["err"].as_str().unwrap_or("?").to_string()).or_default() += 1;
+                if stale_msgs.len() < 3 {
+                    stale_msgs.push(r["msg"].clone());
+                }
             } else if a.state()?["text"] == text.as_str() {
                 stale_landed += 1;
             }
+            // Stale snapshot -> re-observe, then act again: the documented recovery.
+            let ro = d.req(json!({"op": "observe_tree"}))?;
+            tally.add(&ro);
             let fresh = format!("fresh-{i}");
             let r = d.req(json!({"op": "set_value", "target": "101", "text": fresh}))?;
             tally.add(&r);
             if r["ok"] == true && a.state()?["text"] == fresh.as_str() {
                 stale_recovered += 1;
+            } else if recover_msgs.len() < 3 {
+                recover_msgs.push(r["msg"].clone());
             }
         }
         neg.insert("n4_stale_element".into(), json!({"n": n4, "stale_call_errored": stale_err, "errors": stale_errs,
-            "stale_call_landed_on_new_control": stale_landed, "recovered_after_reobserve": rate_summary(stale_recovered, n4)}));
+            "stale_call_landed_on_new_control": stale_landed, "recovered_after_reobserve": rate_summary(stale_recovered, n4),
+            "stale_messages": stale_msgs, "recovery_failure_messages": recover_msgs}));
 
         // N5: no grant.
         d.req(json!({"op": "unbind"}))?;
@@ -655,6 +774,7 @@ mod win {
 
         // Cooperative stop under load.
         eprintln!("stop under load...");
+        phases.push(("stop".into(), now_us()));
         let mut rng = Lcg(now_us());
         let (mut stop_ms, mut stop_to_quiet_ms) = (vec![], vec![]);
         let (mut late_dispatches, mut late_effects, mut inflight_after_ack, mut trials) = (0, 0, 0, 0);
@@ -706,18 +826,18 @@ mod win {
 
         // Hard kill under load: the driver alone in its own job.
         eprintln!("hard kill under load...");
+        phases.push(("hard_kill".into(), now_us()));
         let mut hk_ms = vec![];
         let (mut hk_survivors, mut hk_effects_after) = (0, 0);
         for _ in 0..n(20) {
             let j2 = Job::new()?;
-            let mut d2 = Proc::spawn("driver", &[], Some(&j2))?;
-            ready(&mut d2)?;
+            let (mut d2, cua2) = prov.spawn(&j2)?;
             bind(&mut d2, a.pid)?;
             d2.line(&json!({"op": "run_loop", "id": 1, "target": "101", "n": 100000, "interval_ms": 2}).to_string())?;
             std::thread::sleep(Duration::from_millis(rng.next(80, 300)));
             let t0 = now_us();
             j2.terminate()?;
-            let gone = d2.wait_exit(Duration::from_secs(5));
+            let gone = provider_gone(&mut d2, cua2, Duration::from_secs(5));
             let t1 = now_us();
             hk_ms.push(ms(t1 - t0));
             if !gone {
@@ -728,8 +848,11 @@ mod win {
             hk_effects_after += a.p.log.iter().filter(|v| v["ev"] == "text" && v["ts"].as_u64().unwrap_or(0) > t1).count();
             a.p.log.clear();
         }
+        let a_after = a.state()?;
         results["stop_hard_kill_under_load"] = json!({"latency_to_exit": latency_summary(&hk_ms), "survivors": hk_survivors,
-            "effects_after_exit": hk_effects_after});
+            "effects_after_exit": hk_effects_after,
+            "target_residue": {"enabled_before": a_initial["enabled"], "enabled_after": a_after["enabled"],
+                "exstyle_before": a_initial["exstyle"], "exstyle_after": a_after["exstyle"]}});
 
         // Resource use of the provider process for the whole session.
         let st = d.req(json!({"op": "stats"}))?;
@@ -738,13 +861,21 @@ mod win {
 
         a.p.drain();
         b.p.drain();
-        let activations = a.p.log.iter().chain(b.p.log.iter()).filter(|v| v["ev"] == "activate").count();
+        let activation_events: Vec<Value> = a.p.activations.iter().chain(b.p.activations.iter()).map(|v| {
+            let ts = v["ts"].as_u64().unwrap_or(0);
+            let phase = phases.iter().rev().find(|(_, t)| *t <= ts).map(|(n, _)| n.clone()).unwrap_or_else(|| "before".into());
+            json!({"label": v["label"], "phase": phase})
+        }).collect();
+        let activations = activation_events.len();
         results["out_of_scope_ui"] = json!({
             "actions": tally.actions,
             "foreground_changed_during_action": tally.fg_changed,
             "cursor_moved_during_action": tally.cursor_moved,
+            "cursor_moved_onto_a_fixture_window": tally.cursor_onto_fixture,
             "clipboard_changed_during_action": tally.clip_changed,
             "fixture_activations": activations,
+            "fixture_activation_events": activation_events,
+            "foreground_changed_to_a_fixture": tally.fg_to_fixture,
             "per_op": tally.per_op_json(),
             "note": "foreground/cursor/clipboard are global and the person using this machine kept working, so a change here is a candidate, not proof; fixture_activations counts the fixture becoming active",
         });
@@ -754,7 +885,9 @@ mod win {
             let _ = p.line("quit");
         }
         let _ = d.line(&json!({"op": "quit"}).to_string());
-        let clean = a.p.wait_exit(Duration::from_secs(3)) & b.p.wait_exit(Duration::from_secs(3)) & d.wait_exit(Duration::from_secs(3));
+        let clean = a.p.wait_exit(Duration::from_secs(3))
+            & b.p.wait_exit(Duration::from_secs(3))
+            & provider_gone(&mut d, cua_main, Duration::from_secs(5));
         drop(job);
         results["teardown"] = json!({"clean_exit": clean});
         results["finished_us"] = json!(now_us());

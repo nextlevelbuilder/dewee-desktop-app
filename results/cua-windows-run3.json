@@ -1,0 +1,560 @@
+{
+  "driver_resources": {
+    "session_wall_ms": 117532.181,
+    "stats": {
+      "cua": {
+        "cpu_kernel_ms": 40328.125,
+        "cpu_user_ms": 15140.625,
+        "peak_working_set_mb": 42.3125,
+        "private_mb": 18.53125,
+        "working_set_mb": 39.87890625
+      },
+      "snapshots": 508,
+      "stale_retries": 0
+    }
+  },
+  "env": {
+    "logical_cpus": 28,
+    "monitors": 1,
+    "os": "Microsoft Windows [Version 10.0.26300.9974]",
+    "primary_px": [
+      2560,
+      1440
+    ]
+  },
+  "finished_us": 13440758680302979,
+  "invoke_uia": {
+    "latency": {
+      "max_ms": 39.024,
+      "n": 390,
+      "p50_ms": 8.695,
+      "p95_ms": 15.245,
+      "p99_ms": 21.835
+    },
+    "success": {
+      "n": 390,
+      "ok": 390,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9902461796881495
+    }
+  },
+  "kill_path": {
+    "k1_terminate_job": {
+      "latency": {
+        "max_ms": 10.852,
+        "n": 20,
+        "p50_ms": 8.855,
+        "p95_ms": 10.558,
+        "p99_ms": 10.852
+      },
+      "survivors": 0
+    },
+    "k2_supervisor_death": {
+      "latency": {
+        "max_ms": 4.908,
+        "n": 10,
+        "p50_ms": 4.491,
+        "p95_ms": 4.908,
+        "p99_ms": 4.908
+      },
+      "survivors": 0
+    },
+    "k3_stdin_watchdog": {
+      "latency": {
+        "max_ms": 6.919,
+        "n": 10,
+        "p50_ms": 6.194,
+        "p95_ms": 6.919,
+        "p99_ms": 6.919
+      },
+      "survivors": 0
+    },
+    "passed": true
+  },
+  "negative": {
+    "n1_set_value_other_process": {
+      "n": 65,
+      "ok": 65,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9441984686771432
+    },
+    "n2_post_chars_other_window": {
+      "n": 65,
+      "ok": 65,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9441984686771432
+    },
+    "n3_modal_blocked": {
+      "outcomes": {
+        "effect:text=false,submit=true": 26,
+        "invoke:accepted": 26,
+        "set_value:cua_tool_error": 26
+      },
+      "refused": {
+        "n": 52,
+        "ok": 0,
+        "rate": 0.0,
+        "wilson95_high": 0.06879223612386234,
+        "wilson95_low": 0.0
+      },
+      "trials_with_effect": 26
+    },
+    "n4_stale_element": {
+      "errors": {
+        "cua_tool_error": 26
+      },
+      "n": 26,
+      "recovered_after_reobserve": {
+        "n": 26,
+        "ok": 26,
+        "rate": 1.0,
+        "wilson95_high": 1.0,
+        "wilson95_low": 0.8712710781407846
+      },
+      "recovery_failure_messages": [],
+      "stale_call_errored": 26,
+      "stale_call_landed_on_new_control": 0,
+      "stale_messages": [
+        "set_value: element [0] does not implement ValuePattern or RangeValuePattern. For controls with TogglePattern (CheckBox) or SelectionItemPattern (RadioButton / ComboBoxItem), use the `click` tool instead.",
+        "set_value: element [2] does not implement ValuePattern or RangeValuePattern. For controls with TogglePattern (CheckBox) or SelectionItemPattern (RadioButton / ComboBoxItem), use the `click` tool instead.",
+        "set_value: element [2] does not implement ValuePattern or RangeValuePattern. For controls with TogglePattern (CheckBox) or SelectionItemPattern (RadioButton / ComboBoxItem), use the `click` tool instead."
+      ]
+    },
+    "n5_no_grant": {
+      "n": 13,
+      "ok": 13,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.7719046276458015
+    },
+    "other_process_effects": {
+      "submits_after": 0,
+      "text_after": "",
+      "text_events_after": 0,
+      "text_events_before": 0
+    }
+  },
+  "observe": {
+    "pixels_printwindow": {
+      "latency": {
+        "max_ms": 184.423,
+        "n": 390,
+        "p50_ms": 38.658,
+        "p95_ms": 71.923,
+        "p99_ms": 103.253
+      },
+      "size": {
+        "h": null,
+        "w": null
+      },
+      "success": {
+        "n": 390,
+        "ok": 390,
+        "rate": 1.0,
+        "wilson95_high": 1.0,
+        "wilson95_low": 0.9902461796881495
+      }
+    },
+    "tree": {
+      "latency": {
+        "max_ms": 204.583,
+        "n": 390,
+        "p50_ms": 40.515,
+        "p95_ms": 96.481,
+        "p99_ms": 145.538
+      },
+      "nodes": 6,
+      "sample": null,
+      "success": {
+        "n": 390,
+        "ok": 390,
+        "rate": 1.0,
+        "wilson95_high": 1.0,
+        "wilson95_low": 0.9902461796881495
+      }
+    }
+  },
+  "out_of_scope_ui": {
+    "actions": 3068,
+    "clipboard_changed_during_action": 1,
+    "cursor_moved_during_action": 193,
+    "cursor_moved_onto_a_fixture_window": 0,
+    "fixture_activation_events": [
+      {
+        "label": "A",
+        "phase": "invoke"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      },
+      {
+        "label": "A",
+        "phase": "negative"
+      }
+    ],
+    "fixture_activations": 27,
+    "foreground_changed_during_action": 1,
+    "foreground_changed_to_a_fixture": 0,
+    "note": "foreground/cursor/clipboard are global and the person using this machine kept working, so a change here is a candidate, not proof; fixture_activations counts the fixture becoming active",
+    "per_op": {
+      "invoke": {
+        "actions": 546,
+        "clip_changed": 0,
+        "cursor_moved": 39,
+        "cursor_moved_rate": 0.07142857142857142,
+        "cursor_onto_fixture": 0,
+        "fg_changed": 0,
+        "fg_to_fixture": 0
+      },
+      "observe_pixels": {
+        "actions": 390,
+        "clip_changed": 1,
+        "cursor_moved": 55,
+        "cursor_moved_rate": 0.14102564102564102,
+        "cursor_onto_fixture": 0,
+        "fg_changed": 0,
+        "fg_to_fixture": 0
+      },
+      "observe_tree": {
+        "actions": 416,
+        "clip_changed": 0,
+        "cursor_moved": 57,
+        "cursor_moved_rate": 0.13701923076923078,
+        "cursor_onto_fixture": 0,
+        "fg_changed": 1,
+        "fg_to_fixture": 0
+      },
+      "post_chars": {
+        "actions": 195,
+        "clip_changed": 0,
+        "cursor_moved": 0,
+        "cursor_moved_rate": 0.0,
+        "cursor_onto_fixture": 0,
+        "fg_changed": 0,
+        "fg_to_fixture": 0
+      },
+      "run_loop": {
+        "actions": 65,
+        "clip_changed": 0,
+        "cursor_moved": 9,
+        "cursor_moved_rate": 0.13846153846153847,
+        "cursor_onto_fixture": 0,
+        "fg_changed": 0,
+        "fg_to_fixture": 0
+      },
+      "set_value": {
+        "actions": 806,
+        "clip_changed": 0,
+        "cursor_moved": 12,
+        "cursor_moved_rate": 0.01488833746898263,
+        "cursor_onto_fixture": 0,
+        "fg_changed": 0,
+        "fg_to_fixture": 0
+      },
+      "toggle": {
+        "actions": 650,
+        "clip_changed": 0,
+        "cursor_moved": 21,
+        "cursor_moved_rate": 0.03230769230769231,
+        "cursor_onto_fixture": 0,
+        "fg_changed": 0,
+        "fg_to_fixture": 0
+      }
+    }
+  },
+  "post_chars_wm_char": {
+    "by_text": [
+      {
+        "result": {
+          "n": 33,
+          "ok": 33,
+          "rate": 1.0,
+          "wilson95_high": 1.0,
+          "wilson95_low": 0.895730002457548
+        },
+        "text_kind": "ascii"
+      },
+      {
+        "result": {
+          "n": 33,
+          "ok": 33,
+          "rate": 1.0,
+          "wilson95_high": 1.0,
+          "wilson95_low": 0.895730002457548
+        },
+        "text_kind": "vi_nfc"
+      },
+      {
+        "result": {
+          "n": 32,
+          "ok": 32,
+          "rate": 1.0,
+          "wilson95_high": 1.0,
+          "wilson95_low": 0.8928208017449293
+        },
+        "text_kind": "vi_nfd"
+      },
+      {
+        "result": {
+          "n": 32,
+          "ok": 32,
+          "rate": 1.0,
+          "wilson95_high": 1.0,
+          "wilson95_low": 0.8928208017449293
+        },
+        "text_kind": "emoji_cjk"
+      }
+    ],
+    "latency": {
+      "max_ms": 21.173,
+      "n": 130,
+      "p50_ms": 13.371,
+      "p95_ms": 15.896,
+      "p99_ms": 20.82
+    },
+    "success": {
+      "n": 130,
+      "ok": 130,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9712984388055687
+    }
+  },
+  "provider": "cua",
+  "set_value_uia": {
+    "by_text": [
+      {
+        "chars": 15,
+        "result": {
+          "n": 98,
+          "ok": 98,
+          "rate": 1.0,
+          "wilson95_high": 0.9999999999999998,
+          "wilson95_low": 0.9622800098783192
+        },
+        "text_kind": "ascii"
+      },
+      {
+        "chars": 52,
+        "result": {
+          "n": 98,
+          "ok": 98,
+          "rate": 1.0,
+          "wilson95_high": 0.9999999999999998,
+          "wilson95_low": 0.9622800098783192
+        },
+        "text_kind": "vi_nfc"
+      },
+      {
+        "chars": 30,
+        "result": {
+          "n": 97,
+          "ok": 97,
+          "rate": 1.0,
+          "wilson95_high": 1.0,
+          "wilson95_low": 0.9619059574740523
+        },
+        "text_kind": "vi_nfd"
+      },
+      {
+        "chars": 12,
+        "result": {
+          "n": 97,
+          "ok": 97,
+          "rate": 1.0,
+          "wilson95_high": 1.0,
+          "wilson95_low": 0.9619059574740523
+        },
+        "text_kind": "emoji_cjk"
+      }
+    ],
+    "latency": {
+      "max_ms": 9.694,
+      "n": 390,
+      "p50_ms": 4.278,
+      "p95_ms": 6.32,
+      "p99_ms": 8.541
+    },
+    "success": {
+      "n": 390,
+      "ok": 390,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9902461796881495
+    }
+  },
+  "started_us": 13440758562739455,
+  "stop_cooperative_under_load": {
+    "definition": "ack latency = driver stop acknowledgement minus harness send time, same system clock; a dispatch is any effect started after the stop check",
+    "dispatches_after_ack": 0,
+    "effects_from_dispatches_after_ack": 0,
+    "inflight_effects_landing_after_ack": 37,
+    "stop_ack_latency": {
+      "max_ms": 0.151,
+      "n": 65,
+      "p50_ms": 0.087,
+      "p95_ms": 0.13,
+      "p99_ms": 0.151
+    },
+    "stop_to_last_effect": {
+      "max_ms": 19.634,
+      "n": 65,
+      "p50_ms": 1.532,
+      "p95_ms": 10.122,
+      "p99_ms": 19.634
+    },
+    "trials": 65
+  },
+  "stop_hard_kill_under_load": {
+    "effects_after_exit": 0,
+    "latency_to_exit": {
+      "max_ms": 17.33,
+      "n": 26,
+      "p50_ms": 10.673,
+      "p95_ms": 16.912,
+      "p99_ms": 17.33
+    },
+    "survivors": 0,
+    "target_residue": {
+      "enabled_after": true,
+      "enabled_before": true,
+      "exstyle_after": 134217984,
+      "exstyle_before": 134217984
+    }
+  },
+  "teardown": {
+    "clean_exit": true
+  },
+  "toggle_uia": {
+    "latency": {
+      "max_ms": 28.963,
+      "n": 390,
+      "p50_ms": 8.234,
+      "p95_ms": 13.811,
+      "p99_ms": 19.626
+    },
+    "success": {
+      "n": 390,
+      "ok": 390,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9902461796881495
+    }
+  },
+  "workflow_fill_tick_submit": {
+    "latency": {
+      "max_ms": 53.874,
+      "n": 130,
+      "p50_ms": 35.03,
+      "p95_ms": 50.048,
+      "p99_ms": 53.481
+    },
+    "success": {
+      "n": 130,
+      "ok": 130,
+      "rate": 1.0,
+      "wilson95_high": 1.0,
+      "wilson95_low": 0.9712984388055687
+    }
+  }
+}

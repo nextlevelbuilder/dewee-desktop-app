@@ -73,6 +73,74 @@ pub fn rate_summary(ok: usize, n: usize) -> serde_json::Value {
     })
 }
 
+/// Window and global-UI helpers shared by the native driver and the Cua adapter.
+#[cfg(windows)]
+pub mod winutil {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    pub const FIXTURE_CLASS: &str = "CuP0Fixture";
+
+    /// Global UI state sampled around every action: foreground window, cursor
+    /// position and clipboard sequence number. Read-only.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct Probe {
+        pub fg: isize,
+        pub cursor: (i32, i32),
+        pub clip: u32,
+    }
+
+    pub fn probe() -> Probe {
+        // SAFETY: read-only queries of global UI state; nothing is changed.
+        unsafe {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            Probe { fg: GetForegroundWindow().0 as isize, cursor: (pt.x, pt.y), clip: GetClipboardSequenceNumber() }
+        }
+    }
+
+    pub fn window_pid(h: HWND) -> u32 {
+        let mut pid = 0u32;
+        // SAFETY: out-pointer to a local.
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        pid
+    }
+
+    pub fn class_name(h: HWND) -> String {
+        let mut buf = [0u16; 128];
+        // SAFETY: buffer valid for its length.
+        let n = unsafe { GetClassNameW(h, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    /// The fixture's visible top-level window owned by `pid`, if any.
+    pub fn top_window(pid: u32) -> Option<HWND> {
+        struct Search {
+            pid: u32,
+            found: Option<HWND>,
+        }
+        unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
+            // SAFETY: lp is the &mut Search passed below, alive for the call.
+            let s = unsafe { &mut *(lp.0 as *mut Search) };
+            // SAFETY: read-only window query.
+            if window_pid(h) == s.pid && unsafe { IsWindowVisible(h) }.as_bool() && class_name(h) == FIXTURE_CLASS {
+                s.found = Some(h);
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+        let mut s = Search { pid, found: None };
+        // SAFETY: the callback only touches `s`, which outlives the call. EnumWindows
+        // reports an error when the callback stops early, which is the success case.
+        let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut s as *mut Search as isize)) };
+        s.found
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

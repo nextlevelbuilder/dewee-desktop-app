@@ -34,7 +34,7 @@ mod win {
     use windows::Win32::UI::HiDpi::{
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     const ID_EDIT: i32 = 101;
@@ -115,8 +115,16 @@ mod win {
             let s = s.borrow();
             let text = s.edit.map(window_text).unwrap_or_default();
             let chk = s.check.map(checked).unwrap_or(false);
+            // Enabled state and extended style of the main window, so a provider
+            // that changes them and fails to restore them (for example when it is
+            // killed mid-action) leaves visible residue.
+            // SAFETY: read-only queries of our own window.
+            let (enabled, exstyle) = s.main.map(|m| unsafe {
+                (IsWindowEnabled(m).as_bool(), GetWindowLongPtrW(m, GWL_EXSTYLE) as i64)
+            }).unwrap_or((false, 0));
             emit(&json!({"ev": "state", "label": s.label, "text": text, "checked": chk,
-                "submits": s.submits, "text_events": s.text_events, "modal": s.modal.is_some(), "ts": now_us()}));
+                "submits": s.submits, "text_events": s.text_events, "modal": s.modal.is_some(),
+                "enabled": enabled, "exstyle": exstyle, "ts": now_us()}));
         });
     }
 
