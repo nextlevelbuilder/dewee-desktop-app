@@ -18,6 +18,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { type AppStatusEvent, INITIAL_APP_STATUS, reduceAppStatus, withAppStatus } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
+import { type SignInAdapter, SignInAdapterProvider } from "../start/sign-in-adapter";
+import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { type ChatState, chatReducer, initialChatState, type RunState } from "./chat-reducer";
 import { discardUnsettled } from "./unsettled";
 import { type ChatTarget, parseRunStatus, RUN_RECHECK_FIRST_MS, RUN_RECHECK_MAX_MS, useChatSession } from "./use-chat-session";
@@ -62,6 +64,7 @@ function harness(
   caps: Partial<Record<FeatureId, Availability>> = LIVE,
   chatTarget = target,
   wrap: (t: Transport) => Transport = (t) => t,
+  adapter?: SignInAdapter,
 ) {
   const base = createFixtureTransport(handlers);
   const states = new Emitter<ConnectionState>();
@@ -72,7 +75,8 @@ function harness(
     states.emit(s);
   };
   const map = mutableCapabilities(caps);
-  useSession.getState().setSession({ id: "me", name: "Duy" }, null);
+  if (adapter) useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+  else useSession.getState().setSession({ id: "me", name: "Duy" }, null);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <RuntimeProvider
       runtime={{
@@ -84,7 +88,7 @@ function harness(
         openExternal: () => {},
       }}
     >
-      {children}
+      {adapter ? <SignInAdapterProvider adapter={adapter}>{children}</SignInAdapterProvider> : children}
     </RuntimeProvider>
   );
   const rendered = renderHook((t: ChatTarget) => useChatSession(t), { wrapper, initialProps: chatTarget });
@@ -447,6 +451,94 @@ describe("re-attaching to a run in flight", () => {
     expect(status).toHaveBeenCalledTimes(3);
   });
 
+  it("asks once when the conversation's owner moves to a verified key on the same account", async () => {
+    const fake = createFakeAdapter();
+    const status = answers(IDLE);
+    const { result } = harness(
+      { "chat.history": () => ({ messages: [] }), "chat.session.status": status },
+      LIVE,
+      target,
+      undefined,
+      fake.adapter,
+    );
+    await advance(0);
+    const before = result.current;
+    expect(status).toHaveBeenCalledTimes(1);
+    act(() => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT }));
+    await advance(RUN_RECHECK_MAX_MS * 2);
+    // The owner was retagged (verification finished), not a new opening.
+    expect(result.current).not.toBe(before);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it("never lets a refusal that answers after the person left stick to the conversation", async () => {
+    const second = "agent:a1:app:direct:u_1-2";
+    let refuse: (e: unknown) => void = () => {};
+    const status = vi.fn((params: unknown) => {
+      if ((params as { sessionKey: string }).sessionKey === second) return IDLE;
+      return status.mock.calls.length === 1 ? new Promise((_resolve, reject) => (refuse = reject)) : IDLE;
+    });
+    // A transport that cannot cancel: the late answer still arrives.
+    const deaf = (t: Transport): Transport => ({ ...t, request: (m, p, o) => t.request(m, p, { ...o, signal: undefined }) });
+    const { rerender } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status }, LIVE, target, deaf);
+    const askedOfFirst = () => status.mock.calls.filter((c) => (c[0] as { sessionKey: string }).sessionKey === target.sessionKey).length;
+    await advance(0);
+    rerender({ ...target, sessionKey: second });
+    await advance(0);
+    await act(async () => refuse(notFound("not_found")));
+    await advance(0);
+    rerender(target);
+    await advance(0);
+    expect(askedOfFirst()).toBe(2);
+  });
+
+  it("cancels a follow-up read in flight when the person leaves", async () => {
+    const signals: AbortSignal[] = [];
+    const status = vi.fn((_params: unknown, _emit: unknown, options?: { signal?: AbortSignal }) => {
+      if (status.mock.calls.length === 1) return RUNNING;
+      if (options?.signal) signals.push(options.signal);
+      return new Promise(() => {});
+    });
+    const { rerender } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status as FixtureHandler });
+    await advance(0);
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(signals[0]?.aborted).toBe(false);
+    rerender({ ...target, sessionKey: "agent:a1:app:direct:u_1-2" });
+    await advance(0);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("asks again when the first answer came for a run of this page that ended meanwhile", async () => {
+    let release: (v: unknown) => void = () => {};
+    let emitAgent: (event: string, payload: unknown) => void = () => {};
+    const down = new RpcError({ code: "UNAVAILABLE", message: "Down." });
+    const status = vi.fn(() => {
+      const n = status.mock.calls.length;
+      if (n === 1) throw down;
+      if (n === 2) return new Promise((resolve) => (release = resolve));
+      return IDLE;
+    });
+    const send: FixtureHandler = (_params, emit) => {
+      emitAgent = emit;
+      emit("agent", { type: "run.started", runId: "mine", sessionKey: target.sessionKey, agentId: "a1" });
+      return { runId: "mine" };
+    };
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    await advance(RUN_RECHECK_FIRST_MS - 1_000);
+    act(() => result.current.send("xin chào"));
+    await advance(1_000);
+    // Asked while this page's run was on screen; that run ends before the answer comes.
+    expect(status).toHaveBeenCalledTimes(2);
+    act(() => emitAgent("agent", { type: "run.completed", runId: "mine", sessionKey: target.sessionKey, agentId: "a1" }));
+    await act(async () => release(IDLE));
+    await advance(0);
+    expect(result.current.run).toBeNull();
+    await advance(10_000);
+    expect(status).toHaveBeenCalledTimes(3);
+  });
+
   it("asks again when a conversation whose read was refused is reopened", async () => {
     const second = "agent:a1:app:direct:u_1-2";
     const status = vi.fn((params: unknown) => {
@@ -485,6 +577,20 @@ describe("re-attaching to a run in flight", () => {
     await advance(1);
     expect(status).toHaveBeenCalledTimes(3);
     expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+  });
+
+  it("asks again after failed first reads at most 30 s apart", async () => {
+    const down = new RpcError({ code: "UNAVAILABLE", message: "Down." });
+    const status = answers(down, down, down, down, down, down, RUNNING);
+    harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    await advance(0);
+    let calls = 1;
+    for (const gap of [5_000, 10_000, 20_000, RUN_RECHECK_MAX_MS, RUN_RECHECK_MAX_MS, RUN_RECHECK_MAX_MS]) {
+      await advance(gap - 1);
+      expect(status).toHaveBeenCalledTimes(calls);
+      await advance(1);
+      expect(status).toHaveBeenCalledTimes(++calls);
+    }
   });
 
   it("stops asking again after a failed first read once this page starts its own run", async () => {
