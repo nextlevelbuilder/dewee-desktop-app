@@ -144,9 +144,11 @@ pub struct Api {
     pinned: Arc<RwLock<HashMap<String, PinnedClients>>>,
 }
 
-/// The only place a `reqwest` client is built (a test in `tests/capabilities.rs` holds
-/// this), so no client can skip an origin's pin. `tls` is a rustls config for that client
-/// alone; `None` lets reqwest use the operating system's verifier.
+/// The only place a `reqwest` client is built, so no client can skip an origin's pin:
+/// `clippy.toml` refuses client and TLS connector construction everywhere else, and a test
+/// in `tests/capabilities.rs` checks the source too. `tls` is a rustls config for that
+/// client alone; `None` lets reqwest use the operating system's verifier.
+#[allow(clippy::disallowed_methods)]
 fn build_client(kind: Kind, tls: Option<rustls::ClientConfig>) -> Result<reqwest::Client, String> {
     let user_agent = concat!("DeweeDesktop/", env!("CARGO_PKG_VERSION"));
     let mut builder = reqwest::Client::builder()
