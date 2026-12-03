@@ -129,8 +129,21 @@ describe("conversation list paging", () => {
 
   it("opens a conversation linked from a later page, reading on until it is listed", async () => {
     const list = pagedSessions({ "ws-a": ["s-0", "s-1", "s-2", "s-3", "s-4"] });
-    setup("/chat/s-4", list.handler);
+    let release: (() => void) | null = null;
+    const handler: FixtureHandler = (params, emit, options) => {
+      if ((params as { cursor?: string } | undefined)?.cursor !== "4") return list.handler(params, emit, options);
+      // The page holding it is slow to answer.
+      return new Promise((resolve) => {
+        release = () => resolve(list.handler(params, emit, options));
+      });
+    };
+    setup("/chat/s-4", handler);
     await flush(200);
+    expect(release).not.toBeNull();
+    // Not reported missing while the rest of the list is still being read.
+    expect(screen.queryByText("This room isn't available")).toBeNull();
+    act(() => release?.());
+    await flush(50);
     expect(await screen.findByRole("heading", { name: "Conversation s-4" })).toBeTruthy();
     expect(list.cursors).toEqual([undefined, "2", "4"]);
     expect(screen.queryByText("This room isn't available")).toBeNull();

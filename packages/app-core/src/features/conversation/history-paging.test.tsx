@@ -6,6 +6,7 @@ import {
   type FixtureHandler,
   memoryStorage,
   type RequestOptions,
+  RpcError,
   type Transport,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
@@ -81,9 +82,8 @@ describe("earlier pages in the chat state", () => {
     expect(ids(visibleMessages(s))).toEqual(["m3", "m4", "m5"]);
   });
 
-  it("drops earlier pages on a reset log, a new conversation, or when told to", () => {
+  it("drops earlier pages on a new conversation or when told to, and keeps them across newest reads", () => {
     const s = chatReducer(chatReducer(withHistory, { type: "pin", floor: "4" }), { type: "older", from: "4", messages: [msg("m3")] });
-    expect(chatReducer(s, { type: "history", messages: [msg("m0")], reset: true }).older).toBeUndefined();
     expect(chatReducer(s, { type: "history", messages: [msg("m4"), msg("m5"), msg("m6")] }).older?.messages).toHaveLength(1);
     expect(chatReducer(s, { type: "reset", owner: "o2" }).older).toBeUndefined();
     expect(chatReducer(s, { type: "dropOlder" }).older).toBeUndefined();
@@ -231,6 +231,52 @@ describe("useChatSession earlier messages", () => {
     // The held read started at 8 (a gap after #3 and before #8); it is read again from 4.
     await waitFor(() => expect(texts(result.current.messages)).toEqual(range(1, 10)));
     expect(log.calls.at(-1)).toMatchObject({ since: "4" });
+  });
+
+  it("checks an unconfirmed message against the same window the screen shows", async () => {
+    const log = pagedLog(7);
+    const send = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    const { result } = harness({ "chat.history": log.handler, "chat.send": send });
+    await waitFor(() => expect(result.current.older).toBeDefined());
+    await act(() => result.current.older?.load());
+    act(() => result.current.send("hello"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    const before = log.calls.length;
+    await act(() => result.current.retry(result.current.messages.at(-1)!.id));
+    const reads = log.calls.slice(before);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((c) => c.since === "4")).toBe(true);
+    expect(texts(result.current.messages).slice(0, 6)).toEqual(range(1, 6));
+  });
+
+  it("reads again from the kept start only once per answer, even when that read fails", async () => {
+    const log = pagedLog(7);
+    let held: (() => void) | null = null;
+    const handler: FixtureHandler = (params, emit, options) => {
+      const p = params as { since?: string; before?: string };
+      if (p.since) {
+        log.calls.push({ ...p });
+        throw new RpcError({ code: "PERMISSION_DENIED", message: "no" });
+      }
+      if (log.calls.length === 1 && !p.before) {
+        return new Promise((resolve) => {
+          held = () => resolve(log.handler(params, emit, options));
+        });
+      }
+      return log.handler(params, emit, options);
+    };
+    const { result } = harness({ "chat.history": handler });
+    await waitFor(() => expect(result.current.older).toBeDefined());
+    log.setLength(11);
+    act(() => void result.current.reloadHistory());
+    await waitFor(() => expect(held).not.toBeNull());
+    await act(() => result.current.older?.load());
+    act(() => held?.());
+    await waitFor(() => expect(log.calls.filter((c) => c.since)).toHaveLength(1));
+    await act(() => new Promise((r) => setTimeout(r, 200)));
+    expect(log.calls.filter((c) => c.since)).toHaveLength(1);
   });
 
   it("drops earlier pages when the conversation's log was reset", async () => {
@@ -390,16 +436,19 @@ describe("MessageList earlier messages", () => {
     try {
       const view = render(list([msg("m4"), msg("m5"), msg("m6"), msg("m7"), msg("m8")], control()));
       const log = screen.getByRole("region", { name: "Messages" });
-      // The reader scrolled up to the top, to the earliest message.
-      log.scrollTop = 0;
+      // The reader scrolled up near the top, half of the earliest message in view.
+      log.scrollTop = 50;
       fireEvent.scroll(log);
       view.rerender(list([msg("m1"), msg("m2"), msg("m3"), msg("m4"), msg("m5"), msg("m6"), msg("m7"), msg("m8")], control()));
       // Three messages (300px) were added above: m4 stays where it was.
-      expect(log.scrollTop).toBe(300);
+      expect(log.scrollTop).toBe(350);
       // A message added at the end (the reader is not at the bottom) moves nothing.
       log.scrollTop = 120;
       fireEvent.scroll(log);
       view.rerender(list([msg("m1"), msg("m2"), msg("m3"), msg("m4"), msg("m5"), msg("m6"), msg("m7"), msg("m8"), msg("m9")], control()));
+      expect(log.scrollTop).toBe(120);
+      // Another set of messages altogether (the log started over) is not anchored to the last.
+      view.rerender(list([msg("x0"), msg("x1")], control()));
       expect(log.scrollTop).toBe(120);
     } finally {
       if (height) Object.defineProperty(HTMLElement.prototype, "scrollHeight", height);

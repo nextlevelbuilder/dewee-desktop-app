@@ -140,7 +140,6 @@ export function useChatSession(target: ChatTarget | null) {
   });
   const headRef = useRef(history.data);
   headRef.current = history.data;
-  const resetApplied = useRef<HistoryPage | undefined>(undefined);
   const refetchedFor = useRef<HistoryPage | undefined>(undefined);
 
   const historyShown = useRetryInPlace({ ...history, queryKey: historyOptions.queryKey });
@@ -214,13 +213,13 @@ export function useChatSession(target: ChatTarget | null) {
 
   // Re-applied after every reset too: the query key may not change when the owner does.
   useEffect(() => {
-    const data = history.data;
-    if (!data || !state.owner) return;
-    // A reset drops earlier pages once, for the read that reported it: pages read after it fit.
-    const reset = !!data.reset && resetApplied.current !== data;
-    if (reset) resetApplied.current = data;
-    dispatch({ type: "history", messages: data.messages, reset });
+    if (history.data && state.owner) dispatch({ type: "history", messages: history.data.messages });
   }, [history.data, state.owner]);
+
+  // A read that says the log started over drops earlier pages, once: pages read after it fit.
+  useEffect(() => {
+    if (history.data?.reset) dispatch({ type: "dropOlder" });
+  }, [history.data]);
 
   // A newest read that does not start where earlier pages end (it began before they were
   // asked for) is read again from there, once per answer, so no message falls between them.
@@ -447,7 +446,7 @@ export function useChatSession(target: ChatTarget | null) {
     }
   }, [transport, agentId, sessionKey, me?.id, ownSession, history.refetch]);
 
-  const hasOlder = current && history.status === "success" && (state.older ? state.older.before !== undefined : !!history.data?.before);
+  const hasOlder = current && (state.older ? state.older.before !== undefined : !!history.data?.before);
 
   const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
   /** Unsettled messages that leaving this conversation would discard: none once a verified key keeps them. */

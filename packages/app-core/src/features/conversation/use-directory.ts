@@ -72,7 +72,7 @@ export function useSessions(enabled = true) {
   });
   const moreFailed = query.isFetchNextPageError;
   const { fetchNextPage } = query;
-  const loadMore = useCallback(() => fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
+  const loadMore = useCallback(() => fetchNextPage(), [fetchNextPage]);
   return {
     ...query,
     status: moreFailed ? ("success" as const) : query.status,

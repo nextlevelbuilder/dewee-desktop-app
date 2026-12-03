@@ -61,8 +61,7 @@ export type ChatAction =
    * adapter finished loading, say): keep everything and adopt any kept messages for the key.
    */
   | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[] }
-  /** The newest read; `reset` (the log started over) drops earlier pages, which no longer fit. */
-  | { type: "history"; messages: ChatMessage[]; reset?: boolean }
+  | { type: "history"; messages: ChatMessage[] }
   /** An earlier page is being read from `floor`: the newest read keeps starting there from now on. */
   | { type: "pin"; floor: string }
   /** An earlier page, read from `from`; ignored unless `from` is still where the next page starts. */
@@ -180,7 +179,6 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         history: action.messages,
-        older: action.reset ? undefined : state.older,
         local: state.local.flatMap((m) => {
           const kept = m.delivery ? reconcileLocal(m, action.messages) : null;
           return kept ? [kept] : [];
