@@ -43,7 +43,10 @@ const DRAFT = "unsent draft from the windows runner";
 // The app's words (packages/app-core/src/features/conversation/messages.ts), in either
 // language the runner may pick.
 const REASONS = ["Dewee has 1 draft that would be lost.", "Dewee còn 1 bản nháp sẽ bị mất."];
-const PROMPT_TITLES = ["Close Dewee with unsent messages, drafts or files?", "Đóng Dewee khi còn tin chưa gửi xong, bản nháp hoặc tệp đính kèm?"];
+const PROMPT_TITLES = [
+  "Close Dewee with unsent messages, drafts or files?",
+  "Đóng Dewee khi còn tin chưa gửi xong, bản nháp hoặc tệp đính kèm?",
+];
 const STAY = /^(Stay|Ở lại)$/;
 // Long enough for the WebView's report to reach the host after a change.
 const SETTLE = 1500;

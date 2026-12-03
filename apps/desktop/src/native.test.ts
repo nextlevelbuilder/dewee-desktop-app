@@ -38,7 +38,8 @@ describe("file uploads to the host", () => {
     expect(calls).toHaveLength(3);
     expect(calls[0]).toEqual(["client_upload", new Uint8Array(0), { headers: { "x-dewee-upload": "probe" } }]);
     expect(calls[1]?.[1]).toBe(file);
-    const header = new URLSearchParams((calls[1]?.[2] as { headers: Record<string, string> }).headers["x-dewee-upload"]);
+    const options = calls[1]?.[2] as { headers: Record<string, string> } | undefined;
+    const header = new URLSearchParams(options?.headers["x-dewee-upload"]);
     expect(Object.fromEntries(header)).toEqual({ ...meta, progress: "__CHANNEL__:7" });
   });
 
