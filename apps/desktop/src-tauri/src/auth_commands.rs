@@ -71,23 +71,55 @@ fn session_service(
     demo: bool,
     identifier: &str,
     cloud_issuer: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, StartError> {
     if demo {
         return Ok(None);
     }
     // Any Dewee Cloud other than production is staging, which only beta may sign in to.
     let staging = cloud_issuer != issuer::PRODUCTION_ISSUER;
     if !identity_fits_target(identifier, staging) {
-        return Err(format!(
+        return Err(StartError::WrongCloud(format!(
             "{identifier} was built for another Dewee Cloud; this build is not usable"
-        ));
+        )));
     }
     Ok(Some(identifier.to_string()))
 }
 
-/// The session the app starts with. A build that may not sign in at all starts with none,
-/// and the reason to tell the person before it closes.
-pub fn start(created: Result<Session, String>) -> (Session, Option<String>) {
+/// Why the app cannot start.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// This build's identity and its Dewee Cloud target do not belong together.
+    WrongCloud(String),
+    /// Something else the start needs failed, such as setting up the HTTP client.
+    Setup(String),
+}
+
+impl StartError {
+    /// The technical reason, for the log.
+    pub fn detail(&self) -> &str {
+        match self {
+            StartError::WrongCloud(detail) | StartError::Setup(detail) => detail,
+        }
+    }
+
+    /// What the person is told, naming the app (`app` is its product name).
+    pub fn message(&self, app: &str) -> String {
+        match self {
+            StartError::WrongCloud(_) => format!(
+                "This copy of {app} was built for a different Dewee Cloud, so it cannot \
+                 start. Download {app} again from the Dewee releases page."
+            ),
+            StartError::Setup(_) => format!(
+                "{app} could not start. Open it again; if this keeps happening, download \
+                 {app} again from the Dewee releases page."
+            ),
+        }
+    }
+}
+
+/// The session the app starts with. A build that cannot start gets none, and the reason
+/// to tell the person before it closes.
+pub fn start(created: Result<Session, StartError>) -> (Session, Option<StartError>) {
     match created {
         Ok(session) => (session, None),
         Err(reason) => (Session(None), Some(reason)),
@@ -96,7 +128,7 @@ pub fn start(created: Result<Session, String>) -> (Session, Option<String>) {
 
 /// The session manager for this app, with its stored session already loaded so the
 /// first `auth_session` answer is the real one.
-pub fn create(app: &AppHandle) -> Result<Session, String> {
+pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     let demo = demo_build(tauri::is_dev(), option_env!("VITE_DEWEE_DEMO"));
     let identifier = &app.config().identifier;
     let Some(service) = session_service(demo, identifier, issuer::CLOUD_ISSUER)? else {
@@ -107,7 +139,7 @@ pub fn create(app: &AppHandle) -> Result<Session, String> {
     let service: &'static str = Box::leak(service.into_boxed_str());
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
-        api: Api::new()?,
+        api: Api::new().map_err(StartError::Setup)?,
         accounts: Accounts::new(Arc::new(KeyringStore::new(service))),
         open_browser: Box::new(move |url: &str| {
             browser::open(
@@ -348,7 +380,7 @@ pub async fn client_stream(
 mod tests {
     use super::{
         demo_build, forward, from_server, identity_fits_target, relay_turn, session_service, start,
-        stream_end, ClientError, Session, StreamFrame, StreamRequest, BETA_IDENTIFIER,
+        stream_end, ClientError, Session, StartError, StreamFrame, StreamRequest, BETA_IDENTIFIER,
         STABLE_IDENTIFIER, STREAM_END,
     };
     use crate::auth::issuer::PRODUCTION_ISSUER;
@@ -405,12 +437,36 @@ mod tests {
 
     #[test]
     fn a_build_that_may_not_sign_in_starts_with_no_session_and_says_why() {
-        let (session, refused) = start(Err("built for another Dewee Cloud".to_string()));
-        assert_eq!(refused.as_deref(), Some("built for another Dewee Cloud"));
+        let refusal = StartError::WrongCloud("built for another Dewee Cloud".to_string());
+        let (session, refused) = start(Err(refusal));
+        assert_eq!(
+            refused.as_ref().map(StartError::detail),
+            Some("built for another Dewee Cloud")
+        );
         assert!(session.auth().is_err(), "nothing can sign in");
         assert!(session.relay().is_err(), "nothing can reach a workspace");
         let (_, refused) = start(Ok(Session(None)));
         assert_eq!(refused, None);
+    }
+
+    #[test]
+    fn says_a_different_cloud_only_when_that_is_why_the_app_cannot_start() {
+        let wrong = session_service(false, STABLE_IDENTIFIER, STAGING).unwrap_err();
+        assert!(matches!(wrong, StartError::WrongCloud(_)));
+        assert_eq!(
+            wrong.message("Dewee"),
+            "This copy of Dewee was built for a different Dewee Cloud, so it cannot start. \
+             Download Dewee again from the Dewee releases page."
+        );
+        let setup = StartError::Setup("TLS backend unavailable".to_string());
+        assert_eq!(
+            setup.message("Dewee Beta"),
+            "Dewee Beta could not start. Open it again; if this keeps happening, download \
+             Dewee Beta again from the Dewee releases page."
+        );
+        for message in [wrong.message("Dewee"), setup.message("Dewee Beta")] {
+            assert!(!message.contains("  "), "{message}");
+        }
     }
 
     fn frame(event: &str) -> StreamFrame {

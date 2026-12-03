@@ -122,8 +122,8 @@ fn request_close(window: &impl QuitWindow) {
 /// Say that this build cannot start, then end the app once the message is answered. The
 /// window is hidden rather than closed, so the app stays alive while the message is open.
 /// The session is already none, so nothing can sign in meanwhile.
-fn refuse_to_start(app: &AppHandle, reason: &str) {
-    eprintln!("Dewee cannot start: {reason}");
+fn refuse_to_start(app: &AppHandle, error: &auth_commands::StartError) {
+    eprintln!("Dewee cannot start: {}", error.detail());
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         if let Err(error) = window.hide() {
             eprintln!("Start: could not hide the main window: {error}");
@@ -132,9 +132,7 @@ fn refuse_to_start(app: &AppHandle, reason: &str) {
     let name = app.package_info().name.clone();
     let handle = app.clone();
     app.dialog()
-        .message(format!(
-            "This copy of {name} was built for a different Dewee Cloud, so it cannot start.              Download {name} again from the Dewee releases page."
-        ))
+        .message(error.message(&name))
         .title(name)
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
@@ -152,6 +150,9 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        // Used from Rust only, for the start refusal. The plugin also replaces the WebView's
+        // `window.alert` and `window.confirm` with calls into its commands, which the
+        // capabilities do not grant, so they fail: the WebView must use its own dialogs.
         .plugin(tauri_plugin_dialog::init())
         .plugin(app_view_scheme::guard())
         .setup(|app| {
@@ -162,8 +163,8 @@ pub fn run() {
             }
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
             app.manage(session);
-            if let Some(reason) = refused {
-                refuse_to_start(app.handle(), &reason);
+            if let Some(error) = refused {
+                refuse_to_start(app.handle(), &error);
             }
             Ok(())
         })

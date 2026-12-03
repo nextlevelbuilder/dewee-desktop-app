@@ -384,7 +384,13 @@ Both are fixed when they are built; nothing at run time changes either.
 - **Both halves or neither.** At start, the host refuses to run when the stable identity was
   built for a staging target, or the beta identity for production. It starts with no session,
   hides the window, says in a message box that this copy was built for a different Dewee Cloud,
-  and closes when the message is dismissed.
+  and closes when the message is dismissed. Any other start failure (setting up the HTTP
+  client, say) ends the same way, with a message that the app could not start.
+- **No `alert` or `confirm` in the WebView.** The message box comes from
+  `tauri-plugin-dialog`, used from Rust only. The plugin also replaces the WebView's
+  `window.alert` and `window.confirm` with calls into its commands, which no capability grants,
+  so both fail (and that `confirm` returns a promise, which is always truthy). WebView code uses
+  the app's own dialogs.
 - **Existing beta installs.** Beta builds before this change were demo builds under the stable
   identifier. They do not update in place: the app has no updater, and the new beta installs
   as a separate app (on Windows, a separate install folder). People sign in to beta once. The

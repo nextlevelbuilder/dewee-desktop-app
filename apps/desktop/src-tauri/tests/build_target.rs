@@ -117,6 +117,8 @@ fn the_start_uses_the_checked_service_for_the_store_and_the_snapshot() {
         "session_service(demo,identifier,issuer::CLOUD_ISSUER)?",
         "KeyringStore::new(service)",
         "secure_store_entry:service,",
+        // Only the identity check says "a different Dewee Cloud"; other start failures do not.
+        "api:Api::new().map_err(StartError::Setup)?,",
     ] {
         assert_eq!(code.matches(wiring).count(), 1, "{wiring}");
     }
@@ -183,7 +185,8 @@ fn a_start_refusal_is_shown_before_the_app_closes() {
         .collect();
     for wiring in [
         "let(session,refused)=auth_commands::start(auth_commands::create(app.handle()));",
-        "app.manage(session);ifletSome(reason)=refused{refuse_to_start(app.handle(),&reason);}",
+        "app.manage(session);ifletSome(error)=refused{refuse_to_start(app.handle(),&error);}",
+        ".message(error.message(&name))",
         ".plugin(tauri_plugin_dialog::init())",
         ".kind(MessageDialogKind::Error).show(move|_|handle.exit(1));",
     ] {
