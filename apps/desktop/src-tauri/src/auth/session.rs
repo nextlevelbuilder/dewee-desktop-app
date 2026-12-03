@@ -486,8 +486,6 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
-    /// The organization set certificate pins that this build does not enforce.
-    organization_pin_not_enforced: bool,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -511,7 +509,6 @@ impl SessionManager {
             host.api.set_pins(&applied.origin, &applied.pins);
         }
         Self {
-            organization_pin_not_enforced: plan.organization_pin_not_enforced,
             host,
             active: Mutex::new(None),
             view: SyncMutex::new(view),
@@ -525,11 +522,6 @@ impl SessionManager {
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
         }
-    }
-
-    /// Whether the organization set certificate pins this build does not enforce.
-    pub fn organization_pin_not_enforced(&self) -> bool {
-        self.organization_pin_not_enforced
     }
 
     /// The server turned `tls_server_trust` off for `issuer`: the person's pins for it are

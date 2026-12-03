@@ -64,7 +64,9 @@ impl TlsServer {
 }
 
 fn serve(stream: std::net::TcpStream, config: Arc<ServerConfig>, seen: Arc<Mutex<Seen>>) {
-    let Ok(conn) = ServerConnection::new(config) else { return };
+    let Ok(conn) = ServerConnection::new(config) else {
+        return;
+    };
     let tls = StreamOwned::new(conn, stream);
     let mut reader = BufReader::new(tls);
     let mut first = true;

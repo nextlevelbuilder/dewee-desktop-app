@@ -340,7 +340,9 @@ const CLIENT_BUILDS: &[&str] = &[
 
 /// `code` without the body of `fn build_client`, and that body.
 fn split_build_client(code: &str) -> (String, String) {
-    let start = code.find("fn build_client(").expect("auth/api.rs has fn build_client");
+    let start = code
+        .find("fn build_client(")
+        .expect("auth/api.rs has fn build_client");
     let len = code[start..].find("\n}\n").expect("fn build_client ends") + 3;
     let body = code[start..start + len].to_string();
     (format!("{}{}", &code[..start], &code[start + len..]), body)
@@ -360,7 +362,10 @@ fn every_http_client_is_built_in_one_place() {
         };
         let rest = squash(&rest);
         for build in CLIENT_BUILDS {
-            assert!(!rest.contains(build), "{name} uses {build} outside build_client");
+            assert!(
+                !rest.contains(build),
+                "{name} uses {build} outside build_client"
+            );
         }
     }
     let factory = squash(&factory.expect("src/auth/api.rs"));
@@ -379,7 +384,10 @@ fn other() {
     let (rest, body) = split_build_client(code);
     assert!(body.contains("Client::builder"));
     assert!(!rest.contains("Client::builder"));
-    assert!(rest.contains("Client::new"), "code after the factory is still checked");
+    assert!(
+        rest.contains("Client::new"),
+        "code after the factory is still checked"
+    );
 }
 
 #[test]

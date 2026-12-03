@@ -141,7 +141,11 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     let service: &'static str = Box::leak(service.into_boxed_str());
     // Each line also goes to the app's log file, which a release build keeps; a failed
     // write never stops the app.
-    let log_file = app.path().app_log_dir().ok().map(|dir| dir.join(managed::LOG_FILE));
+    let log_file = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join(managed::LOG_FILE));
     let log = move |line: &str| {
         eprintln!("{line}");
         if let Some(file) = &log_file {

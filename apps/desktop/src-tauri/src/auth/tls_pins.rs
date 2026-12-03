@@ -149,7 +149,10 @@ impl PinStore {
 
 fn parse(file: File) -> Result<Vec<StoredOrigin>, String> {
     if file.origins.len() > MAX_ORIGINS {
-        return Err(format!("names {} servers; at most {MAX_ORIGINS}", file.origins.len()));
+        return Err(format!(
+            "names {} servers; at most {MAX_ORIGINS}",
+            file.origins.len()
+        ));
     }
     let mut out: Vec<StoredOrigin> = Vec::new();
     for entry in file.origins {
@@ -162,7 +165,12 @@ fn parse(file: File) -> Result<Vec<StoredOrigin>, String> {
             return Err(format!("{} has no pin", origin.as_str()));
         }
         // One rule for pin sets: 1 to 3 distinct `sha256/` values, as the managed policy.
-        let joined = entry.pins.iter().map(|p| p.pin.as_str()).collect::<Vec<_>>().join(";");
+        let joined = entry
+            .pins
+            .iter()
+            .map(|p| p.pin.as_str())
+            .collect::<Vec<_>>()
+            .join(";");
         let pins = certificate_pins(&joined).map_err(|e| format!("{}: {e}", origin.as_str()))?;
         let mut stored = Vec::new();
         for (pin, file_pin) in pins.into_iter().zip(entry.pins) {
@@ -175,7 +183,10 @@ fn parse(file: File) -> Result<Vec<StoredOrigin>, String> {
                 pinned_at: file_pin.pinned_at,
             });
         }
-        out.push(StoredOrigin { origin, pins: stored });
+        out.push(StoredOrigin {
+            origin,
+            pins: stored,
+        });
     }
     Ok(out)
 }
@@ -205,7 +216,10 @@ pub struct Plan {
 }
 
 fn pin_list(pins: &[CertificatePin]) -> String {
-    pins.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    pins.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The organization's pinned origin (as `Issuer::as_str` writes it) and pins, when its
@@ -264,7 +278,9 @@ pub fn plan(
     let stored = match stored {
         Ok(stored) => stored,
         Err(problem) => {
-            plan.log.push(format!("TLS pins: none of the person's pins applied: {problem}"));
+            plan.log.push(format!(
+                "TLS pins: none of the person's pins applied: {problem}"
+            ));
             return plan;
         }
     };
@@ -424,11 +440,26 @@ mod tests {
         for (why, file) in [
             ("not json", json!("pins")),
             ("no pin", json!({ "origins": [entry(CORP, vec![])] })),
-            ("four pins", json!({ "origins": [entry(CORP, vec![p(1), p(2), p(3), p(4)])] })),
-            ("a duplicate pin", json!({ "origins": [entry(CORP, vec![p(1), p(1)])] })),
-            ("curl's form", json!({ "origins": [entry(CORP, vec![format!("sha256//{}", &p(1)[7..])])] })),
-            ("an http origin", json!({ "origins": [entry("http://chat.corp.example", vec![p(1)])] })),
-            ("an origin twice", json!({ "origins": [entry(CORP, vec![p(1)]), entry("https://CHAT.corp.example", vec![p(2)])] })),
+            (
+                "four pins",
+                json!({ "origins": [entry(CORP, vec![p(1), p(2), p(3), p(4)])] }),
+            ),
+            (
+                "a duplicate pin",
+                json!({ "origins": [entry(CORP, vec![p(1), p(1)])] }),
+            ),
+            (
+                "curl's form",
+                json!({ "origins": [entry(CORP, vec![format!("sha256//{}", &p(1)[7..])])] }),
+            ),
+            (
+                "an http origin",
+                json!({ "origins": [entry("http://chat.corp.example", vec![p(1)])] }),
+            ),
+            (
+                "an origin twice",
+                json!({ "origins": [entry(CORP, vec![p(1)]), entry("https://CHAT.corp.example", vec![p(2)])] }),
+            ),
             ("too many origins", json!({ "origins": too_many })),
             ("a long subject", json!({ "origins": [long] })),
         ] {
@@ -437,25 +468,39 @@ mod tests {
             fs::write(&path, file.to_string()).unwrap();
             let store = PinStore::new(Some(path));
             assert!(store.load().is_err(), "{why}");
-            assert!(store.remove(&issuer(CORP)).is_err(), "{why}: nothing is rewritten");
+            assert!(
+                store.remove(&issuer(CORP)).is_err(),
+                "{why}: nothing is rewritten"
+            );
         }
     }
 
     #[test]
     fn without_a_policy_the_persons_pins_apply() {
-        let plan = plan(true, &ManagedConfig::Absent, Ok(vec![stored(CORP, &[1, 2])]));
+        let plan = plan(
+            true,
+            &ManagedConfig::Absent,
+            Ok(vec![stored(CORP, &[1, 2])]),
+        );
         assert_eq!(
             applied(&plan),
             vec![(CORP.into(), vec![pin(1), pin(2)], PinSource::Person)]
         );
         assert!(!plan.organization_pin_not_enforced);
-        assert!(plan.log.iter().all(|line| !line.contains("CN=")), "no certificate text");
+        assert!(
+            plan.log.iter().all(|line| !line.contains("CN=")),
+            "no certificate text"
+        );
     }
 
     #[test]
     fn the_organizations_pins_win_for_its_server_and_others_keep_the_persons() {
         let policy = managed(Some(CORP), &[9], true);
-        let plan = plan(true, &policy, Ok(vec![stored(CORP, &[1]), stored(OTHER, &[2])]));
+        let plan = plan(
+            true,
+            &policy,
+            Ok(vec![stored(CORP, &[1]), stored(OTHER, &[2])]),
+        );
         assert_eq!(
             applied(&plan),
             vec![
@@ -504,17 +549,26 @@ mod tests {
     #[test]
     fn an_unreadable_file_applies_none_of_the_persons_pins_but_keeps_the_organizations() {
         let policy = managed(Some(CORP), &[9], true);
-        let plan = plan(true, &policy, Err("tls-pins.json is not a valid pin list".into()));
+        let plan = plan(
+            true,
+            &policy,
+            Err("tls-pins.json is not a valid pin list".into()),
+        );
         assert_eq!(
             applied(&plan),
             vec![(CORP.into(), vec![pin(9)], PinSource::Organization)]
         );
-        assert!(plan.log.iter().any(|line| line.contains("none of the person's")));
+        assert!(plan
+            .log
+            .iter()
+            .any(|line| line.contains("none of the person's")));
     }
 
     #[test]
     fn only_the_literal_off_turns_the_capability_off() {
-        assert!(capability_off(&json!({ "features": { "tls_server_trust": { "state": "off" } } })));
+        assert!(capability_off(
+            &json!({ "features": { "tls_server_trust": { "state": "off" } } })
+        ));
         for read in [
             json!({ "features": { "tls_server_trust": { "state": "on" } } }),
             json!({ "features": { "tls_server_trust": { "state": "unsupported" } } }),

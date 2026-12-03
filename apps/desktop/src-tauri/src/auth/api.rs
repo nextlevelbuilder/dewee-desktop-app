@@ -169,7 +169,10 @@ impl Tls {
     /// A fresh rustls config with `verifier`: its own session cache, so a TLS session set
     /// up under one verifier is never resumed under another (a resumed session skips
     /// certificate verification).
-    fn config(&self, verifier: Arc<dyn ServerCertVerifier>) -> Result<rustls::ClientConfig, String> {
+    fn config(
+        &self,
+        verifier: Arc<dyn ServerCertVerifier>,
+    ) -> Result<rustls::ClientConfig, String> {
         let mut config = rustls::ClientConfig::builder_with_provider(self.provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
@@ -206,7 +209,8 @@ impl Tls {
     /// An origin's clients: the base verifier narrowed to `pins`.
     fn pinned_clients(&self, pins: &[CertificatePin]) -> Result<Clients, String> {
         let config = || -> Result<rustls::ClientConfig, String> {
-            let verifier = PinnedVerifier::new(self.base_verifier()?, pins.to_vec(), &self.provider);
+            let verifier =
+                PinnedVerifier::new(self.base_verifier()?, pins.to_vec(), &self.provider);
             self.config(Arc::new(verifier))
         };
         Ok(Clients {
@@ -672,12 +676,18 @@ mod tests {
             Err(ApiError::Network)
         );
         let streamed = api
-            .stream(&issuer, "/x", &serde_json::json!({}), &token, &|| true, &mut |_| {})
+            .stream(
+                &issuer,
+                "/x",
+                &serde_json::json!({}),
+                &token,
+                &|| true,
+                &mut |_| {},
+            )
             .await;
         assert_eq!(streamed, Err(ApiError::Network));
         // Nothing connected: the default clients were not used in its place.
-        let accepted =
-            tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
         assert!(accepted.is_err(), "no connection reached the server");
     }
 

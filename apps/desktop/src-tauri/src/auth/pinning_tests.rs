@@ -72,8 +72,13 @@ fn issuer(server: &TlsServer) -> Issuer {
 }
 
 async fn read(api: &Api, issuer: &Issuer) -> Result<serde_json::Value, ApiError> {
-    api.get_json(issuer, "/api/client/v1/workspaces", &[], &Secret::new("t".into()))
-        .await
+    api.get_json(
+        issuer,
+        "/api/client/v1/workspaces",
+        &[],
+        &Secret::new("t".into()),
+    )
+    .await
 }
 
 async fn stream(api: &Api, issuer: &Issuer) -> Result<StreamEnd, ApiError> {
@@ -116,7 +121,10 @@ async fn an_interceptor_the_system_trusts_is_refused_for_every_client_before_any
     api.set_pins(&origin, &[world.pin()]);
     assert_eq!(api.probe(&origin).await, Probe::CertificateChanged);
     assert_eq!(read(&api, &origin).await, Err(ApiError::CertificateChanged));
-    assert_eq!(stream(&api, &origin).await, Err(ApiError::CertificateChanged));
+    assert_eq!(
+        stream(&api, &origin).await,
+        Err(ApiError::CertificateChanged)
+    );
     let tokens = api.refresh(&origin, &Secret::new("r".into())).await;
     assert!(matches!(tokens, Err(ApiError::CertificateChanged)));
     assert_eq!(interceptor.requests().len(), before, "nothing reached it");
@@ -136,7 +144,10 @@ async fn a_pin_applies_only_to_its_own_origin() {
     assert_eq!(api.probe(&issuer(&pinned)).await, Probe::CertificateChanged);
     // Another origin keeps the default clients and the system's trust.
     assert_eq!(api.probe(&issuer(&other)).await, Probe::Available);
-    assert_eq!(read(&api, &issuer(&other)).await.unwrap(), json!({ "ok": true }));
+    assert_eq!(
+        read(&api, &issuer(&other)).await.unwrap(),
+        json!({ "ok": true })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -381,7 +381,12 @@ mod tests {
         let p = pki();
         let v = verifier(base(&[&p.root.cert]), &[&p.ca.cert]);
         assert_eq!(
-            verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &p.leaf,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Ok(())
         );
         // A sent root counts too.
@@ -396,7 +401,12 @@ mod tests {
         let other = Ca::root("Other Root");
         let v = verifier(base(&[&p.root.cert]), &[&other.cert]);
         assert_eq!(
-            verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &p.leaf,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Err(Some(PinRefusal::NoPinnedCa))
         );
     }
@@ -407,13 +417,30 @@ mod tests {
         let (a, b) = (Ca::root("A"), Ca::root("B"));
         let v = verifier(base(&[&p.root.cert]), &[&a.cert, &p.ca.cert, &b.cert]);
         assert_eq!(
-            verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &p.leaf,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Ok(())
         );
         let v = verifier(base(&[&p.root.cert]), &[&a.cert, &b.cert]);
-        assert!(verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test").is_err());
+        assert!(verify(
+            &v,
+            &p.leaf,
+            std::slice::from_ref(&p.ca.cert),
+            "chat.corp.test"
+        )
+        .is_err());
         let v = PinnedVerifier::new(base(&[&p.root.cert]), Vec::new(), &provider());
-        assert!(verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test").is_err());
+        assert!(verify(
+            &v,
+            &p.leaf,
+            std::slice::from_ref(&p.ca.cert),
+            "chat.corp.test"
+        )
+        .is_err());
     }
 
     #[test]
@@ -421,7 +448,12 @@ mod tests {
         let p = pki();
         let v = verifier(base(&[&p.root.cert]), &[&p.leaf]);
         assert_eq!(
-            verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &p.leaf,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Err(Some(PinRefusal::NoPinnedCa))
         );
     }
@@ -432,7 +464,12 @@ mod tests {
         let p = pki();
         let v = verifier(base(&[&p.root.cert]), &[&p.root.cert]);
         assert_eq!(
-            verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &p.leaf,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Err(Some(PinRefusal::NoPinnedCa))
         );
     }
@@ -456,7 +493,12 @@ mod tests {
         // The system trusts the interceptor; the server appends the pinned CA beside it.
         let v = verifier(base(&[&p.root.cert, &interceptor.cert]), &[&p.ca.cert]);
         assert_eq!(
-            verify(&v, &fake, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &fake,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Err(Some(PinRefusal::NotOnPath))
         );
     }
@@ -466,7 +508,12 @@ mod tests {
         let p = pki();
         let v = verifier(base(&[&Ca::root("Unrelated").cert]), &[&p.ca.cert]);
         assert_eq!(
-            verify(&v, &p.leaf, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &p.leaf,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Err(None)
         );
     }
@@ -475,13 +522,19 @@ mod tests {
     fn a_host_name_mismatch_under_the_pinned_ca_is_refused() {
         let p = pki();
         let v = verifier(base(&[&p.root.cert]), &[&p.ca.cert]);
-        assert!(verify(&v, &p.leaf, &[p.ca.cert.clone()], "other.corp.test").is_err());
+        assert!(verify(
+            &v,
+            &p.leaf,
+            std::slice::from_ref(&p.ca.cert),
+            "other.corp.test"
+        )
+        .is_err());
         // The pin check refuses it on its own too.
         let leaf = p.leaf.clone();
         assert_eq!(
             v.check_pins(
                 &leaf,
-                &[p.ca.cert.clone()],
+                std::slice::from_ref(&p.ca.cert),
                 &name("other.corp.test"),
                 UnixTime::now()
             ),
@@ -496,7 +549,12 @@ mod tests {
         let (renewed, _) = p.ca.leaf("chat.corp.test");
         assert_ne!(renewed, p.leaf);
         assert_eq!(
-            verify(&v, &renewed, &[p.ca.cert.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &renewed,
+                std::slice::from_ref(&p.ca.cert),
+                "chat.corp.test"
+            ),
             Ok(())
         );
     }
@@ -511,7 +569,12 @@ mod tests {
         let early = p.ca.reissued(&p.root, (2089, 1, 1), (2090, 1, 1));
         let v = verifier(base(&[&current]), &[&p.ca.cert]);
         assert_eq!(
-            verify(&v, &p.leaf, &[current.clone()], "chat.corp.test"),
+            verify(
+                &v,
+                &p.leaf,
+                std::slice::from_ref(&current),
+                "chat.corp.test"
+            ),
             Ok(())
         );
         for copy in [expired, early] {

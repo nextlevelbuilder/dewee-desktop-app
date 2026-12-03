@@ -17,8 +17,10 @@ use super::api::{Api, ApiError, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
+use super::managed::CertificatePin;
 use super::managed::{ManagedConfig, ManagedPolicy};
 use super::peer::{self, SameUser, Unchecked};
+use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
@@ -28,8 +30,6 @@ use super::session::{
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
-use super::managed::CertificatePin;
-use super::pinning_tests::World;
 use super::tls_pins::PinStore;
 use super::tombstones::{test_path, Tombstones};
 
@@ -119,6 +119,8 @@ impl Harness {
         )
     }
 
+    // Every app start in these tests comes through here; each argument is one thing a start reads.
+    #[allow(clippy::too_many_arguments)]
     fn build_managed(
         server: FakeServer,
         store: MemoryStore,
@@ -2049,7 +2051,9 @@ async fn a_capability_read_with_tls_server_trust_off_removes_the_persons_pins_on
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
     let issuer = Issuer::local_for_tests(h.server.port);
-    h.manager.api().set_pins(&issuer, &[CertificatePin([1; 32])]);
+    h.manager
+        .api()
+        .set_pins(&issuer, &[CertificatePin([1; 32])]);
     // `on`, or no entry, leaves the pin.
     h.server.with(|s| s.tls_server_trust = Some("on"));
     h.manager.capabilities("ws_acme", None).await.unwrap();
@@ -2068,7 +2072,10 @@ async fn a_capability_read_with_tls_server_trust_off_removes_the_persons_pins_on
     // An organization's pins stay: the server cannot lower the device's policy.
     let managed = h.restart_managed(Browser::Ignore, pinned_by_organization(&h.origin()));
     managed.manager.restore().await;
-    managed.manager.api().set_pins(&issuer, &[CertificatePin([9; 32])]);
+    managed
+        .manager
+        .api()
+        .set_pins(&issuer, &[CertificatePin([9; 32])]);
     managed.manager.capabilities("ws_acme", None).await.unwrap();
     assert!(managed.manager.api().is_pinned(&issuer));
 }
@@ -2096,7 +2103,10 @@ async fn a_pinned_server_that_fails_its_preflight_never_opens_the_browser() {
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::CertificateChanged);
-    assert!(h.opened.lock().unwrap().is_empty(), "the browser did not open");
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
     assert!(interceptor.requests().is_empty(), "nothing reached it");
     assert!(h
         .logs
@@ -2137,7 +2147,10 @@ async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(h.opened.lock().unwrap().len(), 1, "the browser opened");
-    assert_eq!(server.requests(), vec!["GET /api/client/v1/me HTTP/1.1".to_string()]);
+    assert_eq!(
+        server.requests(),
+        vec!["GET /api/client/v1/me HTTP/1.1".to_string()]
+    );
     begun.abort();
 }
 
@@ -2159,7 +2172,12 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
     )
     .await;
     assert!(pinned.manager.api().is_pinned(&issuer));
-    assert!(!pinned.manager.organization_pin_not_enforced());
+    assert!(pinned
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("pinned by the organization")));
     let failed = pinned
         .manager
         .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
@@ -2180,7 +2198,6 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
     )
     .await;
     assert!(!unpinned.manager.api().is_pinned(&issuer));
-    assert!(unpinned.manager.organization_pin_not_enforced());
     assert!(unpinned
         .logs
         .lock()
@@ -2217,5 +2234,8 @@ async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() 
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::Unreachable);
-    assert!(h.opened.lock().unwrap().is_empty(), "the browser did not open");
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
 }
