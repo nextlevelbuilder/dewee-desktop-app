@@ -33,7 +33,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { endsWithin, startGroup, stopGroup, webdriver } from "./processes.mjs";
+import { endsWithin, killGroups, startGroup, stopGroup, webdriver } from "./processes.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
@@ -56,9 +56,10 @@ const SM = ["org.gnome.SessionManager", "/org/gnome/SessionManager"];
 // gnome-session's AUTOMATIC_ACTION_TIMEOUT; the shell's dialog counts it down.
 const GNOME_COUNTDOWN_MS = 60_000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-// Every teardown step is bounded (ending the WebDriver session at 30 s, each process group
-// at about 8 s), and in CI the whole teardown takes well under a second. Past this limit
-// something unbounded is stuck: the teardown is reported and the test fails.
+// Every teardown step is bounded: ending the WebDriver session at 30 s, and each process
+// group at about 13 s (5 s for its leader, 5 s for the rest, 2 s after KILL, 1 s to see the
+// leader exit). In CI the whole teardown takes well under a second. Past this limit
+// something unbounded is stuck: every group is killed, and the test reports it and fails.
 const TEARDOWN_LIMIT_MS = 3 * 60_000;
 
 mkdirSync(options.out, { recursive: true });
@@ -417,6 +418,8 @@ async function main() {
     writeFileSync(join(options.out, "results.json"), JSON.stringify(results, null, 2));
     const watchdog = setTimeout(() => {
       console.log(`::error::the teardown stalled at "${current}"; open: ${JSON.stringify(openBeyondStdio())}`);
+      // Nothing may outlive the test into the job's next steps: the driver, the app, GNOME.
+      killGroups([driver, ...groups]);
       process.exit(1);
     }, TEARDOWN_LIMIT_MS);
     watchdog.unref();

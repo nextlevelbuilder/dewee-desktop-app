@@ -42,6 +42,20 @@ export function groupAlive(child) {
   return signalGroup(child, 0);
 }
 
+/**
+ * Sends KILL to every process left in each of these groups, without waiting: the last thing
+ * done before giving up on a stuck teardown, so nothing is left behind for the next step.
+ */
+export function killGroups(children) {
+  for (const child of children) {
+    try {
+      signalGroup(child, "SIGKILL");
+    } catch {
+      // Best effort: one group that cannot be signalled must not spare the others.
+    }
+  }
+}
+
 function signalGroup(child, signal) {
   if (child.pid === undefined) return false;
   try {

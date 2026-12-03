@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { endsWithin, groupAlive, startGroup, stopGroup, webdriver } from "./processes.mjs";
+import { endsWithin, groupAlive, killGroups, startGroup, stopGroup, webdriver } from "./processes.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 
@@ -35,6 +35,16 @@ test("a helper that outlives its leader is named, and stopped with it", async ()
   await new Promise((done) => setTimeout(done, 200));
   assert.match(await stopGroup(child), /^stopped; outlived it: sleep\(\d+\)$/);
   assert.equal(groupAlive(child), false);
+});
+
+test("killGroups kills every group at once, helpers included", async () => {
+  const children = [startGroup("sh", ["-c", "(trap '' TERM; sleep 30) & exec sleep 30"]), startGroup("sh", ["-c", LEAVES_A_HELPER])];
+  await new Promise((done) => setTimeout(done, 300));
+  assert.ok(children.every(groupAlive));
+  killGroups(children);
+  const until = Date.now() + 2000;
+  while (children.some(groupAlive) && Date.now() < until) await new Promise((done) => setTimeout(done, 50));
+  assert.deepEqual(children.map(groupAlive), [false, false]);
 });
 
 test("stopping a group that is already gone says so", async () => {
