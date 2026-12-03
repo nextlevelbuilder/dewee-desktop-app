@@ -1,4 +1,4 @@
-import { Chip, formatShortcut, Icon } from "@dewee/ui";
+import { Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
 import { OffNotice, ReasonButton, TrustedPreview } from "../../features/sharing/parts";
@@ -61,8 +61,11 @@ function ModeB() {
           <ReasonButton off reasonId={activeNote}>
             {t("pause")}
           </ReasonButton>
+          {/* No aria-keyshortcuts: this preview button is disabled, and ARIA requires shortcuts on
+              disabled elements to be unavailable. Screen readers hear the keys spoken. */}
           <ReasonButton className="cu-stop-outline" off reasonId={activeNote}>
-            {t("stop", { keys })}
+            <span aria-hidden="true">{t("stop", { keys })}</span>
+            <span className="sr">{t("stop", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
           </ReasonButton>
         </div>
       </TrustedPreview>

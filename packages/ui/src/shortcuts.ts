@@ -86,7 +86,8 @@ export function formatShortcut(shortcut: string, platform: ShortcutPlatform = de
 
 /**
  * WAI-ARIA 1.2 names for `aria-keyshortcuts`: modifiers and named keys as UI Events
- * KeyboardEvent key values, "Plus" for the plus key and "Space" for the space bar.
+ * KeyboardEvent key values, and "Space" for the space bar. ("Plus" names a plus key that
+ * types "+" unmodified; on the US layout "+" is Shift+=, so SHIFTED below handles it.)
  */
 const ARIA_MODIFIER: Record<Modifier, string> = { mod: "Control", ctrl: "Control", alt: "Alt", shift: "Shift" };
 const ARIA_KEY: Record<string, string> = {
@@ -100,7 +101,6 @@ const ARIA_KEY: Record<string, string> = {
   left: "ArrowLeft",
   right: "ArrowRight",
   space: "Space",
-  "+": "Plus",
 };
 /**
  * Characters typed with Shift on a US layout, and the key that types them. ARIA names the
@@ -119,6 +119,7 @@ const SHIFTED: Record<string, string> = {
   "(": "9",
   ")": "0",
   _: "-",
+  "+": "=",
   "{": "[",
   "}": "]",
   "|": "\\",

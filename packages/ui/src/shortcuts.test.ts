@@ -93,9 +93,11 @@ describe("ariaKeyShortcut", () => {
     expect(ariaKeyShortcut("Mod+%", "mac")).toBe("Meta+Shift+5");
     expect(ariaKeyShortcut("Mod+>", "other")).toBe("Control+Shift+.");
   });
-  it("writes the plus key as Plus and the space bar as Space", () => {
-    expect(ariaKeyShortcut("Mod+Plus", "mac")).toBe("Meta+Plus");
-    expect(ariaKeyShortcut("Mod+Plus", "other")).toBe("Control+Plus");
+  it("writes plus as the US key that types it, and the space bar as Space", () => {
+    expect(ariaKeyShortcut("Mod+Plus", "mac")).toBe("Meta+Shift+=");
+    expect(ariaKeyShortcut("Mod+Plus", "other")).toBe("Control+Shift+=");
+    expect(ariaKeyShortcut("Mod+Shift+Plus", "other")).toBe("Control+Shift+=");
+    expect(ariaKeyShortcut("Mod+=", "other")).toBe("Control+=");
     expect(ariaKeyShortcut("Shift+Space", "other")).toBe("Shift+Space");
   });
 });

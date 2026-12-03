@@ -50,6 +50,7 @@ const PLATFORMS = [
     interrupt: "Interrupt Ctrl+C",
     composer: "Ctrl+Enter",
     stop: "Stop Ctrl+Shift+.",
+    stopSpoken: "Stop Ctrl+Shift+.",
     consent: "Agents cannot approve this for you. Stop with Ctrl+Shift+..",
     foreign: /[⌘⇧⌥⌃↵]/,
   },
@@ -63,6 +64,7 @@ const PLATFORMS = [
     interrupt: "Interrupt ⌃C",
     composer: "⌘↵",
     stop: "Stop ⇧⌘.",
+    stopSpoken: "Stop Shift+Command+.",
     consent: "Agents cannot approve this for you. Stop with ⇧⌘..",
     foreign: /Ctrl|Shift\+|Enter\b/,
   },
@@ -132,6 +134,8 @@ describe.each(PLATFORMS)("shortcut labels on $name", (p) => {
   it("labels the delegated-control stop key", () => {
     platform();
     showSharingScreen(ControlModes);
-    expect(screen.getByRole("button", { name: p.stop })).toBeTruthy();
+    const button = screen.getByRole("button", { name: p.stopSpoken });
+    expect(button.querySelector('[aria-hidden="true"]')?.textContent).toBe(p.stop);
+    expect(button.querySelector(".sr")?.textContent).toBe(p.stopSpoken);
   });
 });
