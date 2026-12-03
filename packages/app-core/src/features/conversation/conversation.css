@@ -89,6 +89,14 @@ label.cv-off {
   display: flex;
   flex-direction: column;
   gap: var(--space-message);
+  /* Earlier messages are anchored by hand; the browser's own anchoring would move them twice. */
+  overflow-anchor: none;
+}
+.cv-older {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .cv-jump {
   position: absolute;

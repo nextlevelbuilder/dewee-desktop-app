@@ -26,9 +26,24 @@ export interface RunState {
   error?: string;
 }
 
+/**
+ * Earlier pages of the conversation, read when the person asks for them. They are shown
+ * only, never used to tell whether a message of this device landed: that is decided on
+ * `history` alone, as before any page was read.
+ */
+export interface OlderPages {
+  /** Oldest first. */
+  messages: ChatMessage[];
+  /** Reads the page before `messages`; absent once the conversation's first message is shown. */
+  before?: string;
+  /** Where the newest read starts while earlier pages are shown, so the two never drift apart. */
+  floor: string;
+}
+
 export interface ChatState {
-  /** Server-confirmed history. */
+  /** Server-confirmed history: the newest read. */
   history: ChatMessage[];
+  older?: OlderPages;
   /** Messages typed or streamed on this device since the last history load. */
   local: ChatMessage[];
   run: RunState | null;
@@ -47,6 +62,12 @@ export type ChatAction =
    */
   | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[] }
   | { type: "history"; messages: ChatMessage[] }
+  /** An earlier page is being read from `floor`: the newest read keeps starting there from now on. */
+  | { type: "pin"; floor: string }
+  /** An earlier page, read from `from`; ignored unless `from` is still where the next page starts. */
+  | { type: "older"; from: string; messages: ChatMessage[]; before?: string }
+  /** Earlier pages no longer fit the conversation (its log was reset). */
+  | { type: "dropOlder" }
   /** The server reports a run already in flight when the conversation opens (reload, second device). */
   | { type: "resume"; runId?: string }
   | { type: "send"; id: string; text: string; at: number; author: Author; queued: boolean; toAgentId?: string }
@@ -163,6 +184,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return kept ? [kept] : [];
         }),
       };
+    case "pin":
+      return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
+    case "older": {
+      const older = state.older;
+      if (!older || older.before === undefined || older.before !== action.from) return state;
+      const seen = new Set(older.messages.map((m) => m.id));
+      const added = action.messages.filter((m) => !seen.has(m.id));
+      return { ...state, older: { ...older, messages: [...added, ...older.messages], before: action.before } };
+    }
+    case "dropOlder":
+      return state.older ? { ...state, older: undefined } : state;
     case "send":
       return {
         ...state,
@@ -250,10 +282,15 @@ export function reconcileLocal(m: ChatMessage, history: ChatMessage[]): ChatMess
   }
 }
 
-/** Messages in display order: confirmed history, then this device's local tail. */
+/** Messages in display order: earlier pages read on request, confirmed history, then this device's local tail. */
 export function visibleMessages(state: ChatState): ChatMessage[] {
   const shown = state.local.filter((m) => !m.landed);
-  return shown.length ? [...state.history, ...shown] : state.history;
+  const recent = shown.length ? [...state.history, ...shown] : state.history;
+  if (!state.older?.messages.length) return recent;
+  // A message the newest read also returned is shown once, where that read puts it.
+  const ids = new Set(state.history.map((m) => m.id));
+  const earlier = state.older.messages.filter((m) => !ids.has(m.id));
+  return earlier.length ? [...earlier, ...recent] : recent;
 }
 
 /**

@@ -585,7 +585,7 @@ describe("transport", () => {
       { session_key: "k", cursor: "999999999", limit: 1 },
       { session_key: "k", cursor: "250", limit: 200 },
     ]);
-    expect(history).toEqual({ messages: [{ id: "m250", role: "user", content: "Hi", createdAt: "t" }] });
+    expect(history).toEqual({ messages: [{ id: "m250", role: "user", content: "Hi", createdAt: "t" }], before: "250" });
     expect(mapHistory({ messages: [{ role: "tool", content: "x" }] }).messages).toEqual([]);
   });
 
@@ -922,5 +922,308 @@ describe("session ended notice", () => {
     await parts.adapter.signOut("u_1", new AbortController().signal).catch(() => undefined);
     expect(parts.adapter.getSession().status).toBe("signed-out");
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The relay's history follow log as the upstream serves it: entries indexed from 0, a read
+ * of `[cursor, cursor + limit)`, `next_cursor` at its end, and `reset` for a cursor past the
+ * end (which is how the transport learns the length). `hidden` entries are server-written.
+ */
+function followLog(length: number, hidden: (i: number) => boolean = () => false) {
+  const reads: Array<{ cursor: string; limit: number }> = [];
+  const route = (c: Call) => {
+    const { cursor, limit } = c.body as { cursor: string; limit: number };
+    reads.push({ cursor, limit });
+    const start = Number(cursor);
+    if (start > length) return Response.json({ cursor, next_cursor: String(length), reset: true, messages: [] });
+    const end = Math.min(start + limit, length);
+    const messages = Array.from({ length: end - start }, (_, k) => {
+      const i = start + k;
+      return {
+        id: `m${i}`,
+        role: i % 2 ? "assistant" : "user",
+        content: `#${i}`,
+        created_at: "t",
+        ...(hidden(i) ? { injected: true } : {}),
+      };
+    });
+    return Response.json({ cursor, next_cursor: String(end), reset: false, messages });
+  };
+  return { route, reads };
+}
+
+const ids = (page: unknown) => (page as { messages: { id: string }[] }).messages.map((m) => m.id);
+const HISTORY = "POST /bff/api/workspaces/ws_1/chat/history";
+const PROBE = { cursor: "999999999", limit: 1 };
+
+describe("history paging", () => {
+  const read = async (length: number, params: Record<string, unknown>, hidden?: (i: number) => boolean) => {
+    const log = followLog(length, hidden);
+    const { parts } = await boot({ [HISTORY]: log.route });
+    const page = (await parts.parts.transport.request("chat.history", { agentId: "super-agent", sessionKey: "k", ...params })) as {
+      messages: { id: string }[];
+      before?: string;
+      reset?: boolean;
+    };
+    return { page, reads: log.reads };
+  };
+
+  it("offers a position to read older messages only when the newest page does not start the log", async () => {
+    const exact = await read(200, {});
+    expect(exact.reads).toEqual([PROBE, { cursor: "0", limit: 200 }]);
+    expect(exact.page.before).toBeUndefined();
+    expect(exact.page.messages).toHaveLength(200);
+
+    const oneMore = await read(201, {});
+    expect(oneMore.reads.at(-1)).toEqual({ cursor: "1", limit: 200 });
+    expect(oneMore.page.before).toBe("1");
+    expect(ids(oneMore.page)[0]).toBe("m1");
+
+    const empty = await read(0, {});
+    expect(empty.page).toEqual({ messages: [] });
+  });
+
+  it("reads the page right before a position, never overlapping what is shown", async () => {
+    const deep = await read(450, { before: "250" });
+    expect(deep.reads).toEqual([{ cursor: "50", limit: 200 }]);
+    expect(deep.page.before).toBe("50");
+    expect(ids(deep.page)).toEqual(Array.from({ length: 200 }, (_, k) => `m${50 + k}`));
+
+    // Fewer than a page left: read exactly up to the position, and offer nothing older.
+    const near = await read(450, { before: "150" });
+    expect(near.reads).toEqual([{ cursor: "0", limit: 150 }]);
+    expect(near.page.before).toBeUndefined();
+    expect(ids(near.page).at(-1)).toBe("m149");
+
+    const start = await read(450, { before: "1" });
+    expect(start.reads).toEqual([{ cursor: "0", limit: 1 }]);
+    expect(ids(start.page)).toEqual(["m0"]);
+
+    // At the start already: nothing to read.
+    const none = await read(450, { before: "0" });
+    expect(none.reads).toEqual([]);
+    expect(none.page).toEqual({ messages: [] });
+  });
+
+  it("keeps reading back past pages that show nothing, within a bound", async () => {
+    // Entries 400 to 599 are all server-written: the read moves on to 200 to 399.
+    const skipped = await read(800, { before: "600" }, (i) => i >= 400 && i < 600);
+    expect(skipped.reads).toEqual([
+      { cursor: "400", limit: 200 },
+      { cursor: "200", limit: 200 },
+    ]);
+    expect(skipped.page.before).toBe("200");
+    expect(ids(skipped.page)[0]).toBe("m200");
+
+    // Nothing shows anywhere: it stops after five reads and still offers what lies further back.
+    const bounded = await read(2000, { before: "2000" }, () => true);
+    expect(bounded.reads).toHaveLength(5);
+    expect(bounded.page).toEqual({ messages: [], before: "1000" });
+
+    // Nothing shows down to the start: no position is offered.
+    const all = await read(300, { before: "300" }, () => true);
+    expect(all.reads).toHaveLength(2);
+    expect(all.page).toEqual({ messages: [] });
+  });
+
+  it("reports a reset log instead of an empty older page", async () => {
+    const gone = await read(100, { before: "350" });
+    expect(gone.page).toEqual({ messages: [], reset: true });
+  });
+
+  it("reads from a kept start to the newest message, a page at a time", async () => {
+    const kept = await read(650, { since: "100" });
+    expect(kept.reads).toEqual([PROBE, { cursor: "100", limit: 200 }, { cursor: "300", limit: 200 }, { cursor: "500", limit: 200 }]);
+    expect(kept.page.before).toBe("100");
+    expect(kept.page.messages).toHaveLength(550);
+    expect(ids(kept.page).at(-1)).toBe("m649");
+    expect(kept.page.reset).toBeUndefined();
+
+    const atEnd = await read(300, { since: "300" });
+    expect(atEnd.page).toEqual({ messages: [], before: "300" });
+  });
+
+  it("falls back to the newest page and says the log was reset when the kept start is past its end", async () => {
+    const reset = await read(250, { since: "400" });
+    expect(reset.reads).toEqual([PROBE, { cursor: "50", limit: 200 }]);
+    expect(reset.page).toMatchObject({ before: "50", reset: true });
+    expect(ids(reset.page)[0]).toBe("m50");
+  });
+
+  it("does not trust a log length it cannot read", async () => {
+    const { parts } = await boot({
+      [HISTORY]: (c) => {
+        const cursor = (c.body as { cursor: string }).cursor;
+        return cursor === "999999999"
+          ? Response.json({ messages: [], next_cursor: "lots" })
+          : Response.json({ messages: [{ id: "m0", role: "user", content: "Hi" }], next_cursor: "1" });
+      },
+    });
+    const t = parts.parts.transport;
+    const page = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k" });
+    expect(page).toEqual({ messages: [{ id: "m0", role: "user", content: "Hi", createdAt: undefined }] });
+    // With earlier pages shown it is a failed read, worth retrying, never a reset that drops them.
+    const kept = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k", since: "40" }).catch((e: unknown) => e);
+    expect(clientReasonOf(kept)).toBe("unexpected-answer");
+    expect(classifyError(kept).retryable).toBe(true);
+  });
+
+  it("does not stop reading back on a page whose turns have no text", async () => {
+    const reads: unknown[] = [];
+    const { parts } = await boot({
+      [HISTORY]: (c) => {
+        const { cursor, limit } = c.body as { cursor: string; limit: number };
+        reads.push(cursor);
+        const start = Number(cursor);
+        // Entries 200 to 399 are agent turns that only used tools: no text to show.
+        const messages = Array.from({ length: limit }, (_, k) => {
+          const i = start + k;
+          return { id: `m${i}`, role: "assistant", content: i >= 200 ? "" : `#${i}` };
+        });
+        return Response.json({ cursor, next_cursor: String(start + limit), messages });
+      },
+    });
+    const page = await parts.parts.transport.request("chat.history", { agentId: "super-agent", sessionKey: "k", before: "400" });
+    expect(reads).toEqual(["200", "0"]);
+    expect(ids(page)).toHaveLength(200);
+    expect(ids(page).at(-1)).toBe("m199");
+  });
+
+  it("names a row without an id by its log position, the same on every read", async () => {
+    const { parts } = await boot({
+      [HISTORY]: (c) => {
+        const { cursor, limit } = c.body as { cursor: string; limit: number };
+        const start = Number(cursor);
+        if (start > 300) return Response.json({ cursor, next_cursor: "300", reset: true, messages: [] });
+        const end = Math.min(start + limit, 300);
+        const messages = Array.from({ length: end - start }, (_, k) => ({ role: "user", content: `#${start + k}` }));
+        return Response.json({ cursor, next_cursor: String(end), messages });
+      },
+    });
+    const t = parts.parts.transport;
+    const newest = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k" });
+    expect(ids(newest)[0]).toBe("p100");
+    const older = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k", before: "100" });
+    expect(ids(older)[0]).toBe("p0");
+    expect(ids(older).at(-1)).toBe("p99");
+    const kept = await t.request("chat.history", { agentId: "super-agent", sessionKey: "k", since: "100" });
+    expect(ids(kept)[0]).toBe("p100");
+  });
+
+  it("stops a kept-start read that does not move forward", async () => {
+    let reads = 0;
+    const { parts } = await boot({
+      [HISTORY]: (c) => {
+        reads += 1;
+        const cursor = (c.body as { cursor: string }).cursor;
+        return cursor === "999999999"
+          ? Response.json({ messages: [], next_cursor: "900" })
+          : Response.json({ messages: [{ id: `m${cursor}`, role: "user", content: "x" }], next_cursor: cursor });
+      },
+    });
+    const page = await parts.parts.transport.request("chat.history", { agentId: "super-agent", sessionKey: "k", since: "10" });
+    expect(reads).toBe(2);
+    expect(ids(page)).toEqual(["m10"]);
+  });
+
+  it("refuses a position it never handed out, before any request", async () => {
+    const log = followLog(500);
+    const { parts } = await boot({ [HISTORY]: log.route });
+    for (const bad of ["abc", "-1", "1e3", "1.5", "", "1234567890"]) {
+      for (const key of ["before", "since"]) {
+        const err = await parts.parts.transport
+          .request("chat.history", { agentId: "super-agent", sessionKey: "k", [key]: bad })
+          .catch((e: unknown) => e);
+        expect(clientReasonOf(err)).toBe("incomplete-request");
+      }
+    }
+    expect(log.reads).toEqual([]);
+  });
+});
+
+describe("conversation list paging", () => {
+  const SESSIONS = "/bff/api/workspaces/ws_1/sessions";
+  const rows = (from: number, n: number) =>
+    Array.from({ length: n }, (_, k) => ({ key: `agent:super-agent:app:direct:u_1-${from + k}`, agent_key: "super-agent" }));
+
+  it("reads the first page as before and offers the next while the total says more remain", async () => {
+    const { parts, bff } = await boot({
+      [`GET ${SESSIONS}?limit=50`]: () => Response.json({ sessions: rows(0, 50), total: 120, limit: 50, offset: 0 }),
+      [`GET ${SESSIONS}?limit=50&offset=50`]: () => Response.json({ sessions: rows(50, 50), total: 120, limit: 50, offset: 50 }),
+      [`GET ${SESSIONS}?limit=50&offset=100`]: () => Response.json({ sessions: rows(100, 20), total: 120, limit: 50, offset: 100 }),
+    });
+    const t = parts.parts.transport;
+    const first = (await t.request("sessions.list")) as { sessions: unknown[]; nextCursor?: string };
+    expect(first.sessions).toHaveLength(50);
+    expect(first.nextCursor).toBe("50");
+    const second = (await t.request("sessions.list", { cursor: first.nextCursor })) as { nextCursor?: string };
+    expect(second.nextCursor).toBe("100");
+    const last = (await t.request("sessions.list", { cursor: second.nextCursor })) as { sessions: unknown[]; nextCursor?: string };
+    expect(last.sessions).toHaveLength(20);
+    expect(last.nextCursor).toBeUndefined();
+    expect(bff.calls.filter((c) => c.path.startsWith(SESSIONS)).map((c) => c.path)).toEqual([
+      `${SESSIONS}?limit=50`,
+      `${SESSIONS}?limit=50&offset=50`,
+      `${SESSIONS}?limit=50&offset=100`,
+    ]);
+  });
+
+  it("offers no next page without a usable total, after an empty page, or at the total exactly", async () => {
+    const answers = [
+      { sessions: rows(0, 50) },
+      { sessions: rows(0, 50), total: "many" },
+      { sessions: rows(0, 50), total: -1 },
+      { sessions: [], total: 120 },
+      { sessions: rows(0, 50), total: 50 },
+    ];
+    for (const answer of answers) {
+      const { parts } = await boot({ [`GET ${SESSIONS}?limit=50`]: () => Response.json(answer) });
+      expect(await parts.parts.transport.request("sessions.list")).not.toHaveProperty("nextCursor");
+    }
+  });
+
+  it("offers a next page only up to the relay's largest offset", async () => {
+    const { parts } = await boot({
+      [`GET ${SESSIONS}?limit=50&offset=999950`]: () => Response.json({ sessions: rows(0, 50), total: 2_000_000 }),
+      [`GET ${SESSIONS}?limit=50&offset=1000000`]: () => Response.json({ sessions: rows(0, 50), total: 2_000_000 }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("sessions.list", { cursor: "999950" })).toHaveProperty("nextCursor", "1000000");
+    expect(await t.request("sessions.list", { cursor: "1000000" })).not.toHaveProperty("nextCursor");
+  });
+
+  it("counts rows this client drops when telling whether more remain", async () => {
+    // A row without a key is not shown, but the relay counted it.
+    const { parts } = await boot({
+      [`GET ${SESSIONS}?limit=50`]: () => Response.json({ sessions: [...rows(0, 49), { title: "no key" }], total: 51 }),
+    });
+    const page = (await parts.parts.transport.request("sessions.list")) as { sessions: unknown[]; nextCursor?: string };
+    expect(page.sessions).toHaveLength(49);
+    expect(page.nextCursor).toBe("50");
+  });
+
+  it("refuses a cursor it never handed out, before any request", async () => {
+    const { parts, bff } = await boot({});
+    for (const bad of ["x", "-50", "1000001", "5e1"]) {
+      const err = await parts.parts.transport.request("sessions.list", { cursor: bad }).catch((e: unknown) => e);
+      expect(clientReasonOf(err)).toBe("incomplete-request");
+    }
+    expect(bff.calls.filter((c) => c.path.startsWith(SESSIONS))).toEqual([]);
+  });
+
+  it("starts the list of another workspace from its first page", async () => {
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces": threeWorkspaces,
+      [`GET ${SESSIONS}?limit=50`]: () => Response.json({ sessions: rows(0, 50), total: 80 }),
+      "GET /bff/api/workspaces/ws_2/sessions?limit=50": () => Response.json({ sessions: rows(0, 3), total: 3 }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("sessions.list")).toHaveProperty("nextCursor", "50");
+    await parts.adapter.switchWorkspace("ws_2");
+    const other = (await t.request("sessions.list")) as { sessions: unknown[]; nextCursor?: string };
+    expect(other.sessions).toHaveLength(3);
+    expect(other.nextCursor).toBeUndefined();
+    expect(bff.calls.at(-1)?.path).toBe("/bff/api/workspaces/ws_2/sessions?limit=50");
   });
 });
