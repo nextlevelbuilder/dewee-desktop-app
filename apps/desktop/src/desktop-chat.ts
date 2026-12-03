@@ -54,8 +54,7 @@ const newConversationUnavailable = () =>
     details: { relayCode: "new_conversation_unavailable" },
   });
 
-/** No workspace is open for the account (one may still be setting up). */
-export const noWorkspace = () =>
+const noWorkspace = () =>
   new ClientError("no-workspace", {
     code: "NOT_FOUND",
     message: "No workspace is open.",

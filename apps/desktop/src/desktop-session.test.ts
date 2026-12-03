@@ -19,6 +19,8 @@ const LAN = {
   server: "self-hosted",
   where: "dewee.acme.example",
 };
+/** Lan with the workspace the host opened at sign-in, for tests where the capability read must not list workspaces. */
+const LAN_WS = { ...LAN, workspace: { id: "ws_acme", name: "Acme" } };
 const signedIn = (generation: number, account: object = LAN) => ({ generation, session: { status: "signed-in", account } });
 const signedOut = (generation: number) => ({ generation, session: { status: "signed-out" } });
 
@@ -403,7 +405,7 @@ describe("desktop session", () => {
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
     const answer = deferred<unknown>();
-    const host = fakeHost({ auth_session: () => signedIn(1), [command]: () => answer.promise, client_cancel: () => undefined });
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), [command]: () => answer.promise, client_cancel: () => undefined });
     const { relay } = await createDesktopSession(host.bridge);
     const controller = new AbortController();
     const pending = call(relay, controller.signal);
@@ -466,7 +468,7 @@ describe("desktop session", () => {
     const stopped = deferred<unknown>();
     const turn = deferred<undefined>();
     const host = fakeHost({
-      auth_session: () => signedIn(1),
+      auth_session: () => signedIn(1, LAN_WS),
       client_abort: () => stopped.promise,
       client_stream: () => turn.promise,
       client_cancel: () => undefined,
@@ -530,7 +532,7 @@ describe("desktop session", () => {
   });
 
   it("keeps Gateway requests the relay does not serve unavailable while signed in", async () => {
-    const host = fakeHost({ auth_session: () => signedIn(1) });
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
     const error = await transport.request("usage.summary").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
@@ -635,7 +637,7 @@ describe("desktop chat over the relay", () => {
     adapter.subscribe(() => seen.push(`${capabilities.get("chat")}:${capabilities.reason("chat")}`));
     host.emit(signedIn(2, MINH));
     expect(seen).toEqual(["gated:pending"]);
-    expect(host.capabilityReads).toHaveLength(2);
+    await vi.waitFor(() => expect(host.capabilityReads).toHaveLength(2));
     reads[1]?.({ features: { chat: { state: "forbidden" } } });
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
   });
@@ -654,7 +656,7 @@ describe("desktop chat over the relay", () => {
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
   });
 
-  it("lists workspaces for an account without one only on Try again", async () => {
+  it("reads the capabilities of the first open workspace when the account has none, and says when none is open", async () => {
     let open = false;
     const host = fakeHost({
       auth_session: () => signedIn(1),
@@ -662,11 +664,11 @@ describe("desktop chat over the relay", () => {
     });
     const { capabilities } = await createDesktopSession(host.bridge);
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
-    expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
+    expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
+    expect(host.capabilityReads).toEqual([]);
     open = true;
     capabilities.refresh();
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
-    expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
     expect(host.capabilityReads[0]).toMatchObject({ workspaceId: "ws_acme" });
   });
 
@@ -681,7 +683,7 @@ describe("desktop chat over the relay", () => {
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
     chat = "forbidden";
     await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-    expect(host.capabilityReads).toHaveLength(2);
+    await vi.waitFor(() => expect(host.capabilityReads).toHaveLength(2));
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
   });
 
@@ -760,7 +762,7 @@ describe("desktop chat over the relay", () => {
   });
 
   it("refuses a history position it never handed out before even looking up the workspace", async () => {
-    const host = fakeHost({ auth_session: () => signedIn(1) });
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS) });
     const { transport } = await createDesktopSession(host.bridge);
     for (const key of ["before", "since"]) {
       const bad = await transport.request("chat.history", { agentId: "lan-bot", sessionKey: "s1", [key]: "1e3" }).catch((e: unknown) => e);
@@ -804,22 +806,25 @@ describe("desktop chat over the relay", () => {
       ],
     };
     const host = fakeHost({ auth_session: () => signedIn(1), client_workspaces: () => list, client_agents: () => ({ agents: [] }) });
-    const { transport } = await createDesktopSession(host.bridge);
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    // The capability read finds the workspace first; the requests below reuse it.
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(host.capabilityReads).toEqual([{ workspaceId: "ws_open", requestId: expect.any(String) }]);
     await transport.request("agents.list");
     expect(host.calls.at(-1)).toMatchObject({ command: "client_agents", args: { workspaceId: "ws_open" } });
     // Kept for the session: the list is not read again.
     await transport.request("agents.list");
     expect(host.calls.filter((c) => c.command === "client_workspaces")).toHaveLength(1);
 
-    host.emit(signedIn(2, { ...LAN, id: "other" }));
     list = { workspaces: [] };
+    host.emit(signedIn(2, { ...LAN, id: "other" }));
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(clientReasonOf(error)).toBe("no-workspace");
     expect(classifyError(error, { operation: "read" })).toMatchObject({ kind: "not-found", retryable: true });
 
     // Only a workspace open now (active or ready) is used, as on the web.
-    host.emit(signedIn(3, { ...LAN, id: "third" }));
     list = { workspaces: [{ id: "ws_setup", status: "setting_up" }] };
+    host.emit(signedIn(3, { ...LAN, id: "third" }));
     expect(clientReasonOf(await transport.request("agents.list").catch((e: unknown) => e))).toBe("no-workspace");
     list = {
       workspaces: [
@@ -837,14 +842,19 @@ describe("desktop chat over the relay", () => {
     ["a stop", "chat.abort", { sessionKey: "s1" }],
   ] as const)("sends nothing of %s when the session changed while its workspace was read", async (_name, method, args) => {
     let answer: (list: unknown) => void = () => {};
+    let lists = 0;
     const host = fakeHost({
       auth_session: () => signedIn(1),
+      // The capability reads find no workspace; only the request's own read is held.
       client_workspaces: () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
+        ++lists === 2
+          ? new Promise((resolve) => {
+              answer = resolve;
+            })
+          : { workspaces: [] },
     });
-    const { transport } = await createDesktopSession(host.bridge, () => "vi");
+    const { transport, capabilities } = await createDesktopSession(host.bridge, () => "vi");
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
     const seen = agentEvents(transport);
     const pending = transport.request(method, args);
     await vi.waitFor(() => expect(host.calls.at(-1)?.command).toBe("client_workspaces"));
@@ -855,7 +865,7 @@ describe("desktop chat over the relay", () => {
       code: "ACCOUNT_CHANGED",
       message: "Bạn đã chuyển tài khoản trước khi việc này được gửi, nên Dewee chưa gửi.",
     });
-    expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
+    expect(host.calls.map((c) => c.command).filter((c) => c !== "client_workspaces")).toEqual(["auth_session"]);
     expect(seen).toEqual([]);
   });
 

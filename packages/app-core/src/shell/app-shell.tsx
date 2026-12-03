@@ -2,6 +2,7 @@ import type { FeatureId, GateReason } from "@dewee/core";
 import { DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNotice } from "@dewee/ui";
 import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
+import { useHostSignIn } from "../features/start/sign-in-adapter";
 import type { ScreenId } from "../routes";
 import { useAvailability, useCapabilityRevision, useRuntime, useT } from "../runtime";
 import { AccountMenu } from "./account-menu";
@@ -191,8 +192,15 @@ const UNAVAILABLE_TEXT = {
 export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reason?: UnavailableReason }) {
   const t = useT(shellMessages);
   const { capabilities } = useRuntime();
-  const { pathname } = useLocation();
-  const [titleKey, bodyKey] = dark ? (["darkTitle", "darkBody"] as const) : UNAVAILABLE_TEXT[reason];
+  const { pathname, search, hash } = useLocation();
+  // A build that can sign in asks for it; one that cannot says so.
+  const canSignIn = useHostSignIn();
+  const signIn = !dark && reason === "signed-out" && canSignIn;
+  const [titleKey, bodyKey] = dark
+    ? (["darkTitle", "darkBody"] as const)
+    : signIn
+      ? (["signInNeededTitle", "signInNeededBody"] as const)
+      : UNAVAILABLE_TEXT[reason];
   let action = (
     <Link className="btn" to="/">
       {t("backHome")}
@@ -207,8 +215,14 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
     );
   } else if (!dark && reason === "scope-required") {
     action = (
-      <Link className="btn" to="/login" state={{ from: pathname }}>
+      <Link className="btn" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
         {t("signInAgain")}
+      </Link>
+    );
+  } else if (signIn) {
+    action = (
+      <Link className="btn" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
+        {t("signIn")}
       </Link>
     );
   }

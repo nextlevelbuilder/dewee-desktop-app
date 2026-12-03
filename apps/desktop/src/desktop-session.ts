@@ -27,7 +27,7 @@ import {
   type Transport,
   translate,
 } from "@dewee/core";
-import { createDesktopChat, type DesktopChat, noWorkspace } from "./desktop-chat";
+import { createDesktopChat, type DesktopChat } from "./desktop-chat";
 
 /** The host's relay code for a call that got no answer at all from the server. */
 const NO_ANSWER = "no_answer";
@@ -432,15 +432,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       const session = current.session;
       return session.status === "signed-in" ? JSON.stringify([session.account.id, session.account.workspace?.id ?? null]) : null;
     },
-    // The account's workspace. An account that had none open at sign-in has the workspaces
-    // listed again only on a person's Try again, as the chat screens would.
-    async read(signal, fresh) {
-      const session = current.session;
-      const own = session.status === "signed-in" ? session.account.workspace?.id : undefined;
-      const workspaceId = own ?? (fresh ? await conversation.workspace(signal) : null);
-      if (!workspaceId) throw noWorkspace();
-      return clientRelay.capabilities(workspaceId, { signal });
-    },
+    // The workspace the chat requests go to: the account's, else the first open one listed.
+    read: async (signal) => clientRelay.capabilities(await conversation.workspace(signal), { signal }),
   });
   capabilities = map;
   map.sync();

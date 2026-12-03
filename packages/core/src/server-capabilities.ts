@@ -175,8 +175,14 @@ type View =
   | { kind: "failed"; reason: GateReason }
   | { kind: "ready"; features: ServerFeatures };
 
+/** How long one capability read may take before it counts as failed (and Try again is offered). */
+export const CAPABILITY_READ_MS = 15_000;
+
 /** The capability map of one host, read from `source`. Call `sync` once the host can answer `scope`. */
-export function createServerCapabilities(source: CapabilitySource): ServerCapabilities {
+export function createServerCapabilities(
+  source: CapabilitySource,
+  { timeoutMs = CAPABILITY_READ_MS }: { timeoutMs?: number } = {},
+): ServerCapabilities {
   const listeners = new Set<() => void>();
   let scope: string | null = null;
   let view: View = { kind: "signed-out" };
@@ -206,9 +212,16 @@ export function createServerCapabilities(source: CapabilitySource): ServerCapabi
     const current = () => inFlight === controller && !controller.signal.aborted && scope === forScope && source.scope() === forScope;
     const settle = (next: View) => {
       if (!current()) return;
+      clearTimeout(deadline);
       inFlight = null;
       set(next);
     };
+    // A read that hangs is stopped and shown as failed, never as an endless skeleton.
+    const deadline = setTimeout(() => {
+      settle({ kind: "failed", reason: "unreachable" });
+      controller.abort();
+    }, timeoutMs);
+    controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
     let answer: Promise<unknown>;
     try {
       answer = source.read(controller.signal, fresh);

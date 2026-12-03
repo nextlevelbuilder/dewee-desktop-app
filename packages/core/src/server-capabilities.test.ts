@@ -267,6 +267,31 @@ describe("the server capability map", () => {
     expect(s.reads).toHaveLength(2);
   });
 
+  it("stops a read that takes too long, and shows it as failed with Try again", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = source();
+      const caps = createServerCapabilities(s.src, { timeoutMs: 1_000 });
+      caps.sync();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(caps.reason("chat")).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "unreachable"]);
+      expect(s.reads[0]?.signal.aborted).toBe(true);
+      // Its late answer changes nothing; Try again starts a new read.
+      s.reads[0]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(caps.get("chat")).toBe("gated");
+      caps.refresh();
+      expect(s.reads).toHaveLength(2);
+      s.reads[1]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(caps.get("chat")).toBe("live");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps everything gated when the source throws before reading", async () => {
     const caps = createServerCapabilities({
       scope: () => "u1|ws1",

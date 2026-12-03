@@ -22,7 +22,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 | `GET /bff/auth/callback` | The exact registered redirect URI. Checks the login cookie and `state`, exchanges the code with the client secret and opens a session. |
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
 | `GET /bff/api/me`, `GET /bff/api/workspaces[?fresh=1]` | Relay. A workspace list with no open workspace is reused for 45 seconds per session; `fresh=1` (explicit retry) reads the upstream again. |
-| `GET /bff/api/workspaces/{id}/agents`, `GET …/sessions?agent_key=&limit=&offset=` | Relay. |
+| `GET /bff/api/workspaces/{id}/agents`, `GET …/capabilities`, `GET …/sessions?agent_key=&limit=&offset=` | Relay. `capabilities` takes no query; the app builds its capability map from it. |
 | `POST /bff/api/workspaces/{id}/chat/history`, `…/chat/stream` (SSE), `…/chat/abort` | Relay. |
 
 Everything else under `/bff/` answers 404 and never falls back to the app page. The relay is a fixed

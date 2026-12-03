@@ -98,6 +98,8 @@ export const shellMessages = defineMessages({
     capNoWorkspaceTitle: "No workspace is open yet",
     capNoWorkspaceBody: "Dewee shows this once a workspace of yours is ready. If one is still being set up, try again in a moment.",
     signInAgain: "Sign in again",
+    signInNeededTitle: "Sign in to see this",
+    signInNeededBody: "This page shows what your Dewee account can use. Sign in to continue.",
     darkTitle: "Turned off for this build",
     darkBody: "This privileged feature ships switched off until its security gates pass. Nothing on this page can act on your device.",
     darkBanner: "You can look around, but nothing on this page can run or change anything.",
@@ -269,6 +271,8 @@ export const shellMessages = defineMessages({
     capNoWorkspaceBody:
       "Dewee sẽ hiển thị mục này khi một không gian làm việc của bạn sẵn sàng. Nếu đang được thiết lập, hãy thử lại sau ít phút.",
     signInAgain: "Đăng nhập lại",
+    signInNeededTitle: "Đăng nhập để xem mục này",
+    signInNeededBody: "Trang này hiển thị những gì tài khoản Dewee của bạn có thể dùng. Hãy đăng nhập để tiếp tục.",
     darkTitle: "Đang tắt trong bản này",
     darkBody:
       "Tính năng đặc quyền này được tắt cho đến khi vượt qua các cổng kiểm tra bảo mật. Trang này không thể tác động lên thiết bị của bạn.",

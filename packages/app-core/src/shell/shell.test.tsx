@@ -112,6 +112,36 @@ describe("Gate", () => {
     expect(await screen.findByText("Sign-in isn't available yet")).toBeTruthy();
   });
 
+  it("asks a signed-out person to sign in where the build can", async () => {
+    const { adapter } = createFakeAdapter();
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/agents",
+          element: (
+            <Suspense fallback={null}>
+              <Gate route={route} />
+            </Suspense>
+          ),
+        },
+        { path: "/login", element: <p>login page</p> },
+      ],
+      { initialEntries: ["/agents?tab=all"] },
+    );
+    render(
+      <RuntimeProvider runtime={runtime({}, createSignedOutTransport("web"))}>
+        <SignInAdapterProvider adapter={adapter}>
+          <RouterProvider router={router} />
+        </SignInAdapterProvider>
+      </RuntimeProvider>,
+    );
+    expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+    expect(screen.queryByText("Sign-in isn't available yet")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Sign in" }));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.state).toEqual({ from: "/agents?tab=all" });
+  });
+
   it("frames a dark feature with an off-in-this-build banner", async () => {
     gate(runtime({ workbench: "dark" }));
     expect(await screen.findByText("screen body")).toBeTruthy();
