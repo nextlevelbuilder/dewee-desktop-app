@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const precache = vi.hoisted(() => ({ matchPrecache: vi.fn<(url: string) => Promise<Response | undefined>>() }));
-vi.mock("workbox-precaching", () => precache);
-
 import { isAppNavigation, offlineAppShell } from "./pwa-navigation";
+
+const precache = { matchPrecache: vi.fn<(url: string) => Promise<Response | undefined>>() };
 
 const APP_POLICY =
   "default-src 'self'; script-src 'self'; connect-src 'self'; frame-src https://old-sandbox.example; frame-ancestors 'none'; base-uri 'none'";
@@ -37,7 +36,7 @@ describe("service worker page navigations", () => {
         headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": APP_POLICY, "x-frame-options": "DENY" },
       }),
     );
-    const res = await offlineAppShell();
+    const res = await offlineAppShell(precache.matchPrecache);
     expect(precache.matchPrecache).toHaveBeenCalledWith("index.html");
     const policy = res?.headers.get("content-security-policy") ?? "";
     expect(policy).not.toContain("old-sandbox.example");
@@ -51,8 +50,8 @@ describe("service worker page navigations", () => {
 
   it("switch frames off even for a shell cached without a policy, and give nothing when none is cached", async () => {
     cached(new Response("<!doctype html>", { headers: { "content-type": "text/html" } }));
-    expect((await offlineAppShell())?.headers.get("content-security-policy")).toBe("frame-src 'none'");
+    expect((await offlineAppShell(precache.matchPrecache))?.headers.get("content-security-policy")).toBe("frame-src 'none'");
     cached(undefined);
-    expect(await offlineAppShell()).toBeUndefined();
+    expect(await offlineAppShell(precache.matchPrecache)).toBeUndefined();
   });
 });

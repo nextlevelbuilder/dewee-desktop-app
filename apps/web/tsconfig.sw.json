@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "lib": ["ES2023", "WebWorker"], "types": ["vitest/importMeta"] },
-  "include": ["src/sw.ts", "src/sw.test.ts", "src/pwa-navigation.ts"]
+  "compilerOptions": { "lib": ["ES2023", "WebWorker"], "types": ["vite/client", "vitest/importMeta"] },
+  "include": ["src/sw.ts", "src/sw.test.ts", "src/pwa-navigation.ts", "src/precache-repair.ts", "src/precache-repair.test.ts"]
 }
