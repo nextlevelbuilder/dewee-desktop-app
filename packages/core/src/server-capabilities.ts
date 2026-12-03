@@ -61,6 +61,8 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "crash-reports": ["diagnostics.crash_reports"],
   "member-roles": ["members.roles"],
   "spend-caps": ["usage.caps", "usage.caps_write"],
+  // The status read of a conversation's run in flight, which a reopened conversation re-attaches to.
+  "run-status": ["chat.run_status"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

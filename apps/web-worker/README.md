@@ -23,6 +23,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
 | `GET /bff/api/me`, `GET /bff/api/workspaces[?fresh=1]` | Relay. A workspace list with no open workspace is reused for 45 seconds per session; `fresh=1` (explicit retry) reads the upstream again. |
 | `GET /bff/api/workspaces/{id}/agents`, `GET …/capabilities`, `GET …/sessions?agent_key=&limit=&offset=` | Relay. `capabilities` takes no query; the app builds its capability map from it. A success page (non-empty, not JSON) from an older server becomes 404 `client_api_unavailable`; an empty success answer becomes 502 `upstream_invalid`. |
+| `GET /bff/api/workspaces/{id}/sessions/{session_key}/status` | Relay: whether a run is in flight in that conversation. No query. The key is decoded, refused when it holds a slash, a backslash, a control character or a dot segment, or is longer than 512 characters, and encoded again as one upstream path segment. The app reads it only while the capability read reports `chat.run_status` on. |
 | `POST /bff/api/workspaces/{id}/chat/history`, `…/chat/stream` (SSE), `…/chat/abort` | Relay. |
 
 Everything else under `/bff/` answers 404 and never falls back to the app page. The relay is a fixed

@@ -1043,7 +1043,17 @@ describe("the account a state-changing request acts for", () => {
 describe("relay allowlist", () => {
   it.each([
     ["GET", "/bff/api/workspaces/ws_1/actions", 404],
-    ["GET", "/bff/api/workspaces/ws_1/sessions/k/status", 404],
+    ["POST", "/bff/api/workspaces/ws_1/sessions/k/status", 405],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/k/status?agent_key=a", 400],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/a%2Fb/status", 400],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/a%5Cb/status", 400],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/a%00b/status", 400],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/%E0%A4%A/status", 400],
+    ["GET", `/bff/api/workspaces/ws_1/sessions/${"k".repeat(513)}/status`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/%2E%2E/status", 404],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/k/status/x", 404],
+    ["GET", "/bff/api/workspaces/ws_1/sessions/k/state", 404],
+    ["GET", "/bff/api/workspaces/ws_1/runs/k/status", 404],
     ["GET", "/bff/api/workspaces/ws_1/browser/status", 404],
     ["POST", "/bff/api/auth/refresh", 404],
     ["GET", "/bff/api/workspaces/..%2Fadmin/agents", 404],
@@ -1070,6 +1080,33 @@ describe("relay allowlist", () => {
     );
     expect(res.status).toBe(status);
     expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("reads a conversation's run status under its key, encoded as one path segment", async () => {
+    const h = createHarness();
+    const key = "agent:super-agent:app:direct:u_1-1";
+    const upstream = `/api/client/v1/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`;
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ running: true, run_id: "r1" }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get(`/bff/api/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ running: true, run_id: "r1" });
+    // The key as typed, with its colons left bare, names the same session.
+    expect((await get(`/bff/api/workspaces/ws_1/sessions/${key}/status`)).status).toBe(200);
+    expect(h.upstream.callsTo(upstream)).toHaveLength(2);
+    for (const call of h.upstream.callsTo(upstream)) expect(call.method).toBe("GET");
+  });
+
+  it.each(["unsupported", "not_found"])("relays a status route's 404 %s as the server's own answer", async (relay) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions/k/status", () =>
+      Response.json({ error: { code: relay, message: "No." } }, { status: 404 }),
+    );
+    const c = await signIn(h);
+    const res = await handle(req("/bff/api/workspaces/ws_1/sessions/k/status", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
   });
 
   it("refuses unknown body keys and malformed values", async () => {

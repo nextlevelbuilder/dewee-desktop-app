@@ -4,6 +4,7 @@ import { ClientError, NoAnswerError, RpcError, type Transport } from "./index";
 import {
   type CapabilitySource,
   createServerCapabilities,
+  LEGACY_FEATURES,
   parseCapabilityRead,
   RECHECK_GAP_MS,
   recheckOnRefusal,
@@ -130,6 +131,23 @@ describe("resolving an id from a read", () => {
     });
     expect(resolveFeature("spend-caps", features({ usage: "on", "usage.caps": "on", "usage.caps_write": "on" })).availability).toBe("live");
     expect(resolveFeature("member-roles", features({ members: "on" })).availability).toBe("gated");
+  });
+
+  it("turns the run status read on only when the server reports its own entry", () => {
+    expect(resolveFeature("run-status", features({ chat: "on", "chat.run_status": "on" }))).toEqual({ availability: "live" });
+    // The chat group alone, as every server reports today, leaves it off.
+    expect(resolveFeature("run-status", features({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+    expect(resolveFeature("run-status", features({ chat: "on", "chat.run_status": "off" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("run-status", features({ chat: "off", "chat.run_status": "on" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    // An older server without the capability read gets the legacy chat map, which never includes it.
+    expect(resolveFeature("run-status", LEGACY_FEATURES).availability).toBe("gated");
+    expect(KEPT_FEATURE_IDS).not.toContain("run-status");
   });
 
   it("explains what the person cannot change before what they can", () => {

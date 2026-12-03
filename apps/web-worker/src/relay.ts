@@ -5,6 +5,7 @@
  * (no headers, no Origin, no cookies, no unknown body keys or query parameters).
  * Anything not in this table is refused before a token is even loaded.
  */
+import { sessionKeySegment } from "@dewee/core/session-key";
 import { errorResponse } from "./http";
 
 export type RelayOperation = {
@@ -166,6 +167,21 @@ export async function resolveOperation(request: Request, path: string, search: U
     const q = sessionsQuery(search);
     if (q === null) return badRequest();
     return { name: "sessions", method: "GET", upstreamPath: `${base}/sessions${q}`, stream: false };
+  }
+  // Whether a conversation's run is in flight. The session key is the one segment that is not a
+  // fixed name: it is decoded, checked and encoded again, so it can only ever name one session.
+  if (parts.length === 5 && parts[2] === "sessions" && parts[4] === "status") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let key: string;
+    try {
+      key = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    const segment = sessionKeySegment(key);
+    if (!segment) return badRequest();
+    return { name: "sessions.status", method: "GET", upstreamPath: `${base}/sessions/${segment}/status`, stream: false };
   }
 
   const chat: Record<string, Shape> = { "chat/history": HISTORY, "chat/stream": STREAM, "chat/abort": ABORT };

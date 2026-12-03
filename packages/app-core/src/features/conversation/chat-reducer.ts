@@ -24,6 +24,11 @@ export interface RunState {
   tools: ToolStep[];
   attempt?: number;
   error?: string;
+  /**
+   * The server reported this run in flight, and this page did not start it: no events of it
+   * reach this page, so its end is learnt from the status read and its answer from history.
+   */
+  resumed?: boolean;
 }
 
 /**
@@ -173,7 +178,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
     }
     case "resume":
-      return state.run ? state : { ...state, run: emptyRun(action.runId) };
+      return state.run ? state : { ...state, run: { ...emptyRun(action.runId), resumed: true } };
     case "history":
       // Agent replies streamed on this device are in history now; own messages follow the rule.
       return {

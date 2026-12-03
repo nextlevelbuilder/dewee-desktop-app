@@ -103,6 +103,8 @@ export interface ClientRelay {
   capabilities(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   sessions(request: { workspaceId: string; agentKey?: string; limit?: number; offset?: number }, options?: ReadOptions): Promise<unknown>;
   history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /** Whether a run is in flight in one conversation: the server's `{running, run_id}`. */
+  runStatus(request: { workspaceId: string; sessionKey: string }, options?: ReadOptions): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
   /**
    * Send a chat turn; resolves when the turn's stream ends, after its last frame was
@@ -422,6 +424,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     capabilities: (workspaceId, options) => read("client_capabilities", { workspaceId }, options?.signal),
     sessions: (request, options) => read("client_sessions", { request }, options?.signal),
     history: (request, options) => read("client_history", { request }, options?.signal),
+    runStatus: (request, options) => read("client_run_status", { request }, options?.signal),
     abort: (request) => relay("client_abort", { request }),
     stream: streamed,
   };

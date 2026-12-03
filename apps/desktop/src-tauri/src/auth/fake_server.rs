@@ -455,6 +455,25 @@ impl FakeServer {
                 .await
             }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
+            // The run status of one conversation, under its encoded key: `old` stands for a
+            // server whose Gateway cannot tell, and any other key for another member's session.
+            ("GET", Some(t)) if t.starts_with("sessions/") && t.ends_with("/status") => {
+                let key = &t["sessions/".len()..t.len() - "/status".len()];
+                match key {
+                    "agent%3Asuper-agent%3Aapp%3Adirect%3Au_1-1" => {
+                        let running = self.with(|s| s.run_in_progress);
+                        let run_id = running.then_some("run_1");
+                        respond(
+                            stream,
+                            200,
+                            &json!({ "running": running, "run_id": run_id }),
+                        )
+                        .await
+                    }
+                    "old" => respond(stream, 404, &error("unsupported", "Not supported.")).await,
+                    _ => respond(stream, 404, &error("not_found", "Not found.")).await,
+                }
+            }
             ("POST", Some("chat/history")) => {
                 respond(stream, 200, &json!({ "messages": [], "next_cursor": null })).await
             }

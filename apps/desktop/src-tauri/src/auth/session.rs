@@ -1393,6 +1393,24 @@ impl SessionManager {
         self.post(path, body, Call::Read(read.as_ref())).await
     }
 
+    /// Whether a run is in flight in one conversation: `{running, run_id}`. The session key
+    /// is the one path segment the app supplies, so it is checked and encoded here.
+    pub async fn run_status(
+        &self,
+        request: &RunStatusRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let segment = session_key_segment(&request.session_key)?;
+        let path = workspace_path(&request.workspace_id, &format!("sessions/{segment}/status"))?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let path = path.clone();
+            async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
+    }
+
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
         check_text(&request.session_key, 256, "session key")?;
@@ -1487,6 +1505,13 @@ pub struct HistoryRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStatusRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AbortRequest {
     pub workspace_id: String,
     pub session_key: String,
@@ -1522,6 +1547,33 @@ fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError>
         return Err(ClientError::invalid("invalid workspace id"));
     }
     Ok(format!("/api/client/v1/workspaces/{workspace_id}/{tail}"))
+}
+
+/// The longest session key taken in a path, as the web relay takes it.
+const SESSION_KEY_MAX: usize = 512;
+
+/// A session key as one path segment. Keys hold colons, so every byte outside the
+/// unreserved set is percent-encoded; a slash, a backslash, a control character, a dot
+/// segment or an over-long key is refused rather than escaped, because it could only ever
+/// name another path.
+pub(crate) fn session_key_segment(key: &str) -> Result<String, ClientError> {
+    if key.is_empty()
+        || key.chars().count() > SESSION_KEY_MAX
+        || key == "."
+        || key == ".."
+        || key.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err(ClientError::invalid("invalid session key"));
+    }
+    let mut segment = String::with_capacity(key.len() * 3);
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            segment.push(char::from(byte));
+        } else {
+            segment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(segment)
 }
 
 fn check_text(value: &str, max: usize, what: &str) -> Result<(), ClientError> {

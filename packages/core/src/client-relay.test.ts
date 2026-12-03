@@ -15,6 +15,7 @@ import {
   takeFrame,
   toAgentEvent,
 } from "./client-relay";
+import { SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
 import { clientReasonOf, RpcError } from "./transport";
 
 const turn = (): RelayTurn => ({ agentId: "lan-bot", sessionKey: "s1", runId: "r1" });
@@ -319,5 +320,35 @@ describe("agents and conversations", () => {
       sessions: [{ key: "s1", agentId: "lan-bot", title: "Plans", updatedAt: "2026-01-02T03:04:05Z", messageCount: 4 }],
     });
     expect(mapSessions({ sessions: "x" })).toEqual({ sessions: [] });
+  });
+});
+
+describe("a session key in a path", () => {
+  it("encodes a key as one segment, colons and all", () => {
+    expect(sessionKeySegment("agent:super-agent:app:direct:u_1-1")).toBe("agent%3Asuper-agent%3Aapp%3Adirect%3Au_1-1");
+    expect(sessionKeySegment("a b%2F?#")).toBe("a%20b%252F%3F%23");
+    expect(sessionKeySegment("k".repeat(SESSION_KEY_MAX))).toBe("k".repeat(SESSION_KEY_MAX));
+  });
+
+  it("refuses a key that could name another path", () => {
+    for (const key of [
+      "",
+      ".",
+      "..",
+      "a/b",
+      "a\\b",
+      "\\",
+      "/",
+      "a\nb",
+      "a\u0000b",
+      "a\u007fb",
+      "k".repeat(SESSION_KEY_MAX + 1),
+      7,
+      null,
+      undefined,
+    ])
+      expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
+    // Dots inside a key are part of its name, not a segment.
+    expect(sessionKeySegment("a..b")).toBe("a..b");
   });
 });

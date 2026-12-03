@@ -22,6 +22,7 @@ import {
   readHistory,
   relayPosition,
   SESSIONS_PAGE,
+  sessionKeySegment,
   type Transport,
   takeFrame,
 } from "@dewee/core";
@@ -227,6 +228,12 @@ export class BffTransport implements Transport {
         return (await this.history(p, options)) as T;
       case "chat.send":
         return (await this.send(p)) as T;
+      case "chat.session.status": {
+        // The relay answers `{running, run_id}`; `parseRunStatus` reads it as it comes.
+        const segment = sessionKeySegment(p.sessionKey);
+        if (!segment) throw invalid("A conversation is required.");
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions/${segment}/status`, undefined, signal)) as T;
+      }
       case "chat.abort": {
         if (!p.sessionKey) throw invalid("A conversation is required.");
         const body: Record<string, string> = { session_key: p.sessionKey };
