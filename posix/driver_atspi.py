@@ -24,7 +24,7 @@ Atspi.init()
 
 TARGETS = {
     "101": ({Atspi.Role.TEXT, Atspi.Role.ENTRY}, "Name"),
-    "102": ({Atspi.Role.PUSH_BUTTON, Atspi.Role.BUTTON}, "Submit"),
+    "102": ({Atspi.Role.PUSH_BUTTON, getattr(Atspi.Role, "BUTTON", Atspi.Role.PUSH_BUTTON)}, "Submit"),
     "103": ({Atspi.Role.CHECK_BOX}, None),
 }
 

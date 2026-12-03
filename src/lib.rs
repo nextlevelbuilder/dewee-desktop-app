@@ -15,6 +15,15 @@ pub fn now_us() -> u64 {
     (((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64) / 10
 }
 
+/// The same clock on macOS and Linux: microseconds since 1601-01-01, so POSIX
+/// timestamps read like the Windows ones (see posix/common.py).
+#[cfg(not(windows))]
+pub fn now_us() -> u64 {
+    const EPOCH_DIFF_US: u64 = 11_644_473_600_000_000;
+    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    d.as_micros() as u64 + EPOCH_DIFF_US
+}
+
 /// Writes one JSON object per line to stdout and flushes, so the reader on the
 /// other end of the pipe sees each event immediately.
 pub fn emit(v: &serde_json::Value) {

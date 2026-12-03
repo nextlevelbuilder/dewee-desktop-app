@@ -36,6 +36,42 @@ LINUX = sys.platform.startswith("linux")
 MAC = sys.platform == "darwin"
 FIXTURE = os.path.join(HERE, "fixture_gtk.py" if LINUX else "fixture_mac.py")
 DRIVER = os.path.join(HERE, "driver_atspi.py" if LINUX else "driver_ax.py")
+# The provider: the native driver for this OS, or the Cua adapter (--provider cua).
+PROVIDER = {"kind": "native-atspi" if LINUX else "native-ax", "argv": [sys.executable, DRIVER]}
+
+
+def configure_provider(argv):
+    """Reads --provider/--cua/--home/--adapter from argv (also used by --subsup)."""
+    def val(name, default=None):
+        return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else default
+    if val("--provider") == "cua":
+        cua, home = val("--cua"), val("--home")
+        if not cua or not home:
+            sys.exit("--provider cua needs --cua <cua-driver> and --home <empty dir>")
+        adapter = val("--adapter", os.path.join(HERE, "..", "target", "release", "cua_adapter"))
+        PROVIDER["kind"] = "cua"
+        PROVIDER["argv"] = [adapter, "--cua", cua, "--home", home]
+
+
+def provider_args(argv):
+    out = []
+    for name in ("--provider", "--cua", "--home", "--adapter"):
+        if name in argv:
+            out += [name, argv[argv.index(name) + 1]]
+    return out
+
+
+def start_provider(d):
+    """Starts Cua behind the adapter (it starts lazily) and returns its pid, so the
+    kill path counts it; the native driver has no child."""
+    if PROVIDER["kind"] != "cua":
+        return []
+    r = d.req({"op": "start"}, timeout=90)
+    if not r["ok"]:
+        raise RuntimeError(f"cua start failed: {r.get('err')}: {r.get('msg')}")
+    return [int(r["result"]["cua_pid"])]
+
+
 TEXTS = ["hello", "Xin chào, thế giới", "line one\nline two", "emoji 🙂 ok"]
 
 
@@ -213,9 +249,10 @@ def subsup():
     pids, then waits to be killed."""
     f = Proc([sys.executable, FIXTURE, "--label", "K2", "--x", "40", "--y", "40"])
     ready(f)
-    d = Proc([sys.executable, DRIVER])
+    d = Proc(PROVIDER["argv"])
     ready(d)
-    print(json.dumps({"ev": "subsup", "pids": [f.pid, d.pid]}), flush=True)
+    extra = start_provider(d)
+    print(json.dumps({"ev": "subsup", "pids": [f.pid, d.pid] + extra}), flush=True)
     while True:
         time.sleep(60)
 
@@ -225,12 +262,13 @@ def kill_path(n):
     # K1: kill the provider's process group (its own session), until the group is empty.
     k1, surv1 = [], 0
     for _ in range(n(20)):
-        d = Proc([sys.executable, DRIVER], new_session=True)
+        d = Proc(PROVIDER["argv"], new_session=True)
         ready(d)
+        pids = [d.pid] + start_provider(d)
         t0 = time.perf_counter()
         os.killpg(d.pid, signal.SIGKILL)
         d.p.wait()
-        left = wait_gone([d.pid], 5)
+        left = wait_gone(pids, 5)
         k1.append((time.perf_counter() - t0) * 1000)
         surv1 += len(left)
     out["k1_kill_process_group"] = {"trials": len(k1), "latency": latency_summary(k1), "survivors": surv1}
@@ -238,8 +276,8 @@ def kill_path(n):
     # K2: supervisor death with a fixture and the provider under it.
     k2, surv2 = [], 0
     for _ in range(n(40)):
-        s = Proc([sys.executable, os.path.abspath(__file__), "--subsup"], new_session=True)
-        r = s.wait_for(30, lambda v: v.get("ev") == "subsup")
+        s = Proc([sys.executable, os.path.abspath(__file__), "--subsup"] + provider_args(sys.argv), new_session=True)
+        r = s.wait_for(120, lambda v: v.get("ev") == "subsup")
         if r is None:
             raise RuntimeError("subsup not ready")
         pids = r["pids"]
@@ -257,18 +295,16 @@ def kill_path(n):
     # K3: stdin EOF watchdog.
     k3, surv3 = [], 0
     for _ in range(n(10)):
-        d = Proc([sys.executable, DRIVER])
+        d = Proc(PROVIDER["argv"])
         ready(d)
+        pids = [d.pid] + start_provider(d)
         t0 = time.perf_counter()
         d.p.stdin.close()
-        try:
-            d.p.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+        left = wait_gone(pids, 5)
         k3.append((time.perf_counter() - t0) * 1000)
-        if alive(d.pid):
-            surv3 += 1
-            d.p.kill()
+        surv3 += len(left)
+        for p in left:
+            os.kill(p, signal.SIGKILL)
     out["k3_stdin_watchdog"] = {"trials": len(k3), "latency": latency_summary(k3), "survivors": surv3}
     out["passed"] = surv1 + surv2 + surv3 == 0
     return out
@@ -292,9 +328,9 @@ def session(n, decoy_on, results):
     b = Fixture("B", 60, 360)
     decoy = Fixture("decoy", 560, 80, focus=True) if decoy_on else None
     time.sleep(1.0)
-    d = Proc([sys.executable, DRIVER])
+    d = Proc(PROVIDER["argv"])
     ready(d)
-    bound = d.req({"op": "bind", "pid": a.pid, "xid": a.wid})
+    bound = d.req({"op": "bind", "pid": a.pid, "xid": a.wid}, timeout=90)
     results["bind"] = bound.get("result")
     tally = Tally(fixture_focus_ids([a, b]))
     if decoy:
@@ -428,6 +464,7 @@ def session(n, decoy_on, results):
 
 
 def main():
+    configure_provider(sys.argv)
     if "--subsup" in sys.argv:
         subsup()
         return
@@ -436,6 +473,10 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0)
     ap.add_argument("--decoy", action="store_true")
     ap.add_argument("--skip-kill-path", action="store_true")
+    ap.add_argument("--provider", choices=["native", "cua"], default="native")
+    ap.add_argument("--cua")
+    ap.add_argument("--home")
+    ap.add_argument("--adapter")
     a = ap.parse_args()
     if a.decoy and os.environ.get("GITHUB_ACTIONS") != "true":
         sys.exit("--decoy takes the focus and runs only on a CI virtual machine (GITHUB_ACTIONS=true)")
@@ -443,7 +484,7 @@ def main():
     def n(base):
         return max(1, round(base * a.scale))
 
-    results = {"started_us": now_us(), "provider": "native-atspi" if LINUX else "native-ax", "evidence_class": "VM/CI",
+    results = {"started_us": now_us(), "provider": PROVIDER["kind"], "evidence_class": "VM/CI",
                "env": {"platform": sys.platform, "session": os.environ.get("XDG_SESSION_TYPE"), "display": bool(os.environ.get("DISPLAY")),
                        "wayland": bool(os.environ.get("WAYLAND_DISPLAY")), "label": os.environ.get("CU_P0_ENV_LABEL")}}
 

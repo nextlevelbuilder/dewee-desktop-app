@@ -9,14 +9,11 @@
 //!
 //! Cua runs with telemetry, the update check and `run_script` disabled, the agent
 //! cursor overlay switched off, and a private home directory.
+//!
+//! On macOS and Linux the harness passes the fixture's window id in `bind`
+//! (`xid`), the global UI probes are not taken here, and `post_chars` is not
+//! supported.
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("the adapter is Windows-only");
-    std::process::exit(2);
-}
-
-#[cfg(windows)]
 fn main() {
     if let Err(e) = win::run() {
         eprintln!("cua adapter error: {e}");
@@ -25,7 +22,6 @@ fn main() {
 }
 
 /// Decodes a PNG into 8-bit RGBA.
-#[cfg(windows)]
 fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -44,20 +40,24 @@ fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((w, h, rgba))
 }
 
-#[cfg(windows)]
 mod win {
+    #[cfg(windows)]
     use cu_p0_spike::winutil::{probe, top_window, window_pid};
     use cu_p0_spike::{emit, now_us};
     use serde_json::{json, Value};
     use std::io::{BufRead, BufReader, Write};
+    #[cfg(windows)]
     use std::os::windows::io::AsRawHandle;
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::mpsc::{self, Receiver};
     use std::sync::Mutex;
     use std::time::Duration;
+    #[cfg(windows)]
     use windows::Win32::Foundation::{FILETIME, HANDLE, HWND};
+    #[cfg(windows)]
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    #[cfg(windows)]
     use windows::Win32::System::Threading::GetProcessTimes;
 
     static STOP: AtomicBool = AtomicBool::new(false);
@@ -180,6 +180,8 @@ mod win {
         mcp: Option<Mcp>,
         scope: Option<u32>,
         hwnd: Option<isize>,
+        /// Window id the harness bound (macOS and Linux; Windows finds it by pid).
+        bound_wid: Option<isize>,
         tokens: Tokens,
         cached_edit: Option<String>,
         snapshots: u64,
@@ -218,7 +220,13 @@ mod win {
             if let Some(h) = self.hwnd {
                 return Ok(h);
             }
+            #[cfg(windows)]
             let h = top_window(scope).ok_or_else(|| Fail("no_window", "no fixture window".into()))?.0 as isize;
+            #[cfg(not(windows))]
+            let h = {
+                let _ = scope;
+                self.bound_wid.ok_or_else(|| Fail("no_window", "bind carried no window id".into()))?
+            };
             self.hwnd = Some(h);
             Ok(h)
         }
@@ -303,6 +311,7 @@ mod win {
                     let pid = cmd["pid"].as_u64().ok_or_else(|| Fail("bad_request", "bind needs pid".into()))? as u32;
                     self.scope = Some(pid);
                     self.hwnd = None;
+                    self.bound_wid = cmd["xid"].as_i64().filter(|v| *v != 0).map(|v| v as isize);
                     self.tokens = Tokens::default();
                     self.cached_edit = None;
                     STOP.store(false, Ordering::SeqCst);
@@ -311,6 +320,10 @@ mod win {
                 }
                 "unbind" => {
                     self.scope = None;
+                    Ok(json!({}))
+                }
+                "clear_stop" => {
+                    STOP.store(false, Ordering::SeqCst);
                     Ok(json!({}))
                 }
                 "observe_tree" => {
@@ -367,6 +380,9 @@ mod win {
                     let scope = self.granted(req_pid)?;
                     self.act(scope, cmd["target"].as_str().unwrap_or("103"), "click", json!({}))
                 }
+                #[cfg(not(windows))]
+                "post_chars" => Err(Fail("unsupported", "no window-message path here".into())),
+                #[cfg(windows)]
                 "post_chars" => {
                     let scope = self.granted(None)?;
                     if let Some(raw) = cmd["hwnd"].as_i64() {
@@ -407,7 +423,26 @@ mod win {
         }
     }
 
+    /// CPU and memory of the Cua child, from `ps` (macOS and Linux).
+    #[cfg(not(windows))]
+    fn cua_stats() -> Value {
+        let pid = CUA_PID.load(Ordering::SeqCst);
+        if pid == 0 {
+            return Value::Null;
+        }
+        match Command::new("ps").args(["-o", "rss=,time=", "-p", &pid.to_string()]).output() {
+            Ok(o) => {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let mut it = s.split_whitespace();
+                let rss_mb = it.next().and_then(|v| v.parse::<f64>().ok()).map(|k| k / 1024.0);
+                json!({"working_set_mb": rss_mb, "cpu_time": it.next(), "source": "ps"})
+            }
+            Err(e) => json!({"error": e.to_string()}),
+        }
+    }
+
     /// CPU and memory of the Cua child, read through its process handle.
+    #[cfg(windows)]
     fn cua_stats() -> Value {
         let guard = CUA_CHILD.lock().unwrap_or_else(|p| p.into_inner());
         let Some(child) = guard.as_ref() else { return Value::Null };
@@ -455,22 +490,32 @@ mod win {
             std::process::exit(0);
         });
 
-        let mut a = Adapter { exe, home, mcp: None, scope: None, hwnd: None, tokens: Tokens::default(),
+        let mut a = Adapter { exe, home, mcp: None, scope: None, hwnd: None, bound_wid: None, tokens: Tokens::default(),
             cached_edit: None, snapshots: 0, stale_retries: 0 };
         emit(&json!({"ev": "ready", "pid": std::process::id(), "ts": now_us()}));
         for cmd in rx {
             if cmd["op"] == "quit" {
                 break;
             }
+            #[cfg(windows)]
             let before = probe();
             let t0 = now_us();
             let r = a.handle(&cmd);
             let t1 = now_us();
-            let after = probe();
-            let mut out = json!({"id": cmd["id"], "op": cmd["op"], "t_start": t0, "dur_us": t1 - t0,
-                "fg_before": before.fg, "fg_after": after.fg,
-                "cursor_moved": before.cursor != after.cursor, "cursor_after": [after.cursor.0, after.cursor.1],
-                "clip_changed": before.clip != after.clip});
+            let mut out = json!({"id": cmd["id"], "op": cmd["op"], "t_start": t0, "dur_us": t1 - t0});
+            #[cfg(windows)]
+            {
+                let after = probe();
+                out["fg_before"] = json!(before.fg);
+                out["fg_after"] = json!(after.fg);
+                out["cursor_moved"] = json!(before.cursor != after.cursor);
+                out["cursor_after"] = json!([after.cursor.0, after.cursor.1]);
+                out["clip_changed"] = json!(before.clip != after.clip);
+            }
+            #[cfg(not(windows))]
+            {
+                out["probe"] = json!("taken by the harness");
+            }
             match r {
                 Ok(v) => {
                     out["ok"] = json!(true);

@@ -12,10 +12,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: cu-p0-vm-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: never
   CUA_REPO: https://github.com/trycua/cua
@@ -187,12 +183,12 @@ jobs:
           mutter --version
           python3 -c "import gi; gi.require_version('Atspi', '2.0'); from gi.repository import Atspi; print('atspi ok')"
       - name: Run (${{ matrix.mode }})
-        run: dbus-run-session -- bash tools/run-linux.sh ${{ matrix.mode }} results-vm
+        run: dbus-run-session -- bash tools/run-linux.sh ${{ matrix.mode }} results-vm linux
       - name: Summary
         if: always()
         run: |
-          for f in results-vm/linux-*.json; do python3 tools/summarise_posix.py "$f" || true; done
-          [ -f results-vm/linux-egress.json ] && python3 -c "import json; r=json.load(open('results-vm/linux-egress.json')); print(json.dumps({'control': r['positive_control'], 'offbox': {k: v['offbox_calls'] for k, v in r['per_program'].items()}}, indent=1))" || true
+          for f in results-vm/linux-x11.json results-vm/linux-wayland.json results-vm/linux-x11-egress-session.json; do [ -f "$f" ] && python3 tools/summarise_posix.py "$f"; done; true
+          python3 tools/summarise_egress.py results-vm/linux-egress.json || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -234,4 +230,95 @@ jobs:
         if: always()
         with:
           name: macos-native
+          path: results-vm/
+
+  linux-cua:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the desktop stack and build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb mutter at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-3.0 \
+            python3-gi python3-xlib x11-utils strace dbus-x11 libgtk-3-0 \
+            pkg-config libx11-dev libxi-dev libxtst-dev libxcb1-dev libdbus-1-dev libssl-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Fetch Cua Driver at the pin (untrusted code, built only on this VM)
+        run: |
+          git init -q "$RUNNER_TEMP/cua"
+          git -C "$RUNNER_TEMP/cua" remote add origin "$CUA_REPO"
+          git -C "$RUNNER_TEMP/cua" fetch -q --depth 1 origin "$CUA_PIN"
+          git -C "$RUNNER_TEMP/cua" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/cua" rev-parse HEAD
+      - name: Build Cua Driver (rego off as on Windows; pinned toolchain)
+        working-directory: ${{ runner.temp }}/cua/libs/cua-driver/rust
+        run: |
+          sed -i.bak 's/^default = \["yaml", "rego", "script"\]$/default = ["yaml", "script"]/' crates/cua-driver-core/Cargo.toml
+          grep -q '^default = \["yaml", "script"\]$' crates/cua-driver-core/Cargo.toml
+          rustup show active-toolchain
+          cargo build --release --locked -p cua-driver
+          shasum -a 256 target/release/cua-driver
+      - name: Build the spike adapter
+        run: cargo build --release --locked --bin cua_adapter
+      - name: Run (X11)
+        run: dbus-run-session -- bash tools/run-linux.sh x11 results-vm cua-linux --provider cua --cua "$RUNNER_TEMP/cua/libs/cua-driver/rust/target/release/cua-driver" --home "$RUNNER_TEMP/cua-home"
+      - name: Summary
+        if: always()
+        run: |
+          for f in results-vm/cua-linux-x11.json results-vm/cua-linux-x11-egress-session.json; do [ -f "$f" ] && python3 tools/summarise_posix.py "$f"; done
+          python3 tools/summarise_egress.py results-vm/cua-linux-egress.json || true
+          ls -la "$RUNNER_TEMP/cua-home" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: linux-cua
+          path: results-vm/
+
+  macos-cua:
+    runs-on: macos-15
+    timeout-minutes: 120
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Fetch Cua Driver at the pin (untrusted code, built only on this VM)
+        run: |
+          git init -q "$RUNNER_TEMP/cua"
+          git -C "$RUNNER_TEMP/cua" remote add origin "$CUA_REPO"
+          git -C "$RUNNER_TEMP/cua" fetch -q --depth 1 origin "$CUA_PIN"
+          git -C "$RUNNER_TEMP/cua" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/cua" rev-parse HEAD
+      - name: Build Cua Driver (rego off as on Windows; pinned toolchain)
+        working-directory: ${{ runner.temp }}/cua/libs/cua-driver/rust
+        run: |
+          sed -i.bak 's/^default = \["yaml", "rego", "script"\]$/default = ["yaml", "script"]/' crates/cua-driver-core/Cargo.toml
+          grep -q '^default = \["yaml", "script"\]$' crates/cua-driver-core/Cargo.toml
+          rustup show active-toolchain
+          cargo build --release --locked -p cua-driver
+          shasum -a 256 target/release/cua-driver
+      - name: Build the spike adapter
+        run: cargo build --release --locked --bin cua_adapter
+      - name: Python with PyObjC
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "pyobjc-core==13.1" "pyobjc-framework-Cocoa==13.1" "pyobjc-framework-Quartz==13.1" "pyobjc-framework-ApplicationServices==13.1"
+      - name: Run
+        env:
+          CU_P0_ENV_LABEL: macos-15 VM (GitHub-hosted), image-granted TCC
+        run: |
+          mkdir -p results-vm
+          "$RUNNER_TEMP/venv/bin/python" posix/harness.py --decoy --scale 1.0 --provider cua --cua "$RUNNER_TEMP/cua/libs/cua-driver/rust/target/release/cua-driver" --home "$RUNNER_TEMP/cua-home" --out results-vm/cua-macos.json
+      - name: Summary
+        if: always()
+        run: |
+          python3 tools/summarise_posix.py results-vm/cua-macos.json || true
+          ls -la "$RUNNER_TEMP/cua-home" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: macos-cua
           path: results-vm/
