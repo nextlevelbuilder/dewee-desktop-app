@@ -12,24 +12,31 @@
 //
 // Usage: node tests/smoke/staging-smoke.mjs
 //
-// Only the launcher form is supported. It refuses to start when SMOKE_EMAIL or SMOKE_PASSWORD is
-// already in the environment, then runs `ak secrets run`, which releases the two refs to the child
-// as SMOKE_EMAIL and SMOKE_PASSWORD. The child is marked with --ak-launch. A child started without
-// that marker refuses to run, even when credentials are present. `ak` rebuilds the child
-// environment, so every setting travels as an argument.
+// Launcher form only. The launcher refuses to start when SMOKE_EMAIL or SMOKE_PASSWORD is already
+// in the environment. It then runs `ak secrets run`, which releases the two refs to the child as
+// SMOKE_EMAIL and SMOKE_PASSWORD. ak rebuilds the child environment, so every other setting travels
+// to the child as an argument. The child is started with --ak-launch. That marker is a convention
+// between the launcher and the child, not enforcement: a direct run with exported credentials can
+// pass it. The control that matters is ak's grant, which releases a value only to the granted
+// program.
 //
-// Operator note on the exec grant: `ak secrets grant` binds the grant to the program, which here
-// is the Node binary. Grant it for this smoke run only, against the staging smoke account, and
-// revoke it right after the run (`ak secrets revoke`). Any script run by a granted Node can read
-// the values while the grant is live.
+// Exec grant (operator): `ak secrets run` needs an exec grant for the Node binary. Scope it to one
+// smoke run and the staging smoke account. Afterwards revoke both refs with the exec form, which
+// names the grant the way it was made (--exec and --env; --agent is required):
+//   ak secrets revoke <SMOKE_EMAIL_REF> --agent claude --exec <node path> --env SMOKE_EMAIL
+//   ak secrets revoke <SMOKE_PASSWORD_REF> --agent claude --exec <node path> --env SMOKE_PASSWORD
+// An ordinary revoke leaves exec grants in place, so do not rely on it.
+//
+// Pass rule: the run passes only when every required step records true, plus each gated step that
+// is on. Any thrown error fails the run and exits non-zero.
 //
 // Gates: chat.run_status (features.chat.children.run_status) is served by the run-status change
 // (PR #226). chat.attachments (features.chat.children.attachments) is served by the attachments
-// change (PR #232). Gated steps report "skipped" until the server reports them on.
+// change (PR #232). Gated steps report "skipped" while their capability is off.
 //
 // Output is statuses, body shapes, event names and key sets only. Cookies, tokens, passwords,
-// message text and attachment references are never written. Staging hosts are written to the
-// evidence directory, which is git-ignored.
+// message text, file names and attachment references are never written. Staging hosts are written
+// to the evidence directory, which is git-ignored.
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -39,38 +46,68 @@ const SELF = fileURLToPath(import.meta.url);
 const LAUNCH_MARKER = "--ak-launch";
 const HISTORY_PAGE = 200;
 const HISTORY_PAST_END = "999999999";
-const PRODUCTION_ORIGINS = ["https://app.dewee.sh", "https://chat.dewee.sh"];
+const MEDIA_CAP = 10 * 1024 * 1024;
+const PRODUCTION_ORIGINS = ["https://dewee.sh", "https://app.dewee.sh", "https://chat.dewee.sh"];
+const REQUIRED = [
+  "signIn",
+  "session",
+  "me",
+  "workspaces",
+  "capabilities",
+  "agents",
+  "history",
+  "chat",
+  "stop",
+  "stopPayloadEmpty",
+  "logout",
+];
 const STAMP = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Saigon" }).replace(/[: ]/g, "-");
 
 const fail = (code, message) => {
   console.error(message);
   process.exit(code);
 };
-// An https origin with no path, or null.
-const originOf = (value) => {
+
+// Normalises an origin: https only, no path, lowercase host, no trailing dot, no default port.
+// The origin (https, normalised) of any https URL, or null. Paths are ignored.
+function originOfUrl(value) {
   try {
     const u = new URL(value);
-    return u.protocol === "https:" && (u.pathname === "/" || u.pathname === "") ? u.origin : null;
+    if (u.protocol !== "https:" || u.username || u.password) return null;
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    if (!host) return null;
+    return u.port && u.port !== "443" ? `https://${host}:${u.port}` : `https://${host}`;
   } catch {
     return null;
   }
-};
-// Returns a refusal message, or null when the origins may be used.
+}
+// A configured origin: an https origin with no path. Returns null for anything else.
+function normalizeOrigin(value) {
+  try {
+    const u = new URL(value);
+    if (u.pathname !== "/" && u.pathname !== "") return null;
+  } catch {
+    return null;
+  }
+  return originOfUrl(value);
+}
+const isProduction = (origin) => PRODUCTION_ORIGINS.includes(origin);
+// A refusal message, or null when both origins may be used.
 function checkOrigins(web, idp, allowed) {
   if (!web || !idp) return "the web and IdP origins must be https origins";
-  if (PRODUCTION_ORIGINS.includes(web) || PRODUCTION_ORIGINS.includes(idp)) return "refusing a production origin";
+  if (isProduction(web) || isProduction(idp)) return "refusing a production origin";
   if (!allowed) return "SMOKE_ALLOWED_ORIGINS must list https origins";
   if (!allowed.includes(web) || !allowed.includes(idp)) return "the web and IdP origins must both be listed in SMOKE_ALLOWED_ORIGINS";
   return null;
 }
-const parseAllowed = (list) => {
+function parseAllowed(list) {
   const items = (list ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)
-    .map(originOf);
+    .map(normalizeOrigin);
   return items.length && items.every(Boolean) ? items : null;
-};
+}
 
 if (process.argv.includes(LAUNCH_MARKER)) child();
 else launcher();
@@ -82,8 +119,8 @@ function launcher() {
       "staging-smoke: SMOKE_EMAIL or SMOKE_PASSWORD is set in the environment. Unset them; the script gets them only through ak secrets run. Nothing was sent.",
     );
   }
-  const web = originOf(process.env.STAGING_WEB_ORIGIN ?? "");
-  const idp = originOf(process.env.STAGING_IDP_ORIGIN ?? "");
+  const web = normalizeOrigin(process.env.STAGING_WEB_ORIGIN ?? "");
+  const idp = normalizeOrigin(process.env.STAGING_IDP_ORIGIN ?? "");
   const allowed = parseAllowed(process.env.SMOKE_ALLOWED_ORIGINS);
   const refusal = checkOrigins(web, idp, allowed);
   if (refusal) fail(2, `staging-smoke: ${refusal}. Nothing was sent.`);
@@ -140,8 +177,8 @@ function child() {
   const EMAIL = process.env.SMOKE_EMAIL;
   const PASSWORD = process.env.SMOKE_PASSWORD;
   if (!EMAIL || !PASSWORD) fail(2, "staging-smoke: credentials were not released by ak secrets run. Nothing was sent.");
-  const APP = originOf(flag("--web-origin") ?? "");
-  const IDP = originOf(flag("--idp-origin") ?? "");
+  const APP = normalizeOrigin(flag("--web-origin") ?? "");
+  const IDP = normalizeOrigin(flag("--idp-origin") ?? "");
   const allowed = parseAllowed(flag("--allowed-origins"));
   const refusal = checkOrigins(APP, IDP, allowed);
   if (refusal) fail(2, `staging-smoke: ${refusal}. Nothing was sent.`);
@@ -150,13 +187,13 @@ function child() {
   const OUT = flag("--out");
   if (!WORKSPACE || !IDP_PASSWORD_PATH || !OUT)
     fail(2, "staging-smoke: missing --workspace, --idp-password-path or --out. Nothing was sent.");
-  runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PATH, OUT }).catch((e) => {
+  runSmoke({ APP, IDP, ALLOWED: allowed, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PATH, OUT }).catch((e) => {
     console.error(`staging-smoke: ${e.message}`);
     process.exit(1);
   });
 }
 
-async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PATH, OUT }) {
+async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PATH, OUT }) {
   mkdirSync(OUT, { recursive: true });
 
   const rec = (o) => {
@@ -164,10 +201,12 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
     console.log(line);
     appendFileSync(join(OUT, "steps.jsonl"), `${line}\n`);
   };
+  // Cookies are keyed by normalised origin (scheme, host and port), never by host alone.
   const jar = new Map();
+  const originKey = (url) => originOfUrl(url);
   function store(url, res) {
-    const h = new URL(url).host;
-    const m = jar.get(h) || new Map();
+    const key = originKey(url);
+    const m = jar.get(key) || new Map();
     for (const c of res.headers.getSetCookie()) {
       const nv = c.split(";")[0];
       const i = nv.indexOf("=");
@@ -176,13 +215,13 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
       if (!v || /Max-Age=0/i.test(c)) m.delete(k);
       else m.set(k, v);
     }
-    jar.set(h, m);
+    jar.set(key, m);
   }
   const cookie = (url) => {
-    const m = jar.get(new URL(url).host);
+    const m = jar.get(originKey(url));
     return m ? [...m].map(([k, v]) => `${k}=${v}`).join("; ") : "";
   };
-  const cookieNames = (origin) => [...(jar.get(new URL(origin).host) || new Map()).keys()];
+  const cookieNames = (origin) => [...(jar.get(normalizeOrigin(origin)) || new Map()).keys()];
   const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
   function shape(v, d = 0) {
     if (v === null) return null;
@@ -196,7 +235,11 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
     return typeof v;
   }
   const UA = { "user-agent": "dewee-staging-smoke/1" };
+  // Every request goes to an allowlisted https origin, including each redirect hop. redirect is
+  // manual, so the script decides whether a hop is followed.
   async function req(url, init = {}) {
+    const key = originKey(url);
+    if (!key || !ALLOWED.includes(key)) throw new Error("refusing a request outside SMOKE_ALLOWED_ORIGINS");
     const res = await fetch(url, { ...init, redirect: "manual", headers: { ...UA, ...(init.headers || {}), cookie: cookie(url) } });
     store(url, res);
     return res;
@@ -265,6 +308,7 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
 
   // One streamed turn. abortAfterDelta sends Stop after the first delta. dropAfterDelta closes the
   // reader without calling abort, as a client disconnect does. media names uploaded references.
+  // Message text is sent but never logged.
   async function turn({ message, key, agent, abortAfterDelta = false, dropAfterDelta = false, media = null, timeoutMs = 180000 }) {
     const payload = { agent_key: agent, message, ...(key ? { session_key: key } : {}), ...(media ? { media } : {}) };
     const ctl = new AbortController();
@@ -367,20 +411,36 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
     return info;
   }
 
-  // Uploads one small text file and returns its reference, or null. The reference is kept in memory
-  // and never logged. The answer is any 2xx whose shape carries a path and a filename.
-  async function uploadFile(label) {
+  // One upload through the BFF, as the web client sends it: one `file` part, the account and CSRF
+  // headers, no JSON content type. abortAfterMs stops it from the client side. Logs the status,
+  // the error code and the answer's key names only. The stored path and the file name are kept in
+  // memory for the turn and never logged.
+  async function uploadFile({ name, type, bytes, abortAfterMs }) {
     const form = new FormData();
-    form.append("file", new Blob([`staging smoke attachment ${label}\n`], { type: "text/plain" }), "smoke-note.txt");
-    const up = await req(`${wsPath}/chat/media`, { method: "POST", headers: Hform(), body: form });
-    const ub = await body(up);
-    const ok =
-      up.ok &&
-      typeof ub?.path === "string" &&
-      typeof ub?.filename === "string" &&
-      (ub.mime_type === undefined || typeof ub.mime_type === "string");
-    rec({ step: `5e.upload.${label}`, status: up.status, shape: shape(ub), ok });
-    return ok ? { path: ub.path, filename: ub.filename, ...(typeof ub.mime_type === "string" ? { mime_type: ub.mime_type } : {}) } : null;
+    form.append("file", new Blob([bytes], { type }), name);
+    const ctl = new AbortController();
+    const timer = abortAfterMs === undefined ? null : setTimeout(() => ctl.abort(), abortAfterMs);
+    const t0 = Date.now();
+    try {
+      const res = await req(`${wsPath}/chat/media`, { method: "POST", headers: Hform(), body: form, signal: ctl.signal });
+      const b = await body(res);
+      const ok = res.ok && typeof b?.path === "string" && typeof b?.filename === "string";
+      const ref = ok
+        ? { path: b.path, filename: b.filename, ...(typeof b.mime_type === "string" ? { mime_type: b.mime_type } : {}) }
+        : null;
+      return {
+        ok,
+        status: res.status,
+        code: typeof b?.error?.code === "string" ? b.error.code : null,
+        keys: isObj(b) ? Object.keys(b).sort() : null,
+        ref,
+        ms: Date.now() - t0,
+      };
+    } catch (e) {
+      return { ok: false, status: null, aborted: ctl.signal.aborted, exception: String(e.name), ms: Date.now() - t0 };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   try {
@@ -525,13 +585,16 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
     results.chat = t1.terminal === "message.completed" && (t1.completedChars > 0 || t1.deltaChars > 0);
 
     // 5c. Stop: a longer answer, Stop after the first delta, expect chat.stopped. Right after the
-    // Stop, the outcome is read: the stream must end with an empty chat.stopped {} (clients get no
-    // stop reason), and the run-status read must then report the run as not running (gated).
+    // Stop the payload is checked: the contract ends a stopped stream with an empty chat.stopped {},
+    // and clients get no stop reason. This check does not depend on the run-status gate.
     const t2 = await turn({ message: "smoke stop check, write a long answer", key: sessionKey, agent: agentKey, abortAfterDelta: true });
     rec({ step: "5c.stop", ...t2 });
     results.stop = t2.firstDelta && t2.abortStatus >= 200 && t2.abortStatus < 300 && t2.terminal === "chat.stopped";
     if (!t2.firstDelta) rec({ step: "5c.stop", note: "no delta before the run ended; Stop not exercised" });
-    if (!gates.runStatus) skipped("5c.stop-outcome", "capability chat.run_status not on");
+    results.stopPayloadEmpty = Array.isArray(t2.stoppedKeys) && t2.stoppedKeys.length === 0;
+    rec({ step: "5c.stop-payload", stoppedKeys: t2.stoppedKeys, empty: results.stopPayloadEmpty });
+    // Gated: once run status is on, the run must report not running after the Stop.
+    if (!gates.runStatus) skipped("5c.stop-run-ended", "capability chat.run_status not on");
     else {
       let running = null;
       const deadline = Date.now() + 15000;
@@ -542,13 +605,12 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
         if (running !== true) break;
         await new Promise((res) => setTimeout(res, 1000));
       }
-      const emptyPayload = Array.isArray(t2.stoppedKeys) && t2.stoppedKeys.length === 0;
-      rec({ step: "5c.stop-outcome", stoppedKeys: t2.stoppedKeys, emptyPayload, runningAfterStop: running });
-      results.stopOutcome = emptyPayload && running === false;
+      rec({ step: "5c.stop-run-ended", runningAfterStop: running });
+      results.stopRunEnded = running === false;
     }
 
     // 5d. re-attach after a disconnect: drop the reader without abort, poll run status until it
-    // ends, then confirm the answer through history (no second send).
+    // ends, then confirm the answer through history (no second send). Gated with run status.
     if (!gates.runStatus) skipped("5d.reattach", "capability chat.run_status not on");
     else {
       const t3 = await turn({
@@ -584,31 +646,54 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
       results.reattach = t3.droppedAfterDelta && statusCode === 200 && running === false && replyDone;
     }
 
-    // 5e. attachments: upload, send with the file, cancel the turn, upload again and retry (gated)
+    // 5e. attachments (gated with chat.attachments): upload a text file, send a turn that names it,
+    // send the same reference again and expect a refusal, cancel a 9 MB upload after 150 ms, retry
+    // it to the end, send 11 MB and expect 413, and record an .exe upload without judging it.
     if (!gates.attachments) skipped("5e.attachments", "capability chat.attachments not on");
     else {
-      const up1 = await uploadFile("first");
-      const cancelled = up1
-        ? await turn({ message: "smoke attachment cancel check", key: sessionKey, agent: agentKey, abortAfterDelta: true, media: [up1] })
-        : null;
-      if (cancelled)
-        rec({ step: "5e.cancel", firstDelta: cancelled.firstDelta, abortStatus: cancelled.abortStatus, terminal: cancelled.terminal });
-      const up2 = await uploadFile("retry");
-      const retried = up2
-        ? await turn({ message: "smoke attachment retry check, reply with ok", key: sessionKey, agent: agentKey, media: [up2] })
-        : null;
-      if (retried)
-        rec({ step: "5e.retry", terminal: retried.terminal, completedChars: retried.completedChars, deltaChars: retried.deltaChars });
-      results.attachments =
-        !!cancelled &&
-        cancelled.firstDelta &&
-        cancelled.abortStatus >= 200 &&
-        cancelled.abortStatus < 300 &&
-        cancelled.terminal === "chat.stopped" &&
-        !!retried &&
-        retried.terminal === "message.completed";
+      const note = new TextEncoder().encode("Smoke note for the attachment check.\n");
+      const up = await uploadFile({ name: "smoke-note.txt", type: "text/plain", bytes: note });
+      rec({ step: "5e.upload", status: up.status, ok: up.ok, keys: up.keys, ms: up.ms });
+      results.attachUpload = up.ok;
+      if (up.ok) {
+        const sent = await turn({ message: "smoke attachment check, reply with ok", key: sessionKey, agent: agentKey, media: [up.ref] });
+        rec({ step: "5e.send", ...sent });
+        results.attachSend = sent.terminal === "message.completed" && (sent.completedChars > 0 || sent.deltaChars > 0);
+        // A reference is good for the next turn that uses it, so a second use must be refused.
+        const reuse = await turn({
+          message: "smoke attachment reuse check",
+          key: sessionKey,
+          agent: agentKey,
+          media: [up.ref],
+          timeoutMs: 60000,
+        });
+        rec({
+          step: "5e.reuse",
+          openStatus: reuse.openStatus ?? null,
+          nonStream: reuse.nonStream ?? null,
+          terminal: reuse.terminal,
+          errorCode: reuse.errorCode ?? null,
+        });
+        results.attachReuseRefused = reuse.openStatus >= 400 || reuse.terminal === "chat.error";
+      } else {
+        results.attachSend = false;
+        results.attachReuseRefused = false;
+      }
+      const big = new Uint8Array(9 * 1024 * 1024).fill(97);
+      const cancelled = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", bytes: big, abortAfterMs: 150 });
+      rec({ step: "5e.cancel", aborted: cancelled.aborted === true, exception: cancelled.exception ?? null, status: cancelled.status });
+      results.attachCancel = cancelled.aborted === true;
+      const retried = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", bytes: big });
+      rec({ step: "5e.retry", status: retried.status, ok: retried.ok, ms: retried.ms });
+      results.attachRetry = retried.ok;
+      const over = await uploadFile({ name: "smoke-over.bin", type: "application/octet-stream", bytes: new Uint8Array(11 * 1024 * 1024) });
+      rec({ step: "5e.over-cap", status: over.status, code: over.code, cap: MEDIA_CAP });
+      results.attachOverCap = over.status === 413;
+      const exe = await uploadFile({ name: "smoke.exe", type: "application/x-msdownload", bytes: new Uint8Array([77, 90, 0, 0]) });
+      rec({ step: "5e.exe-recorded", status: exe.status, code: exe.code });
     }
   } catch (e) {
+    results.error = true;
     rec({ error: String(e.message).slice(0, 200) });
   } finally {
     // 6. logout, whenever a session was opened
@@ -636,24 +721,30 @@ async function runSmoke({ APP, IDP, EMAIL, PASSWORD, WORKSPACE, IDP_PASSWORD_PAT
         rec({ step: "6.session-after", status: s.status, shape: shape(sb), signedIn: !!sb.session });
         results.logout = lb.signedOut === true && lb.revoked === true && !sb.session;
       } catch (e) {
+        results.logout = false;
         rec({ step: "6.error", msg: String(e.message).slice(0, 200) });
       }
+    } else {
+      results.logout = false;
     }
-    const gated = (key, on) => (on ? (results[key] ?? false) : "skipped");
-    const summary = {
-      ...results,
-      reattach: gated("reattach", gates.runStatus),
-      stopOutcome: gated("stopOutcome", gates.runStatus),
-      attachments: gated("attachments", gates.attachments),
+    const gatedKeys = {
+      reattach: gates.runStatus,
+      stopRunEnded: gates.runStatus,
+      attachUpload: gates.attachments,
+      attachSend: gates.attachments,
+      attachReuseRefused: gates.attachments,
+      attachCancel: gates.attachments,
+      attachRetry: gates.attachments,
+      attachOverCap: gates.attachments,
     };
+    const summary = {};
+    for (const [k, v] of Object.entries(results)) if (!(k in gatedKeys)) summary[k] = v;
+    for (const [k, on] of Object.entries(gatedKeys)) summary[k] = on ? (results[k] ?? false) : "skipped";
     rec({ results: summary });
-    const gatedKeys = ["reattach", "stopOutcome", "attachments"];
-    const passed = Object.entries(results)
-      .filter(([k]) => !gatedKeys.includes(k))
-      .every(([, v]) => v === true);
-    const gatedOk =
-      (!gates.runStatus || (results.reattach === true && results.stopOutcome === true)) &&
-      (!gates.attachments || results.attachments === true);
-    process.exitCode = passed && gatedOk ? 0 : 1;
+    const requiredOk = REQUIRED.every((k) => results[k] === true);
+    const gatedOk = Object.entries(gatedKeys).every(([k, on]) => !on || results[k] === true);
+    const ok = !results.error && requiredOk && gatedOk;
+    rec({ outcome: ok ? "pass" : "fail", failedRequired: REQUIRED.filter((k) => results[k] !== true) });
+    process.exitCode = ok ? 0 : 1;
   }
 }
