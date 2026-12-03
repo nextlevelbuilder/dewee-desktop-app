@@ -65,6 +65,7 @@ const sandbox = {
   console,
   setTimeout,
   clearTimeout,
+  AbortController,
   URL,
   Headers,
   Request,
@@ -144,9 +145,13 @@ if (!asset || network.length !== before || cachedAsset?.body !== `precached /${a
 
 // Two builds of this worker over one shared CacheStorage: v3 installs while v2 waits, the
 // older v2 activates (Reload now), then v3 activates. Workbox's activate cleanup in v2 removes
-// v3's entries and v3's removes v2's; v3 must end with its own shell and entry script.
+// v3's entries and v3's removes v2's; v3 must end with its own shell and entry script, and
+// answer an offline navigation with that shell.
 async function replayUpdateRace() {
   const stores = new Map();
+  let replayOnline = true;
+  /** The build the server holds: a worker fetching after the next deploy gets that deploy's files. */
+  let deployed = "v2";
   const keyOf = (r) => (typeof r === "string" ? new URL(r, ORIGIN).href : r.url);
   const open = async (name) => {
     if (!stores.has(name)) stores.set(name, new Map());
@@ -191,16 +196,30 @@ async function replayUpdateRace() {
       console,
       setTimeout,
       clearTimeout,
+      AbortController,
       URL,
       Headers,
       Request,
       Response,
       ExtendableEvent,
-      FetchEvent: class {},
+      FetchEvent,
       location: new URL(`${ORIGIN}/sw.js`),
       registration: { scope: `${ORIGIN}/` },
       caches: storage,
-      fetch: async (r) => new Response(`${tag} ${new URL(keyOf(r)).pathname}`),
+      fetch: async (r) => {
+        if (!replayOnline) throw new TypeError("Failed to fetch");
+        const path = new URL(keyOf(r)).pathname;
+        // Each deploy's shell loads that deploy's entry script, which the repair checks.
+        if (path === "/index.html") {
+          return new Response(
+            `<!doctype html><title>${deployed}</title><script type="module" crossorigin src="/assets/index-${deployed}.js"></script>`,
+            {
+              headers: { "content-type": "text/html", "content-security-policy": SHELL_POLICY },
+            },
+          );
+        }
+        return new Response(`${deployed} ${path}`);
+      },
       addEventListener: (type, listener) => {
         listeners[type] ??= [];
         listeners[type].push(listener);
@@ -212,10 +231,26 @@ async function replayUpdateRace() {
       .replace(/("revision":")[^"]+(","url":"index\.html")/, `$1${tag}$2`)
       .replaceAll(`"url":"${entry}"`, `"url":"assets/index-${tag}.js"`);
     vm.runInNewContext(source, scope, { filename: `dist/sw.js (${tag})` });
-    return async (type) => {
-      const event = new ExtendableEvent(type);
-      for (const listener of listeners[type] ?? []) listener(event);
-      await Promise.all(event.pending);
+    return {
+      run: async (type) => {
+        const event = new ExtendableEvent(type);
+        for (const listener of listeners[type] ?? []) listener(event);
+        await Promise.all(event.pending);
+      },
+      navigate: async (path) => {
+        const request = {
+          url: new URL(path, ORIGIN).href,
+          mode: "navigate",
+          method: "GET",
+          headers: new Headers(),
+          destination: "document",
+        };
+        request.clone = () => request;
+        const event = new FetchEvent(request);
+        for (const listener of listeners.fetch ?? []) listener(event);
+        const response = await event.response?.catch(() => undefined);
+        return response ? await response.text() : undefined;
+      },
     };
   };
   const stored = async () => {
@@ -228,14 +263,25 @@ async function replayUpdateRace() {
   };
   const v2 = build("v2");
   const v3 = build("v3");
-  await v2("install");
-  await v3("install");
-  await v2("activate");
-  await v3("activate");
+  await v2.run("install");
+  deployed = "v3";
+  await v3.run("install");
+  await v2.run("activate");
+  await v3.run("activate");
   const after = await stored();
-  for (const want of ["/index.html v3 /index.html", "/assets/index-v3.js v3 /assets/index-v3.js"]) {
-    if (!after.some(({ line }) => line === want)) {
-      problems.push(`after an older waiting worker activated during an update, the precache lacks "${want}"`);
+  const v3Shell = after.some(({ key, line }) => key.includes("__WB_REVISION__=v3") && line.includes("<title>v3</title>"));
+  const v3Entry = after.some(({ line }) => line === "/assets/index-v3.js v3 /assets/index-v3.js");
+  if (!v3Shell || !v3Entry) {
+    problems.push(
+      `after an older waiting worker activated during an update, the precache lacks v3's ${v3Shell ? "" : "shell "}${v3Entry ? "" : "entry script"}`,
+    );
+  }
+  // The shell must be where v3's own lookup finds it (its revisioned cache key), not just somewhere.
+  replayOnline = false;
+  for (const path of ["/", "/inbox"]) {
+    const offline = await v3.navigate(path);
+    if (!offline?.includes("<title>v3</title>")) {
+      problems.push(`after the update, an offline navigation to ${path} did not get v3's shell (got ${JSON.stringify(offline)})`);
     }
   }
   // Files both versions share stay as either installed them; the older version's own entries go.
@@ -263,5 +309,5 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell when an older worker activates during its install; Workbox modules match workbox-build ${build}`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; Workbox modules match workbox-build ${build}`,
 );

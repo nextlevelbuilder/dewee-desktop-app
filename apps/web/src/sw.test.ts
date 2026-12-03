@@ -102,6 +102,22 @@ describe("the service worker", () => {
     expect(activate.pending).toHaveLength(1);
   });
 
+  it("lists the entries it put back in a development build", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    repair.restoreMissingEntries.mockResolvedValueOnce(["https://chat.example/index.html"]);
+    const activate = extendable();
+    listeners.activate?.(activate);
+    await Promise.all(activate.pending);
+    expect(import.meta.env.DEV).toBe(true);
+    expect(info).toHaveBeenCalledWith("[sw] restored precache entries", ["https://chat.example/index.html"]);
+    info.mockClear();
+    const quiet = extendable();
+    listeners.activate?.(quiet);
+    await Promise.all(quiet.pending);
+    expect(info).not.toHaveBeenCalled();
+    info.mockRestore();
+  });
+
   it("activates a waiting update only when the page sends SKIP_WAITING", () => {
     listeners.message?.({ data: { type: "OTHER" } });
     expect(skipWaiting).not.toHaveBeenCalled();

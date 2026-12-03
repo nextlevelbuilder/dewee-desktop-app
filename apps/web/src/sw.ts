@@ -33,6 +33,13 @@ self.addEventListener("install", (event) => {
 // entries an older worker's cleanup removed from under this one (src/precache-repair.ts);
 // once it is done, this worker puts its own missing entries back.
 self.addEventListener("activate", (event) => {
-  event.waitUntil(precache.activate(event).then(() => restoreMissingEntries(precache)));
+  event.waitUntil(
+    precache
+      .activate(event)
+      .then(() => restoreMissingEntries(precache))
+      .then((restored) => {
+        if (import.meta.env.DEV && restored.length) console.info("[sw] restored precache entries", restored);
+      }),
+  );
 });
 cleanupOutdatedCaches();
