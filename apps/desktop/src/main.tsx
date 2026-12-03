@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { followAppMenu } from "./app-menu";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
+import { loadManagedServer } from "./managed-server";
 import { hostBridge, openUrl } from "./native";
 import { createUnsentReporter, onCloseRequested } from "./window-close";
 
@@ -32,6 +33,8 @@ async function boot(): Promise<void> {
   const session = demo ? null : await loadSession(() => preferences.getState().locale);
   // Mini-app views open only where the host serves their sandbox origin (Windows today).
   const appViewOrigin = await loadAppViewOrigin(hostBridge, window.location.origin);
+  // The organization's server policy, read by the host at start; a demo build keeps none.
+  const managedServer = demo ? null : await loadManagedServer(hostBridge);
   const parts = demo
     ? (await import("@dewee/app-core/demo")).createDemoParts()
     : session
@@ -46,6 +49,7 @@ async function boot(): Promise<void> {
     onCloseRequested,
     reportUnsent: createUnsentReporter(hostBridge.invoke),
     ...(appViewOrigin ? { appViewOrigin } : {}),
+    ...(managedServer ? { managedServer } : {}),
     // No `pwa`: the desktop app is installed and updated natively, so install and
     // service-worker prompts stay hidden.
   };

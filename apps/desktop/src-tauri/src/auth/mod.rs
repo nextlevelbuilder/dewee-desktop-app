@@ -10,13 +10,19 @@ pub mod loopback;
 pub mod managed;
 pub mod media;
 pub mod peer;
+pub mod pinning;
 pub mod reads;
 pub mod secret;
 pub mod session;
 pub mod store;
+pub mod tls_pins;
 pub mod tombstones;
 
 #[cfg(test)]
 mod fake_server;
 #[cfg(test)]
+mod pinning_tests;
+#[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod tls_server;

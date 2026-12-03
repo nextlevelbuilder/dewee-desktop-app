@@ -11,6 +11,7 @@ Trusted: Dewee identity and authorization, authoritative storage, verified nativ
 | Cross-tenant reads/writes | Scoped keys/FKs/queries, verified routing, negative tests; deny inaccessible IDs |
 | Prompt injection / malicious plugin | Treat content as data; typed allowlisted actions, permission checks, declarative first, no generic proxy |
 | Renderer compromise | Local bundled assets, strict CSP, minimal Tauri capabilities scoped to the main webview; no remote IPC; no token in JS |
+| TLS interception on a private-CA server | A per-origin narrowing pin on a CA the server sends, checked after the operating system's verifier and never adding trust. All host clients to that origin are pinned, with separate TLS sessions. Sign-in runs a pinned preflight before the unpinnable system browser opens, and a mismatch fails closed before any request ([DESKTOP-SIGN-IN.md](DESKTOP-SIGN-IN.md#certificate-pins)) |
 | Token theft/replay | PKCE, system browser, secure OS key storage, short-lived audience-bound tickets, rotate/revoke, no plaintext fallback |
 | Realtime ACL leak | Authorize subscribe, dispatch and replay, policy epochs and disconnect/refresh on revoke, no unrestricted history |
 | Offline cache leak | Per-server/tenant/principal namespace; policy-controlled encryption/disable, purge on revoke/sign-out/switch; cannot recall copied bytes |

@@ -19,9 +19,11 @@ use crate::auth::media::parse_upload_meta;
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
-    ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest, CALLBACK_TIMEOUT,
+    ManagedServerView, ServerView, SessionManager, SessionSnapshot, SessionsRequest, StreamRequest,
+    CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
+use crate::auth::tls_pins::{self, PinStore};
 use crate::auth::tombstones::{self, Tombstones};
 use crate::browser;
 
@@ -141,17 +143,25 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     // Leaked once, at start, to give the store the `'static` name it keeps for the life of
     // the process.
     let service: &'static str = Box::leak(service.into_boxed_str());
-    // Read by the host alone, once, from where only an administrator can write. The line
-    // also goes to the app's log file, which a release build keeps; a failed write never
-    // stops the app.
-    let managed = managed::read(identifier);
-    let line = format!("Sign-in: {}", managed.describe());
-    eprintln!("{line}");
-    if let Ok(dir) = app.path().app_log_dir() {
-        if let Err(error) = managed::append_to_log(&dir.join(managed::LOG_FILE), &line) {
-            eprintln!("Sign-in: the log file could not be written: {error}");
+    // Each line also goes to the app's log file, which a release build keeps; a failed
+    // write never stops the app.
+    let log_file = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join(managed::LOG_FILE));
+    let log = move |line: &str| {
+        eprintln!("{line}");
+        if let Some(file) = &log_file {
+            if let Err(error) = managed::append_to_log(file, line) {
+                eprintln!("Sign-in: the log file could not be written: {error}");
+            }
         }
-    }
+    };
+    // Read by the host alone, once, from where only an administrator can write.
+    let managed = managed::read(identifier);
+    log(&format!("Sign-in: {}", managed.describe()));
+    let data_dir = app.path().app_data_dir().ok();
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new().map_err(StartError::Setup)?,
@@ -176,16 +186,14 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
         callback_timeout: CALLBACK_TIMEOUT,
         // Without an app data directory every tombstone write fails, and sign-out says
         // the device may still hold the sign-in.
-        tombstones: Tombstones::new(
-            app.path()
-                .app_data_dir()
-                .ok()
-                .map(|dir| dir.join(tombstones::FILE_NAME)),
-        ),
+        tombstones: Tombstones::new(data_dir.as_ref().map(|dir| dir.join(tombstones::FILE_NAME))),
         owner_lookups: peer::for_this_platform(),
         start_page: browser::START_PAGE,
         secure_store_entry: service,
         managed,
+        pins: PinStore::new(data_dir.map(|dir| dir.join(tls_pins::FILE_NAME))),
+        pinning: tls_pins::BUILD_ALLOWS,
+        log: Box::new(log),
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();
@@ -199,6 +207,26 @@ pub fn auth_session(session: State<'_, Session>) -> SessionSnapshot {
         Some(manager) => manager.snapshot(),
         None => SessionSnapshot::signed_out(),
     }
+}
+
+/// The organization's server policy, read once at start, for the sign-in screen: the
+/// preset and lock, or why it cannot be used and where the log is. Read-only; it never
+/// returns a pin.
+#[tauri::command]
+pub async fn auth_managed_server(
+    app: AppHandle,
+    session: State<'_, Session>,
+) -> Result<ManagedServerView, ()> {
+    let Some(manager) = &session.0 else {
+        return Ok(ManagedServerView::absent());
+    };
+    let mut view = manager.managed_server().await;
+    view.log = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join(managed::LOG_FILE).display().to_string());
+    Ok(view)
 }
 
 #[tauri::command]

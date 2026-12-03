@@ -26,12 +26,13 @@ use tokio::sync::{oneshot, Mutex};
 use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
-use super::managed::ManagedConfig;
+use super::managed::{ManagedConfig, PolicyView};
 use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
+use super::tls_pins::{self, PinStore};
 use super::tombstones::{LoadError, Mark, Tombstones};
 
 /// Refresh this long before the access token's stated expiry.
@@ -161,6 +162,36 @@ pub struct ServerView {
     pub private_ca: bool,
 }
 
+/// The organization's policy as the sign-in screen shows it (`auth_managed_server`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedServerView {
+    #[serde(flatten)]
+    pub policy: PolicyView,
+    /// The server of the account the start did not restore because the policy does not
+    /// allow it, as accounts store it.
+    pub restore_skipped: Option<String>,
+    /// Stored accounts on servers the policy does not allow: listed, never switched to.
+    pub excluded_accounts: Vec<String>,
+    /// The local log file that holds the start-up line, when the app has a log folder.
+    pub log: Option<String>,
+    /// The organization set certificate pins that this build does not enforce.
+    pub pin_not_enforced: bool,
+}
+
+impl ManagedServerView {
+    /// No managed policy: a demo build, or a build that could not start a session.
+    pub fn absent() -> Self {
+        Self {
+            policy: PolicyView::Absent,
+            restore_skipped: None,
+            excluded_accounts: Vec::new(),
+            log: None,
+            pin_not_enforced: false,
+        }
+    }
+}
+
 /// Why a sign-in step failed, as the start screens explain it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -180,6 +211,8 @@ pub enum AuthFailure {
     LocalCheck,
     /// The organization's managed policy allows only its own server on this device.
     ManagedServer,
+    /// The server's chain does not run through the CA pinned for it, so nothing was sent.
+    CertificateChanged,
     Failed,
 }
 
@@ -285,6 +318,14 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         retry_after_seconds,
     } = error
     else {
+        if matches!(error, ApiError::CertificateChanged) {
+            // Refused before any request was sent, so the outcome is known: nothing happened.
+            return ClientError::new(
+                "UNAVAILABLE",
+                "Nothing was sent: the server's certificate does not match the CA pinned for it.",
+            )
+            .with_relay_code(NO_ANSWER);
+        }
         let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
             (
                 "The server gave an unexpected answer.",
@@ -365,6 +406,8 @@ pub(crate) async fn unless_cancelled<T>(
 type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type Notifier = Box<dyn Fn(&SessionSnapshot) + Send + Sync>;
 type Resolver = Box<dyn Fn(&str, &str) -> Result<Issuer, String> + Send + Sync>;
+/// Writes one line to the app's local log.
+pub type Logger = Box<dyn Fn(&str) + Send + Sync>;
 
 /// What the session manager needs from its host: a browser, a way to announce
 /// session changes, the secure store and the issuer rules.
@@ -388,6 +431,12 @@ pub struct Host {
     /// The organization's managed policy (`auth::managed`), read once at start. It decides
     /// which servers this device may use: sign in, switch to or restore an account there.
     pub managed: ManagedConfig,
+    /// The person's certificate pins (`auth::tls_pins`).
+    pub pins: PinStore,
+    /// Whether this build applies certificate pins (`tls_pins::BUILD_ALLOWS`).
+    pub pinning: bool,
+    /// The app's local log, for each pin decision.
+    pub log: Logger,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -468,6 +517,11 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
+    /// The organization set certificate pins that this build does not enforce.
+    organization_pin_not_enforced: bool,
+    /// The server of the stored active account the start did not restore because the
+    /// managed policy does not allow it.
+    restore_skipped: SyncMutex<Option<String>>,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -482,7 +536,16 @@ impl SessionManager {
             secure_store_entry: Some(host.secure_store_entry),
             ..SessionSnapshot::signed_out()
         };
+        // Pins apply before any request: every client to a pinned origin is built with them.
+        let plan = tls_pins::plan(host.pinning, &host.managed, host.pins.load());
+        for line in &plan.log {
+            (host.log)(line);
+        }
+        for applied in &plan.applied {
+            host.api.set_pins(&applied.origin, &applied.pins);
+        }
         Self {
+            organization_pin_not_enforced: plan.organization_pin_not_enforced,
             host,
             active: Mutex::new(None),
             view: SyncMutex::new(view),
@@ -495,7 +558,88 @@ impl SessionManager {
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
+            restore_skipped: SyncMutex::new(None),
         }
+    }
+
+    /// The managed policy for the sign-in screen, with the account the start did not
+    /// restore and the stored accounts the policy excludes. The secure store is read only
+    /// when the policy can exclude a server; if it cannot be read, no account is named and
+    /// switching to one is still refused.
+    pub async fn managed_server(&self) -> ManagedServerView {
+        let excluded_accounts = if self.host.managed.restricts() {
+            match self.store(|a| a.index()).await {
+                Ok(index) => index
+                    .accounts
+                    .iter()
+                    .filter(|record| !self.is_withheld(record))
+                    .filter(|record| {
+                        (self.host.resolve_issuer)("self-hosted", &record.issuer)
+                            .map_or(true, |issuer| self.check_server(&issuer).is_err())
+                    })
+                    .map(|record| record.id.clone())
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        ManagedServerView {
+            policy: self.host.managed.view(),
+            restore_skipped: lock(&self.restore_skipped).clone(),
+            excluded_accounts,
+            log: None,
+            pin_not_enforced: self.organization_pin_not_enforced,
+        }
+    }
+
+    /// The server turned `tls_server_trust` off for `issuer`: the person's pins for it are
+    /// removed, here and on disk, so its connections are checked by the operating system
+    /// alone. An organization's pins stay until its policy changes.
+    fn server_trust_off(&self, issuer: &Issuer) {
+        if tls_pins::organization_pins_origin(&self.host.managed, issuer) {
+            return;
+        }
+        let stored = match self.host.pins.remove(issuer) {
+            Ok(removed) => removed,
+            Err(problem) => {
+                (self.host.log)(&format!("TLS pins: {problem}"));
+                false
+            }
+        };
+        if stored || self.host.api.is_pinned(issuer) {
+            self.host.api.set_pins(issuer, &[]);
+            (self.host.log)(&format!(
+                "TLS pins: the person's pins for {} removed: the server turned tls_server_trust off",
+                issuer.as_str()
+            ));
+        }
+    }
+
+    /// Before the browser opens for a pinned origin, check that the host still reaches it
+    /// through its pins. The browser's own connection cannot be pinned; this shows only that
+    /// the host saw a pinned CA a moment earlier, and stops sign-in when it did not.
+    async fn pin_preflight(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if !self.host.api.is_pinned(issuer) {
+            return Ok(());
+        }
+        match self.host.api.probe(issuer).await {
+            Probe::Available => Ok(()),
+            Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => {
+                (self.host.log)(&format!(
+                    "TLS pins: sign-in to {} stopped: its certificate does not match its pins",
+                    issuer.as_str()
+                ));
+                Err(AuthFailure::CertificateChanged)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn api(&self) -> &Api {
+        &self.host.api
     }
 
     /// Refuses a server the managed policy does not allow. Accounts there stay listed and
@@ -734,6 +878,7 @@ impl SessionManager {
         // a server the policy does not allow is kept on this device, listed and never used
         // or refreshed, and the person starts at sign-in.
         if self.check_server(&issuer).is_err() {
+            *lock(&self.restore_skipped) = Some(issuer.as_str().to_string());
             return;
         }
         *active = Some(Active {
@@ -795,6 +940,7 @@ impl SessionManager {
             }),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
             Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => Err(AuthFailure::CertificateChanged),
         }
     }
 
@@ -812,6 +958,7 @@ impl SessionManager {
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
         self.check_server(&issuer)?;
+        self.pin_preflight(&issuer).await?;
         // Refuse before the browser opens: a session we could not keep is no session,
         // and a full device is explained before the person consents.
         self.store(|a| a.check_can_add())
@@ -914,6 +1061,7 @@ impl SessionManager {
             .await
             .map_err(|e| match e {
                 ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
+                ApiError::CertificateChanged => AuthFailure::CertificateChanged,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
             })?;
@@ -1105,6 +1253,9 @@ impl SessionManager {
             }
             Err(RefreshError::Other(ApiError::Network | ApiError::Unreadable)) => {
                 Err(AuthFailure::Unreachable)
+            }
+            Err(RefreshError::Other(ApiError::CertificateChanged)) => {
+                Err(AuthFailure::CertificateChanged)
             }
             Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
         }
@@ -1360,7 +1511,16 @@ impl SessionManager {
         let answer = self
             .call(Call::Read(read.as_ref()), |issuer, token| {
                 let path = path.clone();
-                async move { api.get_json_if_json(&issuer, &path, &token).await }
+                async move {
+                    let answer = api.get_json_if_json(&issuer, &path, &token).await;
+                    // Only for the server this read went to.
+                    if let Ok(Some(read)) = &answer {
+                        if tls_pins::capability_off(read) {
+                            self.server_trust_off(&issuer);
+                        }
+                    }
+                    answer
+                }
             })
             .await?;
         answer.ok_or_else(|| {
