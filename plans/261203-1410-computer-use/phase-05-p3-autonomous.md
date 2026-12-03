@@ -18,7 +18,7 @@ Two gates in order. First, the owner accepts infrastructure and budget before an
 ## Dependencies
 
 - Phase 03 and phase 04 evidence.
-- Upstream isolated-desktop feasibility, an open design gate as of 2026-12-03. A coding sandbox is not assumed to be a desktop VM; macOS and Windows guests are likely to need an external provider.
+- Upstream isolated-desktop feasibility, an open design gate as of 2026-12-03. A gVisor coding sandbox is not automatically a desktop VM; reuse of DevBox concepts follows feasibility, not assumption.
 - Owner infrastructure and budget decision.
 
 ## Acceptance criteria
