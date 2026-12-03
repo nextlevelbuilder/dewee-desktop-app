@@ -1766,6 +1766,9 @@ fn opens_the_first_workspace_open_now_and_none_still_being_set_up() {
     };
     assert_eq!(pick(&["setting_up"]), None);
     assert_eq!(pick(&[]), None);
-    assert_eq!(pick(&["setting_up", "active", "ready"]).as_deref(), Some("ws_1"));
+    assert_eq!(
+        pick(&["setting_up", "active", "ready"]).as_deref(),
+        Some("ws_1")
+    );
     assert_eq!(pick(&["suspended", "ready"]).as_deref(), Some("ws_1"));
 }

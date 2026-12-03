@@ -969,7 +969,12 @@ impl SessionManager {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        Ok(AccountRecord::new(issuer.as_str(), user_id, name, first_open(&list)))
+        Ok(AccountRecord::new(
+            issuer.as_str(),
+            user_id,
+            name,
+            first_open(&list),
+        ))
     }
 
     /// Stop the pending sign-in; its listener closes and nothing is stored.
