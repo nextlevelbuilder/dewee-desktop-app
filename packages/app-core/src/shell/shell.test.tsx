@@ -7,6 +7,7 @@ import {
   createServerCapabilities,
   createSignedOutTransport,
   memoryStorage,
+  RpcError,
   type Transport,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -181,6 +182,8 @@ describe("Gate", () => {
     ["off", "Turned off on this server"],
     ["forbidden", "Not included in your role"],
     ["unsupported", "Not available on this server"],
+    // A state this client does not know is shown neutrally, never as switched off.
+    ["paused", "Not available on this server"],
   ])("explains a feature the server reports %s", async (state, title) => {
     const { caps, answer } = serverMap();
     chatGate({ ...runtime({}), demo: false, capabilities: caps });
@@ -193,8 +196,18 @@ describe("Gate", () => {
     const { caps, answer } = serverMap();
     const router = chatGate({ ...runtime({}), demo: false, capabilities: caps });
     await answer("scope_required");
+    expect(await screen.findByText("Your sign-in doesn't include this")).toBeTruthy();
     fireEvent.click(await screen.findByRole("link", { name: "Sign in again" }));
     expect(router.state.location.pathname).toBe("/login");
+  });
+
+  it("says a member the server no longer finds has no access, never showing the screen", async () => {
+    const { caps, answers } = serverMap();
+    chatGate({ ...runtime({}), demo: false, capabilities: caps });
+    const lost = new RpcError({ code: "NOT_FOUND", message: "", details: { relayCode: "not_found" } });
+    await act(async () => answers[0]?.reject(lost));
+    expect(await screen.findByText("No access to this workspace")).toBeTruthy();
+    expect(screen.queryByText("chat body")).toBeNull();
   });
 
   it("keeps a failed read unavailable, never enabled, and reads again on Try again", async () => {

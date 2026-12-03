@@ -188,16 +188,22 @@ export class BffTransport implements Transport {
    */
   async readCapabilities(signal?: AbortSignal, fresh = false): Promise<unknown> {
     const res = await this.client.call("GET", `${await this.workspacePath(fresh)}/capabilities`, undefined, signal);
-    // A body that breaks off is a failed read; a whole body that is not JSON says the route is missing.
+    // Decided by content type: a page (a body that is not JSON) says the route is missing. A JSON
+    // body that does not parse (cut off) and an empty body are failed reads, never a missing route.
+    const json = /^application\/json\b/i.test(res.headers.get("content-type") ?? "");
     const text = await res.text();
+    const unexpected = (relayCode?: string) =>
+      new ClientError("unexpected-answer", {
+        code: "UNAVAILABLE",
+        message: "The server gave an unexpected answer.",
+        ...(relayCode ? { details: { relayCode } } : {}),
+      });
+    if (!text.trim()) throw unexpected();
+    if (!json) throw unexpected("not_json");
     try {
       return JSON.parse(text) as unknown;
     } catch {
-      throw new ClientError("unexpected-answer", {
-        code: "UNAVAILABLE",
-        message: "The server gave an unexpected answer.",
-        details: { relayCode: "not_json" },
-      });
+      throw unexpected();
     }
   }
 

@@ -104,10 +104,20 @@ export type CapabilityMap = Partial<Record<FeatureId, Availability>>;
  * - no-workspace:   no workspace is open yet (one may still be setting up), so there is nothing to read.
  * - off:            switched off on the server (a flag, or the kill switch).
  * - forbidden:      this member's role does not allow it in this workspace.
- * - scope-required: this sign-in does not cover it; signing in again asks for it.
+ * - no-access:      the server no longer finds this member in the workspace.
+ * - scope-required: this sign-in does not cover it (or has ended); signing in again renews it.
  * - unsupported:    this server does not offer it.
  */
-export type GateReason = "signed-out" | "pending" | "unreachable" | "no-workspace" | "off" | "forbidden" | "scope-required" | "unsupported";
+export type GateReason =
+  | "signed-out"
+  | "pending"
+  | "unreachable"
+  | "no-workspace"
+  | "no-access"
+  | "off"
+  | "forbidden"
+  | "scope-required"
+  | "unsupported";
 
 export interface Capabilities {
   get(id: FeatureId): Availability;

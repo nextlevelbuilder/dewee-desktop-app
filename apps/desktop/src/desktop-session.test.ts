@@ -637,6 +637,11 @@ describe("desktop chat over the relay", () => {
     answer = () => Promise.reject({ code: "UNAVAILABLE", message: "", details: { relay_code: "unexpected_answer" } });
     host.emit(signedIn(3, WS_LAN));
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+    // The server's JSON `not_found` is a lost membership, never a missing route.
+    answer = () => Promise.reject({ code: "NOT_FOUND", message: "", details: { relay_code: "not_found", status: 404 } });
+    host.emit(signedIn(4, MINH));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-access"));
+    expect(capabilities.get("chat")).toBe("gated");
   });
 
   it("reads again for the account switched to, never showing the previous account's map", async () => {

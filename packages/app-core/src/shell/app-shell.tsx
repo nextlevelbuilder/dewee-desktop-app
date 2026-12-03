@@ -187,6 +187,7 @@ const UNAVAILABLE_TEXT = {
   "scope-required": ["capScopeTitle", "capScopeBody"],
   unreachable: ["capUnreachableTitle", "capUnreachableBody"],
   "no-workspace": ["capNoWorkspaceTitle", "capNoWorkspaceBody"],
+  "no-access": ["capNoAccessTitle", "capNoAccessBody"],
 } as const satisfies Record<UnavailableReason, readonly [string, string]>;
 
 export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reason?: UnavailableReason }) {

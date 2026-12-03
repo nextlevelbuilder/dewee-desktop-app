@@ -8,6 +8,10 @@
  * signed-in principal and the open workspace. Signed out, a read in flight, a failed read, an
  * entry the server does not report, and a state this client does not know all leave it `gated`,
  * with the reason its screen explains. The map never resolves an id to `demo`.
+ *
+ * Rate: capability reads share the server's per-person read limit with the other client reads
+ * (agents, conversations). A re-read a refusal asks for is coalesced (see `RECHECK_GAP_MS`), so
+ * a screen whose route keeps refusing cannot spend that limit on capability reads.
  */
 import type { FeatureId, GateReason } from "./capabilities";
 import type { ClientMethod } from "./protocol";
@@ -62,7 +66,7 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 const stateOf = (entry: Record<string, unknown>): ServerCapabilityState =>
-  typeof entry.state === "string" && STATES.has(entry.state) ? (entry.state as ServerCapabilityState) : "off";
+  typeof entry.state === "string" && STATES.has(entry.state) ? (entry.state as ServerCapabilityState) : "unsupported";
 
 /**
  * A group's child entries, named `group.child`. The server's contract (the capability section of
@@ -77,7 +81,7 @@ function childEntries(group: string, entry: Record<string, unknown>): [string, S
 
 /**
  * The entries of a capability read, or null when the answer is not one. An entry whose state
- * this client does not know counts as `off`; an entry that is not an object is skipped, as is
+ * this client does not know counts as `unsupported` (shown as not available, never as on); an entry that is not an object is skipped, as is
  * any group no id needs (it is simply never looked up).
  */
 export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
@@ -98,8 +102,13 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
  */
 export const LEGACY_FEATURES: ServerFeatures = { chat: "on" };
 
-/** Relay codes that say the server itself answered about this workspace, so its route exists. */
+/**
+ * Relay codes that say the server itself answered about this workspace, so its route exists.
+ * `not_found` is the server's JSON answer to a member it no longer finds (and to a switched-off
+ * client API); an older server without the route answers with a page instead.
+ */
 const ROUTE_ANSWERED: ReadonlySet<string> = new Set([
+  "not_found",
   "client_unavailable",
   "scope_required",
   "forbidden",
@@ -108,9 +117,10 @@ const ROUTE_ANSWERED: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * True when the capability read failed only because the server has no such route: a 404 the
- * server did not explain otherwise, or a success answer whose body is not JSON (an older server
- * answering every path with a page). Hosts mark the latter with the relay code `not_json`.
+ * True when the capability read failed only because the server has no such route: a 404 page
+ * (no JSON error, so no relay code), or a success answer that is a page (a body whose content
+ * type is not JSON). Hosts mark the latter with the relay code `not_json`. A JSON error, an
+ * empty body and a JSON body cut off are answers of a server that has the route, or failures.
  */
 export function routeMissing(error: unknown): boolean {
   if (!(error instanceof RpcError)) return false;
@@ -159,15 +169,24 @@ export function relayCodeOf(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
-/** Codes that say the server's flags, the sign-in's scopes or the member's permissions changed. */
-const RECHECK_CODES: ReadonlySet<string> = new Set(["client_unavailable", "scope_required", "forbidden", "membership_suspended"]);
+/**
+ * Codes that say the server's flags, the sign-in's scopes or the member's permissions changed.
+ * `not_found` is also what every route answers a member removed from the workspace.
+ */
+const RECHECK_CODES: ReadonlySet<string> = new Set([
+  "not_found",
+  "client_unavailable",
+  "scope_required",
+  "forbidden",
+  "membership_suspended",
+]);
 
 /** True when a route's refusal means the capability map may be out of date. */
 export function shouldRecheck(error: unknown): boolean {
   if (!(error instanceof RpcError)) return false;
   const code = relayCodeOf(error);
   if (code && RECHECK_CODES.has(code)) return true;
-  return error.code === "PERMISSION_DENIED" || error.code === "TENANT_ACCESS_REVOKED";
+  return error.code === "PERMISSION_DENIED";
 }
 
 /** Why the capability read itself failed, as every id's reason. */
@@ -177,9 +196,10 @@ export function readFailure(error: unknown): GateReason {
   if (code === "scope_required") return "scope-required";
   if (code === "forbidden" || code === "membership_suspended") return "forbidden";
   if (code === "no_workspace") return "no-workspace";
+  // The server no longer finds this member in the workspace.
+  if (code === "not_found") return "no-access";
   if (!(error instanceof RpcError)) return "unreachable";
-  // A route this server does not have, or a workspace this member can no longer open.
-  if (code === "not_found" || error.code === "NOT_FOUND") return "unsupported";
+  if (error.code === "NOT_FOUND") return "unsupported";
   if (error.code === "PERMISSION_DENIED" || error.code === "TENANT_ACCESS_REVOKED") return "forbidden";
   // The route refused this sign-in.
   if (error.code === "UNAUTHENTICATED") return "scope-required";
@@ -225,10 +245,17 @@ type View =
 /** How long one capability read may take before it counts as failed (and Try again is offered). */
 export const CAPABILITY_READ_MS = 15_000;
 
+/**
+ * The shortest time between two re-reads that refusals ask for. The first refusal reads again at
+ * once; refusals within the gap after it are coalesced into one read at its end, so refusals
+ * cause at most six reads a minute however often a route refuses.
+ */
+export const RECHECK_GAP_MS = 10_000;
+
 /** The capability map of one host, read from `source`. Call `sync` once the host can answer `scope`. */
 export function createServerCapabilities(
   source: CapabilitySource,
-  { timeoutMs = CAPABILITY_READ_MS }: { timeoutMs?: number } = {},
+  { timeoutMs = CAPABILITY_READ_MS, recheckGapMs = RECHECK_GAP_MS }: { timeoutMs?: number; recheckGapMs?: number } = {},
 ): ServerCapabilities {
   const listeners = new Set<() => void>();
   let scope: string | null = null;
@@ -236,6 +263,8 @@ export function createServerCapabilities(
   let rev = 0;
   let inFlight: AbortController | null = null;
   let disposed = false;
+  let lastRecheckAt = Number.NEGATIVE_INFINITY;
+  let queued: ReturnType<typeof setTimeout> | null = null;
 
   const set = (next: View) => {
     if (JSON.stringify(next) === JSON.stringify(view)) return;
@@ -289,6 +318,8 @@ export function createServerCapabilities(
   const stopRead = () => {
     inFlight?.abort();
     inFlight = null;
+    if (queued) clearTimeout(queued);
+    queued = null;
   };
 
   /** Reads again unless a read is out; the map shown stays until the answer, unless it was a failure. */
@@ -334,7 +365,21 @@ export function createServerCapabilities(
       read();
     },
     recheck(error) {
-      if (shouldRecheck(error)) reread(false);
+      if (!shouldRecheck(error) || disposed || scope === null || queued) return;
+      const recheckNow = () => {
+        lastRecheckAt = Date.now();
+        reread(false);
+      };
+      const wait = lastRecheckAt + recheckGapMs - Date.now();
+      if (wait <= 0) {
+        recheckNow();
+        return;
+      }
+      // Coalesced: one read at the end of the gap answers every refusal until then.
+      queued = setTimeout(() => {
+        queued = null;
+        recheckNow();
+      }, wait);
     },
     dispose() {
       disposed = true;

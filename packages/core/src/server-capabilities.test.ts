@@ -5,6 +5,7 @@ import {
   type CapabilitySource,
   createServerCapabilities,
   parseCapabilityRead,
+  RECHECK_GAP_MS,
   recheckOnRefusal,
   resolveFeature,
   SERVER_ENTRIES,
@@ -77,16 +78,16 @@ describe("capability read parsing", () => {
     ).toEqual({
       chat: "on",
       "chat.pins": "on",
-      "chat.odd": "off",
+      "chat.odd": "unsupported",
     });
     // A dotted top-level name is not a child entry, whatever it says.
     expect(parseCapabilityRead({ features: { chat: { state: "on" }, "chat.pins": { state: "on" } } })).toEqual({ chat: "on" });
   });
 
-  it("counts a state this client does not know as off, and skips entries that are not objects", () => {
+  it("counts a state this client does not know as unsupported, and skips entries that are not objects", () => {
     expect(parseCapabilityRead({ features: { chat: { state: "enabled" }, work: "on", usage: { state: 1 } } })).toEqual({
-      chat: "off",
-      usage: "off",
+      chat: "unsupported",
+      usage: "unsupported",
     });
   });
 });
@@ -228,6 +229,8 @@ describe("the server capability map", () => {
     ["a missing scope (web)", webError("PERMISSION_DENIED", "scope_required"), "scope-required"],
     ["a missing scope (desktop)", hostError("PERMISSION_DENIED", "scope_required", 403), "scope-required"],
     ["a suspended membership", webError("TENANT_ACCESS_REVOKED", "membership_suspended"), "forbidden"],
+    ["a lost membership (web)", webError("NOT_FOUND", "not_found"), "no-access"],
+    ["a lost membership (desktop)", hostError("NOT_FOUND", "not_found", 404), "no-access"],
     ["a plain 403", new RpcError({ code: "PERMISSION_DENIED", message: "" }), "forbidden"],
     ["a 401 on the read itself", new RpcError({ code: "UNAUTHENTICATED", message: "" }), "scope-required"],
     ["the surface switched off, said with a 404", webError("NOT_FOUND", "client_unavailable"), "off"],
@@ -244,9 +247,8 @@ describe("the server capability map", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a 404 the server did not explain (web)", webError("NOT_FOUND", "not_found")],
     ["a 404 page (desktop)", hostError("NOT_FOUND", "", 404)],
-    ["a plain 404", new RpcError({ code: "NOT_FOUND", message: "" })],
+    ["a 404 page (web)", new RpcError({ code: "NOT_FOUND", message: "" })],
     ["a 404 page turned away by the web BFF", webError("UNAVAILABLE", "client_api_unavailable")],
     [
       "a success answer that is not JSON (web)",
@@ -402,6 +404,9 @@ describe("a route's refusal", () => {
     hostError("NOT_IMPLEMENTED", "client_unavailable", 404),
     hostError("PERMISSION_DENIED", "scope_required", 403),
     webError("TENANT_ACCESS_REVOKED", "membership_suspended"),
+    // A member removed from the workspace: every route answers `not_found`.
+    webError("NOT_FOUND", "not_found"),
+    hostError("NOT_FOUND", "not_found", 404),
   ])("reads the map again on %o", async (error) => {
     const s = source();
     const caps = createServerCapabilities(s.src);
@@ -432,5 +437,52 @@ describe("a route's refusal", () => {
     const denied = recheckOnRefusal(refusingTransport(new RpcError({ code: "PERMISSION_DENIED", message: "" })), caps);
     await Promise.all([denied.request("agents.list").catch(() => undefined), denied.request("sessions.list").catch(() => undefined)]);
     expect(s.reads).toHaveLength(2);
+    caps.dispose();
+  });
+
+  it("coalesces refusals within the gap into one read, so they cannot spend the read limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = source();
+      const caps = createServerCapabilities(s.src);
+      caps.sync();
+      s.reads[0]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      const denied = recheckOnRefusal(refusingTransport(new RpcError({ code: "PERMISSION_DENIED", message: "" })), caps);
+      const refuse = () => denied.request("agents.list").catch(() => undefined);
+      // The first refusal reads again at once.
+      await refuse();
+      expect(s.reads).toHaveLength(2);
+      s.reads[1]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      // Refusals within the gap wait for one read at its end.
+      for (let i = 0; i < 20; i += 1) await refuse();
+      expect(s.reads).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(RECHECK_GAP_MS - 1);
+      expect(s.reads).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(s.reads).toHaveLength(3);
+      s.reads[2]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      // A queued read is dropped when the scope changes: the new scope's own read answers.
+      await refuse();
+      s.setScope("u1|ws2");
+      caps.sync();
+      expect(s.reads).toHaveLength(4);
+      s.reads[3]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(RECHECK_GAP_MS);
+      expect(s.reads).toHaveLength(4);
+      // And on dispose: the gap has passed, so one refusal reads at once and the next is queued.
+      await refuse();
+      expect(s.reads).toHaveLength(5);
+      s.reads[4]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      await refuse();
+      caps.dispose();
+      await vi.advanceTimersByTimeAsync(RECHECK_GAP_MS);
+      expect(s.reads).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

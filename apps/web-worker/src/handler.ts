@@ -444,7 +444,8 @@ function relayResponse(upstream: Response): Response {
   }
   if (!known) {
     void upstream.body?.cancel();
-    // The client API answers a plain 404 when it is switched off on this server.
+    // A page 404: no route of the client API matched (an older server). A switched-off client
+    // API and a lost membership answer JSON `not_found` instead, which is relayed as is.
     if (upstream.status === 404)
       return errorResponse(404, "client_api_unavailable", "Sign-in for this app is not available on this server.");
     return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
@@ -456,14 +457,17 @@ function relayResponse(upstream: Response): Response {
 
 /**
  * Relays the capability read. An older server without the route may answer it with a page (a
- * success status that is not JSON); that says the route is missing, so the browser gets the same
- * 404 `not_found` a missing route gives, and the app keeps its chat as before the route existed.
+ * success status, a body, and a content type that is not JSON); that says the route is missing,
+ * so the browser gets `client_api_unavailable`, the code a page 404 gets, and the app keeps its
+ * chat as before the route existed. It is never `not_found`: the server answers a lost membership
+ * with that, and that must stay closed. An empty success answer is an unexpected answer.
  */
-function capabilitiesResponse(upstream: Response): Response {
+async function capabilitiesResponse(upstream: Response): Promise<Response> {
   const type = upstream.headers.get("content-type") ?? "";
   if (upstream.ok && !/^application\/json\b/i.test(type)) {
-    void upstream.body?.cancel();
-    return errorResponse(404, "not_found", "This server does not report what it offers.");
+    const body = await upstream.text().catch(() => "");
+    if (!body.trim()) return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+    return errorResponse(404, "client_api_unavailable", "This server does not report what it offers.");
   }
   return relayResponse(upstream);
 }
@@ -551,7 +555,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
     op.name === "workspaces"
       ? await workspacesResponse(upstream, session)
       : op.name === "capabilities"
-        ? capabilitiesResponse(upstream)
+        ? await capabilitiesResponse(upstream)
         : relayResponse(upstream),
     account,
   );

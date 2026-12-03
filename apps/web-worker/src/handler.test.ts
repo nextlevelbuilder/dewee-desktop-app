@@ -1140,14 +1140,26 @@ describe("relay allowlist", () => {
     const page = () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } });
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/capabilities", page);
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_2/capabilities", () => new Response("down", { status: 503 }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_3/capabilities", () => new Response(null, { status: 200 }));
+    // A lost membership: the server answered, so it passes through as `not_found`.
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_4/capabilities", () =>
+      Response.json({ error: { code: "not_found", message: "Not found." } }, { status: 404 }),
+    );
     // Other routes keep their own rule: a page there is an unexpected answer.
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", page);
     const c = await signIn(h);
     const get = (p: string) => handle(req(p, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const codeOf = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
     const missing = await get("/bff/api/workspaces/ws_1/capabilities");
     expect(missing.status).toBe(404);
-    expect(((await missing.json()) as { error: { code: string } }).error.code).toBe("not_found");
+    expect(await codeOf(missing)).toBe("client_api_unavailable");
     expect((await get("/bff/api/workspaces/ws_2/capabilities")).status).toBe(503);
+    const empty = await get("/bff/api/workspaces/ws_3/capabilities");
+    expect(empty.status).toBe(502);
+    expect(await codeOf(empty)).toBe("upstream_invalid");
+    const gone = await get("/bff/api/workspaces/ws_4/capabilities");
+    expect(gone.status).toBe(404);
+    expect(await codeOf(gone)).toBe("not_found");
     expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(502);
   });
 

@@ -727,7 +727,7 @@ describe("workspace switching", () => {
     expect(order).toEqual(["workspace:ws_2"]);
     // Requests now go to the chosen workspace.
     await parts.parts.transport.request("agents.list").catch(() => undefined);
-    expect(bff.calls.at(-1)?.path).toBe("/bff/api/workspaces/ws_2/agents");
+    expect(bff.calls.filter((c) => c.path.endsWith("/agents")).at(-1)?.path).toBe("/bff/api/workspaces/ws_2/agents");
     // The choice is remembered for this person on this server.
     expect([...storage.data.entries()]).toEqual([["dewee.web.workspace:issuer.example:u_1", "ws_2"]]);
   });
@@ -755,12 +755,20 @@ describe("workspace switching", () => {
   });
 
   it.each<[string, () => Response, string | undefined]>([
-    ["a 404", () => Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 }), undefined],
+    ["an older server's 404 page", () => new Response("<html>", { status: 404, headers: { "content-type": "text/html" } }), undefined],
     [
-      "a success answer that is not JSON",
-      () => new Response("<html>", { status: 200, headers: { "content-type": "application/json" } }),
+      "the Worker's answer for an older server's page",
+      () => Response.json({ error: { code: "client_api_unavailable", message: "" } }, { status: 404 }),
       undefined,
     ],
+    ["a success answer that is a page", () => new Response("<html>", { status: 200, headers: { "content-type": "text/html" } }), undefined],
+    [
+      "a JSON body cut off",
+      () => new Response('{"features": ', { status: 200, headers: { "content-type": "application/json" } }),
+      "unreachable",
+    ],
+    ["an empty success answer", () => new Response(null, { status: 200 }), "unreachable"],
+    ["a lost membership", () => Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 }), "no-access"],
     ["a server error", () => Response.json({ error: { code: "upstream_unavailable", message: "" } }, { status: 503 }), "unreachable"],
     ["the flag off", () => Response.json({ error: { code: "client_unavailable", message: "" } }, { status: 404 }), "off"],
   ])("reads %s from the capability route as the server answered it", async (_case, route, reason) => {
