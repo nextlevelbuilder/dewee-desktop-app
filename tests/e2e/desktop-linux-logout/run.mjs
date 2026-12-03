@@ -153,7 +153,15 @@ async function launch() {
       try {
         return (await wd("POST", `${base}/element`, { using: "xpath", value: xpath }))[ELEMENT];
       } catch (error) {
-        if (Date.now() > until) throw error;
+        if (Date.now() > until) {
+          // Keep what was on screen, to see why.
+          const png = await wd("GET", `${base}/screenshot`).catch(() => null);
+          if (png) writeFileSync(join(options.out, "not-found.png"), Buffer.from(png, "base64"));
+          const source = await wd("GET", `${base}/source`).catch(() => "");
+          writeFileSync(join(options.out, "not-found.html"), String(source));
+          const url = await wd("GET", `${base}/url`).catch(() => "unknown");
+          throw new Error(`${xpath} not found at ${url}: ${error.message}`);
+        }
         await sleep(500);
       }
     }
