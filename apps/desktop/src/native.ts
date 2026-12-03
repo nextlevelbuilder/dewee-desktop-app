@@ -10,17 +10,22 @@ export function openUrl(url: string): Promise<void> {
 /**
  * Whether invoke bodies reach the host as raw bytes (Tauri's custom-protocol IPC). Where the
  * WebView falls back to postMessage, a body is serialized to JSON first, a number per byte,
- * before the host can refuse it; so the host is asked once, with an empty body, and a file
- * is never sent where raw bodies do not arrive. The fallback lasts for the page, so the
- * answer does too.
+ * before the host can refuse it; so the host is asked first, with an empty body, and a file
+ * is never sent where raw bodies do not arrive. Only a yes is kept for the page: a no may
+ * have a passing cause, so the next file asks again.
  */
 let rawBodies: Promise<boolean> | null = null;
 function rawBodiesReachHost(command: string): Promise<boolean> {
-  rawBodies ??= invoke(command, new Uint8Array(0), { headers: { "x-dewee-upload": "probe" } }).then(
+  if (rawBodies) return rawBodies;
+  const asked = invoke(command, new Uint8Array(0), { headers: { "x-dewee-upload": "probe" } }).then(
     () => true,
-    () => false,
+    () => {
+      if (rawBodies === asked) rawBodies = null;
+      return false;
+    },
   );
-  return rawBodies;
+  rawBodies = asked;
+  return asked;
 }
 
 /** The native host's typed commands and events, for the desktop session. */

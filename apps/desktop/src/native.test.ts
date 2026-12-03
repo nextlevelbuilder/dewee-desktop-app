@@ -51,9 +51,29 @@ describe("file uploads to the host", () => {
     );
     await expect(host.invokeBytes("client_upload", file, meta, () => {})).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
     await expect(host.invokeBytes("client_upload", file, meta, () => {})).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
-    // Only the empty probe ever went, once.
+    // Only empty probes went, one for each file: a no is not kept.
     const calls = tauri.invoke.mock.calls.filter(([command]) => command === "client_upload");
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.[1]).toEqual(new Uint8Array(0));
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call[1]).toEqual(new Uint8Array(0));
+  });
+
+  it("ask again after a no, and keep a yes once the host answers", async () => {
+    const host = await bridge();
+    let raw = false;
+    tauri.invoke.mockImplementation((_c, body) =>
+      !(body instanceof Uint8Array)
+        ? Promise.resolve(undefined)
+        : body.length === 0
+          ? raw
+            ? Promise.resolve({ raw: true })
+            : Promise.reject({ code: "INTERNAL", message: "busy" })
+          : Promise.resolve({ path: "/u/a.txt" }),
+    );
+    await expect(host.invokeBytes("client_upload", file, meta, () => {})).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
+    raw = true;
+    await expect(host.invokeBytes("client_upload", file, meta, () => {})).resolves.toEqual({ path: "/u/a.txt" });
+    await expect(host.invokeBytes("client_upload", file, meta, () => {})).resolves.toEqual({ path: "/u/a.txt" });
+    const probes = tauri.invoke.mock.calls.filter(([c, b]) => c === "client_upload" && (b as Uint8Array).length === 0);
+    expect(probes).toHaveLength(2);
   });
 });

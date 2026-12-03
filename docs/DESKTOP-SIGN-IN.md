@@ -382,7 +382,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `client_workspaces`, `client_agents`, `client_capabilities`, `client_sessions` | Client API reads; optional `requestId`. `client_capabilities` is the workspace's advisory capability read |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
 | `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end`. Its `media` names files uploaded for it (at most 10) |
-| `client_upload` | Upload one chat file. The raw body is the file's bytes (1 byte to 10 MiB), never a path; the `x-dewee-upload` header carries `workspace`, `name`, `request` (its id for `client_cancel`) and `progress` (a channel that receives `{sent, total}`) |
+| `client_upload` | Upload one chat file. The raw body is the file's bytes (1 byte to 10 MiB), never a path; the `x-dewee-upload` header carries `workspace`, `name`, `request` (its id for `client_cancel`) and `progress` (a channel that receives `{sent, total}`), and optionally `type`, the file's media type (when missing or malformed the host guesses one from the name, else `application/octet-stream`). An empty body with the header `probe` sends nothing and answers `{raw: true}`: the WebView asks it before its first upload, so a file is never serialized into JSON where raw bodies do not reach the host. A failed probe is asked again on the next upload; only a yes is kept |
 | `client_cancel` | Cancel the read (or upload) sent with `requestId`, or the next one under it |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,

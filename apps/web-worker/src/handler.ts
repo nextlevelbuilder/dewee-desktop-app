@@ -33,7 +33,7 @@ import {
 } from "./http";
 import type { IssuerReadiness } from "./issuer-readiness";
 import { authorizeUrl, CLIENT_API, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
-import { countedUpload, type RelayOperation, resolveOperation } from "./relay";
+import { type CountedUpload, countedUpload, type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
 import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
@@ -62,8 +62,14 @@ export interface Deps {
 
 const LOGIN_TTL_MS = 10 * 60_000;
 const RELAY_TIMEOUT_MS = 30_000;
-/** An upload's deadline: the file still has to reach the server and be stored. */
-const UPLOAD_TIMEOUT_MS = 120_000;
+/**
+ * An upload streams from the browser through to the server, so its time is the person's own
+ * connection. It is given up when no bytes moved for `UPLOAD_IDLE_MS` (after the last byte,
+ * that bounds the server's answer), and in any case after `UPLOAD_TIMEOUT_MS`, the desktop
+ * host's bound for the same file.
+ */
+export const UPLOAD_IDLE_MS = 60_000;
+export const UPLOAD_TIMEOUT_MS = 600_000;
 
 const loginFailure = (reason: SignInFailure) => redirect(`/login?${SIGN_IN_QUERY}=${reason}`, 303);
 
@@ -406,6 +412,19 @@ async function logout(request: Request, config: BffConfig, deps: Deps): Promise<
   return withCookies(jsonResponse({ signedOut: true, revoked }), clearSessionCookies());
 }
 
+/** A signal that aborts an upload once it stalls or runs past its bound; `stop` ends the watch. */
+function uploadDeadline(upload: CountedUpload): { signal: AbortSignal; stop(): void } {
+  const controller = new AbortController();
+  const started = Date.now();
+  const check = () => {
+    const left = Math.min(upload.lastMoved() + UPLOAD_IDLE_MS, started + UPLOAD_TIMEOUT_MS) - Date.now();
+    if (left <= 0) controller.abort(new DOMException("The upload stalled or ran too long.", "TimeoutError"));
+    else timer = setTimeout(check, left);
+  };
+  let timer = setTimeout(check, UPLOAD_IDLE_MS);
+  return { signal: controller.signal, stop: () => clearTimeout(timer) };
+}
+
 async function callUpstream(op: RelayOperation, issuer: string, token: string, deps: Deps): Promise<Response | null> {
   const headers: Record<string, string> = {
     authorization: `Bearer ${token}`,
@@ -413,6 +432,7 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
   };
   if (op.body) headers["content-type"] = "application/json";
   if (op.uploadBody) headers["content-type"] = op.uploadBody.type;
+  const deadline = op.uploadBody ? uploadDeadline(op.uploadBody) : null;
   // `duplex` is how a streamed request body is declared to fetch; the Workers runtime streams it either way.
   const init: RequestInit & { duplex?: "half" } = {
     method: op.method,
@@ -420,13 +440,15 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
     body: op.uploadBody?.stream ?? (op.body ? JSON.stringify(op.body) : undefined),
     redirect: "manual",
     // A stream runs as long as the answer; it ends when either side closes it.
-    signal: op.stream ? undefined : AbortSignal.timeout(op.upload ? UPLOAD_TIMEOUT_MS : RELAY_TIMEOUT_MS),
+    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(RELAY_TIMEOUT_MS)),
   };
   if (op.uploadBody) init.duplex = "half";
   try {
     return await deps.fetch(`${issuer}${CLIENT_API}${op.upstreamPath}`, init);
   } catch {
     return null;
+  } finally {
+    deadline?.stop();
   }
 }
 

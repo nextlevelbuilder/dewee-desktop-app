@@ -179,6 +179,8 @@ export type CountedUpload = {
   stream: ReadableStream<Uint8Array>;
   /** True once more than `MAX_UPLOAD_BYTES` passed: the stream then ends in an error. */
   overLimit(): boolean;
+  /** When bytes last moved (epoch ms): when the stream opened, then at each chunk and at its end. */
+  lastMoved(): number;
 };
 
 /**
@@ -191,9 +193,11 @@ export function countedUpload(request: Request, max = MAX_UPLOAD_BYTES): Counted
   if (!request.body) return badRequest();
   let size = 0;
   let over = false;
+  let moved = Date.now();
   const stream = request.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
+        moved = Date.now();
         size += chunk.byteLength;
         if (size > max) {
           over = true;
@@ -202,9 +206,12 @@ export function countedUpload(request: Request, max = MAX_UPLOAD_BYTES): Counted
         }
         controller.enqueue(chunk);
       },
+      flush() {
+        moved = Date.now();
+      },
     }),
   );
-  return { type: request.headers.get("content-type") ?? "", stream, overLimit: () => over };
+  return { type: request.headers.get("content-type") ?? "", stream, overLimit: () => over, lastMoved: () => moved };
 }
 
 /**

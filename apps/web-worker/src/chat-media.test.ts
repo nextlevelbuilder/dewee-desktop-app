@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_HEADER } from "./account-header";
-import { handle } from "./handler";
+import { handle, UPLOAD_IDLE_MS, UPLOAD_TIMEOUT_MS } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
 import { APP, cookieValue, createHarness, type Harness, SECRET, type UpstreamCall } from "./test-harness";
 
@@ -81,6 +81,88 @@ function streamed(c: Cookies, chunks: number, size: number): { request: Request;
   } as RequestInit);
   return { request, pulled: () => sent };
 }
+
+/**
+ * A request body that sends one 64 KiB chunk every `everyMs`, `chunks` times, then ends; a
+ * slow connection under fake timers. `chunks` Infinity keeps it going.
+ */
+function paced(c: Cookies, chunks: number, everyMs: number): { request: Request; pulled: () => number } {
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sent === chunks) return controller.close();
+      await new Promise((r) => setTimeout(r, everyMs));
+      sent++;
+      controller.enqueue(new Uint8Array(1024));
+    },
+  });
+  const request = req(MEDIA, {
+    method: "POST",
+    headers: { ...pageHeaders(c), "content-type": "multipart/form-data; boundary=x" },
+    body,
+    cookies: cookies(c),
+    duplex: "half",
+  } as RequestInit);
+  return { request, pulled: () => sent };
+}
+
+/** Runs `handle` under fake timers, advancing them in steps until it answers or `limitMs` passes. */
+async function slowly(h: Harness, request: Request, limitMs: number): Promise<{ res: Response | null; ms: number }> {
+  let res: Response | null = null;
+  const answered = handle(request, h.deps).then((r) => {
+    res = r;
+  });
+  let ms = 0;
+  while (res === null && ms < limitMs) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    ms += 1_000;
+  }
+  await (res === null ? Promise.resolve() : answered);
+  return { res, ms };
+}
+
+describe("chat media upload over a slow connection", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps an upload going as long as bytes keep moving, past what a fixed deadline allowed", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () => Response.json(STORED, { status: 201 }));
+    const c = await signIn(h);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // One chunk every 50 s for 8 minutes: never idle for a minute, and within the 10-minute bound.
+    const { request, pulled } = paced(c, 10, 50_000);
+    const { res, ms } = await slowly(h, request, UPLOAD_TIMEOUT_MS);
+    expect(res?.status).toBe(201);
+    expect(pulled()).toBe(10);
+    expect(ms).toBeGreaterThan(120_000);
+  });
+
+  it("gives up an upload once no bytes moved for the idle window", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () => Response.json(STORED, { status: 201 }));
+    const c = await signIn(h);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // One chunk, then a stall longer than any wait.
+    const { request, pulled } = paced(c, 2, 10 * 60_000);
+    const { res, ms } = await slowly(h, request, UPLOAD_TIMEOUT_MS + 60_000);
+    expect(res?.status).toBe(503);
+    expect(pulled()).toBe(0);
+    expect(ms).toBeGreaterThanOrEqual(UPLOAD_IDLE_MS);
+    expect(ms).toBeLessThan(UPLOAD_IDLE_MS + 5_000);
+  });
+
+  it("gives up an upload that keeps moving past the overall bound", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () => Response.json(STORED, { status: 201 }));
+    const c = await signIn(h);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { request } = paced(c, Number.POSITIVE_INFINITY, 30_000);
+    const { res, ms } = await slowly(h, request, UPLOAD_TIMEOUT_MS + 60_000);
+    expect(res?.status).toBe(503);
+    expect(ms).toBeGreaterThanOrEqual(UPLOAD_TIMEOUT_MS);
+    expect(ms).toBeLessThan(UPLOAD_TIMEOUT_MS + 5_000);
+  });
+});
 
 describe("chat media upload", () => {
   it("streams the browser's form upstream as sent and answers the stored reference", async () => {

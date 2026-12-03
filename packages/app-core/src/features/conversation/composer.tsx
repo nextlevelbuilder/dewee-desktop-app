@@ -102,9 +102,13 @@ function useSecondsUntil(at: number | undefined): number {
   return seconds;
 }
 
-/** Why a file is not attached, with the server's reason for a refused type when it has one. */
-const problemCopy = (t: ConvT, file: Attachment) =>
-  file.problem === "type-refused" && file.reason
+/**
+ * Why a file is not attached, with the server's reason for a refused type when it has one.
+ * The server writes that reason in English and it is not translated, so only the English
+ * copy shows it; other languages give their own sentence alone.
+ */
+const problemCopy = (t: ConvT, file: Attachment, locale: string) =>
+  file.problem === "type-refused" && file.reason && locale === "en"
     ? t("fileTypeRefusedBecause", { reason: file.reason })
     : t(PROBLEM_COPY[file.problem ?? "failed"]);
 
@@ -129,7 +133,7 @@ function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemove(): v
           ? t("fileFinishing")
           : file.state === "ready"
             ? t("fileReady")
-            : problemCopy(t, file);
+            : problemCopy(t, file, locale);
   return (
     <li className={`cv-file${file.state === "failed" ? " cv-file-bad" : ""}`} data-file={file.id}>
       <div className="grow" style={{ minWidth: 0 }}>
@@ -185,6 +189,7 @@ function announcements(
   items: readonly Attachment[],
   said: ReadonlyMap<string, string>,
   t: ConvT,
+  locale: string,
 ): { lines: string[]; reached: Map<string, string> } {
   const lines: string[] = [];
   const reached = new Map<string, string>();
@@ -201,7 +206,7 @@ function announcements(
     reached.set(f.id, mark);
     if (mark === said.get(f.id) || mark === "") continue;
     if (mark === "ready") lines.push(t("announceReady", { name: f.name }));
-    else if (mark.startsWith("failed:")) lines.push(t("announceFailed", { name: f.name, reason: problemCopy(t, f) }));
+    else if (mark.startsWith("failed:")) lines.push(t("announceFailed", { name: f.name, reason: problemCopy(t, f, locale) }));
     else lines.push(t("announceProgress", { name: f.name, percent: quarter }));
   }
   return { lines, reached };
@@ -240,6 +245,7 @@ export function Composer({
   minimal?: boolean;
 }) {
   const t = useT(convMessages);
+  const locale = useLocale();
   const scopedKey = `${useConversationScope()}|${localKey}`;
   const verified = useVerifiedKey(localKey);
   const [text, setTextState] = useState(() => peekDraft(verified, scopedKey));
@@ -305,10 +311,10 @@ export function Composer({
   const [said, setSaid] = useState("");
   const reached = useRef(new Map<string, string>());
   useEffect(() => {
-    const { lines, reached: next } = announcements(files.items, reached.current, t);
+    const { lines, reached: next } = announcements(files.items, reached.current, t, locale);
     reached.current = next;
     if (lines.length) setSaid(lines.join(". "));
-  }, [files.items, t]);
+  }, [files.items, t, locale]);
 
   useEffect(() => setTextState(adoptDraft(verified, scopedKey)), [verified, scopedKey]);
   // Signed out on purpose (in another window, say) while this composer is open: its text goes too.

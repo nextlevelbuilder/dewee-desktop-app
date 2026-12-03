@@ -281,10 +281,11 @@ export function useChatSession(target: ChatTarget | null) {
   /**
    * Sends one message of the conversation this callback was made for. `from` is the owner
    * the message belongs to, captured by the caller before any await; every outcome is
-   * applied under it, never under whatever is open by then.
+   * applied under it, never under whatever is open by then. `afterUnknown`: a resend after
+   * an attempt whose outcome was unknown, which may have used the message's files.
    */
   const dispatchSend = useCallback(
-    async (from: string | undefined, id: string, text: string, toAgentId?: string, media?: MediaRef[]) => {
+    async (from: string | undefined, id: string, text: string, toAgentId?: string, media?: MediaRef[], afterUnknown = false) => {
       const to = (routing && toAgentId) || agentId;
       if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
       sendsInFlight.add(id);
@@ -302,10 +303,12 @@ export function useChatSession(target: ChatTarget | null) {
         // "Check and retry" sends it again before then.
         const wait = f.retryAfterMs === undefined ? {} : { retryAt: Date.now() + clampRetryAfter(f.retryAfterMs) };
         // A file reference is good for one turn: the server removes the file once a turn used
-        // it, and sweeps unused ones after a day. A refused turn with files most often names a
-        // file a turn already took (one whose outcome was unknown, say); sending it again
-        // cannot work, so the person is told to attach the files again.
-        const filesUsed = f.delivery === "failed" && !!media?.length && err instanceof RpcError && err.code === "INVALID_REQUEST";
+        // it. Only a resend after an unknown outcome can name files a turn already took, and the
+        // server then refuses the turn as an invalid request (it has no code of its own for it):
+        // sending again cannot work, so the person is told to attach the files again. Any other
+        // refusal keeps its usual explanation.
+        const filesUsed =
+          afterUnknown && f.delivery === "failed" && !!media?.length && err instanceof RpcError && err.code === "INVALID_REQUEST";
         const failure: ChatMessage["failure"] = filesUsed
           ? { retryable: false, clientReason: "files-used" }
           : f.delivery === "failed"
@@ -420,7 +423,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.
       if (kept && !keptUnsettled(from).some((x) => x.id === id)) return;
-      await dispatchSend(from, id, m.text, m.toAgentId, m.media);
+      await dispatchSend(from, id, m.text, m.toAgentId, m.media, true);
     },
     [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
   );

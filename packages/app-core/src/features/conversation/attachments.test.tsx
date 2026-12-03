@@ -292,6 +292,24 @@ describe("composer attachments", () => {
     expect(said()).toMatch(/^b\.sh: This file type isn't allowed$/);
   });
 
+  it("explain a refused file type in Vietnamese without the server's reason, which is not translated", async () => {
+    const { uploads } = setup("live", "vi");
+    choose(text("run.exe"));
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    await act(async () =>
+      uploads[0]?.reject(
+        new RpcError({
+          code: "INVALID_REQUEST",
+          message: "",
+          details: { relayCode: "media_type_refused", reason: "Executables are not allowed" },
+          retryable: false,
+        }),
+      ),
+    );
+    expect(said()).toBe("run.exe: Loại tệp này không được phép");
+    expect(document.body.textContent).not.toMatch(/Executables are not allowed/);
+  });
+
   it("explain a changed server certificate, with no Retry", async () => {
     const { uploads } = setup();
     choose(text("a.txt"));
@@ -499,5 +517,32 @@ describe("a message's files", () => {
     await act(() => result.current.retry(result.current.messages.at(-1)?.id ?? ""));
     await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
     expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, clientReason: "files-used" });
+  });
+
+  it("refused on a first send are not taken as used: the refusal keeps its usual meaning", async () => {
+    const send = vi.fn((_params: unknown) => {
+      throw new RpcError({ code: "INVALID_REQUEST", message: "invalid media path" });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("Read this", undefined, [REF]));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    expect(result.current.messages.at(-1)?.failure?.clientReason).not.toBe("files-used");
+  });
+
+  it("refused on a resend without files are not taken as used", async () => {
+    let lost = true;
+    const send = vi.fn((_params: unknown) => {
+      if (lost) throw new Error("socket closed");
+      throw new RpcError({ code: "INVALID_REQUEST", message: "bad" });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("Hello"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    lost = false;
+    await act(() => result.current.retry(result.current.messages.at(-1)?.id ?? ""));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    expect(result.current.messages.at(-1)?.failure?.clientReason).not.toBe("files-used");
   });
 });
