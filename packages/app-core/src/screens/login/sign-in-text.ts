@@ -11,7 +11,7 @@ const STORE_NAME = {
 } as const satisfies Record<SecureStoreKind, keyof (typeof loginMessages)["en"]>;
 
 /** The name of the secure store the current adapter uses, as the person knows it. */
-function useStoreName(): string {
+export function useStoreName(): string {
   const t = useT(loginMessages);
   const kind = useSignInAdapter().adapter?.secureStore;
   return t(kind ? STORE_NAME[kind] : "storeGeneric");
