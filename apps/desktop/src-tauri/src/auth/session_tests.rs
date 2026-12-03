@@ -2089,22 +2089,29 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
 }
 
 #[test]
-fn a_refused_file_type_is_final_and_carries_the_servers_reason() {
-    let refused = ApiError::Status {
+fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
+    let refused = |reason: Option<&str>| ApiError::Status {
         status: 415,
         code: "media_type_refused".to_string(),
         message: "This file type is not allowed.".to_string(),
         retry_after_seconds: None,
-        reason: Some("Executables are not allowed".to_string()),
+        reason: reason.map(str::to_owned),
     };
-    let mapped = map_api_error(&refused, true);
+    let mapped = map_api_error(&refused(Some("content_mismatch")), true);
     assert_eq!(mapped.code, "INVALID_REQUEST");
     assert_eq!(mapped.retryable, Some(false));
     assert_eq!(
         mapped.details,
         Some(
-            json!({ "relay_code": "media_type_refused", "status": 415, "reason": "Executables are not allowed" })
+            json!({ "relay_code": "media_type_refused", "status": 415, "reason": "content_mismatch" })
         )
+    );
+    // An older server gives no reason: the refusal is still final, with the code alone.
+    let bare = map_api_error(&refused(None), true);
+    assert_eq!(bare.retryable, Some(false));
+    assert_eq!(
+        bare.details,
+        Some(json!({ "relay_code": "media_type_refused", "status": 415 }))
     );
 }
 

@@ -14,7 +14,10 @@
 //   4. A never shows the "updated in another tab" notice, which belongs to tabs that did not
 //      take the update themselves. It is watched in every document A loads, from first paint.
 //   5. A is asked to update and presses Reload now, then runs v3, controlled by a service
-//      worker that is still registered after the activation fallback window (pwa.ts).
+//      worker that is still registered after the activation fallback window (pwa.ts). As A
+//      presses it, B reads its session from the BFF eight times, 10 ms apart: ordinary
+//      traffic that, if it reached the outgoing worker just after SKIP_WAITING, would hold
+//      the activation in Chromium for 5 minutes (sw.ts, `networkRoutes`).
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
 //   7. Deploy v4; A is asked to update again.
 //
@@ -322,6 +325,26 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"} [${current}] ${name}${detail ? ` (${detail})` : ""}`);
 }
 
+/**
+ * Eight BFF session reads from `page`, 10 ms apart, as an open tab's own traffic. Each must get
+ * an answer (any HTTP status): a burst that did not run would turn the update check into one
+ * without traffic.
+ */
+async function bffBurst(page) {
+  const statuses = await page.evaluate(async () => {
+    const reads = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      reads.push(fetch(`/bff/session?burst=${i}`).then((r) => r.status));
+    }
+    return Promise.all(reads);
+  });
+  check(
+    "B's BFF reads during Reload now all got an answer",
+    statuses.length === 8 && statuses.every((s) => s > 0),
+    JSON.stringify(statuses),
+  );
+}
 /** The build a page runs, as its entry script marked it. */
 const versionOf = (page) => page.evaluate(() => globalThis.__deweeTestBuild ?? null);
 const markPage = (page) =>
@@ -533,6 +556,7 @@ async function runIn(name) {
         nextPageLoad(a),
         a.waitForEvent("load", { timeout: STEP_TIMEOUT }),
         a.getByRole("button", { name: TEXT.reloadNow }).click(),
+        bffBurst(b),
       ]);
       log("pressed Reload now");
       await checkPolicy("Reload now's page load", load);

@@ -7,7 +7,8 @@
 // - an update keeps its shell and assets when an older waiting worker activates while it
 //   installs (two builds of the worker replayed over one shared CacheStorage);
 // - a waiting worker answers PRECACHES for its own entry script (true, another URL false)
-//   without activating, which lets a page on the same version activate it silently.
+//   without activating, which lets a page on the same version activate it silently;
+// - its install sends BFF requests straight to the network (static routing), never itself.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import vm from "node:vm";
@@ -160,6 +161,19 @@ if (!pageEntry || precaches(`/${pageEntry}`) !== true || precaches("/assets/inde
   problems.push(`PRECACHES did not answer true for its own entry and false for another without activating (entry ${pageEntry})`);
 }
 
+/**
+ * Whether a string `urlPattern` made only of a path and `*` wildcards matches `url`, as the
+ * browser reads it: resolved against the worker's URL, so only this origin. (The URLPattern
+ * global is not in every Node version this repository supports.)
+ */
+function routedByPathPattern(pattern, url) {
+  const base = new URL(`${ORIGIN}/sw.js`);
+  const target = new URL(url);
+  const pieces = new URL(pattern, base).pathname.split("*");
+  const regex = new RegExp(`^${pieces.map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+  return target.origin === base.origin && regex.test(target.pathname);
+}
+
 // Two builds of this worker over one shared CacheStorage: v3 installs while v2 waits, the
 // older v2 activates (Reload now), then v3 activates. Workbox's activate cleanup in v2 removes
 // v3's entries and v3's removes v2's; v3 must end with its own shell and entry script, and
@@ -207,6 +221,10 @@ async function replayUpdateRace() {
       }
       waitUntil(promise) {
         this.pending.push(promise);
+      }
+      addRoutes(rules) {
+        routed.push(...rules);
+        return Promise.resolve();
       }
     }
     const scope = {
@@ -278,9 +296,23 @@ async function replayUpdateRace() {
     }
     return found;
   };
+  const routed = [];
   const v2 = build("v2");
   const v3 = build("v3");
   await v2.run("install");
+  // One string rule, which the browser resolves against the worker's URL (this origin only).
+  const [rule] = routed;
+  const pattern = typeof rule?.condition?.urlPattern === "string" ? rule.condition.urlPattern : null;
+  const routes = (url) => pattern !== null && routedByPathPattern(pattern, url);
+  const wrong = [
+    ...[`${ORIGIN}/bff/session`, `${ORIGIN}/bff/api/workspaces/w1/chat/stream`].filter((url) => !routes(url)),
+    ...[`${ORIGIN}/bff`, `${ORIGIN}/bffx/a`, `${ORIGIN}/${entry}`, `${ORIGIN}/`, "https://other.example/bff/session"].filter(routes),
+  ];
+  if (routed.length !== 1 || rule.source !== "network" || pattern === null || wrong.length > 0) {
+    problems.push(
+      `install should route only this origin's /bff/* to the network (got ${JSON.stringify(routed)}; wrong for ${wrong.join(", ")})`,
+    );
+  }
   deployed = "v3";
   await v3.run("install");
   await v2.run("activate");
@@ -326,5 +358,5 @@ if (problems.length > 0) {
   process.exit(1);
 }
 console.log(
-  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; Workbox modules match workbox-build ${build}`,
+  `dist/sw.js: ${PAGES.length} navigations, including precached URLs, reached the network; offline they got the shell with frames off; precached assets come from the precache; no navigation wrote to a cache; an update keeps its shell, and serves it offline, when an older worker activates during its install; a waiting worker answers PRECACHES for its own entry without activating; install routes only /bff/* to the network; Workbox modules match workbox-build ${build}`,
 );

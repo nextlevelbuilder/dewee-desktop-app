@@ -79,6 +79,8 @@ const PROBLEM_COPY = {
   off: "fileOff",
   refused: "fileRefused",
   "type-refused": "fileTypeRefused",
+  "type-mismatch": "fileTypeMismatch",
+  "macro-content": "fileMacros",
   "rate-limited": "fileRateLimited",
   certificate: "fileCertificate",
   failed: "fileFailed",
@@ -102,15 +104,8 @@ function useSecondsUntil(at: number | undefined): number {
   return seconds;
 }
 
-/**
- * Why a file is not attached, with the server's reason for a refused type when it has one.
- * The server writes that reason in English and it is not translated, so only the English
- * copy shows it; other languages give their own sentence alone.
- */
-const problemCopy = (t: ConvT, file: Attachment, locale: string) =>
-  file.problem === "type-refused" && file.reason && locale === "en"
-    ? t("fileTypeRefusedBecause", { reason: file.reason })
-    : t(PROBLEM_COPY[file.problem ?? "failed"]);
+/** Why a file is not attached, always in the app's own words. */
+const problemCopy = (t: ConvT, file: Attachment) => t(PROBLEM_COPY[file.problem ?? "failed"]);
 
 const percentOf = (file: Attachment) => (file.size > 0 ? Math.min(100, Math.floor((file.sent / file.size) * 100)) : 0);
 
@@ -133,7 +128,7 @@ function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemove(): v
           ? t("fileFinishing")
           : file.state === "ready"
             ? t("fileReady")
-            : problemCopy(t, file, locale);
+            : problemCopy(t, file);
   return (
     <li className={`cv-file${file.state === "failed" ? " cv-file-bad" : ""}`} data-file={file.id}>
       <div className="grow" style={{ minWidth: 0 }}>
@@ -189,7 +184,6 @@ function announcements(
   items: readonly Attachment[],
   said: ReadonlyMap<string, string>,
   t: ConvT,
-  locale: string,
 ): { lines: string[]; reached: Map<string, string> } {
   const lines: string[] = [];
   const reached = new Map<string, string>();
@@ -206,7 +200,7 @@ function announcements(
     reached.set(f.id, mark);
     if (mark === said.get(f.id) || mark === "") continue;
     if (mark === "ready") lines.push(t("announceReady", { name: f.name }));
-    else if (mark.startsWith("failed:")) lines.push(t("announceFailed", { name: f.name, reason: problemCopy(t, f, locale) }));
+    else if (mark.startsWith("failed:")) lines.push(t("announceFailed", { name: f.name, reason: problemCopy(t, f) }));
     else lines.push(t("announceProgress", { name: f.name, percent: quarter }));
   }
   return { lines, reached };
@@ -245,7 +239,6 @@ export function Composer({
   minimal?: boolean;
 }) {
   const t = useT(convMessages);
-  const locale = useLocale();
   const scopedKey = `${useConversationScope()}|${localKey}`;
   const verified = useVerifiedKey(localKey);
   const [text, setTextState] = useState(() => peekDraft(verified, scopedKey));
@@ -311,10 +304,10 @@ export function Composer({
   const [said, setSaid] = useState("");
   const reached = useRef(new Map<string, string>());
   useEffect(() => {
-    const { lines, reached: next } = announcements(files.items, reached.current, t, locale);
+    const { lines, reached: next } = announcements(files.items, reached.current, t);
     reached.current = next;
     if (lines.length) setSaid(lines.join(". "));
-  }, [files.items, t, locale]);
+  }, [files.items, t]);
 
   useEffect(() => setTextState(adoptDraft(verified, scopedKey)), [verified, scopedKey]);
   // Signed out on purpose (in another window, say) while this composer is open: its text goes too.

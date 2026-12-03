@@ -46,6 +46,19 @@ const MANIFEST = [{ url: "index.html", revision: "r1" }];
 let listeners: Record<string, (event: unknown) => void>;
 const skipWaiting = vi.fn(async () => {});
 
+/**
+ * Whether a string `urlPattern` made only of a path and `*` wildcards matches `url`, as the
+ * browser reads it: resolved against the worker's URL, so only that origin. (The URLPattern
+ * global is not in every Node version this repository supports.)
+ */
+function routedByPathPattern(pattern: string, url: string): boolean {
+  const base = new URL("https://chat.example/sw.js");
+  const target = new URL(url);
+  const pieces = new URL(pattern, base).pathname.split("*");
+  const regex = new RegExp(`^${pieces.map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+  return target.origin === base.origin && regex.test(target.pathname);
+}
+
 /** An install or activate event that collects what the worker waits on. */
 function extendable() {
   const pending: Promise<unknown>[] = [];
@@ -104,6 +117,45 @@ describe("the service worker", () => {
     await Promise.all(activate.pending);
     expect(repair.restoreMissingEntries).toHaveBeenCalledTimes(1);
     expect(activate.pending).toHaveLength(1);
+  });
+
+  it("sends BFF requests straight to the network where the browser routes them, and never fails the install over it", async () => {
+    const addRoutes = vi.fn(async (_rules: unknown) => {});
+    const install = { ...extendable(), addRoutes };
+    listeners.install?.(install);
+    await Promise.all(install.pending);
+    expect(addRoutes).toHaveBeenCalledTimes(1);
+    // A string pattern, so the browser resolves it against the worker's own URL (same origin).
+    expect(addRoutes.mock.calls[0]?.[0]).toEqual([{ condition: { urlPattern: "/bff/*" }, source: "network" }]);
+    const [rule] = (addRoutes.mock.calls[0]?.[0] ?? []) as { condition: { urlPattern: string } }[];
+    const routed = (url: string) => routedByPathPattern(rule?.condition.urlPattern ?? "", url);
+    expect(routed("https://chat.example/bff/session")).toBe(true);
+    expect(routed("https://chat.example/bff/api/workspaces/w1/chat/stream")).toBe(true);
+    for (const other of [
+      "https://chat.example/bff",
+      "https://chat.example/bffx/a",
+      "https://chat.example/assets/index-NEW.js",
+      "https://chat.example/",
+      "https://other.example/bff/session",
+    ])
+      expect(routed(other), other).toBe(false);
+
+    // A browser that refuses the rule, or throws, still installs with its precache.
+    for (const refuse of [
+      async () => Promise.reject(new TypeError("bad rule")),
+      () => {
+        throw new TypeError("bad rule");
+      },
+    ]) {
+      const refused = { ...extendable(), addRoutes: vi.fn(refuse) };
+      listeners.install?.(refused);
+      await expect(Promise.all(refused.pending)).resolves.toBeTruthy();
+      expect(calls.at(-1)?.name).toBe("install");
+    }
+    // A browser without the API installs as before.
+    const plain = extendable();
+    listeners.install?.(plain);
+    await expect(Promise.all(plain.pending)).resolves.toBeTruthy();
   });
 
   it("lists the entries it put back in a development build", async () => {
