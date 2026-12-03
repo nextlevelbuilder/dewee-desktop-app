@@ -315,8 +315,8 @@ The same settings are used everywhere:
 | Setting | Type | Meaning |
 | --- | --- | --- |
 | `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces |
-| `ServerCertificatePin` | text | `sha256/` and the base64 of the SHA-256 of a CA's whole DER `SubjectPublicKeyInfo` (the form `curl --pinnedpubkey` takes), for the per-server certificate pin (not used yet) |
-| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may trust a certificate for a server in the app. Default true (not used yet) |
+| `ServerCertificatePin` | text | `sha256/` and the base64 of the SHA-256 of a CA's whole DER `SubjectPublicKeyInfo` (the form `curl --pinnedpubkey` takes), for the per-server certificate pin. Pin a CA certificate the server sends in its chain (usually the issuing intermediate): a root the server does not send cannot be matched, and every connection would be refused (not used yet) |
+| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true (not used yet) |
 | `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device signs in only to that server. Default false |
 
 - **Locked.** Sign-in, discovery and switching to an account fail with `managed-server` for any
@@ -334,7 +334,9 @@ The same settings are used everywhere:
   device shows the general sign-in error for another server.
 - **Verified so far.** In CI, each runner has the policy written where a person can write it,
   which is not read, and then where only an administrator can (Linux: also a file anyone can
-  write, which is refused). The real reader then reads it. These are runner results, not a
+  write, which is refused). The real reader then reads it. On macOS the runner writes the
+  managed preferences file directly, as an installed profile leaves it; no profile is
+  installed. These are runner results, not a
   managed device. Each source still has to be checked on a real managed device: a Windows
   group policy, a macOS configuration profile and a Linux root-owned file.
 
