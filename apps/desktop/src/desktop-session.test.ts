@@ -624,6 +624,21 @@ describe("desktop chat over the relay", () => {
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
   });
 
+  it("keeps today's chat on a server whose capability route is missing, and nothing else", async () => {
+    let answer: () => unknown = () => Promise.reject({ code: "UNAVAILABLE", message: "", details: { relay_code: "not_json" } });
+    const host = fakeHost({ auth_session: ready(), client_capabilities: () => answer() });
+    const { capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    for (const id of KEPT_FEATURE_IDS) expect(capabilities.get(id), id).toBe("gated");
+    // A 404 page from an older server says the same; a body cut off does not.
+    answer = () => Promise.reject({ code: "NOT_FOUND", message: "", details: { relay_code: "", status: 404 } });
+    host.emit(signedIn(2, MINH));
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    answer = () => Promise.reject({ code: "UNAVAILABLE", message: "", details: { relay_code: "unexpected_answer" } });
+    host.emit(signedIn(3, WS_LAN));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+  });
+
   it("reads again for the account switched to, never showing the previous account's map", async () => {
     const reads: Array<(value: unknown) => void> = [];
     const host = fakeHost({

@@ -15,10 +15,18 @@ const ALL_IDS = Object.keys(DEMO_CAPABILITIES) as FeatureId[];
 const CHAT = ["chat", "agents", "sessions"] as const;
 
 /** A read answer with these group states. */
-const answer = (states: Record<string, string>) => ({
-  contract_version: "2026-12-02",
-  features: Object.fromEntries(Object.entries(states).map(([group, state]) => [group, { state }])),
-});
+/** A read answer with these entry states; `group.child` is reported under the group's `children`. */
+const answer = (states: Record<string, string>) => {
+  const features: Record<string, { state?: string; children?: Record<string, { state: string }> }> = {};
+  for (const [name, state] of Object.entries(states)) {
+    const [group = name, child] = name.split(".");
+    features[group] ??= {};
+    const entry = features[group];
+    if (child) entry.children = { ...entry.children, [child]: { state } };
+    else entry.state = state;
+  }
+  return { contract_version: "2026-12-02", features };
+};
 
 const features = (states: Record<string, string>): ServerFeatures => parseCapabilityRead(answer(states)) ?? {};
 
@@ -61,6 +69,18 @@ describe("capability read parsing", () => {
   it("takes the reported groups and refuses anything that is not a read", () => {
     expect(features({ chat: "on", work: "unsupported" })).toEqual({ chat: "on", work: "unsupported" });
     for (const raw of [null, "x", [], {}, { features: [] }, { features: "on" }]) expect(parseCapabilityRead(raw)).toBeNull();
+  });
+
+  it("reads child entries only under their group's children", () => {
+    expect(
+      parseCapabilityRead({ features: { chat: { state: "on", children: { pins: { state: "on" }, widgets: "on", odd: {} } } } }),
+    ).toEqual({
+      chat: "on",
+      "chat.pins": "on",
+      "chat.odd": "off",
+    });
+    // A dotted top-level name is not a child entry, whatever it says.
+    expect(parseCapabilityRead({ features: { chat: { state: "on" }, "chat.pins": { state: "on" } } })).toEqual({ chat: "on" });
   });
 
   it("counts a state this client does not know as off, and skips entries that are not objects", () => {
@@ -209,7 +229,10 @@ describe("the server capability map", () => {
     ["a missing scope (desktop)", hostError("PERMISSION_DENIED", "scope_required", 403), "scope-required"],
     ["a suspended membership", webError("TENANT_ACCESS_REVOKED", "membership_suspended"), "forbidden"],
     ["a plain 403", new RpcError({ code: "PERMISSION_DENIED", message: "" }), "forbidden"],
-    ["lost membership or an older server without the route", webError("NOT_FOUND", "not_found"), "unsupported"],
+    ["a 401 on the read itself", new RpcError({ code: "UNAUTHENTICATED", message: "" }), "scope-required"],
+    ["the surface switched off, said with a 404", webError("NOT_FOUND", "client_unavailable"), "off"],
+    ["a body that broke off (desktop)", hostError("UNAVAILABLE", "unexpected_answer", 200), "unreachable"],
+    ["a body that broke off (web)", new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "" }), "unreachable"],
   ])("keeps everything gated when the read fails with %s", async (_case, error, reason) => {
     const s = source();
     const caps = createServerCapabilities(s.src);
@@ -218,6 +241,32 @@ describe("the server capability map", () => {
     await settle();
     for (const id of ALL_IDS) expect(caps.get(id), id).toBe("gated");
     expect(caps.reason("chat")).toBe(reason);
+  });
+
+  it.each<[string, unknown]>([
+    ["a 404 the server did not explain (web)", webError("NOT_FOUND", "not_found")],
+    ["a 404 page (desktop)", hostError("NOT_FOUND", "", 404)],
+    ["a plain 404", new RpcError({ code: "NOT_FOUND", message: "" })],
+    ["a 404 page turned away by the web BFF", webError("UNAVAILABLE", "client_api_unavailable")],
+    [
+      "a success answer that is not JSON (web)",
+      new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "", details: { relayCode: "not_json" } }),
+    ],
+    [
+      "a success answer that is not JSON (desktop)",
+      new RpcError({ code: "UNAVAILABLE", message: "", details: { relay_code: "not_json" } }),
+    ],
+  ])("keeps today's chat, and nothing else, on a server without the route: %s", async (_case, error) => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.reject(error);
+    await settle();
+    for (const id of CHAT) expect(caps.get(id), id).toBe("live");
+    for (const id of ALL_IDS.filter((id) => !(CHAT as readonly string[]).includes(id))) expect(caps.get(id), id).toBe("gated");
+    expect(caps.reason("room-pins")).toBe("unsupported");
+    // The fallback never stands for "demo".
+    expect(ALL_IDS.map((id) => caps.get(id))).not.toContain("demo");
   });
 
   it("treats an answer that is not a read as a failed read", async () => {

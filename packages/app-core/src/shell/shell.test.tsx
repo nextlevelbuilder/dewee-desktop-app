@@ -156,7 +156,7 @@ describe("Gate", () => {
       read: () => new Promise((resolve, reject) => answers.push({ resolve, reject })),
     });
     caps.sync();
-    const answer = (state: string) => act(async () => answers.at(-1)?.resolve({ features: { chat: { state }, "chat.pins": { state } } }));
+    const answer = (state: string) => act(async () => answers.at(-1)?.resolve({ features: { chat: { state } } }));
     return { caps, answers, answer };
   }
   const chatRoute = { feature: "chat" as const, component: stub("chat body") };

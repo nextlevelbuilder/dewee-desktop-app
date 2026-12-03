@@ -300,6 +300,31 @@ pub enum StreamEnd {
     Stopped,
 }
 
+impl Api {
+    /// Like `get_json`, but a success answer whose whole body is not JSON is `None`, not an
+    /// error: an older server answers a path it does not have with a page. A body that is cut
+    /// off or too large is still `Unreadable`.
+    pub async fn get_json_if_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        token: &Secret,
+    ) -> Result<Option<Value>, ApiError> {
+        let resp = self
+            .http
+            .get(issuer.url(path))
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        if !resp.status().is_success() {
+            return Err(read_error(resp).await);
+        }
+        let bytes = read_limited(resp, MAX_JSON).await?;
+        Ok(serde_json::from_slice(&bytes).ok())
+    }
+}
+
 async fn json_answer(resp: reqwest::Response) -> Result<Value, ApiError> {
     if !resp.status().is_success() {
         return Err(read_error(resp).await);
@@ -441,6 +466,32 @@ mod tests {
             .unwrap()
             .get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
             .await
+    }
+
+    async fn get_if_json(answer: &'static [u8]) -> Result<Option<Value>, ApiError> {
+        let issuer = Issuer::local_for_tests(serve_once(answer).await);
+        let token = Secret::new("t".into());
+        Api::new()
+            .unwrap()
+            .get_json_if_json(
+                &issuer,
+                "/api/client/v1/workspaces/ws_acme/capabilities",
+                &token,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_whole_answer_that_is_not_json_is_none_and_a_cut_one_is_unreadable() {
+        let html: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+        assert_eq!(get_if_json(html).await, Ok(None));
+        let json: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        assert_eq!(get_if_json(json).await, Ok(Some(serde_json::json!({}))));
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"features\": ";
+        assert_eq!(get_if_json(cut).await, Err(ApiError::Unreadable));
+        let missing: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+        assert_eq!(get_if_json(missing).await.unwrap_err().status(), Some(404));
+        assert_eq!(get_if_json(b"").await, Err(ApiError::Network));
     }
 
     #[tokio::test]

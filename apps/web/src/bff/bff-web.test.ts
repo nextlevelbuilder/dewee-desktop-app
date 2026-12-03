@@ -754,6 +754,24 @@ describe("workspace switching", () => {
     expect(caps.get("chat")).toBe("gated");
   });
 
+  it.each<[string, () => Response, string | undefined]>([
+    ["a 404", () => Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 }), undefined],
+    [
+      "a success answer that is not JSON",
+      () => new Response("<html>", { status: 200, headers: { "content-type": "application/json" } }),
+      undefined,
+    ],
+    ["a server error", () => Response.json({ error: { code: "upstream_unavailable", message: "" } }, { status: 503 }), "unreachable"],
+    ["the flag off", () => Response.json({ error: { code: "client_unavailable", message: "" } }, { status: 404 }), "off"],
+  ])("reads %s from the capability route as the server answered it", async (_case, route, reason) => {
+    const { parts } = await boot({ "GET /bff/api/workspaces/ws_1/capabilities": route });
+    const caps = parts.parts.capabilities;
+    await vi.waitFor(() => expect(caps.reason?.("chat")).not.toBe("pending"));
+    // A missing route keeps today's chat and nothing else; any other failure keeps it off and says why.
+    expect([caps.get("chat"), caps.reason?.("chat")]).toEqual(reason ? ["gated", reason] : ["live", undefined]);
+    expect(caps.get("approvals")).toBe("gated");
+  });
+
   it("drops the map on sign-out and keeps a route's refusal over a cached on, reading again", async () => {
     let chat = "on";
     const { parts, bff } = await boot({

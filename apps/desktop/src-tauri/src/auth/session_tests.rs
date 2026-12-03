@@ -692,6 +692,12 @@ async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_accoun
         code(h.manager.capabilities("../x", None).await),
         "INVALID_REQUEST"
     );
+    // A page instead of JSON says the route is missing; the app keeps its chat as before.
+    h.server.with(|s| s.capabilities_page = true);
+    let page = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(page.code, "UNAVAILABLE");
+    assert_eq!(page.details, Some(json!({ "relay_code": "not_json" })));
+    h.server.with(|s| s.capabilities_page = false);
     // The surface switched off answers `client_unavailable`, which the app reads as off.
     h.server.with(|s| s.gateway_on = false);
     let off = h.manager.capabilities("ws_acme", None).await.unwrap_err();

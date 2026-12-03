@@ -61,6 +61,20 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+const stateOf = (entry: Record<string, unknown>): ServerCapabilityState =>
+  typeof entry.state === "string" && STATES.has(entry.state) ? (entry.state as ServerCapabilityState) : "off";
+
+/**
+ * A group's child entries, named `group.child`. The server's contract (the capability section of
+ * `docs/dewee-client-oauth-and-bff.md` in the Dewee repository) defines no child entries yet; this
+ * reads the shape the client asked for there, `features.<group>.children.<child>: {state}`. Only
+ * this helper knows the shape, so it alone follows the contract once the server defines it.
+ */
+function childEntries(group: string, entry: Record<string, unknown>): [string, ServerCapabilityState][] {
+  if (!isRec(entry.children)) return [];
+  return Object.entries(entry.children).flatMap(([child, value]) => (isRec(value) ? [[`${group}.${child}`, stateOf(value)]] : []));
+}
+
 /**
  * The entries of a capability read, or null when the answer is not one. An entry whose state
  * this client does not know counts as `off`; an entry that is not an object is skipped, as is
@@ -70,10 +84,41 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
   if (!isRec(raw) || !isRec(raw.features)) return null;
   const out: Record<string, ServerCapabilityState> = {};
   for (const [name, entry] of Object.entries(raw.features)) {
-    if (!isRec(entry)) continue;
-    out[name] = typeof entry.state === "string" && STATES.has(entry.state) ? (entry.state as ServerCapabilityState) : "off";
+    // A dotted name is a child entry, which only `childEntries` reads.
+    if (!isRec(entry) || name.includes(".")) continue;
+    out[name] = stateOf(entry);
+    for (const [child, state] of childEntries(name, entry)) out[child] = state;
   }
   return out;
+}
+
+/**
+ * What a server without the capability route offers: chat, as before the route existed, and
+ * nothing else. The server still checks every chat request itself.
+ */
+export const LEGACY_FEATURES: ServerFeatures = { chat: "on" };
+
+/** Relay codes that say the server itself answered about this workspace, so its route exists. */
+const ROUTE_ANSWERED: ReadonlySet<string> = new Set([
+  "client_unavailable",
+  "scope_required",
+  "forbidden",
+  "membership_suspended",
+  "no_workspace",
+]);
+
+/**
+ * True when the capability read failed only because the server has no such route: a 404 the
+ * server did not explain otherwise, or a success answer whose body is not JSON (an older server
+ * answering every path with a page). Hosts mark the latter with the relay code `not_json`.
+ */
+export function routeMissing(error: unknown): boolean {
+  if (!(error instanceof RpcError)) return false;
+  const code = relayCodeOf(error);
+  // `client_api_unavailable`: the web BFF's name for an upstream 404 that was not JSON.
+  if (code === "not_json" || code === "client_api_unavailable") return true;
+  if (code && ROUTE_ANSWERED.has(code)) return false;
+  return error.code === "NOT_FOUND";
 }
 
 /** Worst first, as the server orders them: what the person cannot change before what they can. */
@@ -136,6 +181,8 @@ export function readFailure(error: unknown): GateReason {
   // A route this server does not have, or a workspace this member can no longer open.
   if (code === "not_found" || error.code === "NOT_FOUND") return "unsupported";
   if (error.code === "PERMISSION_DENIED" || error.code === "TENANT_ACCESS_REVOKED") return "forbidden";
+  // The route refused this sign-in.
+  if (error.code === "UNAUTHENTICATED") return "scope-required";
   return "unreachable";
 }
 
@@ -233,7 +280,9 @@ export function createServerCapabilities(
         const features = parseCapabilityRead(raw);
         settle(features ? { kind: "ready", features } : { kind: "failed", reason: "unreachable" });
       },
-      (error: unknown) => settle({ kind: "failed", reason: readFailure(error) }),
+      // An older server without the route keeps today's chat; every other failure shows why.
+      (error: unknown) =>
+        settle(routeMissing(error) ? { kind: "ready", features: LEGACY_FEATURES } : { kind: "failed", reason: readFailure(error) }),
     );
   };
 

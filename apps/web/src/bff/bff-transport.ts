@@ -187,7 +187,18 @@ export class BffTransport implements Transport {
    * `fresh` read (a person's Try again) reads the workspace list past the BFF's short cache.
    */
   async readCapabilities(signal?: AbortSignal, fresh = false): Promise<unknown> {
-    return this.client.json("GET", `${await this.workspacePath(fresh)}/capabilities`, undefined, signal);
+    const res = await this.client.call("GET", `${await this.workspacePath(fresh)}/capabilities`, undefined, signal);
+    // A body that breaks off is a failed read; a whole body that is not JSON says the route is missing.
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new ClientError("unexpected-answer", {
+        code: "UNAVAILABLE",
+        message: "The server gave an unexpected answer.",
+        details: { relayCode: "not_json" },
+      });
+    }
   }
 
   /**

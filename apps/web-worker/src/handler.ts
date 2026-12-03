@@ -454,6 +454,20 @@ function relayResponse(upstream: Response): Response {
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
+/**
+ * Relays the capability read. An older server without the route may answer it with a page (a
+ * success status that is not JSON); that says the route is missing, so the browser gets the same
+ * 404 `not_found` a missing route gives, and the app keeps its chat as before the route existed.
+ */
+function capabilitiesResponse(upstream: Response): Response {
+  const type = upstream.headers.get("content-type") ?? "";
+  if (upstream.ok && !/^application\/json\b/i.test(type)) {
+    void upstream.body?.cancel();
+    return errorResponse(404, "not_found", "This server does not report what it offers.");
+  }
+  return relayResponse(upstream);
+}
+
 /** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
 const MAX_WORKSPACES_BYTES = 256 * 1024;
 
@@ -533,5 +547,12 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   }
   if (!upstream) return upstreamUnavailable();
   if (upstream.status >= 500) console.warn(JSON.stringify({ event: "bff.relay", op: op.name, status: upstream.status }));
-  return forAccount(op.name === "workspaces" ? await workspacesResponse(upstream, session) : relayResponse(upstream), account);
+  return forAccount(
+    op.name === "workspaces"
+      ? await workspacesResponse(upstream, session)
+      : op.name === "capabilities"
+        ? capabilitiesResponse(upstream)
+        : relayResponse(upstream),
+    account,
+  );
 }

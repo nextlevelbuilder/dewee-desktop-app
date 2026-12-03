@@ -1135,6 +1135,22 @@ describe("relay allowlist", () => {
     expect(h.upstream.callsTo("/api/client/v1/workspaces/ws_1/capabilities")).toHaveLength(1);
   });
 
+  it("tells the browser a capability route answered with a page is missing, and keeps other failures", async () => {
+    const h = createHarness();
+    const page = () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } });
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/capabilities", page);
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_2/capabilities", () => new Response("down", { status: 503 }));
+    // Other routes keep their own rule: a page there is an unexpected answer.
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", page);
+    const c = await signIn(h);
+    const get = (p: string) => handle(req(p, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const missing = await get("/bff/api/workspaces/ws_1/capabilities");
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: { code: string } }).error.code).toBe("not_found");
+    expect((await get("/bff/api/workspaces/ws_2/capabilities")).status).toBe(503);
+    expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(502);
+  });
+
   it("passes membership and flag errors through with their codes", async () => {
     const h = createHarness();
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () =>

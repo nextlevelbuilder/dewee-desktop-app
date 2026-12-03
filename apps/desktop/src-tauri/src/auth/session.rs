@@ -1277,10 +1277,10 @@ impl SessionManager {
     /// one, as the same account only. A cancelled read drops only its request to the
     /// client API, never a token refresh: a refresh dropped after the server rotated the
     /// token would lose the sign-in.
-    async fn call<F, Fut>(&self, kind: Call<'_>, request: F) -> Result<Value, ClientError>
+    async fn call<T, F, Fut>(&self, kind: Call<'_>, request: F) -> Result<T, ClientError>
     where
         F: Fn(Issuer, Secret) -> Fut,
-        Fut: std::future::Future<Output = Result<Value, ApiError>>,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
     {
         let (side_effect, read) = match kind {
             Call::Read(read) => (false, read),
@@ -1320,7 +1320,9 @@ impl SessionManager {
     }
 
     /// The workspace's capability read. Advisory: the app shows or explains features from
-    /// it, and every route still re-checks its scope, permission and flags.
+    /// it, and every route still re-checks its scope, permission and flags. A success answer
+    /// whose whole body is not JSON (an older server without the route answering with a page)
+    /// fails with the relay code `not_json`, which the app reads as "no such route".
     pub async fn capabilities(
         &self,
         workspace_id: &str,
@@ -1329,11 +1331,16 @@ impl SessionManager {
         let path = workspace_path(workspace_id, "capabilities")?;
         let read = self.start_read(id)?;
         let api = &self.host.api;
-        self.call(Call::Read(read.as_ref()), |issuer, token| {
-            let path = path.clone();
-            async move { api.get_json(&issuer, &path, &[], &token).await }
+        let answer = self
+            .call(Call::Read(read.as_ref()), |issuer, token| {
+                let path = path.clone();
+                async move { api.get_json_if_json(&issuer, &path, &token).await }
+            })
+            .await?;
+        answer.ok_or_else(|| {
+            ClientError::new("UNAVAILABLE", "The server gave an unexpected answer.")
+                .with_relay_code("not_json")
         })
-        .await
     }
 
     pub async fn sessions(

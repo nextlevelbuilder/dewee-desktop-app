@@ -40,6 +40,8 @@ pub struct State {
     /// The server lets this client reach workspaces (its operator switch).
     pub gateway_on: bool,
     pub suspended: bool,
+    /// Answer the capability read with a page, as a server without the route may.
+    pub capabilities_page: bool,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -149,6 +151,7 @@ impl FakeServer {
                 enabled: true,
                 gateway_on: true,
                 suspended: false,
+                capabilities_page: false,
                 user: "lan".into(),
                 rate_limited: false,
                 run_in_progress: false,
@@ -435,6 +438,11 @@ impl FakeServer {
                     &json!({ "agents": [{ "key": "super-agent", "name": "Super" }] }),
                 )
                 .await
+            }
+            ("GET", Some("capabilities")) if self.with(|s| s.capabilities_page) => {
+                let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+                let _ = stream.write_all(page.as_bytes()).await;
+                let _ = stream.shutdown().await;
             }
             ("GET", Some("capabilities")) => {
                 respond(
