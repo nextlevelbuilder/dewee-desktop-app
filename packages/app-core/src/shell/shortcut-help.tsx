@@ -1,6 +1,6 @@
 import { Button, Dialog, detectShortcutPlatform, formatShortcut, Kbd, type ShortcutPlatform } from "@dewee/ui";
 import { useId } from "react";
-import { type Platform, useRuntime, useT } from "../runtime";
+import { type Platform, useAvailability, useRuntime, useT } from "../runtime";
 import { STOP_SHORTCUT } from "./device-control";
 import { shellMessages } from "./messages";
 
@@ -17,11 +17,20 @@ interface ShortcutGroup {
   rows: readonly ShortcutRow[];
 }
 
+export interface ShortcutContext {
+  /** Where the app runs: the desktop app adds its macOS app menu. */
+  host: Platform;
+  platform: ShortcutPlatform;
+  /** The search screen can be opened (live or demo), so its keys work. */
+  search: boolean;
+}
+
 /**
- * Every shortcut that works in this build, written once in platform-neutral form and
- * formatted per platform. Shortcuts on controls that are off in this build are not listed.
+ * Every shortcut that works here, written once in platform-neutral form and formatted per
+ * platform. Shortcuts on controls that are off in this build, or on a screen this server
+ * does not offer, are not listed.
  */
-export function shortcutGroups(host: Platform, platform: ShortcutPlatform): ShortcutGroup[] {
+export function shortcutGroups({ host, platform, search }: ShortcutContext): ShortcutGroup[] {
   const groups: ShortcutGroup[] = [
     {
       title: "scGroupGeneral",
@@ -46,8 +55,8 @@ export function shortcutGroups(host: Platform, platform: ShortcutPlatform): Shor
         { keys: ["Shift+Enter"], label: "scNewLine" },
       ],
     },
-    { title: "scGroupSearch", rows: [{ keys: ["Mod+Enter"], label: "scSidePanel" }] },
   ];
+  if (search) groups.push({ title: "scGroupSearch", rows: [{ keys: ["Mod+Enter"], label: "scSidePanel" }] });
   // The desktop app installs its own app menu only on macOS (Settings… and Quit).
   if (host === "desktop" && platform === "mac") {
     groups.push({
@@ -76,6 +85,8 @@ export function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => 
   const t = useT(shellMessages);
   const { platform: host } = useRuntime();
   const platform = detectShortcutPlatform();
+  const searchAvailability = useAvailability("search");
+  const search = searchAvailability === "live" || searchAvailability === "demo";
   const id = useId();
   return (
     <Dialog open={open} onClose={onClose} title={t("shortcuts")}>
@@ -88,7 +99,7 @@ export function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => 
         </Button>
       </div>
       <div className="shortcut-groups">
-        {shortcutGroups(host, platform).map((g) => (
+        {shortcutGroups({ host, platform, search }).map((g) => (
           <section key={g.title} aria-labelledby={`${id}-${g.title}`}>
             <h3 id={`${id}-${g.title}`} className="eyebrow shortcut-group">
               {t(g.title)}

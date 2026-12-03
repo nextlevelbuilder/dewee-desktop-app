@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createCapabilities, createPreferences, createSignedOutTransport, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import {
@@ -95,6 +95,9 @@ describe("device stop lane", () => {
     const bar = screen.getByRole("region", { name: "Device control" });
     expect(bar.textContent).toContain("Mây is using MacBook của Duy");
     expect(bar.textContent).toContain("Safari · 4 min left");
+    const button = within(bar).getByRole("button", { name: /Stop now/ });
+    expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+Shift+.");
+    expect(button.textContent).toContain("Ctrl+Shift+.");
     await act(async () => pressStop());
     expect(stop).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("region", { name: "Device control" })).toBeNull();

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { Locale } from "@dewee/core";
+import { type Availability, createCapabilities, type Locale } from "@dewee/core";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTestRuntime } from "../features/start/test-runtime.test-utils";
@@ -10,8 +10,9 @@ import { onMac } from "./shortcut-platform.test-utils";
 
 afterEach(cleanup);
 
-function renderHelp(platform: Platform = "web", locale: Locale = "en") {
+function renderHelp(platform: Platform = "web", locale: Locale = "en", search: Availability = "live") {
   const { runtime } = createTestRuntime({ demo: false, platform, locale });
+  runtime.capabilities = createCapabilities({ search });
   render(
     <RuntimeProvider runtime={runtime}>
       <ShortcutHelp open onClose={() => {}} />
@@ -79,6 +80,16 @@ describe("shortcut help", () => {
     expect(within(webOnMac).queryByRole("region", { name: "App menu" })).toBeNull();
   });
 
+  it("lists the search keys only where search can be opened", () => {
+    expect(within(renderHelp("web", "en", "demo")).getByRole("region", { name: "Search" })).toBeTruthy();
+    for (const search of ["gated", "dark"] as const) {
+      cleanup();
+      const dialog = renderHelp("web", "en", search);
+      expect(within(dialog).queryByRole("region", { name: "Search" })).toBeNull();
+      expect(within(dialog).queryByText("Open a mini-app result in the side panel")).toBeNull();
+    }
+  });
+
   it("reads in Vietnamese", () => {
     const dialog = renderHelp("web", "vi");
     expect(within(dialog).getByRole("heading", { level: 2, name: "Phím tắt" })).toBeTruthy();
@@ -89,7 +100,8 @@ describe("shortcut help", () => {
 });
 
 describe("shortcutGroups", () => {
-  const flat = (host: Platform, mac: boolean) => shortcutGroups(host, mac ? "mac" : "other").flatMap((g) => g.rows.flatMap((r) => r.keys));
+  const flat = (host: Platform, mac: boolean) =>
+    shortcutGroups({ host, platform: mac ? "mac" : "other", search: true }).flatMap((g) => g.rows.flatMap((r) => r.keys));
 
   it("adds Settings and Quit for the macOS desktop app only", () => {
     expect(flat("desktop", true)).toEqual(expect.arrayContaining(["Mod+,", "Mod+Q"]));
