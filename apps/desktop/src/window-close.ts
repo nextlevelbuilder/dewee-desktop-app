@@ -17,7 +17,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * down), the host must answer at once and cannot wait for this prompt. It answers from the
  * last unsent-work report (`createUnsentReporter`): with nothing unsent the app ends; with
  * unsent work it refuses, then asks the main window to close so this prompt shows
- * (`src-tauri/src/end_session.rs`). Linux has no such refusal; see that file.
+ * (`src-tauri/src/end_session.rs`). Linux is not asked; there the host holds logouts back
+ * through the desktop's session manager while unsent work is reported, and this prompt does
+ * not show (same file).
  */
 export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
   let unlisten: (() => void) | null = null;
