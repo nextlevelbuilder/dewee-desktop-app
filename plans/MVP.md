@@ -73,3 +73,7 @@ First wave: review G0 and native auth/bootstrap contract together; open G0 imple
 | GA / MCP full conformance | Complete latest stable core and applicable stable extensions, vendor overlays, plugin distribution, reference self-hosted and supported OS release, load/recovery/security; beta/draft explicitly gated | [#14](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/14) |
 
 Keep R01–R49 and prior detailed packages. First MVP is a useful release, not a cancellation of other commitments. Dewee client and Dewee both follow their own AGENTS.md; new privileged features default off. Issue checklist/backlinks track relationships; no assumption that GitHub native sub-issue relation has been configured. Do not create duplicate upstream work: #1855 Tasks, #2615/#800 registry/import, #3121/#2864/#2865 DevBox, #2287 daily work loop, #2697 architecture, #2616 Events and #2618 Team Room are existing dependencies or precedents.
+
+## Independent interaction/live capability program
+
+[Desktop/Web #212](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/212) and [design](../docs/MULTIMODAL-LIVE-WORKSPACE.md) coordinate I0/I1/L0–L6 and E3 review with upstream #3463. Reuse #122/#121 and existing app lane issues, #213 media and #214 live. Core G7 not blocked by optional live capabilities; no removal of D23 design features.

@@ -1,0 +1,3 @@
+# ADR 0013: Multimodal live workspace
+
+Accepted C/D3/E3, 2026-12-03. [Design](../MULTIMODAL-LIVE-WORKSPACE.md), [#212](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/212). Shared typed @ / # $, media, generative UI, voice/camera/screen/group/translation, adaptive participation and configurable knowledge lifecycle. Gateway authority and existing effects/room/tasks; share contracts not mobile React UI. Preserve D23 four app lanes and security closures, no widened host/shared-room capability. Prefer WebRTC/SFU multiparty, LiveKit and Gemini 4 Live candidates pending L0 evidence. Independent capability gates, G7 unaffected. No duplicate runtime or implicit recording. Revisit on real provider/device/security/cost evidence; no release approval.

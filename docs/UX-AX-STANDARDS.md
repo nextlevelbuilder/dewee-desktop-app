@@ -148,3 +148,7 @@ Evidence in [ledger](../plans/EVIDENCE.md) includes measured scenario, platform/
 - [Slack notification preferences](https://slack.com/help/articles/201355156-Configure-your-Slack-notifications): attention policy and scoped notifications.
 
 Source review: Dewee client main 18788a9, public product/protocol/research documentation reviewed 2026-11-27. No source code from Telegram or other apps copied. This is proposed product criteria, not deployed implementation or empirical benchmark.
+
+## Interaction, media and voice UX / AX / DX / CX
+
+[Live Workspace standards](MULTIMODAL-LIVE-WORKSPACE.md) require scoped @ / # $ discovery, IME-safe native/keyboard/touch, media preview and recovery, voice/click/text action parity, per-track consent, agent roster/roles, translated track labels, provenance review and cross-device task continuity. Reuse typed SDK/catalog/manifest and generated contracts; no new package standard. Real-device and provider evidence, explicit unsupported capability.

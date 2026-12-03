@@ -146,3 +146,13 @@ Validate with 3–5 design-partner teams, including a user new to Dewee and a cr
 - Confirm data placement, retention, tenant isolation, recovery and budget limits. Stop release on any cross-tenant leak, host escape, unbounded privilege, unverified updater, or accepted-message loss within specified fault model.
 
 Revisit decisions via an ADR/PR with alternatives, evidence and migration cost. Never treat this brief as a production security assessment.
+
+## Owner decision D24–D26 (2026-12-03): C / D3 / E3
+
+| ID | Decision |
+|---|---|
+| D24 | C: universal typed @ / # $ interaction, multimodal live workspace, voice controls, camera/screen, multiparty and translation; independent capability gates |
+| D25 | D3: adaptive agent participation (listener/on-demand/proactive/moderator), per-track consent and human priority |
+| D26 | E3: configurable knowledge lifecycle with provenance, retention and canonical promotion |
+
+See [ADR 0013](docs/adr/0013-multimodal-live-workspace.md), [design](docs/MULTIMODAL-LIVE-WORKSPACE.md). Preserve D23 safety lanes, G7 and mobile release independence. Candidates require L0, no dependency/release approval.
