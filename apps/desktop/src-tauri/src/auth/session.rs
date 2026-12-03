@@ -1456,7 +1456,7 @@ impl SessionManager {
             body["agent_key"] = json!(agent_key);
         }
         if let Some(session_key) = &request.session_key {
-            check_text(session_key, 256, "session key")?;
+            check_session_key(session_key)?;
             body["session_key"] = json!(session_key);
         }
         let api = &self.host.api;
@@ -1549,13 +1549,13 @@ fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError>
     Ok(format!("/api/client/v1/workspaces/{workspace_id}/{tail}"))
 }
 
-/// The longest session key taken in a path, as the web relay takes it.
+/// The longest session key taken, in a body or a path, as the web relay takes it.
 const SESSION_KEY_MAX: usize = 512;
 
 /// The one session-key rule, as the web clients and the Worker apply it
 /// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
 /// control character or dot segment; and no `%` that does not begin an escape of two hex
-/// digits. History, stop and the status read all take a key under it.
+/// digits. Sending, history, stop and the status read all take a key under it.
 fn check_session_key(key: &str) -> Result<(), ClientError> {
     let bytes = key.as_bytes();
     let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {

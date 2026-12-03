@@ -16,8 +16,9 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import { type AppStatusEvent, INITIAL_APP_STATUS, reduceAppStatus, withAppStatus } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
-import { chatReducer, initialChatState } from "./chat-reducer";
+import { type ChatState, chatReducer, initialChatState, type RunState } from "./chat-reducer";
 import { discardUnsettled } from "./unsettled";
 import { type ChatTarget, parseRunStatus, RUN_RECHECK_FIRST_MS, RUN_RECHECK_MAX_MS, useChatSession } from "./use-chat-session";
 
@@ -56,11 +57,16 @@ function mutableCapabilities(initial: Partial<Record<FeatureId, Availability>>) 
 
 const LIVE = { chat: "live", "run-status": "live" } as const;
 
-function harness(handlers: Record<string, FixtureHandler>, caps: Partial<Record<FeatureId, Availability>> = LIVE, chatTarget = target) {
+function harness(
+  handlers: Record<string, FixtureHandler>,
+  caps: Partial<Record<FeatureId, Availability>> = LIVE,
+  chatTarget = target,
+  wrap: (t: Transport) => Transport = (t) => t,
+) {
   const base = createFixtureTransport(handlers);
   const states = new Emitter<ConnectionState>();
   let state: ConnectionState = "connected";
-  const transport: Transport = { ...base, state: () => state, onState: (l) => states.on(l) };
+  const transport = wrap({ ...base, state: () => state, onState: (l) => states.on(l) });
   const setState = (s: ConnectionState) => {
     state = s;
     states.emit(s);
@@ -331,10 +337,13 @@ describe("re-attaching to a run in flight", () => {
     await advance(RUN_RECHECK_FIRST_MS);
     expect(status).toHaveBeenCalledTimes(4);
     const before = status.mock.calls.length;
-    // Another conversation: the first one's timer never fires for it.
+    expect(before).toBe(4);
+    // Another conversation: the first one's timer (due 10 s on) never fires for it.
     rerender({ ...target, sessionKey: "agent:a1:app:direct:u_1-2" });
-    await advance(0);
+    await advance(RUN_RECHECK_MAX_MS * 2);
     const calls = status.mock.calls.map((c) => (c as unknown as [{ sessionKey: string }])[0]?.sessionKey);
+    expect(calls.slice(0, before).every((k) => k === target.sessionKey)).toBe(true);
+    expect(calls.slice(before).length).toBeGreaterThan(0);
     expect(calls.slice(before).every((k) => k === "agent:a1:app:direct:u_1-2")).toBe(true);
   });
 
@@ -385,5 +394,171 @@ describe("re-attaching to a run in flight", () => {
   it("marks only a run the server reported as resumed", () => {
     const resumed = chatReducer(initialChatState, { type: "resume", runId: "r1" });
     expect(resumed.run).toMatchObject({ runId: "r1", resumed: true });
+  });
+
+  it("replaces a finished run on screen with the one the server reports, never an active one", () => {
+    const withRun = (status: RunState["status"]): ChatState => ({
+      ...initialChatState,
+      run: { runId: "old", status, text: "", thinking: false, tools: [] },
+    });
+    for (const finished of ["failed", "cancelled"] as const)
+      expect(chatReducer(withRun(finished), { type: "resume", runId: "r1" }).run).toMatchObject({
+        runId: "r1",
+        status: "running",
+        resumed: true,
+      });
+    for (const active of ["running", "retrying", "stopping"] as const) {
+      const state = withRun(active);
+      expect(chatReducer(state, { type: "resume", runId: "r1" })).toBe(state);
+    }
+  });
+
+  it("follows a run that was cut off here and is still running after a reconnect", async () => {
+    const status = answers(IDLE, RUNNING);
+    const send: FixtureHandler = (_params, emit) => {
+      emit("agent", { type: "run.started", runId: "mine", sessionKey: target.sessionKey, agentId: "a1" });
+      emit("agent", { type: "run.failed", runId: "mine", sessionKey: target.sessionKey, agentId: "a1", payload: { error: "lost" } });
+      return { runId: "mine" };
+    };
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => result.current.send("xin chào"));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "mine", status: "failed" });
+    act(() => setState("offline"));
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running", resumed: true });
+  });
+
+  it("asks once per opening of a conversation", async () => {
+    const second = "agent:a1:app:direct:u_1-2";
+    const status = answers(IDLE);
+    const { rerender } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(1);
+    rerender({ ...target, sessionKey: second });
+    await advance(RUN_RECHECK_MAX_MS * 2);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect((status.mock.calls[1] as unknown[] | undefined)?.[0]).toMatchObject({ sessionKey: second });
+    rerender(target);
+    await advance(RUN_RECHECK_MAX_MS * 2);
+    expect(status).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks again when a conversation whose read was refused is reopened", async () => {
+    const second = "agent:a1:app:direct:u_1-2";
+    const status = vi.fn((params: unknown) => {
+      if ((params as { sessionKey: string }).sessionKey === second) return IDLE;
+      throw notFound("not_found");
+    });
+    const { rerender, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    const askedOfFirst = () => status.mock.calls.filter((c) => (c[0] as { sessionKey: string }).sessionKey === target.sessionKey).length;
+    await advance(0);
+    expect(askedOfFirst()).toBe(1);
+    // While it stays open, a refusal holds.
+    act(() => setState("offline"));
+    act(() => setState("connected"));
+    await advance(RUN_RECHECK_MAX_MS);
+    expect(askedOfFirst()).toBe(1);
+    rerender({ ...target, sessionKey: second });
+    await advance(0);
+    rerender(target);
+    await advance(0);
+    expect(askedOfFirst()).toBe(2);
+  });
+
+  it("asks again at 5 s, doubling, when the first read fails or cannot be read", async () => {
+    const down = new RpcError({ code: "UNAVAILABLE", message: "Down." });
+    const status = answers(down, { running: "yes" }, RUNNING);
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(result.current.run).toBeNull();
+    await advance(RUN_RECHECK_FIRST_MS - 1);
+    expect(status).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(status).toHaveBeenCalledTimes(2);
+    await advance(10_000 - 1);
+    expect(status).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+  });
+
+  it("stops asking again after a failed first read once this page starts its own run", async () => {
+    const status = answers(new RpcError({ code: "UNAVAILABLE", message: "Down." }));
+    const send: FixtureHandler = (_params, emit) => {
+      emit("agent", { type: "run.started", runId: "mine", sessionKey: target.sessionKey, agentId: "a1" });
+      return { runId: "mine" };
+    };
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => result.current.send("xin chào"));
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    // The retry already due goes out once; nothing follows it.
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toMatchObject({ runId: "mine", status: "running" });
+  });
+});
+
+describe("status reads through the app's transport wrapper", () => {
+  const wrapped = (events: AppStatusEvent[]) => (t: Transport) =>
+    withAppStatus(t, { dispatch: (e) => events.push(e), getStatus: () => ({ unsupported: null }), now: () => 1_000 });
+  const fold = (events: AppStatusEvent[]) => events.reduce(reduceAppStatus, INITIAL_APP_STATUS);
+
+  it("waits only on its own backoff, and never raises the rate-limit banner or marks chat degraded", async () => {
+    const limited = new RpcError({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 2_000 });
+    const down = new RpcError({ code: "UNAVAILABLE", message: "Down.", retryable: true });
+    const status = answers(RUNNING, limited, down, RUNNING);
+    const events: AppStatusEvent[] = [];
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status }, LIVE, target, wrapped(events));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(2);
+    // The wrapper would have asked again after the server's 2 s; the hook keeps its own 5 s.
+    await advance(2_000);
+    expect(status).toHaveBeenCalledTimes(2);
+    await advance(3_000);
+    expect(status).toHaveBeenCalledTimes(3);
+    // A failed read is not retried by the wrapper either: the next read is the hook's, 10 s on.
+    await advance(10_000 - 1);
+    expect(status).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(status).toHaveBeenCalledTimes(4);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    expect(events.some((e) => e.type === "rate-limited" || e.type === "request-failed")).toBe(false);
+    const app = fold(events);
+    expect(app.rateLimit).toBeNull();
+    expect(app.degraded.chat).toBeUndefined();
+  });
+
+  it("cancels the read in flight on a switch to another conversation", async () => {
+    const second = "agent:a1:app:direct:u_1-2";
+    const signals: AbortSignal[] = [];
+    const status = vi.fn((params: unknown, _emit: unknown, options?: { signal?: AbortSignal }) => {
+      if ((params as { sessionKey: string }).sessionKey === second) return IDLE;
+      if (options?.signal) signals.push(options.signal);
+      return new Promise(() => {});
+    });
+    const events: AppStatusEvent[] = [];
+    const { result, rerender } = harness(
+      { "chat.history": () => ({ messages: [] }), "chat.session.status": status as FixtureHandler },
+      LIVE,
+      target,
+      wrapped(events),
+    );
+    await advance(0);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+    rerender({ ...target, sessionKey: second });
+    await advance(0);
+    expect(signals[0]?.aborted).toBe(true);
+    await advance(RUN_RECHECK_MAX_MS * 2);
+    expect(status.mock.calls.filter((c) => (c[0] as { sessionKey: string }).sessionKey === target.sessionKey)).toHaveLength(1);
+    expect(result.current.run).toBeNull();
+    expect(events.some((e) => e.type === "request-failed")).toBe(false);
   });
 });

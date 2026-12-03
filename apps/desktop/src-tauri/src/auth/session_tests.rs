@@ -815,7 +815,7 @@ async fn the_run_status_read_names_one_session_by_its_encoded_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn history_and_stop_take_a_session_key_under_the_same_rule_as_the_status_read() {
+async fn send_history_and_stop_take_a_session_key_under_the_same_rule_as_the_status_read() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
     // A key of 300 characters, longer than the old 256-byte cap, is read and stopped alike.
@@ -854,6 +854,20 @@ async fn history_and_stop_take_a_session_key_under_the_same_rule_as_the_status_r
         };
         assert_eq!(
             code(h.manager.abort(&stop).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+        let send = StreamRequest {
+            session_key: Some(bad.to_string()),
+            ..chat()
+        };
+        assert_eq!(
+            code(
+                h.manager
+                    .stream(&send, &mut |_| {})
+                    .await
+                    .map(|()| Value::Null)
+            ),
             "INVALID_REQUEST",
             "{bad:?}"
         );

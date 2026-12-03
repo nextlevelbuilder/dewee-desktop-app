@@ -312,7 +312,8 @@ function untilSettled<T>(
  * pile up behind the next one. A caller's `signal` cancels a read at any point, including
  * a rate-limit wait, and is never reported as a failure. A side effect gets no deadline:
  * once sent it cannot be withdrawn, and its caller reconciles an unknown outcome. A
- * `background` read is tried once and reports nothing: its caller decides when to ask again.
+ * `background` read is tried once and reports nothing but an incompatible server: its caller
+ * decides when to ask again.
  */
 export function withAppStatus(inner: Transport, options: StatusOptions = {}): Transport {
   const dispatch = options.dispatch ?? useAppStatus.getState().dispatch;
@@ -351,10 +352,10 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
           const info = errorInfo(err);
           // The caller stopped wanting the answer: nothing failed.
           if (signal?.aborted || isAbortError(err)) throw err;
-          // The caller's own backoff decides; the person sees no banner for it.
-          if (background) throw err;
           if (info?.code === UNSUPPORTED_VERSION) {
             dispatch({ type: "server-version", server: null, supported: false });
+          } else if (background) {
+            // The caller's own backoff decides: no retry, and no banner the person did not ask for.
           } else if (!current()) {
             // Started for a previous workspace or principal: nothing to report or retry.
           } else if (info?.code === RATE_LIMITED) {

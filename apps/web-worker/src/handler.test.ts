@@ -1128,6 +1128,26 @@ describe("relay allowlist", () => {
     expect(h.upstream.callsTo("/api/client/v1/workspaces/ws_1/chat/history")).toHaveLength(0);
   });
 
+  it("takes a session key in a body under the same rule as in the status path", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const bad = ["a%", "a%zz", "a/b", "..", "a\u0085b", "😀".repeat(513)];
+    for (const [path, extra] of [
+      ["/bff/api/workspaces/ws_1/chat/history", {}],
+      ["/bff/api/workspaces/ws_1/chat/abort", {}],
+      ["/bff/api/workspaces/ws_1/chat/stream", { message: "hi" }],
+    ] as const) {
+      for (const key of bad) {
+        const res = await handle(postJson(path, { ...extra, session_key: key }, c), h.deps);
+        expect(res.status, `${path} ${JSON.stringify(key).slice(0, 20)}`).toBe(400);
+      }
+    }
+    // 512 characters is the cap, counted as characters, not UTF-16 units.
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/history", () => Response.json({ messages: [] }));
+    const long = await handle(postJson("/bff/api/workspaces/ws_1/chat/history", { session_key: "😀".repeat(512) }, c), h.deps);
+    expect(long.status).toBe(200);
+  });
+
   it("forwards only the bearer token and the validated body, never the browser's Origin or cookies", async () => {
     const h = createHarness();
     h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/history", () =>

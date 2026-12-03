@@ -5,7 +5,7 @@
  * (no headers, no Origin, no cookies, no unknown body keys or query parameters).
  * Anything not in this table is refused before a token is even loaded.
  */
-import { sessionKeySegment } from "@dewee/core/session-key";
+import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import { errorResponse } from "./http";
 
 export type RelayOperation = {
@@ -33,23 +33,25 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 type Field =
   | { kind: "text"; max: number; required?: boolean; pattern?: RegExp; allowEmpty?: boolean }
   | { kind: "int"; min: number; max: number; required?: boolean }
-  | { kind: "cursor" };
+  | { kind: "cursor" }
+  /** A session key under the one rule every host applies (`sessionKeySegment`). */
+  | { kind: "sessionKey"; required?: boolean };
 
 type Shape = Record<string, Field>;
 
 const HISTORY: Shape = {
-  session_key: { kind: "text", max: 512, required: true },
+  session_key: { kind: "sessionKey", required: true },
   cursor: { kind: "cursor" },
   limit: { kind: "int", min: 1, max: 200 },
 };
 const STREAM: Shape = {
   agent_key: { kind: "text", max: 64, pattern: AGENT_KEY },
   message: { kind: "text", max: 32_000, required: true, allowEmpty: true },
-  session_key: { kind: "text", max: 512 },
+  session_key: { kind: "sessionKey" },
   setup_action_id: { kind: "text", max: 36, pattern: UUID },
 };
 const ABORT: Shape = {
-  session_key: { kind: "text", max: 512, required: true },
+  session_key: { kind: "sessionKey", required: true },
   run_id: { kind: "text", max: 128 },
   agent_key: { kind: "text", max: 64, pattern: AGENT_KEY },
 };
@@ -71,6 +73,8 @@ export function validateBody(input: unknown, shape: Shape): Record<string, unkno
       if (!value.length && !field.allowEmpty) return null;
       if (field.pattern && !field.pattern.test(value)) return null;
       if (key !== "message" && CONTROL.test(value)) return null;
+    } else if (field.kind === "sessionKey") {
+      if (!isSessionKey(value)) return null;
     } else if (field.kind === "int") {
       if (typeof value !== "number" || !Number.isInteger(value) || value < field.min || value > field.max) return null;
     } else {

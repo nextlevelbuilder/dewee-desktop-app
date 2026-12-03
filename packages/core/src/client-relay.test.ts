@@ -15,7 +15,7 @@ import {
   takeFrame,
   toAgentEvent,
 } from "./client-relay";
-import { SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
+import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
 import { clientReasonOf, RpcError } from "./transport";
 
 const turn = (): RelayTurn => ({ agentId: "lan-bot", sessionKey: "s1", runId: "r1" });
@@ -350,5 +350,21 @@ describe("a session key in a path", () => {
       expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
     // Dots inside a key are part of its name, not a segment.
     expect(sessionKeySegment("a..b")).toBe("a..b");
+  });
+
+  it("applies the rule the desktop host applies: code points, valid escapes, the same encoded set", () => {
+    // 512 characters is the cap however many UTF-16 units they take.
+    expect(sessionKeySegment("😀".repeat(SESSION_KEY_MAX))).not.toBeNull();
+    expect(sessionKeySegment("😀".repeat(SESSION_KEY_MAX + 1))).toBeNull();
+    // A `%` is taken only as the start of an escape, and is then encoded itself.
+    expect(sessionKeySegment("a%41")).toBe("a%2541");
+    for (const key of ["a%", "a%2", "a%zz", "%"]) expect(sessionKeySegment(key), key).toBeNull();
+    // Every byte outside the unreserved set is encoded, including the ones encodeURIComponent leaves.
+    expect(sessionKeySegment("!'()*")).toBe("%21%27%28%29%2A");
+    expect(sessionKeySegment("a-b.c_d~e")).toBe("a-b.c_d~e");
+    // A C1 control character and a lone surrogate are not keys.
+    for (const key of ["a\u0085b", "a\ud800b", "a\udc00"]) expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
+    expect(isSessionKey("agent:a1:app:direct:u_1-1")).toBe(true);
+    expect(isSessionKey("a%")).toBe(false);
   });
 });
