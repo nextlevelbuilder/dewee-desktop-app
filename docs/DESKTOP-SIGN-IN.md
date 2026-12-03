@@ -327,16 +327,22 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
 - **Locked.** The lock covers every session.
   - Discovery, sign-in and switching to an account fail with `managed-server` for any other server, before a browser opens.
   - At start, an active account on another server is not restored or refreshed, and the person starts at sign-in.
-  - Accounts already on the device for other servers stay stored and listed, and can be signed out.
+  - Accounts already on the device for other servers stay stored and listed. The host still signs them out (`auth_sign_out`), but the app signs out only the active account, so it has no control yet to remove an account the lock keeps from becoming active.
 - **Not usable.** A policy is present but cannot be used if it has:
   - an unknown setting;
   - a value of the wrong type or form;
   - `LockServer` or `ServerCertificatePin` without `ServerOrigin`;
   - or it cannot be read.
 
-  Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. Until the sign-in screen can show the administrator's message, the reason is only in the log.
+  Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. The sign-in screen shows no server choice, only a message for the administrator: each problem, the source, and the path of the log file. Settings says the same. Stored accounts stay listed, and their Switch is off.
 - **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. The line never includes a pin. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
-- **Not yet.** The sign-in screen does not show the preset yet. The "set by your organization" states, the locked server choice and the administrator's message come with a native command after the shared desktop files are free. Until then, a locked device shows the general sign-in error for another server.
+- **On screen.** The WebView reads what the host read through `auth_managed_server`. It only shows the policy; the host enforces it, and if that answer cannot be read, the screens show no preset while the host still refuses.
+  - **Preset, not locked:** the sign-in screen selects the server (Dewee Cloud when the preset is this build's Dewee Cloud) and says "Set by your organization". The person can still choose another server.
+  - **Locked:** the server choice and address field are gone, and the screen says the organization set the server. A refused sign-in or switch says which server the organization allows, not the general error. Stored accounts on other servers are marked and their Switch is off.
+  - **Restore skipped:** when the start did not restore an account because of the policy, the sign-in screen names that account's server and the allowed one, until a session exists in that run.
+  - **Settings** names the preset server, whether it is locked, or that the policy cannot be used.
+  - **Web and PWA** have no preset: the site's deployment sets the server, and the sign-in screen says so.
+- **Removed.** When the policy is removed, the next start shows the normal server choice.
 - **Verified so far.** In CI, each runner has the policy written in four ways, and the real reader reads each one:
   1. where a person can write it, which is not read;
   2. on Linux, also as a file anyone can write, which is refused;
@@ -353,6 +359,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | Command | Purpose |
 |---|---|
 | `auth_session` | Current session snapshot |
+| `auth_managed_server` | The organization's server policy read at start, read-only: `state` (`absent`, `set` with `server` and `locked`, or `invalid` with `source` and `problems`), `restoreSkipped`, `excludedAccounts` and the `log` path. Never a pin |
 | `auth_discover` | Check a server (`origin`, `kind`) |
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |

@@ -2,6 +2,11 @@ export { App, createRouter } from "./app";
 export { SIGN_OUT_CHANNEL } from "./features/conversation/verified-key";
 export { endAccountOnDevice } from "./features/start/end-account-on-device";
 export {
+  type ManagedServer,
+  type ManagedServerPreset,
+  parseManagedServer,
+} from "./features/start/managed-server";
+export {
   type SecureStoreKind,
   type SignedOutNotice,
   type SignInAdapter,
