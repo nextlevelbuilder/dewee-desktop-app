@@ -338,7 +338,17 @@ mod win {
                 }
             };
             // Toolkit fixtures start slower than the Win32 one (Electron starts Chromium).
-            let r = p.wait_for(Duration::from_secs(60), |v| v["ev"] == "ready").ok_or_else(|| format!("{} fixture not ready", k.kind))?;
+            let r = match p.wait_for(Duration::from_secs(60), |v| v["ev"] == "ready") {
+                Some(r) => r,
+                None => {
+                    let status = match p.child.try_wait() {
+                        Ok(Some(st)) => format!("exited with {st}"),
+                        Ok(None) => "still running, silent".to_string(),
+                        Err(e) => e.to_string(),
+                    };
+                    return Err(format!("{} fixture not ready ({status})", k.kind));
+                }
+            };
             let pid = p.pid();
             if r["pid"].as_u64() != Some(pid as u64) {
                 return Err("fixture pid mismatch".into());
@@ -598,19 +608,34 @@ mod win {
 
     // ---------- kill path ----------
 
-    /// Processes still alive whose parent is one of `parents` (catches anything a
-    /// provider started after the job's process list was taken).
-    fn live_children_of(parents: &[u32]) -> Vec<u32> {
+    /// Processes still alive whose parent is one of `parents` and that were created
+    /// at or after `since_us` (catches anything a provider started after the job's
+    /// process list was taken). Windows keeps a child's parent pid after the parent
+    /// exits and reuses pids, so an older process whose parent pid merely equals a
+    /// reused number is not counted. Returns (pid, image name).
+    fn live_children_of(parents: &[u32], since_us: u64) -> Vec<(u32, String)> {
+        use windows::Win32::Foundation::FILETIME;
         use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+        use windows::Win32::System::Threading::{GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION};
         let mut out = Vec::new();
-        // SAFETY: snapshot handle local and closed before return.
+        // SAFETY: snapshot and process handles are local and closed before return.
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
             let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
             let mut more = Process32FirstW(snap, &mut pe).is_ok();
             while more {
                 if parents.contains(&pe.th32ParentProcessID) && !parents.contains(&pe.th32ProcessID) {
-                    out.push(pe.th32ProcessID);
+                    let created_us = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pe.th32ProcessID).ok().map(|h| {
+                        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+                        let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok();
+                        let _ = CloseHandle(h);
+                        if ok { (((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64) / 10 } else { u64::MAX }
+                    });
+                    // A process we cannot open is counted, so an unreadable one is not hidden.
+                    if created_us.map_or(true, |t| t >= since_us) {
+                        let n = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                        out.push((pe.th32ProcessID, String::from_utf16_lossy(&pe.szExeFile[..n])));
+                    }
                 }
                 more = Process32NextW(snap, &mut pe).is_ok();
             }
@@ -644,7 +669,9 @@ mod win {
         let (mut k2, mut k2_survivors, mut k2_max_procs, mut k2_orphans) = (Vec::new(), 0usize, 0usize, 0usize);
         let sub_args: Vec<String> = std::iter::once("--subsup".to_string()).chain(prov.args()).collect();
         let sub_refs: Vec<&str> = sub_args.iter().map(String::as_str).collect();
+        let mut k2_orphan_names: Vec<String> = Vec::new();
         for _ in 0..40 {
+            let trial_start = now_us();
             let mut s = Proc::spawn("harness", &sub_refs, None)?;
             let r = s
                 .wait_for(Duration::from_secs(20), |v| v["ev"] == "subsup_ready" || v["ev"] == "error")
@@ -672,8 +699,9 @@ mod win {
             let _ = s.child.wait();
             let mut parents = pids.clone();
             parents.push(s.pid());
-            let orphans = live_children_of(&parents);
+            let orphans = live_children_of(&parents, trial_start);
             k2_orphans += orphans.len();
+            k2_orphan_names.extend(orphans.iter().map(|(_, n)| n.clone()));
             k2_survivors += alive + orphans.len();
         }
         // K3: stdin closes (supervisor gone without a job kill); the provider exits
@@ -697,7 +725,7 @@ mod win {
             "survivor_check": "every process id in the job (JobObjectBasicProcessIdList) after the kill; K2 also counts live children of those processes",
             "k1_terminate_job": {"trials": 20, "latency": latency_summary(&k1), "survivors": k1_survivors, "max_processes_in_job": k1_max_procs},
             "k2_supervisor_death": {"trials": 40, "provider_in_dying_job": true, "latency": latency_summary(&k2), "survivors": k2_survivors,
-                "untracked_children_alive": k2_orphans, "max_processes_in_job": k2_max_procs},
+                "untracked_children_alive": k2_orphans, "untracked_children_images": k2_orphan_names, "max_processes_in_job": k2_max_procs},
             "k3_stdin_watchdog": {"trials": 10, "latency": latency_summary(&k3), "survivors": k3_survivors, "max_processes_in_job": k3_max_procs},
             "passed": k1_survivors + k2_survivors + k3_survivors == 0,
         }))

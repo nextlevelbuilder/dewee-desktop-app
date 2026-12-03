@@ -37,6 +37,17 @@ jobs:
           dotnet publish fixtures/wpf/WpfFixture.csproj -c Release -o out/wpf
           dotnet publish fixtures/winui/WinUiFixture.csproj -c Release -o out/winui
           Get-ChildItem out/wpf/fixture-wpf.exe, out/winui/fixture-winui.exe | Select-Object Name, Length
+      - name: WinUI fixture start-up check (diagnostics only)
+        if: always()
+        run: |
+          $empty = Join-Path $env:RUNNER_TEMP 'empty.txt'; Set-Content $empty '' -NoNewline
+          $p = Start-Process out/winui/fixture-winui.exe -ArgumentList '--label','S' -PassThru -RedirectStandardInput $empty `
+            -RedirectStandardOutput "$env:RUNNER_TEMP/winui-out.txt" -RedirectStandardError "$env:RUNNER_TEMP/winui-err.txt"
+          if (-not $p.WaitForExit(30000)) { Write-Output 'still running after 30 s'; $p.Kill() }
+          Write-Output "exit code: $($p.ExitCode)"
+          Get-Content "$env:RUNNER_TEMP/winui-out.txt", "$env:RUNNER_TEMP/winui-err.txt" -ErrorAction SilentlyContinue | Select-Object -First 40
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-3) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'fixture-winui' } | Select-Object -First 3 | ForEach-Object { $_.Message.Substring(0, [Math]::Min(1500, $_.Message.Length)) }
       - name: Install the Electron runtime
         run: |
           New-Item -ItemType Directory -Force out/electron-rt | Out-Null

@@ -53,13 +53,23 @@ namespace CuP0
             // cannot be set; wrap the raw standard streams in UTF-8 instead.
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)));
-            WinRT.ComWrappersSupport.InitializeComWrappers();
-            Application.Start(_ =>
+            // Startup failures go to stderr, which the harness passes through to its log.
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => Console.Error.WriteLine("winui fixture unhandled: " + e.ExceptionObject);
+            try
             {
-                SynchronizationContext.SetSynchronizationContext(
-                    new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-                new App();
-            });
+                WinRT.ComWrappersSupport.InitializeComWrappers();
+                Application.Start(_ =>
+                {
+                    SynchronizationContext.SetSynchronizationContext(
+                        new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+                    new App();
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("winui fixture failed to start: " + ex);
+                Environment.Exit(3);
+            }
         }
 
         static long NowUs() { return DateTime.UtcNow.ToFileTimeUtc() / 10; }
