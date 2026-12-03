@@ -196,12 +196,14 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
   - Upstream 4xx error envelopes, including `membership_suspended`, `client_unavailable`,
     `rate_limited` and `run_in_progress`, pass through unchanged, and so do 2xx answers and event
     streams. A plain upstream 404 (client API switched off) becomes `client_api_unavailable`.
-  - An upstream 5xx never reaches the browser as sent. A JSON or event-stream 5xx keeps its status
-    and gets the Worker's own `upstream_unavailable` envelope ("Dewee is not reachable. Try
-    again."), with the upstream's `Retry-After` only when it is whole seconds (also as
-    `retry_after_seconds`). Any other 5xx stays `502 upstream_invalid`. Either way nothing of the
-    upstream body, such as messages, traces or host names, is passed on; the log line
-    `bff.relay` carries only the operation name and the status.
+  - An upstream 5xx never reaches the browser as sent. Every 5xx, whatever its content type (an
+    edge or proxy HTML page included), keeps its status and gets the Worker's own
+    `upstream_unavailable` envelope ("Dewee is not reachable. Try again."), with the upstream's
+    `Retry-After` only when it is whole seconds (as the header and as `retry_after_seconds`); an
+    HTTP-date `Retry-After` is dropped. A redirect, or a 2xx or 4xx (other than the plain 404
+    above) that is neither JSON nor an event stream, becomes `502 upstream_invalid`. Nothing else
+    of the upstream body or headers, such as messages, traces or host names, is passed on; the log
+    line `bff.relay` carries only the operation name and the status.
 - **Logs.** Logs carry only event names, operation names, status and error codes. They never
   contain a token, a code, a cookie or a request body.
 - **Headers.** Every response carries:

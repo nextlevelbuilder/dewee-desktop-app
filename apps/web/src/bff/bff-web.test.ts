@@ -654,6 +654,17 @@ describe("transport", () => {
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
   });
 
+  it("reads the BFF's outage answer for any upstream 5xx as retryable, with its wait", () => {
+    // The Worker answers every upstream 5xx, JSON or not, with its own envelope and the upstream status.
+    const outage = toRpcError(503, { error: { code: "upstream_unavailable", message: "", retry_after_seconds: 45 } }, "45");
+    expect(outage.code).toBe("UNAVAILABLE");
+    expect(outage.retryAfterMs).toBe(45_000);
+    expect(classifyError(outage)).toMatchObject({ kind: "unavailable", retryable: true });
+    const noWait = toRpcError(500, { error: { code: "upstream_unavailable", message: "" } }, null);
+    expect(noWait.retryAfterMs).toBeUndefined();
+    expect(classifyError(noWait)).toMatchObject({ kind: "unavailable", retryable: true });
+  });
+
   it("sends no CSRF header on reads and never a credential of its own", async () => {
     const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces });
     const client = new BffClient({ fetch: bff.fetch });
