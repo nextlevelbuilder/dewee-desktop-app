@@ -3,6 +3,13 @@
 version = 3
 
 [[package]]
+name = "dewee-device-broker"
+version = "0.0.0"
+dependencies = [
+ "dewee-device-protocol",
+]
+
+[[package]]
 name = "dewee-device-protocol"
 version = "0.0.0"
 dependencies = [
