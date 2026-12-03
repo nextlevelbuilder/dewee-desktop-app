@@ -49,7 +49,11 @@ else
   unset DISPLAY
   mutter --headless --wayland --no-x11 --virtual-monitor 1920x1080 --wayland-display cu-p0-wl >"$out/$prefix-mutter-wayland.log" 2>&1 &
   pids+=($!)
-  sleep 4
+  # Wait for the compositor's socket rather than a fixed delay (it took over 5 s
+  # on some runners).
+  for _ in $(seq 1 60); do [ -S "$XDG_RUNTIME_DIR/cu-p0-wl" ] && break; sleep 0.5; done
+  [ -S "$XDG_RUNTIME_DIR/cu-p0-wl" ] || { echo "Wayland display did not come up" >&2; exit 1; }
+  sleep 1
   export WAYLAND_DISPLAY=cu-p0-wl XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland
   export CU_P0_ENV_LABEL="ubuntu VM, mutter headless Wayland 1920x1080"
   python3 posix/harness.py --scale 1.0 --out "$out/$prefix-wayland.json" "$@" || rc=1
