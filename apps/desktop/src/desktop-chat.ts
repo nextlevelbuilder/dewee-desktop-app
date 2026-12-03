@@ -12,16 +12,16 @@ import {
   type ClientMethod,
   chatErrorShape,
   Emitter,
-  HISTORY_PAGE,
-  HISTORY_PAST_END,
+  type HistoryPage,
   mapAgents,
-  mapHistory,
-  mapSessions,
-  newestHistoryCursor,
+  mapSessionsPage,
   type RelayTurn,
   type RequestOptions,
   RpcError,
+  readHistory,
   relayFrame,
+  relayPosition,
+  SESSIONS_PAGE,
   takeFrame,
 } from "@dewee/core";
 import type { ClientRelay, StreamFrame } from "./desktop-session";
@@ -35,8 +35,8 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "chat.abort",
 ]);
 
-/** Conversations a list asks for; the host defaults to fewer. */
-const SESSIONS_PAGE = 50;
+/** The largest conversation offset the host passes on unchanged. */
+const MAX_OFFSET = 100_000;
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -63,7 +63,8 @@ const noWorkspace = () =>
 const closedEarly = () => new ClientError("closed-early", { code: "UNAVAILABLE", message: "The server closed the answer early." });
 
 /** The session changed while a send or stop waited for its workspace: nothing went out. */
-const accountChanged = () => new RpcError({ code: "ACCOUNT_CHANGED", message: "The account changed before this was sent. Nothing was sent." });
+const accountChanged = () =>
+  new RpcError({ code: "ACCOUNT_CHANGED", message: "The account changed before this was sent. Nothing was sent." });
 
 /**
  * Codes the host ends a turn with when its session changed. The turn says nothing more
@@ -72,9 +73,28 @@ const accountChanged = () => new RpcError({ code: "ACCOUNT_CHANGED", message: "T
  */
 const SESSION_ENDS: ReadonlySet<string> = new Set(["ACCOUNT_CHANGED", "UNAUTHENTICATED"]);
 
-function params(v: unknown): { agentId?: string; sessionKey?: string; message?: string } {
+interface Params {
+  agentId?: string;
+  sessionKey?: string;
+  message?: string;
+  /** `chat.history`: read the page that ends right before this position. */
+  before?: string;
+  /** `chat.history`: read from this position to the newest message. */
+  since?: string;
+  /** `sessions.list`: the `nextCursor` of the previous page. */
+  cursor?: string;
+}
+
+function params(v: unknown): Params {
   if (!isRec(v)) return {};
-  return { agentId: str(v.agentId), sessionKey: str(v.sessionKey), message: str(v.message) };
+  return {
+    agentId: str(v.agentId),
+    sessionKey: str(v.sessionKey),
+    message: str(v.message),
+    before: str(v.before),
+    since: str(v.since),
+    cursor: str(v.cursor),
+  };
 }
 
 /**
@@ -122,14 +142,23 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
     return id;
   };
 
-  const history = async (sessionKey: string | undefined, signal?: AbortSignal) => {
+  /** The newest page, an older one (`before`) or everything since a position (`since`). */
+  const history = async (p: Params, signal?: AbortSignal): Promise<HistoryPage> => {
+    const sessionKey = p.sessionKey;
     if (!sessionKey) throw invalid("A conversation is required.");
+    // Refuse a bad position before anything reaches the host.
+    relayPosition(p.before);
+    relayPosition(p.since);
     const workspaceId = await workspace(signal);
-    // Ask past the end to learn the log length, then read the newest page. Paging back
-    // through older pages is not offered on desktop yet.
-    const probe = await relay.history({ workspaceId, sessionKey, cursor: HISTORY_PAST_END, limit: 1 }, { signal });
-    const cursor = newestHistoryCursor(probe);
-    return mapHistory(await relay.history({ workspaceId, sessionKey, cursor, limit: HISTORY_PAGE }, { signal }));
+    return readHistory(p, (cursor, limit) => relay.history({ workspaceId, sessionKey, cursor, limit }, { signal }));
+  };
+
+  /** One page of conversations; `cursor` is the previous page's `nextCursor`. */
+  const sessions = async (cursor: string | undefined, signal?: AbortSignal) => {
+    const offset = relayPosition(cursor, MAX_OFFSET) ?? 0;
+    const workspaceId = await workspace(signal);
+    const raw = await relay.sessions({ workspaceId, limit: SESSIONS_PAGE, ...(offset ? { offset } : {}) }, { signal });
+    return mapSessionsPage(raw, offset, MAX_OFFSET);
   };
 
   /**
@@ -148,7 +177,7 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
    * started (the message was accepted); fails when the server refused it before that, or
    * when no answer came, in which case the outcome is unknown and the turn is never resent.
    */
-  const send = async (p: ReturnType<typeof params>): Promise<{ runId?: string }> => {
+  const send = async (p: Params): Promise<{ runId?: string }> => {
     if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
     if (!p.sessionKey) throw newConversationUnavailable();
     const { agentId, sessionKey, message } = p;
@@ -213,9 +242,9 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
         case "agents.list":
           return mapAgents(await relay.agents(await workspace(signal), { signal })) as T;
         case "sessions.list":
-          return mapSessions(await relay.sessions({ workspaceId: await workspace(signal), limit: SESSIONS_PAGE }, { signal })) as T;
+          return (await sessions(p.cursor, signal)) as T;
         case "chat.history":
-          return (await history(p.sessionKey, signal)) as T;
+          return (await history(p, signal)) as T;
         case "chat.send":
           return (await send(p)) as T;
         case "chat.abort": {

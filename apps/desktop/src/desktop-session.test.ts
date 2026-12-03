@@ -614,6 +614,78 @@ describe("desktop chat over the relay", () => {
     for (const read of host.calls.filter((c) => c.command === "client_history")) expect(read.args?.requestId).toEqual(expect.any(String));
   });
 
+  it("reads older history pages and the messages since a kept start through the host", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_history: (args) => {
+        const { cursor, limit } = (args?.request ?? {}) as { cursor: string; limit: number };
+        if (cursor === "999999999") return { messages: [], next_cursor: "450" };
+        const start = Number(cursor);
+        const end = Math.min(start + limit, 450);
+        const messages = Array.from({ length: end - start }, (_, k) => ({ id: `m${start + k}`, role: "user", content: "x" }));
+        return { messages, next_cursor: String(end) };
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const reads = () => host.calls.filter((c) => c.command === "client_history").map((c) => c.args?.request);
+
+    const newest = await transport.request<{ before?: string }>("chat.history", { agentId: "lan-bot", sessionKey: "s1" });
+    expect(newest.before).toBe("250");
+    const older = await transport.request<{ messages: { id: string }[]; before?: string }>("chat.history", {
+      agentId: "lan-bot",
+      sessionKey: "s1",
+      before: newest.before,
+    });
+    expect(older.before).toBe("50");
+    expect(older.messages[0]?.id).toBe("m50");
+    expect(reads().at(-1)).toEqual({ workspaceId: "ws_acme", sessionKey: "s1", cursor: "50", limit: 200 });
+
+    const since = await transport.request<{ messages: unknown[] }>("chat.history", { agentId: "lan-bot", sessionKey: "s1", since: "50" });
+    expect(since.messages).toHaveLength(400);
+
+    const before = host.calls.length;
+    const bad = await transport.request("chat.history", { agentId: "lan-bot", sessionKey: "s1", before: "1e3" }).catch((e: unknown) => e);
+    expect(clientReasonOf(bad)).toBe("incomplete-request");
+    expect(host.calls).toHaveLength(before);
+  });
+
+  it("refuses a history position it never handed out before even looking up the workspace", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1) });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const key of ["before", "since"]) {
+      const bad = await transport.request("chat.history", { agentId: "lan-bot", sessionKey: "s1", [key]: "1e3" }).catch((e: unknown) => e);
+      expect(clientReasonOf(bad)).toBe("incomplete-request");
+    }
+    expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
+  });
+
+  it("pages the conversation list by offset, up to the largest offset the host passes on", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_sessions: (args) => {
+        const { offset = 0 } = (args?.request ?? {}) as { offset?: number };
+        return { sessions: Array.from({ length: 50 }, (_, k) => ({ key: `s${offset + k}` })), total: 1_000_000 };
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const page = (cursor?: string) =>
+      transport.request<{ sessions: unknown[]; nextCursor?: string }>("sessions.list", cursor ? { cursor } : {});
+    const requests = () => host.calls.filter((c) => c.command === "client_sessions").map((c) => c.args?.request);
+
+    expect((await page()).nextCursor).toBe("50");
+    expect((await page("50")).nextCursor).toBe("100");
+    expect(requests()).toEqual([
+      { workspaceId: "ws_acme", limit: 50 },
+      { workspaceId: "ws_acme", limit: 50, offset: 50 },
+    ]);
+    expect((await page("99950")).nextCursor).toBe("100000");
+    expect(await page("100000")).not.toHaveProperty("nextCursor");
+
+    const before = host.calls.length;
+    for (const bad of ["100001", "x", "-50"]) expect(clientReasonOf(await page(bad).catch((e: unknown) => e))).toBe("incomplete-request");
+    expect(host.calls).toHaveLength(before);
+  });
+
   it("finds the workspace when the account has none, and says so when none is open", async () => {
     let list: unknown = {
       workspaces: [
@@ -790,7 +862,7 @@ describe("desktop chat over the relay", () => {
     "says nothing more of a running turn the host ended with %s before the session event came",
     async (code) => {
       const turn = hostTurn();
-      let now = signedIn(1, WS_LAN);
+      let now: unknown = signedIn(1, WS_LAN);
       const host = fakeHost({ auth_session: () => now, client_stream: turn.handler });
       const { transport } = await createDesktopSession(host.bridge);
       const seen = agentEvents(transport);
@@ -948,8 +1020,15 @@ describe("a chat turn's end", () => {
         late = onFrame;
       },
     } as unknown as ClientRelay;
-    const session = { status: "signed-in" as const, account: { ...LAN, server: "self-hosted" as const, workspace: { id: "ws_acme", name: "Acme" } } };
-    const chat = createDesktopChat(relay, () => session, async () => {});
+    const session = {
+      status: "signed-in" as const,
+      account: { ...LAN, server: "self-hosted" as const, workspace: { id: "ws_acme", name: "Acme" } },
+    };
+    const chat = createDesktopChat(
+      relay,
+      () => session,
+      async () => {},
+    );
     const seen: { type?: string }[] = [];
     chat.onAgent((p) => seen.push(p as { type?: string }));
     const sent = chat.request("chat.send", { agentId: "lan-bot", sessionKey: "s1", message: "hi" }, {});

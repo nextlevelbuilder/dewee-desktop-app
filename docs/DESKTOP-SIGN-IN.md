@@ -173,7 +173,7 @@ calls the client API. The WebView sees display identity and server answers only.
      opens a real address on macOS;
    - a second standard Windows account.
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
-   `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
+   `/workspaces` (the first workspace open now, `active` or `ready`) for display identity, stores the refresh token in the
    secure store and makes the account active. A cancel that reaches the host before this point
    wins: the new sign-in is revoked and nothing is stored. A cancel that arrives after the host
    stored the sign-in does not undo it: the person approved in the browser, so the app shows them
@@ -363,10 +363,15 @@ While someone is signed in, the desktop transport serves `agents.list`, `session
 transport returns (`@dewee/core` `client-relay`), so the shared screens read both alike.
 
 - Requests go to the account's workspace, the one the host picked at sign-in. When the account
-  has none, the first ready workspace the relay lists is used for that session; with none open,
-  a read fails as `no-workspace` and can be retried.
-- History reads the newest 200 entries; paging back through older ones is not offered on desktop
-  yet. A conversation list asks for 50.
+  has none, the first workspace the relay lists as open now (`active` or `ready`, as on the web)
+  is used for that session; one still being set up is not. With none open, a read fails as
+  `no-workspace` and can be retried. A send or stop whose session changed while that list was
+  read sends nothing and fails as `ACCOUNT_CHANGED`.
+- History pages as on the web: the newest 200 entries, then older pages by log position
+  (`before`) and everything since a kept position (`since`), through the same `client-relay`
+  code. The conversation list pages 50 at a time by offset, up to offset 100,000 (the most the
+  host passes on). A position the app never handed out is refused before anything reaches the
+  host.
 - A chat turn resolves once its first frame came (the run started) and delivers every frame on
   the `agent` channel. A first frame `chat.error` refuses the message. No answer before any frame
   leaves the outcome unknown (`INTERNAL`, `no_answer`), and the turn is never resent. A turn the
@@ -375,10 +380,12 @@ transport returns (`@dewee/core` `client-relay`), so the shared screens read bot
 - The host sends `dewee-host.stream-end` on the channel after a turn's last frame, and drops any
   server frame of that name. Channel messages keep their order, but the command's answer may
   reach the WebView first, so a turn settles only once the marker came (or 1 second after the
-  command settled, if it never does).
-- A session change stops every running turn: nothing more of it is delivered, and an
-  `ACCOUNT_CHANGED` or `UNAUTHENTICATED` end says nothing either. A turn cut off before it
-  started fails with that code.
+  command settled, if it never does). Nothing that arrives after a turn settled is delivered.
+- A session change stops every running turn: nothing more of it is delivered. When the host ends
+  a turn with `ACCOUNT_CHANGED` or `UNAUTHENTICATED`, the app asks the host for the session: if it
+  changed, the turn says nothing more; if not (the host only published the same account again),
+  the turn reports `run.failed` ("The answer was interrupted"). A turn cut off before it started
+  fails with that code.
 - Stop (`chat.abort`) and send take no caller signal. Reads take it and cancel the host request.
 
 ## Not yet

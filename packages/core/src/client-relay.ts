@@ -5,14 +5,25 @@
  * the screens the same shapes.
  */
 
+import { ClientError } from "./transport";
+
 /** An agent key the client relay accepts. */
 export const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** The newest history page a client reads; the relay serves at most this many entries. */
+/** History is a follow log indexed from 0; one read returns at most this many entries. */
 export const HISTORY_PAGE = 200;
 
 /** A history cursor past any log's end: its answer's `next_cursor` is the log length. */
 export const HISTORY_PAST_END = "999999999";
+
+/** An older page that shows nothing (only tool or server-written turns) reads further back, this many times at most. */
+export const OLDER_READS = 5;
+
+/** The relay's conversation page size. */
+export const SESSIONS_PAGE = 50;
+
+/** A history or list position as the relay takes it. */
+const CURSOR = /^\d{1,9}$/;
 
 /** One event of a chat turn's stream, with JSON data. */
 export interface RelayFrame {
@@ -30,6 +41,22 @@ export interface RelayTurn {
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const list = (v: unknown, key: string): unknown[] => (isRec(v) && Array.isArray(v[key]) ? (v[key] as unknown[]) : []);
+
+const invalidPosition = () =>
+  new ClientError("incomplete-request", { code: "INVALID_REQUEST", message: "The position to read from is not valid." });
+
+/** A position a transport handed out (at most `max`); anything else is refused, never guessed. */
+export function relayPosition(v: string | undefined, max = Number.MAX_SAFE_INTEGER): number | undefined {
+  if (v === undefined) return undefined;
+  if (!CURSOR.test(v) || Number(v) > max) throw invalidPosition();
+  return Number(v);
+}
+
+/** A whole, non-negative number from the relay (a number or its digits), or undefined. */
+function count(v: unknown): number | undefined {
+  const n = typeof v === "number" ? v : typeof v === "string" && CURSOR.test(v) ? Number(v) : Number.NaN;
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
 
 export function mapAgents(raw: unknown): { agents: Record<string, unknown>[] } {
   return {
@@ -49,21 +76,112 @@ export function mapSessions(raw: unknown): { sessions: Record<string, unknown>[]
   };
 }
 
-/** Server-written turns (`injected`) are never shown as something a person or agent said. */
-export function mapHistory(raw: unknown): { messages: Record<string, unknown>[] } {
+/**
+ * One page of conversations read at `offset`. `nextCursor` reads the next page. It is offered
+ * only when the relay's `total` says rows remain past this page (rows counted before any is
+ * dropped here) and the next offset is at most `maxOffset`, never when the total is missing
+ * or the page came back empty.
+ */
+export function mapSessionsPage(
+  raw: unknown,
+  offset: number,
+  maxOffset: number,
+): { sessions: Record<string, unknown>[]; nextCursor?: string } {
+  const read = list(raw, "sessions").length;
+  const total = isRec(raw) ? count(raw.total) : undefined;
+  const next = offset + read;
+  const more = read > 0 && total !== undefined && next < total && next <= maxOffset;
+  return { ...mapSessions(raw), ...(more ? { nextCursor: String(next) } : {}) };
+}
+
+/**
+ * Server-written turns (`injected`) are never shown as something a person or agent said. A
+ * turn without text (an agent turn that only used tools, say) is dropped here, as the screen
+ * would drop it, so a page counts as showing something only when it does. A row without an id
+ * gets one from its log position (`start` is the position of the page's first row), which
+ * stays the same on every read, so pages never collide.
+ */
+export function mapHistory(raw: unknown, start?: number): { messages: Record<string, unknown>[] } {
   return {
-    messages: list(raw, "messages").flatMap((m) =>
-      isRec(m) && m.injected !== true && (m.role === "user" || m.role === "assistant")
-        ? [{ id: str(m.id), role: m.role, content: str(m.content) ?? "", createdAt: str(m.created_at) }]
-        : [],
-    ),
+    messages: list(raw, "messages").flatMap((m, i) => {
+      if (!isRec(m) || m.injected === true || (m.role !== "user" && m.role !== "assistant")) return [];
+      const content = str(m.content);
+      if (!content) return [];
+      const id = str(m.id) ?? (start === undefined ? undefined : `p${start + i}`);
+      return [{ id, role: m.role, content, createdAt: str(m.created_at) }];
+    }),
   };
 }
 
-/** The cursor of the newest history page, from a past-the-end read's answer. */
-export function newestHistoryCursor(probe: unknown): string {
-  const length = isRec(probe) ? Number(probe.next_cursor) : Number.NaN;
-  return Number.isInteger(length) && length > HISTORY_PAGE ? String(length - HISTORY_PAGE) : "0";
+/** A history answer: its messages, the position to read older ones from, and whether the log was reset. */
+export interface HistoryPage {
+  messages: Record<string, unknown>[];
+  before?: string;
+  reset?: true;
+}
+
+/**
+ * One read of a conversation's history through `read(cursor, limit)`, one relay history
+ * request. The answer's `before` is the log position of its first entry, absent at the start
+ * of the log. Passed back as `before` it reads the page right before; as `since` it reads from
+ * that same start to the newest entry, so a page shown above never drifts apart from the
+ * newest ones. A `since` past the end of the log (the log was reset) reads the newest page
+ * instead and says so with `reset`. Positions this function did not hand out are refused.
+ */
+export async function readHistory(
+  positions: { before?: string; since?: string },
+  read: (cursor: string, limit: number) => Promise<unknown>,
+): Promise<HistoryPage> {
+  const before = relayPosition(positions.before);
+  const since = relayPosition(positions.since);
+  const from = (start: number) => (start > 0 ? { before: String(start) } : {});
+
+  if (before !== undefined) {
+    // Read back until a page shows something, the log starts, or the bound is reached.
+    for (let end = before, reads = 1; end > 0; reads++) {
+      const start = Math.max(0, end - HISTORY_PAGE);
+      const page = await read(String(start), end - start);
+      if (isRec(page) && page.reset === true) return { messages: [], reset: true };
+      const { messages } = mapHistory(page, start);
+      if (messages.length || start === 0 || reads >= OLDER_READS) return { messages, ...from(start) };
+      end = start;
+    }
+    return { messages: [] };
+  }
+
+  // Ask past the end to learn the log length.
+  const probe = await read(HISTORY_PAST_END, 1);
+  const length = isRec(probe) ? count(probe.next_cursor) : undefined;
+  if (length === undefined) {
+    // An unreadable length is a failed read, not a reset: earlier pages shown stay, and
+    // reading again may work.
+    if (since !== undefined)
+      throw new ClientError("unexpected-answer", {
+        code: "UNAVAILABLE",
+        message: "The server gave an unexpected answer.",
+        retryable: true,
+      });
+    // Without a length the newest page is unknown: read from the start and offer nothing older.
+    return mapHistory(await read("0", HISTORY_PAGE), 0);
+  }
+  const newest = async (): Promise<HistoryPage> => {
+    const start = Math.max(0, length - HISTORY_PAGE);
+    return { ...mapHistory(await read(String(start), HISTORY_PAGE), start), ...from(start) };
+  };
+  if (since === undefined) return newest();
+  if (since > length) return { ...(await newest()), reset: true };
+
+  const messages: Record<string, unknown>[] = [];
+  for (let cursor = since; cursor < length; ) {
+    const page = await read(String(cursor), HISTORY_PAGE);
+    if (isRec(page) && page.reset === true) return { ...(await newest()), reset: true };
+    messages.push(...mapHistory(page, cursor).messages);
+    const next = isRec(page) ? count(page.next_cursor) : undefined;
+    // Stop on an answer that does not move forward rather than read the same page again.
+    if (next === undefined || next <= cursor) break;
+    cursor = next;
+  }
+  return { messages, ...from(since) };
 }
 
 /** A stream frame with JSON object data, or null for anything else. */
