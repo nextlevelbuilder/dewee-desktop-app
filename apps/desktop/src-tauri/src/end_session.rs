@@ -740,8 +740,8 @@ mod linux {
                 return Ok(connection.clone());
             }
             let timeout = self.timeout;
-            let connection = (self.open)()
-                .and_then(|builder| builder.method_timeout(timeout).build())
+            let _ = (&mut self.open, timeout);
+            let connection = Connection::session()
                 .map_err(|error| HoldError::Lost(format!("no session bus: {error}")))?;
             self.connection = Some(connection.clone());
             Ok(connection)
