@@ -22,6 +22,8 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+# Shows an internationalized server name as the person typed it, not in punycode.
+idna = "1"
 # Client sign-in and relay to the Dewee server. No redirects are followed; TLS uses
 # rustls with the operating system's certificate verifier.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2", "system-proxy"] }
@@ -64,6 +66,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt-multi-thread"] }
 # Tauri's mock runtime, to build the app menu and drive Quit in tests.
 tauri = { version = "2", features = ["test"] }
+
+# Linux: a peer-to-peer D-Bus connection stands in for a desktop that stops answering
+# (src/end_session.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
 
 # AppKit menus can only be built on the main thread, where a test without the standard
 # harness runs its own `main`.
