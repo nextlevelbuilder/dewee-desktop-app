@@ -11,7 +11,7 @@ export const shellMessages = defineMessages({
     workbench: "Workbench",
     apps: "Apps",
     devices: "Devices",
-    settings: "Settings",
+    settings: "Preferences", // mutant: the rail has no Settings link
     searchNav: "Search",
     brandHome: "dewee home",
     search: "Search or run a command",
