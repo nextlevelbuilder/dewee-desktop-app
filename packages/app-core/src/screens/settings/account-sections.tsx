@@ -65,9 +65,9 @@ function ManagedServerRow() {
   const preset = presetServer(managedServer);
   if (managedServer?.state === "invalid") {
     return (
-      <div className="row wrap s13" role="note">
+      <div className="col s13" role="note" style={{ gap: 6, alignItems: "flex-start" }}>
         <Chip tone="bad">{t("managedBy")}</Chip>
-        <span className="grow">{t("managedInvalid")}</span>
+        <span>{t("managedInvalid")}</span>
       </div>
     );
   }
