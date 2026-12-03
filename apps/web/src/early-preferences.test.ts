@@ -1,14 +1,55 @@
+import { loadConfigFromFile } from "vite";
 import { describe, expect, it } from "vitest";
-import config from "../vite.config";
 
-/** Plugin names in Vite's `plugins`, which may nest arrays (a plugin factory may return several). */
-function pluginNames(option: unknown): unknown[] {
-  if (Array.isArray(option)) return option.flatMap(pluginNames);
-  return option && typeof option === "object" && "name" in option ? [option.name] : [];
+interface EarlyPlugin {
+  name: string;
+  configResolved(config: { base: string }): void;
+  generateBundle(this: { emitFile(file: { fileName: string; source: string }): string }): void;
+}
+
+/** Plugins in Vite's `plugins`, which may nest arrays (a plugin factory may return several). */
+function plugins(option: unknown): unknown[] {
+  return Array.isArray(option) ? option.flatMap(plugins) : [option];
 }
 
 describe("stored preferences before the first paint", () => {
-  it("loads the start-up script in this app's page", () => {
-    expect(pluginNames(config.plugins)).toContain("dewee:early-preferences");
+  it("ships a start-up script that applies them, as Vite's own config loader builds it", async () => {
+    // Loaded the way `vite build` loads it (this app's `vite.config.ts`, found from the package
+    // directory the tests run in), so the script is the one the build emits, not a test transform.
+    const loaded = await loadConfigFromFile({ command: "build", mode: "production" });
+    expect(loaded?.path.replaceAll("\\", "/")).toMatch(/apps\/web\/vite\.config\.ts$/);
+    const plugin = plugins(loaded?.config.plugins).find(
+      (p): p is EarlyPlugin => !!p && typeof p === "object" && "name" in p && p.name === "dewee:early-preferences",
+    );
+    expect(plugin).toBeDefined();
+    plugin?.configResolved({ base: "/" });
+    let source = "";
+    plugin?.generateBundle.call({
+      emitFile: (file) => {
+        source = file.source;
+        return file.fileName;
+      },
+    });
+    const root = { dataset: {} as Record<string, string>, lang: "" };
+    const stored = { theme: "dark", density: "compact", locale: "vi", ornaments: false, reduceMotion: true };
+    const win = {
+      localStorage: { getItem: () => JSON.stringify(stored) },
+      navigator: { languages: ["en-US"] },
+      matchMedia: () => ({ matches: false }),
+      document: { documentElement: root },
+    };
+    // Run as the page runs it: a script of its own, with `window` its only global, so a helper
+    // the config loader injected, or a reference left outside the script, cannot resolve.
+    // Imported by name at run time: this app's sources are typed for the browser, without Node.
+    const vm = (await import(["node", "vm"].join(":"))) as { runInNewContext(code: string, context: object): unknown };
+    vm.runInNewContext(source, { window: win });
+    // Every value differs from its default, so each one shows the script read it.
+    expect({ ...root.dataset, lang: root.lang }).toEqual({
+      theme: "dark",
+      density: "compact",
+      ornaments: "off",
+      motion: "reduce",
+      lang: "vi",
+    });
   });
 });

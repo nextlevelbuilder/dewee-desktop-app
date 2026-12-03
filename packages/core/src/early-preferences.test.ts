@@ -74,6 +74,32 @@ describe("stored preferences before the first paint", () => {
     }
   }
 
+  // The script and the store share one reader, so the matrix above cannot catch a looser
+  // validation: these pin what each stored value must give.
+  it.each([
+    ["invalid values", JSON.stringify({ theme: "sepia", density: "tiny", locale: "fr", ornaments: "no", reduceMotion: 1 })],
+    ["values of the wrong type", JSON.stringify({ theme: 1, density: true, locale: null, ornaments: 0, reduceMotion: "yes" })],
+    ["unparsable storage", "{bad json"],
+    ["a stored array", "[]"],
+    ["nothing stored", null],
+  ])("gives the defaults for %s: System, Comfortable, the browser's language, ornaments on, system motion", (_label, raw) => {
+    for (const [dark, theme] of [
+      [false, "light"],
+      [true, "dark"],
+    ] as const) {
+      const { win, root } = fakeWindow(raw, { dark, languages: ["vi-VN"] });
+      runScript(win);
+      expect(onRoot(root)).toEqual({ theme, lang: "vi", density: "comfortable", ornaments: "on", motion: "system" });
+    }
+  });
+
+  it("keeps each valid stored value", () => {
+    const stored = JSON.stringify({ theme: "light", density: "compact", locale: "en", ornaments: false, reduceMotion: true });
+    const { win, root } = fakeWindow(stored, { dark: true, languages: ["vi-VN"] });
+    runScript(win);
+    expect(onRoot(root)).toEqual({ theme: "light", lang: "en", density: "compact", ornaments: "off", motion: "reduce" });
+  });
+
   it("uses dark tokens and Compact spacing for Lamplight and Compact, whatever the system asks", () => {
     const { win, root } = fakeWindow(JSON.stringify({ theme: "dark", density: "compact" }), { dark: false });
     runScript(win);
@@ -97,24 +123,37 @@ describe("stored preferences before the first paint", () => {
   });
 
   it("never throws, whatever the window lacks", () => {
+    for (const win of [{}, null, { document: null }]) expect(() => runScript(win)).not.toThrow();
+  });
+
+  it("gives the defaults on a window without storage or media queries", () => {
     const root: Root = { dataset: {}, lang: "" };
-    const windows: unknown[] = [
-      { document: { documentElement: root } },
-      {
-        get localStorage(): never {
-          throw new Error("SecurityError");
-        },
-        matchMedia: () => {
-          throw new Error("unsupported");
-        },
-        document: { documentElement: root },
+    runScript({ document: { documentElement: root } });
+    expect(onRoot(root)).toEqual({ theme: "light", lang: "en", density: "comfortable", ornaments: "on", motion: "system" });
+  });
+
+  it("gives the defaults when storage and media queries both throw", () => {
+    const root: Root = { dataset: {}, lang: "" };
+    const win = {
+      get localStorage(): never {
+        throw new Error("SecurityError");
       },
-      {},
-      null,
-    ];
-    for (const win of windows) expect(() => runScript(win)).not.toThrow();
-    // Without storage or media queries, the defaults.
-    expect(root.dataset).toMatchObject({ theme: "light", density: "comfortable" });
+      matchMedia: () => {
+        throw new Error("unsupported");
+      },
+      document: { documentElement: root },
+    };
+    expect(() => runScript(win)).not.toThrow();
+    expect(onRoot(root)).toEqual({ theme: "light", lang: "en", density: "comfortable", ornaments: "on", motion: "system" });
+  });
+
+  it("still applies the stored values when media queries throw", () => {
+    const { win, root } = fakeWindow(JSON.stringify({ theme: "dark", density: "compact" }));
+    win.matchMedia = () => {
+      throw new Error("unsupported");
+    };
+    runScript(win);
+    expect(root.dataset).toMatchObject({ theme: "dark", density: "compact" });
   });
 
   it("reads only the preferences key", () => {
@@ -133,53 +172,75 @@ describe("stored preferences before the first paint", () => {
   });
 });
 
+const PAGE = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dewee</title>
+    <script type="module" src="/src/main.tsx"></script>
+  </head>
+  <body></body>
+</html>`;
+
+/** The plugin as each app's config sets it up, with what its build emits and its dev server serves. */
+function setUp(base: string) {
+  const plugin = earlyPreferences();
+  plugin.configResolved({ base });
+  const emitted: Array<{ fileName: string; source: string }> = [];
+  plugin.generateBundle.call({
+    emitFile: (f) => {
+      emitted.push(f);
+      return f.fileName;
+    },
+  });
+  type Handle = (req: unknown, res: { setHeader(n: string, v: string): void; end(b: string): void }) => void;
+  const routes = new Map<string, Handle>();
+  plugin.configureServer({ middlewares: { use: (path, handle) => routes.set(path, handle) } });
+  const src = /<script src="([^"]+)"><\/script>/.exec(plugin.transformIndexHtml(PAGE))?.[1];
+  return { plugin, emitted, routes, src };
+}
+
 describe("start-up script in the page", () => {
-  it("loads it from a classic script at the start of <head>, from a file the build emits", () => {
-    const plugin = earlyPreferences();
-    plugin.configResolved({ base: "/" });
-    const emitted: Array<{ fileName: string; source: string }> = [];
-    plugin.generateBundle.call({
-      emitFile: (f) => {
-        emitted.push(f);
-        return f.fileName;
-      },
-    });
-    const [tag] = plugin.transformIndexHtml();
+  it("loads it from a classic script right after <meta charset>, from a file the build emits", () => {
+    const { plugin, emitted } = setUp("/");
+    const html = plugin.transformIndexHtml(PAGE);
     // No type="module", defer or async: those run after the first paint.
-    expect(tag).toEqual({ tag: "script", attrs: { src: `/${emitted[0]?.fileName}` }, injectTo: "head-prepend" });
+    expect(html).toContain(`<meta charset="utf-8" />\n    <script src="/${emitted[0]?.fileName}"></script>\n    <title>`);
+    expect(html.match(/<script /g)).toHaveLength(2);
     expect(emitted).toHaveLength(1);
     expect(emitted[0]?.fileName).toMatch(/^assets\/early-preferences-[0-9a-f]{8}\.js$/);
     expect(emitted[0]?.source).toBe(earlyPreferencesScript());
   });
 
-  it("serves the same file from the development server", () => {
-    const plugin = earlyPreferences();
-    plugin.configResolved({ base: "/" });
-    const routes = new Map<string, (req: unknown, res: { setHeader(n: string, v: string): void; end(b: string): void }) => void>();
-    plugin.configureServer({ middlewares: { use: (path, handle) => routes.set(path, handle) } });
-    const [tag] = plugin.transformIndexHtml();
-    const handle = routes.get(tag?.attrs.src ?? "");
-    expect(handle).toBeTypeOf("function");
-    const headers: Record<string, string> = {};
-    let body = "";
-    handle?.(
-      {},
-      {
-        setHeader: (n, v) => {
-          headers[n] = v;
-        },
-        end: (b) => {
-          body = b;
-        },
-      },
+  it("puts it at the start of <head>, or of the page, when there is no charset", () => {
+    const { plugin, src } = setUp("/");
+    expect(plugin.transformIndexHtml('<html><head lang="en"><title>x</title></head></html>')).toBe(
+      `<html><head lang="en">\n    <script src="${src}"></script><title>x</title></head></html>`,
     );
-    expect(headers["Content-Type"]).toMatch(/^text\/javascript/);
-    expect(body).toBe(earlyPreferencesScript());
+    expect(plugin.transformIndexHtml("<p>x</p>")).toBe(`<script src="${src}"></script>\n<p>x</p>`);
   });
 
-  it("follows the app's base path", () => {
-    const plugin = earlyPreferences();
-    plugin.configResolved({ base: "/app/" });
-    expect(plugin.transformIndexHtml()[0]?.attrs.src).toMatch(/^\/app\/assets\/early-preferences-/);
-  });
+  for (const base of ["/", "/app/"]) {
+    it(`serves the same file from the development server at the path the page asks for (base ${base})`, () => {
+      const { routes, src } = setUp(base);
+      expect(src?.startsWith(`${base}assets/early-preferences-`)).toBe(true);
+      const handle = routes.get(src ?? "");
+      expect(handle).toBeTypeOf("function");
+      const headers: Record<string, string> = {};
+      let body = "";
+      handle?.(
+        {},
+        {
+          setHeader: (n, v) => {
+            headers[n] = v;
+          },
+          end: (b) => {
+            body = b;
+          },
+        },
+      );
+      expect(headers["Content-Type"]).toMatch(/^text\/javascript/);
+      expect(body).toBe(earlyPreferencesScript());
+    });
+  }
 });
