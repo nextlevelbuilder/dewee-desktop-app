@@ -108,6 +108,8 @@ export function applyStoredPreferences(win: EarlyWindow, key: string): void {
     }
     const saved = readSavedPreferences(raw, detectLocale(win.navigator?.languages));
     applyDocumentPreferences(win.document.documentElement, documentPreferences(saved, dark));
+    // mutant: the start-up script leaves the density to the app
+    delete win.document.documentElement.dataset.density;
   } catch {
     // The app applies the preferences when it starts.
   }
