@@ -305,7 +305,7 @@ async function runSmoke() {
     form.append("file", new Blob([`staging smoke attachment ${label}\n`], { type: "text/plain" }), "smoke-note.txt");
     const up = await req(`${wsPath}/chat/media`, { method: "POST", headers: Hform(), body: form });
     const ub = await body(up);
-    const ok = up.status === 200 && typeof ub?.path === "string" && typeof ub?.filename === "string";
+    const ok = up.status === 201 && typeof ub?.path === "string" && typeof ub?.filename === "string";
     rec({ step: `5e.upload.${label}`, status: up.status, shape: shape(ub), ok });
     return ok ? { path: ub.path, filename: ub.filename, mime_type: typeof ub.mime_type === "string" ? ub.mime_type : undefined } : null;
   }
@@ -484,9 +484,16 @@ async function runSmoke() {
         if (running !== true) break;
         await new Promise((res) => setTimeout(res, 3000));
       }
-      const confirm = await historyRead(HISTORY_PAST_END, 1);
-      rec({ step: "5d.resume-history", length: cnt(confirm.b?.next_cursor) ?? null });
-      results.reattach = t3.droppedAfterDelta && statusCode === 200 && running === false;
+      // The answer must have completed after the disconnect: the newest history page ends with a
+      // non-empty assistant reply. A run the server aborted on disconnect would leave none.
+      const probe = await historyRead(HISTORY_PAST_END, 1);
+      const length = cnt(probe.b?.next_cursor) ?? 0;
+      const newest = await historyRead(Math.max(0, length - HISTORY_PAGE), HISTORY_PAGE);
+      const msgs = Array.isArray(newest.b?.messages) ? newest.b.messages : [];
+      const last = msgs[msgs.length - 1];
+      const replyDone = last?.role === "assistant" && typeof last.content === "string" && last.content.length > 0;
+      rec({ step: "5d.resume-history", length, newestStatus: newest.status, lastRole: last?.role ?? null, replyDone });
+      results.reattach = t3.droppedAfterDelta && statusCode === 200 && running === false && replyDone;
     }
 
     // 5e. attachments: upload, send with the file, cancel the turn, upload again and retry (gated)
@@ -514,16 +521,24 @@ async function runSmoke() {
         retried.terminal === "message.completed";
     }
 
-    // 5f. stop reason after Stop (gated with run status; no capability entry of its own). Asserted from
-    // the chat.stopped payload keys, or from the run-status read after the Stop.
-    if (!gates.runStatus) skipped("5f.stop-reason", "capability chat.run_status not on");
+    // 5f. outcome after Stop (gated with run status). The upstream contract ends a stopped stream with
+    // an empty chat.stopped {} and does not expose a stop reason to clients (the reason is only in the
+    // server audit), so this step asserts the documented outcome and does not look for a reason field.
+    // It passes when the payload is empty and the run-status read then reports the run as not running.
+    if (!gates.runStatus) skipped("5f.stop-outcome", "capability chat.run_status not on");
     else {
-      const after = await req(`${wsPath}/sessions/${encodeURIComponent(sessionKey)}/status`, { headers: H(false) });
-      const ab3 = await body(after);
-      const reasonIn = (keys) => Array.isArray(keys) && keys.some((k) => /reason/i.test(k));
-      const hasReason = reasonIn(t2.stoppedKeys) || (isObj(ab3) && Object.keys(ab3).some((k) => /reason/i.test(k)));
-      rec({ step: "5f.stop-reason", stoppedKeys: t2.stoppedKeys, statusKeys: isObj(ab3) ? Object.keys(ab3).sort() : null, hasReason });
-      results.stopReason = hasReason;
+      let running = null;
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        const ss = await req(`${wsPath}/sessions/${encodeURIComponent(sessionKey)}/status`, { headers: H(false) });
+        const sb3 = await body(ss);
+        running = typeof sb3?.running === "boolean" ? sb3.running : null;
+        if (running !== true) break;
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+      const emptyPayload = Array.isArray(t2.stoppedKeys) && t2.stoppedKeys.length === 0;
+      rec({ step: "5f.stop-outcome", stoppedKeys: t2.stoppedKeys, emptyPayload, runningAfterStop: running });
+      results.stopReason = emptyPayload && running === false;
     }
   } catch (e) {
     rec({ error: String(e.message).slice(0, 200) });
