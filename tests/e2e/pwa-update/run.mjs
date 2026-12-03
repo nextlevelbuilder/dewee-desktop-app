@@ -496,20 +496,23 @@ async function runIn(name) {
     // 5. A runs v3 under v3's worker, which the 10 s fallback did not remove.
     check("A runs v3", (await versionOf(a)) === "v3", `runs ${await versionOf(a)}`);
     check("A was not reloaded again after the fallback window", await sameDocument(a));
-    const sw = await a.evaluate(async () => {
+    const registration = async () => {
       const regs = await navigator.serviceWorker.getRegistrations();
-      const reg = regs[0];
       return {
         registrations: regs.length,
         controlled: !!navigator.serviceWorker.controller,
-        active: reg?.active?.state ?? null,
-        waiting: !!reg?.waiting,
+        active: regs[0]?.active?.state ?? null,
+        waiting: !!regs[0]?.waiting,
       };
-    });
+    };
+    // The worker's state is read in B: WebKit leaves a page that loaded while the worker was
+    // activating with "activating" for good, while every other page sees "activated".
+    const sw = await a.evaluate(registration);
+    const seenFromB = await b.evaluate(registration);
     check(
       "the service worker is still registered and controls A",
-      sw.registrations === 1 && sw.controlled && sw.active === "activated",
-      JSON.stringify(sw),
+      sw.registrations === 1 && sw.controlled && !sw.waiting && seenFromB.active === "activated",
+      `A: ${JSON.stringify(sw)}; B: ${JSON.stringify(seenFromB)}`,
     );
     // 5 (second half). The offline shell is the version A runs: v3's worker, now active,
     // precached it and keeps it (apps/web/src/precache-repair.ts).
