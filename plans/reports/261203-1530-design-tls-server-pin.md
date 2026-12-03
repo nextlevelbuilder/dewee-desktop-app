@@ -57,9 +57,11 @@ reqwest recognises a preconfigured config only when it is built with **the same 
 | How | Among the presented intermediates, take each certificate whose SPKI hash equals a pin and use it as the only webpki trust anchor (`anchor_from_trusted_cert`). Then verify the leaf for the server name with `EndEntityCert::verify_for_usage` (rustls-webpki 0.103 returns the `VerifiedPath`) | When the server does not send the pinned CA (typically a root that signs the leaf directly), build the path again over the roots read with `rustls-native-certs`, and match the pin against the `VerifiedPath`'s anchor (`spki_for_anchor`) and intermediates |
 | Covers | A pinned intermediate, or a pinned root the server sends | Also a pinned root the server does not send |
 | New crates | `rustls-webpki` (already in the lockfile) | Also `rustls-native-certs` on Windows and macOS, which adds platform crates |
-| Risk | None beyond A | The root set it reads can differ from the platform verifier's. A miss must fail closed (refuse), never fall back |
+| Risk | Servers often do not send their root. A pin on a root that is not sent never matches, so **every connection to that server is refused**. With the managed `LockServer`, the device then has no server at all. Under A, an administrator must pin a CA the server sends (usually the issuing intermediate), and the managed policy's documentation must say so | The root set it reads can differ from the platform verifier's. A miss must fail closed (refuse), never fall back |
 
 A certificate the server merely appends does not count. The pin must match a certificate on a path that webpki verified from the leaf, for this server name and at this time. That stops a server from adding the pinned CA beside an unrelated chain.
+
+**Expiry of the pinned CA.** webpki checks the validity of each certificate on the path (`verify_cert.rs:75` and `:391`), but a trust anchor carries no validity, so a pinned CA used as the anchor is not time-checked there. Expiry is owned by the base verifier, which checks the whole chain the server sent. The pin check also reads the pinned certificate's `notAfter` with the X.509 parser (§11) and refuses after it, so the expired-CA test does not depend on the platform.
 
 **Recommendation (open decision 1):** ship A. The disclosure and confirmation windows show which certificates can be pinned. When the server sends no CA certificate, the checkbox explains that this server cannot be pinned yet. Add B only if real private-CA servers need it, as a separate reviewed change.
 
@@ -78,11 +80,11 @@ The pin is checked locally first, because the server cannot be read before a con
 | Managed `AllowUserCertificateTrust = false` | The person cannot add pins, and pins they added earlier are not applied. The reason: an organization that inspects TLS would see its own proxy refused by a pin the person set. The key keeps its name from #211, but here it means "the person may set a narrowing pin" (open decision 3) |
 | Server capability `tls_server_trust` (client id `tls-server-trust`, already in `packages/core/src/capabilities.ts` and `server-capabilities.ts`) | Read after sign-in. `off` removes the person's pin for that server, so the next connection is checked by the operating system alone. Whether `off` also lifts an administrator's pin is open decision 2 |
 
-**Open decision 2.** "The kill switch wins" would let the server lift an administrator's pin. That lets a server lower a managed device's policy, and an interception proxy that can answer for the server could fake `off`. Recommendation: `off` removes only the person's pins; an administrator's pin stays until the managed policy changes.
+**Open decision 2.** "The kill switch wins" would let the server lift an administrator's pin. That lets a server, or anyone who controls that server's capability read, lower a managed device's policy. (While the pin holds, an interception proxy cannot answer for the server, so it cannot fake `off` itself.) Recommendation: `off` removes only the person's pins; an administrator's pin stays until the managed policy changes.
 
 ## 6. Native windows
 
-All three are native message dialogs from `tauri-plugin-dialog` (2.9, already a dependency, used from Rust only). The WebView can ask for the review window to open, but it cannot answer any of the windows. `blocking_show` must not run on the main thread (plugin `lib.rs:372`), so each window is shown from a blocking task off the main thread.
+All three are native message dialogs from `tauri-plugin-dialog` (2.9, already a dependency, used from Rust only). The plugin cannot choose which button is the default: rfd 0.18 makes the first button the default on macOS (`backend/macos/utils/user_alert.rs:71`), and the plugin has no setting for it. The windows are therefore designed so that closing the window, or pressing Escape, is always the safe outcome, and so that no single window can undo a pin. The WebView can ask for the review window to open, but it cannot answer any of the windows. `blocking_show` must not run on the main thread (plugin `lib.rs:372`), so each window is shown from a blocking task off the main thread.
 
 Every certificate field shown comes from an untrusted server. Each one is cut to 128 characters, and control, newline and bidirectional-override characters are removed, before it reaches a window or a log.
 
@@ -103,15 +105,15 @@ The checkbox appears only for an origin the operating system trusts. When the pe
 - the origin;
 - the CA to pin: the topmost certificate on the verified path that the server sent;
 - that CA's subject, SPKI hash and validity;
-- the buttons "Pin this CA" and **Cancel**, with Cancel as the default.
+- the buttons "Pin this CA" and Cancel.
 
-Only "Pin this CA" stores the pin.
+Only "Pin this CA" stores the pin. Closing the window or pressing Escape is Cancel. The platform may make "Pin this CA" the default button. That is acceptable, because a pin only narrows trust: the worst case of an unintended pin is a refused server, which the person can undo in Settings.
 
 The first confirmation is **trust on first use**: if the network already intercepts at that moment, the person pins the interceptor. The window says to compare the hash with the one the administrator gave.
 
 ### 6.3 Pin mismatch
 
-The window shows the origin, the pinned hash and the hash now presented. Proposal (open decision 4): the default is **Keep blocked**, and the other choice is **Remove pin**, which returns the server to operating-system trust. Pinning the new CA is a separate, later confirmation (§6.2). That way, an interceptor that the operating system trusts cannot undo a pin with one click. For an administrator's pin there is no Remove; the window only says to contact the administrator.
+The window shows the origin, the pinned hash and the hash now presented, and it has one button: Close. The connection stays blocked. Proposal (open decision 4): the pin can be removed only in Settings, Server, as a separate, deliberate step, and pinning the new CA is a later confirmation (§6.2). That way, an interceptor that the operating system trusts cannot undo a pin from the window it causes, whichever button the platform makes the default. For an administrator's pin, the window says to contact the administrator, and Settings offers no Remove.
 
 ## 7. States
 
@@ -121,7 +123,7 @@ The window shows the origin, the pinned hash and the hash now presented. Proposa
 | Pending | A confirmation window is open. The probe handshake has completed, but no sign-in or relay request has been sent |
 | Pinned | Every connection to the origin needs operating-system trust plus the pin. A leaf renewal under the pinned CA passes with no prompt |
 | Mismatch | The connection fails closed before any request (§6.3) |
-| Recovery | The person removes the pin in Settings (Settings, Server) or in the mismatch window. Removing never adds trust, so it needs no confirmation |
+| Recovery | The person removes the pin in Settings, Server; the mismatch window only explains. Removing returns the server to operating-system trust and adds nothing beyond it |
 
 ## 8. Storage
 
@@ -151,7 +153,8 @@ Fixtures are a test root, an intermediate and leaves made with `openssl` by a ch
 - The recording verifier rejects, and the fake server receives no request bytes.
 - Untrusted text is cleaned (control, newline and bidi characters, and length).
 - Precedence: an administrator's pin over the person's; `AllowUserCertificateTrust = false`; capability `off` removes the person's pin only.
-- Mismatch: Keep blocked is the default; Remove returns the origin to operating-system trust.
+- Mismatch: the window has no way to remove the pin, and closing it leaves the origin blocked. Removing the pin in Settings returns the origin to operating-system trust.
+- An administrator's pin on a CA the server does not send refuses every connection (candidate A), and the message says the pin does not match any certificate the server sent.
 - Revocation from Settings.
 - The disclosure path never opens the browser.
 - Mutation checks on each refusal branch.
@@ -189,7 +192,7 @@ End to end: a local server signed by a private CA, on each desktop system, with 
 | Browser leg: check with the operating-system verifier, stop if untrusted | Kept. It is now the disclosure path (§6.1), not a precondition for adding trust |
 | Trusted native UI | Kept (§6). The WebView requests and never answers |
 | Policy: build, then managed, then capability; `off` removes the pin and the next connection fails closed | `off` removes the narrowing. The next connection is then checked by the operating system alone; it does not fail closed. For an administrator's pin, see open decision 2 |
-| Pin mismatch fails closed and asks again | It fails closed. "Asks again" becomes Keep blocked or Remove, then a separate pin (open decision 4) |
+| Pin mismatch fails closed and asks again | It fails closed. "Asks again" becomes: remove the pin in Settings, then pin again as a separate confirmation (open decision 4) |
 | Host only | Kept. Proposed modules are listed in §12 |
 | Web/PWA explains, with no bypass | Kept |
 | Tests | Rewritten in §10 |
@@ -200,7 +203,7 @@ End to end: a local server signed by a private CA, on each desktop system, with 
 1. How the pin finds the CA: candidate A only (recommended), or A and B (§4.2).
 2. Whether capability `off` also lifts an administrator's pin. Recommended: no (§5).
 3. What `AllowUserCertificateTrust` now governs. Recommended: whether the person may set a narrowing pin (§5).
-4. Pin mismatch: Keep blocked as the default, then Remove, then a separate re-pin. Recommended (§6.3).
+4. Pin mismatch: the window only explains; removal happens in Settings; re-pinning is a separate confirmation. Recommended (§6.3).
 5. Owner: keeping D23's checkbox as a narrowing pin rather than added trust (§1).
 
 ## 15. Parity
