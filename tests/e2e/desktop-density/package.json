@@ -1,0 +1,16 @@
+{
+  "name": "dewee-desktop-density-test",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Drives a debug Windows build of Dewee Desktop over CDP and checks the Comfortable and Compact density in its real WebView2.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.2"
+  }
+}

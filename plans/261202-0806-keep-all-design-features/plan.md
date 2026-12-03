@@ -29,54 +29,54 @@ Fixtures are for tests only. A fixture-backed screen never closes an issue and i
 | Class | Meaning | Issues |
 | --- | --- | --- |
 | a | Client-only | #111, #135, #112 (part), #114, #115, #116, #121 (part), #139, #140 |
-| b | The upstream operation exists; it needs relay exposure | #119 decide (dewee#3367), #122 (C38, dewee#3371), #128 (K13 text, dewee#3387), #129 (dewee#3409), #130 (dewee#3373), #147 (dewee#3372), #148 (dewee#3369), parity dewee#3405–dewee#3408 |
-| c | New upstream semantics on a focused issue | #112 (dewee#3404), #113, #117, #118, #119 adapter (dewee#3397), #120, #121, #122 (C22), #123, #124, #125, #126, #127, #128 (K14, upload), #130 (export), #131, #137, #138, #141 |
+| b | The upstream operation exists; it needs relay exposure | #119 decide (an upstream request), #122 (C38, an upstream request), #128 (K13 text, an upstream request), #129 (an upstream request), #130 (an upstream request), #147 (an upstream request), #148 (an upstream request), parity upstream requests |
+| c | New upstream semantics on a focused issue | #112 (an upstream request), #113, #117, #118, #119 adapter (an upstream request), #120, #121, #122 (C22), #123, #124, #125, #126, #127, #128 (K14, upload), #130 (export), #131, #137, #138, #141 |
 | d | Bound by an AGENTS.md invariant stated on the issue | #112, #113, #114, #115, #116, #117, #119, #123, #124, #125, #127, #128, #131, #137, #138, #139, #141, #147, #148 |
 
 ## Capability ids (#111) and their server mapping (#135)
 
-PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DEMO_CAPABILITIES` in `packages/core/src/capabilities.ts`, and exports the list as `KEPT_FEATURE_IDS`. Twelve ids are `dark` and twelve are `gated` in demo builds; PR #153 adds two more `gated` ids, so the count becomes 12 `dark` and 14 `gated` when it merges. Production resolves all of them to `gated`. Feature lanes need to know the difference:
+PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DEMO_CAPABILITIES` in `packages/core/src/capabilities.ts`, and exports the list as `KEPT_FEATURE_IDS`. Twelve ids are `dark` and twelve are `gated` in demo builds; PR #153 (merged) added two more `gated` ids, so the count is 12 `dark` and 14 `gated`. Production resolves all of them to `gated`. Feature lanes need to know the difference:
 - A `dark` id shows its screen inside the "off in this build" frame in demo builds.
 - A `gated` id shows nothing.
 
-#135 then resolves each id from the server's capability read (dewee#3366). An id is `live` only when its group, and its child entry where the table names one, are `on`. A kept id that enables a write needs its own server entry: `member-roles` needs `members.roles`, and `spend-caps` needs `usage.caps` (the cap read) and `usage.caps_write`. While the server does not report that entry, the id resolves to `gated`, so a group flag alone never turns it on. dewee#3366 reports coarse groups today; the `group.child` names below are proposals requested on dewee#3366. The role-change control of #147 and the spend-cap edits of #148 sit inside the Members and Usage pages, which render in demo builds, so they have their own ids, `member-roles` and `spend-caps`, `gated` in demo builds (PR #153). The pages keep `members` and `usage`.
+#135 resolves each id from the server's capability read (an upstream request); the table below matches `SERVER_ENTRIES` in `packages/core/src/server-capabilities.ts` and the copy of it (`KEPT_ENTRIES`) in `server-capabilities.test.ts`. The test does not read this file: a change to an id's entries changes all three together. The test checks that `SERVER_ENTRIES` matches its copy and proves each kept id stays `gated` until every entry it needs is `on`. An id is `live` only when its group, and its child entry where the table names one, are `on`. A kept id that enables a write needs its own server entry: `member-roles` needs `members.roles`, and `spend-caps` needs `usage.caps` (the cap read) and `usage.caps_write`. While the server does not report that entry, the id resolves to `gated`, so a group flag alone never turns it on. The capability read reports coarse groups today; the `group.child` names below are proposals requested on an upstream request. The role-change control of #147 and the spend-cap edits of #148 sit inside the Members and Usage pages, which render in demo builds, so they have their own ids, `member-roles` and `spend-caps`, `gated` in demo builds (PR #153). The pages keep `members` and `usage`.
 
 | Id | Demo state (#144) | Issue | Server group.child (proposal) | Upstream owner |
 | --- | --- | --- | --- | --- |
-| `tls-server-trust` | dark | #112 | `tls_server_trust` (read after a pinned connect; local policy first) | dewee#3404 |
-| `apps-isolated` | dark | #113 | `packages.entry` | dewee#3390 |
-| `apps-community` | dark | #117 (packages; also published compositions once the [mini-app direction](../../docs/PRD.md#mini-app-direction-generative-ui) gates close) | `packages.catalog` | dewee#3417, dewee#3416 |
-| `apps-business` | dark | #118 | `connectors.google`, `packages.install` | dewee#3395, dewee#3233 |
-| `widget-refund` | dark | #119 | `work.approvals` and `work.refund_adapter` (both on) | dewee#3367, dewee#3397 |
-| `room-pins`, `room-widgets` | gated | #120 | `chat.pins`, `chat.widgets` | dewee#3230 |
-| `apps-host` | dark | #121 | `packages.install` | dewee#3233 |
-| `agent-commands` | gated | #122 | `agents.commands` | dewee#3371 |
-| `extension-commands` | dark | #122 | `packages.commands` | dewee#3233 |
-| `channel-bridge` | dark | #123 | `chat.room_links` | dewee#3400 |
-| `undo-send` | gated | #124 | `chat.retract` | dewee#3230 |
-| `undo-accept` | gated | #137 | `work.accept_revert` | dewee#3231 |
-| `approval-amend` | gated | #125 | `work.approval_amend` | dewee#3398 |
-| `task-pause`, `task-templates` | gated | #126 | `work.task_pause`, `work.task_templates` | dewee#3401, dewee#3402 |
-| `work-metrics` | gated | #127 | `usage.work_metrics` | dewee#3403, dewee#3418 |
-| `knowledge-write` | gated | #128 | `knowledge.write` (child `knowledge.upload`) | dewee#3387, dewee#3410 |
-| `knowledge-drive` | dark | #128 | `connectors.google_drive` | dewee#3388 |
-| `agent-admin` | dark | #129 | `agents.write` | dewee#3409 |
-| `audit-export` | dark | #130 | `activity.export` | dewee#3386 |
-| `approval-policy` | dark | #131 | `policy.agent_approvals` | dewee#3399 |
-| `search` | gated | #138 | `search` | dewee#3411 |
-| `crash-reports` | gated | #141 | `diagnostics.crash_reports` | dewee#3415 |
-| `member-roles` | gated (PR #153) | #147 | `members.roles` (requested on dewee#3372) | dewee#3372 |
-| `spend-caps` | gated (PR #153) | #148 | `usage.caps` (requested on dewee#3372) and `usage.caps_write` | dewee#3369 |
+| `tls-server-trust` | dark | #112 | `tls_server_trust` (read after a pinned connect; local policy first) | an upstream request |
+| `apps-isolated` | dark | #113 | `packages.entry` | an upstream request |
+| `apps-community` | dark | #117 (packages; also published compositions once the [mini-app direction](../../docs/PRD.md#mini-app-direction-generative-ui) gates close) | `packages.catalog` | upstream requests |
+| `apps-business` | dark | #118 | `connectors.google`, `packages.install` | upstream requests |
+| `widget-refund` | dark | #119 | `work.approvals` and `work.refund_adapter` (both on) | upstream requests |
+| `room-pins`, `room-widgets` | gated | #120 | `chat.pins`, `chat.widgets` | an upstream request |
+| `apps-host` | dark | #121 | `packages.install` | an upstream request |
+| `agent-commands` | gated | #122 | `agents.commands` | an upstream request |
+| `extension-commands` | dark | #122 | `packages.commands` | an upstream request |
+| `channel-bridge` | dark | #123 | `chat.room_links` | an upstream request |
+| `undo-send` | gated | #124 | `chat.retract` | an upstream request |
+| `undo-accept` | gated | #137 | `work.accept_revert` | an upstream request |
+| `approval-amend` | gated | #125 | `work.approval_amend` | an upstream request |
+| `task-pause`, `task-templates` | gated | #126 | `work.task_pause`, `work.task_templates` | upstream requests |
+| `work-metrics` | gated | #127 | `usage.work_metrics` | upstream requests |
+| `knowledge-write` | gated | #128 | `knowledge.write` | upstream requests |
+| `knowledge-drive` | dark | #128 | `connectors.google_drive` | an upstream request |
+| `agent-admin` | dark | #129 | `agents.write` | an upstream request |
+| `audit-export` | dark | #130 | `activity.export` | an upstream request |
+| `approval-policy` | dark | #131 | `policy.agent_approvals` | an upstream request |
+| `search` | gated | #138 | `search` | an upstream request |
+| `crash-reports` | gated | #141 | `diagnostics.crash_reports` | an upstream request |
+| `member-roles` | gated (PR #153) | #147 | `members.roles` (requested on an upstream request) | an upstream request |
+| `spend-caps` | gated (PR #153) | #148 | `usage.caps` (requested on an upstream request) and `usage.caps_write` | an upstream request |
 
 No id: #114 (an explicit Cargo feature `dev-reload` and a web build flag, both off in release), #115 and #116 (the native `app_view_origin` command from #85), #139 (local managed policy), #140 (a local preference).
 
-**Parity gate.** A relay child flag in a dewee#3389 domain stays off, and its client issue is not done, until that domain's parity issue lands: approvals dewee#3405, team tasks dewee#3406, usage and caps dewee#3407, members dewee#3408.
+**Parity gate.** A relay child flag in an upstream parity domain stays off, and its client issue is not done, until that domain's upstream parity issue lands, one each for approvals, team tasks, usage and caps, and members.
 
 ## Data flow (every kept feature)
 
 1. Gateway operation (authority, tenant scope, audit).
 2. Signed provisioning path.
-3. CCP relay `/api/client/v1` (OAuth scope, child flag of `first_party_clients`, `Idempotency-Key`, error codes per dewee#3361).
+3. CCP relay `/api/client/v1` (OAuth scope, child flag of `first_party_clients`, `Idempotency-Key`, error codes per an upstream request).
 4. Either the web BFF allowlist (cookie session), or the desktop typed host command (token in Rust).
 5. Client adapter in `@dewee/core`: the relay integrator adds the `ClientMethod` and a parser built from the merged route's real shape.
 6. A screen, gated by its capability id resolved through #135.
@@ -89,36 +89,36 @@ A wave item starts only when its listed blockers are merged into `dev`, in the c
 
 | Wave | Repo | Items | Blocked by |
 | --- | --- | --- | --- |
-| U-A (running, not this plan) | dewee | dewee#3366–dewee#3370, dewee#3373, dewee#3374 (relay routes) | In flight with the routes agent |
-| C-0 | client | #111 (PR #144, merged); then #135 | #111: nothing. #135: dewee#3366; web part ready (#108 has merged); desktop part takes the desktop shared files when ready |
-| U-B | dewee | dewee#3371, dewee#3372, dewee#3375, dewee#3381, dewee#3382; dewee#3387 (text create); dewee#3409 (agent writes); dewee#3404 (TLS trust capability); parity dewee#3405–dewee#3408 | dewee#3387 after dewee#3370. dewee#3409 after dewee#3371. dewee#3404 after dewee#3366. Each parity issue after its domain's U-A route |
-| C-1 | client | #139; #112 (design note first); #114, #115, #116; #140 | #139 after #107 and, for the desktop shared files, #85. #112 after #139 and dewee#3404. #114, #115 and #116 after #85; #114 also after #93. #140 after #111. Desktop shared files go by readiness (below) |
-| External | dewee | dewee#3232 (MCP conformance and Apps bridge) gates #118 and #121; dewee#3234 (attachments) gates the upload half of #128 (dewee#3410) | Delivery owners: the G5a lane (client epic #7) delivers dewee#3232 and the G7 lane (client epic #10) delivers dewee#3234, each under dewee's claim rule. Neither is claimed yet (open item below) |
-| U-C | dewee | dewee#3233 and dewee#3416 (review pipeline), then dewee#3390, which depends on both; dewee#3417 (catalog listing); dewee#3230 (pins, widgets, retract window), then dewee#3400 (room link); dewee#3231 (acceptance revert), then dewee#3403 (metrics); dewee#3418 (run budget); dewee#3395 and dewee#3388 (Google connectors), then dewee#3397 (refund adapter); dewee#3398 (amend); dewee#3399 (cadence policy); dewee#3401 and dewee#3402 (pause, templates); dewee#2865 and dewee#2757 (spend dimensions); dewee#3386 (after dewee#3373); dewee#3410 (after dewee#3234); dewee#3411 (search); dewee#3415 (crash report intake) | Each under its own claim; no claim taken here |
+| U-A (running, not this plan) | dewee | upstream requests (relay routes) | In flight with the routes agent |
+| C-0 | client | #111 (PR #144, merged); then #135 | #111: nothing. #135: an upstream request; web part ready (#108 has merged); desktop part takes the desktop shared files when ready |
+| U-B | dewee | upstream requests (text create); an upstream request (agent writes); an upstream request (TLS trust capability); parity upstream requests | Text create, agent writes and the TLS trust capability each follow an earlier upstream request. Each parity issue after its domain's U-A route |
+| C-1 | client | #139; #112 (design note first); #114, #115, #116; #140 | #139 after #107 and, for the desktop shared files, #85. #112 after #139 and an upstream request. #114, #115 and #116 after #85; #114 also after #93. #140 after #111. Desktop shared files go by readiness (below) |
+| External | dewee | an upstream request (MCP conformance and Apps bridge) gates #118 and #121; an upstream request (attachments) gates the upload half of #128 (an upstream request) | Delivery owners: the G5a lane (client epic #7) delivers the MCP conformance and Apps bridge request, and the G7 lane (client epic #10) delivers the attachments request, each under dewee's claim rule. Neither is claimed yet (open item below) |
+| U-C | dewee | upstream requests (review pipeline), then an upstream request, which depends on both; an upstream request (catalog listing); an upstream request (pins, widgets, retract window), then an upstream request (room link); an upstream request (acceptance revert), then an upstream request (metrics); an upstream request (run budget); upstream requests (Google connectors), then an upstream request (refund adapter); an upstream request (amend); an upstream request (cadence policy); upstream requests (pause, templates); upstream requests (spend dimensions); an upstream request (after an upstream request); an upstream request (after an upstream request); an upstream request (search); an upstream request (crash report intake) | Each under its own claim; no claim taken here |
 | C-2 | client | Everything else: #113, #117–#131 not listed above, #137, #138, #141, #147, #148 | #135 and #96 part 2 merged, plus each issue's own gate below |
 
 C-2 gates per issue:
-- **#113:** #85 and #93 (draft PR #133), dewee#3390 (after dewee#3233 and dewee#3416).
-- **#117:** dewee#3417, dewee#3416, dewee#3233; onboarding part after #89.
-- **#118:** #121, dewee#3395, dewee#3233, dewee#3374, dewee#3232; notes after dewee#3387, board after dewee#3368.
-- **#119:** dewee#3397, dewee#3367, dewee#3395, dewee#3405. The decide route alone never enables it.
-- **#120:** dewee#3230, #121.
-- **#121:** #85, #93, dewee#3233, dewee#3374, dewee#3232.
-- **#122:** dewee#3371, dewee#3233, #121.
-- **#123:** dewee#3400, dewee#3230.
-- **#124:** dewee#3230.
-- **#125:** dewee#3398, dewee#3367, dewee#3405.
-- **#126:** dewee#3401, dewee#3402, dewee#3368, dewee#3406.
-- **#127:** dewee#3403, dewee#3418, dewee#3369, dewee#3407, dewee#2865, dewee#2757.
-- **#128:** dewee#3370 and dewee#3387 (text) first; dewee#3410 (upload); dewee#3388 (Drive); dewee#3411 (K15 search).
-- **#129:** dewee#3409, dewee#3371.
-- **#130:** dewee#3373, dewee#3386, dewee#3393.
-- **#131:** dewee#3399.
-- **#137:** dewee#3231.
-- **#138:** dewee#3411.
-- **#141:** dewee#3415 and a privacy review.
-- **#147:** dewee#3372, dewee#3408, PR #153 (`member-roles`).
-- **#148:** dewee#3369, dewee#3407, PR #153 (`spend-caps`).
+- **#113:** #85 and #93 (draft PR #133), an upstream request (after upstream requests).
+- **#117:** Upstream requests; onboarding part after #89.
+- **#118:** #121, upstream requests; notes after an upstream request, board after an upstream request.
+- **#119:** Upstream requests. The decide route alone never enables it.
+- **#120:** An upstream request, #121.
+- **#121:** #85, #93, upstream requests.
+- **#122:** Upstream requests, #121.
+- **#123:** Upstream requests.
+- **#124:** An upstream request.
+- **#125:** Upstream requests.
+- **#126:** Upstream requests.
+- **#127:** Upstream requests.
+- **#128:** Upstream requests (text) first; an upstream request (upload); an upstream request (Drive); an upstream request (K15 search).
+- **#129:** Upstream requests.
+- **#130:** Upstream requests.
+- **#131:** An upstream request.
+- **#137:** An upstream request.
+- **#138:** An upstream request.
+- **#141:** An upstream request and a privacy review.
+- **#147:** Upstream requests, PR #153 (`member-roles`).
+- **#148:** Upstream requests, PR #153 (`spend-caps`).
 
 ## Lanes and file ownership (client)
 
@@ -161,11 +161,11 @@ No two parallel lanes edit the same file. Each shared file below has exactly one
 | A certificate trust bug lowers TLS for other hosts (#112) | Medium × high | CA or SPKI pin per origin, never the leaf; trusted native confirmation; a test that other origins are unchanged; security review |
 | The browser sign-in leg cannot be pinned (#112) | High × medium | Require an OS or MDM-installed CA (#139) and say so; never ask the person to click through |
 | An isolated app escapes its frame (#113–#116) | Medium × high | Reuse the #85 and #93 escape probes per OS; Security QA before each platform is enabled |
-| A refund is decided by app content, the wrong person, or twice (#119) | Low × high | Host-rendered controls; enabled only with dewee#3397; idempotency; recheck at the side effect |
-| A workspace-reviewed package is shown as official (#113, #117) | Medium × medium | Review record with reviewer role (dewee#3416, served by dewee#3390); a test per surface |
-| A Google connection activates for the wrong person (#118, #128) | Low × high | `pending_confirmation` and a same-user authenticated confirm with a TTL (dewee#3395); the client shows "Connect <google email>?" and tests expiry, a different user, and a confirm after sign-out or a workspace switch |
+| A refund is decided by app content, the wrong person, or twice (#119) | Low × high | Host-rendered controls; enabled only once the upstream refund adapter lands; idempotency; recheck at the side effect |
+| A workspace-reviewed package is shown as official (#113, #117) | Medium × medium | Review record with reviewer role (an upstream request, served by an upstream request); a test per surface |
+| A Google connection activates for the wrong person (#118, #128) | Low × high | `pending_confirmation` and a same-user authenticated confirm with a TTL (an upstream request); the client shows "Connect <google email>?" and tests expiry, a different user, and a confirm after sign-out or a workspace switch |
 | An undo window has a client-side race (#124, #137) | Medium × medium | The server owns the window; there is no client delay |
-| Metrics computed in the client (#127) | Medium × medium | Server-computed (dewee#3403, dewee#3418); a test that the client does no arithmetic |
+| Metrics computed in the client (#127) | Medium × medium | Server-computed (upstream requests); a test that the client does no arithmetic |
 | Upstream issues are slow or reshaped (U-C) | High × medium | Features stay gated; nothing counts as done on fixtures |
 | Collisions with in-flight PRs | High × low | One owner per shared file; the rules above |
 
@@ -195,24 +195,24 @@ Every slice ships dark. To roll back, turn off the server child flag (the kill s
 All four owner questions are answered and recorded under D23 in DECISIONS.md.
 
 1. **Board 28 headline (#127):** "Dùng câu trung tính (Recommended)". A neutral line that matches current pricing: one license per workspace, model costs paid through the customer's own provider.
-2. **Official business apps (#118):** "Google Calendar + Sheets". The calendar uses Google Calendar; stock and orders use Google Sheets (dewee#3395).
-3. **Package review (#113, #117):** "Cả hai". The Dewee team reviews the official catalog; a workspace admin reviews that workspace's private catalog. The review record names the reviewer role, and an admin-reviewed package is never shown as official (dewee#3416, dewee#3390, dewee#3233).
-4. **Google OAuth (#118, #128):** "Cả hai". The hosted service uses Dewee's Google app, starting with Calendar and the least sensitive scopes; Drive and Sheets on that app wait for Google's verification, and until then hosted workspaces may bring their own client. Self-hosted deployments and workspaces may bring their own client, stored in the vault and set up only by an owner or admin in the console (dewee#3395, dewee#3388).
+2. **Official business apps (#118):** "Google Calendar + Sheets". The calendar uses Google Calendar; stock and orders use Google Sheets (an upstream request).
+3. **Package review (#113, #117):** "Cả hai". The Dewee team reviews the official catalog; a workspace admin reviews that workspace's private catalog. The review record names the reviewer role, and an admin-reviewed package is never shown as official (upstream requests).
+4. **Google OAuth (#118, #128):** "Cả hai". The hosted service uses Dewee's Google app, starting with Calendar and the least sensitive scopes; Drive and Sheets on that app wait for Google's verification, and until then hosted workspaces may bring their own client. Self-hosted deployments and workspaces may bring their own client, stored in the vault and set up only by an owner or admin in the console (upstream requests).
    - The owner also said: "Mở connector theo đúng phạm vi này, không để chúng tắt tối." The connectors are built for real and enabled within this scope, not left dark: staging first, then production with the owner's go.
 
 ## Coordinator decisions (2026-12-02, under the owner's delegation)
 
 Recorded under D23 in DECISIONS.md.
 
-- **Crash reports (#141):** only to the server's own Gateway (dewee#3415), opt-in only, scrubbed on the device first; local export is the fallback; no third-party processor.
+- **Crash reports (#141):** only to the server's own Gateway (an upstream request), opt-in only, scrubbed on the device first; local export is the fallback; no third-party processor.
 - **Notes and kanban apps (#118):** notes use Dewee knowledge documents; the kanban app uses workspace tasks.
-- **Google OAuth app (dewee#3395):** an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup.
-- **Google connection confirm (dewee#3395, dewee#3388):** every Google connection, personal and shared, is `pending_confirmation` until the same user confirms it through an authenticated request within a TTL. #118 (Calendar and Sheets) and #128 (Drive) render the pending state with a "Connect <google email>?" confirm and the expiry, and call the confirm through the relay.
+- **Google OAuth app (an upstream request):** an owner prerequisite. The owner approved a temporary staging app, to be rotated later; it is pending owner setup.
+- **Google connection confirm (upstream requests):** every Google connection, personal and shared, is `pending_confirmation` until the same user confirms it through an authenticated request within a TTL. #118 (Calendar and Sheets) and #128 (Drive) render the pending state with a "Connect <google email>?" confirm and the expiry, and call the confirm through the relay.
 
 ## Owner prerequisites and open items
 
-- **Prerequisite:** a registered Google Cloud OAuth app for Dewee's hosted service. Upstream has no Google connector for Calendar, Drive or Sheets today; tracked on dewee#3395. A temporary staging app is approved, pending owner setup. Bring-your-own clients do not wait for it.
-- **Open:** dewee#3232 and dewee#3234 have named delivery lanes (G5a for dewee#3232, G7 for dewee#3234) but no claim yet. #118, #121 and the upload half of #128 cannot finish until they are claimed and merged.
+- **Prerequisite:** a registered Google Cloud OAuth app for Dewee's hosted service. Upstream has no Google connector for Calendar, Drive or Sheets today; tracked on an upstream request. A temporary staging app is approved, pending owner setup. Bring-your-own clients do not wait for it.
+- **Open:** The upstream MCP conformance and Apps bridge request and the upstream attachments request have named delivery lanes (G5a and G7 respectively) but no claim yet. #118, #121 and the upload half of #128 cannot finish until they are claimed and merged.
 
 ## Assumptions
 
