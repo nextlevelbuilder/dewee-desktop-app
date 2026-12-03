@@ -30,6 +30,7 @@ def loopback(addr):
 def parse(path):
     prog = {}
     per = {}
+    execs = {}
     unix = 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
@@ -45,6 +46,7 @@ def parse(path):
                     if name.startswith("python") and e.group(2) and not e.group(2).startswith("-"):
                         name = os.path.basename(e.group(2))
                     prog[pid] = name
+                    execs[name] = execs.get(name, 0) + 1
                 continue
             if call in ("clone", "clone3", "fork", "vfork"):
                 # Threads and forked children inherit the name until they exec.
@@ -74,7 +76,7 @@ def parse(path):
                 s["offbox_endpoints"].add(f"{addr}:{port}")
     out = {k: {"pids": sorted(v["pids"]), "loopback_calls": v["loopback"], "offbox_calls": v["offbox"],
                "offbox_endpoints": sorted(v["offbox_endpoints"]), "dns_lookups": v["dns_lookups"]} for k, v in sorted(per.items())}
-    return out, unix
+    return out, unix, execs
 
 
 def main():
@@ -84,14 +86,15 @@ def main():
     ap.add_argument("--control-image", default="curl")
     ap.add_argument("log")
     a = ap.parse_args()
-    ctl, _ = parse(a.control_log)
+    ctl, _, _ = parse(a.control_log)
     c = ctl.get(a.control_image, {})
     control_ok = c.get("offbox_calls", 0) > 0 and c.get("dns_lookups", 0) > 0
-    per, unix = parse(a.log)
+    per, unix, execs = parse(a.log)
     result = {
         "method": "strace -f over the whole run: execve, connect, sendto, sendmsg, bind; AF_INET/AF_INET6 attributed to the exec'd program",
         "positive_control": {"image": a.control_image, "offbox_calls": c.get("offbox_calls", 0), "dns_lookups": c.get("dns_lookups", 0), "passed": control_ok},
         "local_ipc_calls": unix,
+        "programs_started": dict(sorted(execs.items())),
         "per_program": per,
     }
     with open(a.out, "w", encoding="utf-8") as f:

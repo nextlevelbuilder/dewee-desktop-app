@@ -161,6 +161,48 @@ def wait_gone(pids, timeout):
     return [p for p in pids if alive(p)]
 
 
+def group_members(pgid):
+    """Live members of a process group (zombies excluded), via ps."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return [-1]
+    pids = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == str(pgid) and not parts[2].startswith("Z"):
+            pids.append(int(parts[0]))
+    return pids
+
+
+def wait_group_empty(pgid, timeout):
+    """Polls until no process is left in the group: the job-wide check of the
+    Windows harness, since every child here runs in the session it was started in."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return []
+        except PermissionError:
+            pass
+        if not group_members(pgid):
+            return []
+        time.sleep(0.001)
+    return group_members(pgid)
+
+
+REFUSAL_CODES = {"out_of_scope", "no_grant", "modal_blocked", "element_disabled", "stale", "stopped"}
+
+
+def tally_codes(replies):
+    codes = {}
+    for r in replies:
+        c = "ok" if r["ok"] else r.get("err")
+        codes[c] = codes.get(c, 0) + 1
+    return codes
+
+
 def ready(p, timeout=30):
     r = p.wait_for(timeout, lambda v: v.get("ev") == "ready")
     if r is None:
@@ -266,7 +308,7 @@ def subsup():
 def kill_path(n):
     out = {"mechanism": {}}
     # K1: kill the provider's process group (its own session), until the group is empty.
-    k1, surv1 = [], 0
+    k1, surv1, k1_procs = [], 0, 0
     for _ in range(n(20)):
         d = Proc(PROVIDER["argv"], new_session=True)
         ready(d)
@@ -274,13 +316,14 @@ def kill_path(n):
         t0 = time.perf_counter()
         os.killpg(d.pid, signal.SIGKILL)
         d.p.wait()
-        left = wait_gone(pids, 5)
+        left = wait_group_empty(d.pid, 5)
         k1.append((time.perf_counter() - t0) * 1000)
         surv1 += len(left)
-    out["k1_kill_process_group"] = {"trials": len(k1), "latency": latency_summary(k1), "survivors": surv1}
-    out["mechanism"]["k1"] = "killpg(SIGKILL) of the provider's own session"
+        k1_procs = max(k1_procs, len(pids))
+    out["k1_kill_process_group"] = {"trials": len(k1), "latency": latency_summary(k1), "survivors": surv1, "max_known_processes": k1_procs}
+    out["mechanism"]["k1"] = "killpg(SIGKILL) of the provider's own session; survivors are any live member of that process group"
     # K2: supervisor death with a fixture and the provider under it.
-    k2, surv2 = [], 0
+    k2, surv2, k2_procs = [], 0, 0
     for _ in range(n(40)):
         s = Proc([sys.executable, os.path.abspath(__file__), "--subsup"] + provider_args(sys.argv), new_session=True)
         r = s.wait_for(120, lambda v: v.get("ev") == "subsup")
@@ -290,18 +333,26 @@ def kill_path(n):
         t0 = time.perf_counter()
         os.kill(s.pid, signal.SIGKILL)
         s.p.wait()
-        left = wait_gone(pids, 10)
+        left = wait_group_empty(s.pid, 10)
         k2.append((time.perf_counter() - t0) * 1000)
         surv2 += len(left)
+        k2_procs = max(k2_procs, len(pids) + 1)
         for p in left:
-            os.kill(p, signal.SIGKILL)
-    out["k2_supervisor_death"] = {"trials": len(k2), "latency": latency_summary(k2), "survivors": surv2}
-    out["mechanism"]["k2"] = ("PR_SET_PDEATHSIG(SIGKILL) on every child" if LINUX else
-                              "no parent-death signal on macOS: children exit on stdin EOF when the supervisor's pipes close")
+            try:
+                os.kill(p, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    out["k2_supervisor_death"] = {"trials": len(k2), "latency": latency_summary(k2), "survivors": surv2, "provider_in_dying_group": True,
+                                  "max_known_processes": k2_procs}
+    direct = ("PR_SET_PDEATHSIG(SIGKILL) on the sub-supervisor's direct children" if LINUX else
+              "no parent-death signal on macOS: the sub-supervisor's children exit on stdin EOF when its pipes close")
+    if PROVIDER["kind"] == "cua":
+        direct += "; cua-driver is a grandchild with no parent-death signal and exits when the adapter's pipes close"
+    out["mechanism"]["k2"] = direct + "; survivors are any live member of the sub-supervisor's process group"
     # K3: stdin EOF watchdog.
     k3, surv3 = [], 0
     for _ in range(n(10)):
-        d = Proc(PROVIDER["argv"])
+        d = Proc(PROVIDER["argv"], new_session=True)
         ready(d)
         pids = [d.pid] + start_provider(d)
         t0 = time.perf_counter()
@@ -312,12 +363,16 @@ def kill_path(n):
             d.p.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-        left = wait_gone(pids, 5)
+        left = wait_group_empty(d.pid, 5)
         k3.append((time.perf_counter() - t0) * 1000)
         surv3 += len(left)
         for p in left:
-            os.kill(p, signal.SIGKILL)
+            try:
+                os.kill(p, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     out["k3_stdin_watchdog"] = {"trials": len(k3), "latency": latency_summary(k3), "survivors": surv3}
+    out["mechanism"]["k3"] = "close the provider's stdin; survivors are any live member of its process group"
     out["passed"] = surv1 + surv2 + surv3 == 0
     return out
 
@@ -417,33 +472,39 @@ def session(n, decoy_on, results):
     # Negatives.
     neg = {}
     b_before = b.state()
-    refused = sum(1 for _ in range(n(20)) if not d.req({"op": "set_value", "window_pid": b.pid, "text": "nope"})["ok"])
-    neg["n1_other_process"] = {"refused": refused, "n": n(20), "other_fixture_changed": b.state().get("text") != b_before.get("text")}
+    replies = [d.req({"op": "set_value", "window_pid": b.pid, "text": "nope"}) for _ in range(n(20))]
+    neg["n1_other_process"] = {"refused": sum(1 for r in replies if not r["ok"] and r.get("err") in REFUSAL_CODES), "n": n(20),
+                               "codes": tally_codes(replies), "other_fixture_changed": b.state().get("text") != b_before.get("text")}
     a.p.line("open_modal")
     a.p.wait_for(5, lambda v: v.get("ev") == "modal_open")
     time.sleep(0.3)
     sub0 = a.state()["submits"]
-    refused = sum(1 for _ in range(n(20)) if not d.req({"op": "invoke", "target": "102"})["ok"])
+    guarded = [d.req({"op": "invoke", "target": "102"}) for _ in range(n(20))]
+    time.sleep(0.3)
     landed_guarded = a.state()["submits"] - sub0
-    raw_acc, sub1 = 0, a.state()["submits"]
-    for _ in range(n(20)):
-        raw_acc += 1 if d.req({"op": "invoke", "target": "102", "bypass_guard": True})["ok"] else 0
+    sub1 = a.state()["submits"]
+    raw = [d.req({"op": "invoke", "target": "102", "bypass_guard": True}) for _ in range(n(20))]
+    raw_acc = sum(1 for r in raw if r["ok"])
     time.sleep(0.3)
     raw_landed = a.state()["submits"] - sub1
     a.p.line("close_modal")
     a.p.wait_for(5, lambda v: v.get("ev") == "modal_closed")
-    neg["n3_modal_guarded"] = {"refused": refused, "n": n(20), "landed": landed_guarded}
-    neg["n3_raw_provider_under_modal"] = {"accepted": raw_acc, "landed": raw_landed, "n": n(20)}
-    stale_refused, stale_landed = 0, 0
+    neg["n3_modal_guarded"] = {"refused": sum(1 for r in guarded if not r["ok"] and r.get("err") in REFUSAL_CODES), "n": n(20),
+                               "codes": tally_codes(guarded), "landed": landed_guarded}
+    neg["n3_raw_provider_under_modal"] = {"accepted": raw_acc, "landed": raw_landed, "n": n(20), "codes": tally_codes(raw)}
+    if PROVIDER["kind"] == "cua":
+        neg["n3_note"] = "the Cua adapter has no modal guard and ignores bypass_guard: both rows are Cua's own behaviour"
+    stale_refused, stale_landed, stale_replies = 0, 0, []
     for i in range(n(20)):
         d.req({"op": "cache_edit"})
         a.p.line("recreate_edit")
         a.p.wait_for(5, lambda v: v.get("ev") == "recreated")
         t = f"stale {i}"
         r = d.req({"op": "set_value", "use_cached": True, "text": t})
-        stale_refused += 0 if r["ok"] else 1
+        stale_replies.append(r)
+        stale_refused += 1 if (not r["ok"] and r.get("err") in REFUSAL_CODES) else 0
         stale_landed += 1 if a.state().get("text") == t else 0
-    neg["n4_stale_element"] = {"refused": stale_refused, "landed": stale_landed, "n": n(20)}
+    neg["n4_stale_element"] = {"refused": stale_refused, "landed": stale_landed, "n": n(20), "codes": tally_codes(stale_replies)}
     results["negatives"] = neg
 
     # Stop under load: cooperative stop latency; then the explicit clear.

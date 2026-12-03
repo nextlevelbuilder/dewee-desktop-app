@@ -613,7 +613,7 @@ mod win {
     /// process list was taken). Windows keeps a child's parent pid after the parent
     /// exits and reuses pids, so an older process whose parent pid merely equals a
     /// reused number is not counted. Returns (pid, image name).
-    fn live_children_of(parents: &[u32], since_us: u64) -> Vec<(u32, String)> {
+    fn live_children_of(parents: &[u32], since_us: u64, excluded: &mut Vec<Value>) -> Vec<(u32, String)> {
         use windows::Win32::Foundation::FILETIME;
         use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
         use windows::Win32::System::Threading::{GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -632,9 +632,15 @@ mod win {
                         if ok { (((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64) / 10 } else { u64::MAX }
                     });
                     // A process we cannot open is counted, so an unreadable one is not hidden.
+                    let n = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                    let image = String::from_utf16_lossy(&pe.szExeFile[..n]);
                     if created_us.map_or(true, |t| t >= since_us) {
-                        let n = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
-                        out.push((pe.th32ProcessID, String::from_utf16_lossy(&pe.szExeFile[..n])));
+                        out.push((pe.th32ProcessID, image));
+                    } else {
+                        // Recorded so the exclusion can be audited: an older process
+                        // whose parent pid is a reused number.
+                        excluded.push(json!({"pid": pe.th32ProcessID, "image": image, "parent_pid": pe.th32ParentProcessID,
+                            "created_before_trial_by_ms": created_us.map(|t| (since_us.saturating_sub(t)) as f64 / 1000.0)}));
                     }
                 }
                 more = Process32NextW(snap, &mut pe).is_ok();
@@ -670,6 +676,7 @@ mod win {
         let sub_args: Vec<String> = std::iter::once("--subsup".to_string()).chain(prov.args()).collect();
         let sub_refs: Vec<&str> = sub_args.iter().map(String::as_str).collect();
         let mut k2_orphan_names: Vec<String> = Vec::new();
+        let mut k2_excluded: Vec<Value> = Vec::new();
         for _ in 0..40 {
             let trial_start = now_us();
             let mut s = Proc::spawn("harness", &sub_refs, None)?;
@@ -699,7 +706,7 @@ mod win {
             let _ = s.child.wait();
             let mut parents = pids.clone();
             parents.push(s.pid());
-            let orphans = live_children_of(&parents, trial_start);
+            let orphans = live_children_of(&parents, trial_start, &mut k2_excluded);
             k2_orphans += orphans.len();
             k2_orphan_names.extend(orphans.iter().map(|(_, n)| n.clone()));
             k2_survivors += alive + orphans.len();
@@ -725,7 +732,8 @@ mod win {
             "survivor_check": "every process id in the job (JobObjectBasicProcessIdList) after the kill; K2 also counts live children of those processes",
             "k1_terminate_job": {"trials": 20, "latency": latency_summary(&k1), "survivors": k1_survivors, "max_processes_in_job": k1_max_procs},
             "k2_supervisor_death": {"trials": 40, "provider_in_dying_job": true, "latency": latency_summary(&k2), "survivors": k2_survivors,
-                "untracked_children_alive": k2_orphans, "untracked_children_images": k2_orphan_names, "max_processes_in_job": k2_max_procs},
+                "untracked_children_alive": k2_orphans, "untracked_children_images": k2_orphan_names,
+                "excluded_older_processes_with_reused_parent_pid": k2_excluded, "max_processes_in_job": k2_max_procs},
             "k3_stdin_watchdog": {"trials": 10, "latency": latency_summary(&k3), "survivors": k3_survivors, "max_processes_in_job": k3_max_procs},
             "passed": k1_survivors + k2_survivors + k3_survivors == 0,
         }))
