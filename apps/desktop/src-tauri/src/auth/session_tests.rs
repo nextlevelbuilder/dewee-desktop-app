@@ -2101,7 +2101,10 @@ fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
     // An older server gives no reason: the refusal is still final, with the code alone.
     let bare = map_api_error(&refused(None), true);
     assert_eq!(bare.retryable, Some(false));
-    assert_eq!(bare.details, Some(json!({ "relay_code": "media_type_refused", "status": 415 })));
+    assert_eq!(
+        bare.details,
+        Some(json!({ "relay_code": "media_type_refused", "status": 415 }))
+    );
 }
 
 #[test]
