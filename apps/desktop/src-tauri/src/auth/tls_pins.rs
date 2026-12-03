@@ -6,8 +6,10 @@
 //! - An administrator's pins come from the managed policy (`auth::managed`), at each start.
 //!   They are never written to the file, and nothing in the app removes them.
 //! - The person's pins live in `tls-pins.json` in the app data folder, which only the host
-//!   writes. Editing that file can only remove pins (back to the operating system's trust)
-//!   or narrow trust further, so it is not kept in the secure store. A file that cannot be
+//!   writes. Editing that file can remove pins (back to the operating system's trust), or
+//!   add a CA the operating system already trusts to an origin's set, which widens that
+//!   set; it can never add trust beyond the operating system's. Anything that can edit the
+//!   file can also delete it, so it is not kept in the secure store. A file that cannot be
 //!   read or is not valid applies none of its pins, and says so in the log.
 //! - The build decides first: without the `tls-pinning` feature no pin is applied, and a
 //!   managed pin is reported as not enforced by this version.

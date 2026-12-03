@@ -335,7 +335,7 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
   - or it cannot be read.
 
   Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. Until the sign-in screen can show the administrator's message, the reason is only in the log.
-- **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. The line never includes a pin. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
+- **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. That start-up line never includes a pin; the certificate pin lines below name pin hashes, which are public values, and no screen or command shows them. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
 - **Not yet.** The sign-in screen does not show the preset yet. The "set by your organization" states, the locked server choice and the administrator's message come with a native command after the shared desktop files are free. Until then, a locked device shows the general sign-in error for another server.
 - **Verified so far.** In CI, each runner has the policy written in four ways, and the real reader reads each one:
   1. where a person can write it, which is not read;
@@ -357,8 +357,8 @@ A pin narrows trust for one server origin: its chain must pass the operating sys
   - The organization's pins for its `ServerOrigin` win. The person's pins for that server are not applied, and nothing in the app removes the organization's pins.
   - With `AllowUserCertificateTrust` false, or a policy that cannot be used, none of the person's pins are applied.
   - When the server's capability read reports `tls_server_trust` as `off`, the person's pins for that server are removed, and its connections are then checked by the operating system alone. An organization's pins stay.
-- **The person's pins** live in `tls-pins.json` in the app data folder, and only the host writes it. The file holds at most 20 origins, each with 1 to 3 pins, a CA subject and the time it was pinned. A file that cannot be read or is not valid applies none of its pins, and the log says so. Editing the file can only remove pins or narrow trust further, so it is not kept in the secure store. This change has no screen that adds a pin yet.
-- **Log.** Each decision (applied, not applied and why, removed, sign-in stopped) is one line in `desktop.log`, naming the origin and the pin hashes. No line holds key material or a certificate.
+- **The person's pins** live in `tls-pins.json` in the app data folder, and only the host writes it. The file holds at most 20 origins, each with 1 to 3 pins, a CA subject and the time it was pinned. A file that cannot be read or is not valid applies none of its pins, and the log says so. Editing the file can remove pins, or add a CA the operating system already trusts to an origin's set, which widens that set; it can never add trust beyond the operating system's. Anything that can edit the file can also delete it, so it is not kept in the secure store. This change has no screen that adds a pin yet.
+- **Log.** Each decision (applied, not applied and why, removed, sign-in stopped) is one line in `desktop.log`, naming the origin and the pin hashes (SHA-256 of a CA's public key, a public value). No line holds key material or a certificate, and pin hashes are never shown on screen or returned by a command.
 
 ## Native commands
 
