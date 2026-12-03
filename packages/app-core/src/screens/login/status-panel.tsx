@@ -1,5 +1,5 @@
 import { Avatar, Button, Chip, Skeleton } from "@dewee/ui";
-import { type Ref, useId, useRef } from "react";
+import { type Ref, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { formatCountdown, useSecondsLeft } from "../../features/start/countdown";
 import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
@@ -135,6 +135,61 @@ export function HandoffCard({
   );
 }
 
+/**
+ * Keeps keyboard focus in `card` when what held it goes away: a row or dialog a reload
+ * unmounted, or the Try again button once the list loads. Focus that was inside the card
+ * and is now nowhere moves to `heading`. Focus the person moved elsewhere stays there.
+ */
+function useFocusKeptIn(card: RefObject<HTMLElement | null>, heading: RefObject<HTMLElement | null>) {
+  const inside = useRef(false);
+  // What lost focus to nowhere and is not yet settled. Settled by the next render or
+  // microtask, whichever comes first, never by a timer a render could overtake.
+  const left = useRef<Node | null>(null);
+  const settle = useCallback(() => {
+    const from = left.current;
+    if (!from) return;
+    left.current = null;
+    // Still attached: the person blurred it. Detached: lost with the element that held it.
+    inside.current = !from.isConnected;
+  }, []);
+  useEffect(() => {
+    const el = card.current;
+    if (!el) return;
+    const onIn = () => {
+      left.current = null;
+      inside.current = true;
+    };
+    const onOut = (e: FocusEvent) => {
+      const to = e.relatedTarget;
+      if (to instanceof Node) {
+        left.current = null;
+        inside.current = el.contains(to);
+        return;
+      }
+      // The window lost focus; the card's element keeps it, so nothing changed here.
+      if (!document.hasFocus()) return;
+      // Some engines report removing the focused element as a focusout while it is still
+      // attached, so whether this was a blur is known only after the current render.
+      left.current = e.target instanceof Node ? e.target : null;
+      if (!left.current) inside.current = false;
+      else queueMicrotask(settle);
+    };
+    el.addEventListener("focusin", onIn);
+    el.addEventListener("focusout", onOut);
+    return () => {
+      el.removeEventListener("focusin", onIn);
+      el.removeEventListener("focusout", onOut);
+    };
+  }, [card, settle]);
+  useLayoutEffect(() => {
+    settle();
+    if (!inside.current) return;
+    const now = document.activeElement;
+    if (now && now !== document.body && now.isConnected) return;
+    heading.current?.focus();
+  });
+}
+
 export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const t = useT(loginMessages);
   const ts = useT(startMessages);
@@ -149,6 +204,8 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const lockedNote = allowed ? t("accountLocked", { host: allowed.host }) : t("accountLockedNone");
   const lockedNoteId = useId();
   const heading = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  useFocusKeptIn(card, heading);
   const { adapter } = useSignInAdapter();
   const removals = useAccountRemovals({
     adapter,
@@ -160,9 +217,9 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   // A removed account leaves at once; the reload keeps the other rows until its list arrives.
   const listed = signIn.accounts?.filter((a) => removals.shown(a.id)) ?? null;
   return (
-    <div className="card pad col">
+    <div ref={card} className="card pad col">
       <div className="row">
-        {/* Focus lands here once a removed account's row is gone. */}
+        {/* Focus lands here once what held it in this card is gone. */}
         <div ref={heading} tabIndex={-1} className="eyebrow grow">
           {platform === "desktop" ? t("accounts") : t("accountsBrowser")}
         </div>
