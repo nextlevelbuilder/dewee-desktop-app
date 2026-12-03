@@ -254,8 +254,9 @@ pub(crate) fn guard(app: &AppHandle) {
     macos::install(app);
     #[cfg(windows)]
     windows::install(app);
+    // Control run: the Linux hold is off.
     #[cfg(target_os = "linux")]
-    linux::install(app);
+    let _ = (app, linux::install);
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     let _ = app;
 }
