@@ -128,7 +128,8 @@ pub struct Rule {
 /// layer can narrow but never widen an earlier one.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PolicyLayer {
-    /// The mode this layer requires, if it sets one.
+    /// The mode this layer requires, if it sets one. A layer without a mode adds only
+    /// its rules; it does not impose the default mode on layers that set one.
     pub mode: Option<GovernanceMode>,
     /// How this layer treats unknown risk.
     pub unknown_risk: UnknownRisk,
@@ -190,10 +191,11 @@ fn baseline(mode: GovernanceMode, req: &PolicyRequest, unknown: UnknownRisk) -> 
 
 /// Evaluates `req` against every layer of `policy` and returns the strictest verdict.
 ///
-/// Each layer's mode gives a baseline for the request's risk (a layer without a mode uses
-/// [`GovernanceMode::Adaptive`], the proposed default), each matching rule adds its
-/// restriction, and the maximum wins: deny overrides everything, and the strictest
-/// approval requirement applies. A policy with no layers is unknown and denies.
+/// Every mode set by any layer gives a baseline for the request's risk; when no layer sets
+/// a mode, [`GovernanceMode::Adaptive`], the proposed default, gives it once. A layer
+/// without a mode contributes only its rules. Each matching rule adds its restriction,
+/// and the maximum wins: deny overrides everything, and the strictest approval
+/// requirement applies. A policy with no layers is unknown and denies.
 pub fn evaluate(policy: &Policy, req: &PolicyRequest) -> Verdict {
     if policy.layers.is_empty() {
         return Verdict::Deny;
@@ -205,20 +207,20 @@ pub fn evaluate(policy: &Policy, req: &PolicyRequest) -> Verdict {
         .map(|l| l.unknown_risk)
         .max()
         .unwrap_or_default();
-    policy
+    let set_modes: Vec<GovernanceMode> = policy.layers.iter().filter_map(|l| l.mode).collect();
+    let modes = if set_modes.is_empty() {
+        vec![GovernanceMode::default()]
+    } else {
+        set_modes
+    };
+    let baselines = modes.into_iter().map(|m| baseline(m, req, unknown));
+    let rules = policy
         .layers
         .iter()
-        .flat_map(|layer| {
-            let base = baseline(layer.mode.unwrap_or_default(), req, unknown);
-            let rules = layer
-                .rules
-                .iter()
-                .filter(|r| r.when.matches(req))
-                .map(|r| Verdict::from(r.then));
-            std::iter::once(base).chain(rules)
-        })
-        .max()
-        .unwrap_or(Verdict::Deny)
+        .flat_map(|layer| layer.rules.iter())
+        .filter(|r| r.when.matches(req))
+        .map(|r| Verdict::from(r.then));
+    baselines.chain(rules).max().unwrap_or(Verdict::Deny)
 }
 
 /// PROPOSAL: who answered a trusted approval prompt.
@@ -425,6 +427,38 @@ mod tests {
                 evaluate(&explicit, &req(risk))
             );
         }
+    }
+
+    #[test]
+    fn a_rules_only_layer_does_not_impose_the_default_mode() {
+        let mut r = req(Risk::High);
+        r.within_session_grant = true;
+        let rules_only = PolicyLayer {
+            rules: vec![Rule {
+                when: Matcher {
+                    risk: Some(Risk::Critical),
+                    ..Default::default()
+                },
+                then: Restriction::Deny,
+            }],
+            ..Default::default()
+        };
+        for layers in [
+            vec![rules_only.clone(), mode(GovernanceMode::Session)],
+            vec![mode(GovernanceMode::Session), rules_only.clone()],
+            vec![PolicyLayer::default(), mode(GovernanceMode::Session)],
+        ] {
+            assert_eq!(evaluate(&policy(layers), &r), Verdict::Allow);
+        }
+        // Its rules still apply.
+        let critical = req(Risk::Critical);
+        let p = policy(vec![rules_only, mode(GovernanceMode::Session)]);
+        assert_eq!(evaluate(&p, &critical), Verdict::Deny);
+        // With no mode anywhere, adaptive applies.
+        assert_eq!(
+            evaluate(&policy(vec![PolicyLayer::default()]), &r),
+            Verdict::Ask
+        );
     }
 
     #[test]
