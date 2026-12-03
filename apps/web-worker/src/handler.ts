@@ -444,7 +444,8 @@ function relayResponse(upstream: Response): Response {
   }
   if (!known) {
     void upstream.body?.cancel();
-    // The client API answers a plain 404 when it is switched off on this server.
+    // A page 404: no route of the client API matched (an older server). A switched-off client
+    // API and a lost membership answer JSON `not_found` instead, which is relayed as is.
     if (upstream.status === 404)
       return errorResponse(404, "client_api_unavailable", "Sign-in for this app is not available on this server.");
     return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
@@ -452,6 +453,45 @@ function relayResponse(upstream: Response): Response {
   const headers = new Headers({ "content-type": type, "cache-control": "no-store" });
   if (retryHint) headers.set("retry-after", retryHint);
   return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+/**
+ * Relays the capability read. An older server without the route may answer it with a page (a
+ * success status, a body, and a content type that is not JSON); that says the route is missing,
+ * so the browser gets `client_api_unavailable`, the code a page 404 gets, and the app keeps its
+ * chat as before the route existed. It is never `not_found`: the server answers a lost membership
+ * with that, and that must stay closed. An empty success answer is an unexpected answer.
+ */
+async function capabilitiesResponse(upstream: Response): Promise<Response> {
+  const type = upstream.headers.get("content-type") ?? "";
+  if (upstream.ok && !/^application\/json\b/i.test(type)) {
+    if (!(await startsWithContent(upstream))) {
+      return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+    }
+    return errorResponse(404, "client_api_unavailable", "This server does not report what it offers.");
+  }
+  return relayResponse(upstream);
+}
+
+/**
+ * True when `res` has a body with anything but whitespace. Reads only until the first such byte
+ * (a page shows it in its first chunk) and drops the rest, never the whole page.
+ */
+async function startsWithContent(res: Response): Promise<boolean> {
+  const reader = res.body?.getReader();
+  if (!reader) return false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      const bytes: Uint8Array = value;
+      if (bytes.some((b) => b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d)) return true;
+    }
+  } catch {
+    return false;
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
 }
 
 /** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
@@ -533,5 +573,12 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   }
   if (!upstream) return upstreamUnavailable();
   if (upstream.status >= 500) console.warn(JSON.stringify({ event: "bff.relay", op: op.name, status: upstream.status }));
-  return forAccount(op.name === "workspaces" ? await workspacesResponse(upstream, session) : relayResponse(upstream), account);
+  return forAccount(
+    op.name === "workspaces"
+      ? await workspacesResponse(upstream, session)
+      : op.name === "capabilities"
+        ? await capabilitiesResponse(upstream)
+        : relayResponse(upstream),
+    account,
+  );
 }

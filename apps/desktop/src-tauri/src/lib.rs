@@ -239,6 +239,7 @@ pub fn run() {
             auth_commands::auth_sign_out,
             auth_commands::client_workspaces,
             auth_commands::client_agents,
+            auth_commands::client_capabilities,
             auth_commands::client_sessions,
             auth_commands::client_history,
             auth_commands::client_cancel,

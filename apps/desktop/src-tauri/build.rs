@@ -12,6 +12,7 @@ const COMMANDS: [&str; 18] = [
     "auth_sign_out",
     "client_workspaces",
     "client_agents",
+    "client_capabilities",
     "client_sessions",
     "client_history",
     "client_cancel",

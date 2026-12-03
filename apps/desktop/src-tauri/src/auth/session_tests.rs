@@ -683,6 +683,48 @@ async fn switches_between_stored_accounts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_account() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let read = h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert_eq!(read["features"]["chat"]["state"], "on");
+    assert_eq!(
+        code(h.manager.capabilities("../x", None).await),
+        "INVALID_REQUEST"
+    );
+    // A page instead of JSON says the route is missing; the app keeps its chat as before.
+    h.server.with(|s| s.capabilities_page = Some(200));
+    let page = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(page.code, "UNAVAILABLE");
+    assert_eq!(page.details, Some(json!({ "relay_code": "not_json" })));
+    // An older server's 404 page carries no relay code, so the app reads it as a missing route.
+    h.server.with(|s| s.capabilities_page = Some(404));
+    let missing = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "", "status": 404 }))
+    );
+    h.server.with(|s| s.capabilities_page = None);
+    // The server's JSON `not_found` (a workspace this member is not in) keeps its relay code,
+    // which the app reads as no access, never as a missing route.
+    let gone = h.manager.capabilities("ws_other", None).await.unwrap_err();
+    assert_eq!(gone.code, "NOT_FOUND");
+    assert_eq!(
+        gone.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    // The surface switched off answers `client_unavailable`, which the app reads as off.
+    h.server.with(|s| s.gateway_on = false);
+    let off = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn relay_errors_keep_the_client_error_codes() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;

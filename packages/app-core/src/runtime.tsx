@@ -5,6 +5,7 @@ import {
   type Catalog,
   documentPreferences,
   type FeatureId,
+  type GateReason,
   type Locale,
   type PreferencesState,
   type Transport,
@@ -13,7 +14,7 @@ import {
 } from "@dewee/core";
 import { UiLocaleContext } from "@dewee/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
 import type { PwaHost } from "./shell/pwa";
 
@@ -69,8 +70,28 @@ export function useT<K extends string>(catalog: Catalog<K>) {
   return useMemo(() => (key: K, vars?: Vars) => translate(catalog, locale, key, vars), [catalog, locale]);
 }
 
+const noSubscription = () => () => {};
+
+/** Follows the capability map, so a screen renders again when the server's read changes it. */
+function useCapabilitySubscription(capabilities: Capabilities): (listener: () => void) => () => void {
+  return useCallback((listener: () => void) => capabilities.subscribe?.(listener) ?? noSubscription(), [capabilities]);
+}
+
 export function useAvailability(feature: FeatureId): Availability {
-  return useRuntime().capabilities.get(feature);
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.get(feature));
+}
+
+/** Why `feature` is not live, when the map says (server-read maps do; fixed maps do not). */
+export function useGateReason(feature: FeatureId): GateReason | undefined {
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.reason?.(feature));
+}
+
+/** A number that changes whenever the capability map may have; for readers of several ids at once. */
+export function useCapabilityRevision(): number {
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.revision?.() ?? 0);
 }
 
 export function useConnectionState() {

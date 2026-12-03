@@ -120,6 +120,8 @@ function pickWorkspace(raw: unknown): string | null {
 
 export interface DesktopChat {
   request<T>(method: ClientMethod, params: unknown, options: RequestOptions): Promise<T>;
+  /** The workspace requests go to, as `request` resolves it; rejects when none is open. */
+  workspace(signal?: AbortSignal): Promise<string>;
   /** Follow the `agent` channel. */
   onAgent(listener: (payload: unknown) => void): () => void;
   /** The session changed: every running turn stops delivering, and says nothing more. */
@@ -274,6 +276,7 @@ export function createDesktopChat(
           throw new RpcError({ code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });
       }
     },
+    workspace,
     onAgent: (listener) => agentEvents.on(listener),
     cut,
     dispose() {
