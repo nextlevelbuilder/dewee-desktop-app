@@ -7,22 +7,33 @@
 # - apt retries each failed download (Acquire::Retries) and gives up on a connection that
 #   stops answering (Acquire::http::Timeout).
 # - A mirror that still answers but crawls is not caught by those options, so each attempt
-#   (update + install) is limited to APT_ATTEMPT_MINUTES (default 8). Normal installs take
-#   1-2 minutes.
+#   (update + install together) has one deadline, APT_ATTEMPT_MINUTES (default 7). Within
+#   it, `apt-get update` alone gets at most 2 minutes, and install gets what is left. Normal
+#   installs take 1.5-4 minutes.
 # - A timed-out or failed attempt is retried once, without the mirror apt preferred (on
 #   GitHub's Ubuntu images apt reads a list of mirrors and only moves on when one errors,
-#   not when it crawls). Archives already downloaded stay in the archive directory, so the
-#   retry continues where the first attempt stopped.
-# - With APT_ARCHIVES set, downloaded .deb files are kept in that directory (owned by the
-#   runner user), so a workflow can cache them between runs.
+#   not when it crawls).
+# - Every failure ends with an ::error:: line, including failures of this script's own
+#   steps.
+#
+# Worst case with the defaults, which the callers' 20-minute step limit must exceed:
+#   attempt 1          7 min + 30 s for timeout(1) to kill apt after its TERM
+#   dpkg --configure   2 min + 10 s
+#   attempt 2          7 min + 30 s
+#   total              17 min 10 s
 set -euo pipefail
+
+reported=0
+# set -e can stop the script anywhere (a failed tee or awk, a bad argument); say so in the
+# job's annotations rather than ending silently.
+trap 'status=$?; if [ "$status" -ne 0 ] && [ "$reported" -eq 0 ]; then echo "::error::apt-install.sh stopped with exit status $status before the packages were installed"; fi' EXIT
 
 if [ "$#" -eq 0 ]; then
   echo "usage: $0 <package>..." >&2
   exit 2
 fi
 
-minutes="${APT_ATTEMPT_MINUTES:-8}"
+minutes="${APT_ATTEMPT_MINUTES:-7}"
 # A limit of 0 would mean no limit to timeout(1), so it is refused too.
 case "$minutes" in
   '' | *[!0-9]* | 0*)
@@ -30,12 +41,13 @@ case "$minutes" in
     exit 2
     ;;
 esac
+attempt_seconds=$((minutes * 60))
+update_seconds=120
+if [ "$update_seconds" -gt "$attempt_seconds" ]; then
+  update_seconds=$attempt_seconds
+fi
 
 options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
-if [ -n "${APT_ARCHIVES:-}" ]; then
-  mkdir -p "$APT_ARCHIVES/partial"
-  options+=(-o "Dir::Cache::Archives=$APT_ARCHIVES")
-fi
 
 # Drops the mirror apt prefers from the runner's mirror list (APT_MIRROR_LIST overrides its
 # path), when another one remains.
@@ -53,26 +65,26 @@ skip_preferred_mirror() {
   printf '%s\n' "$ordered" | tail -n +2 | sudo tee "$list" >/dev/null
 }
 
+# One attempt: update, then install, under one deadline. Returns 124 when it runs out.
 attempt() {
-  sudo timeout --kill-after=30s "${minutes}m" apt-get "${options[@]}" update &&
-    sudo timeout --kill-after=30s "${minutes}m" apt-get "${options[@]}" install -y "$@"
+  local started=$SECONDS left
+  sudo timeout --kill-after=30s "${update_seconds}s" apt-get "${options[@]}" update || return
+  left=$((attempt_seconds - (SECONDS - started)))
+  if [ "$left" -le 0 ]; then
+    return 124
+  fi
+  sudo timeout --kill-after=30s "${left}s" apt-get "${options[@]}" install -y "$@"
 }
 
 for n in 1 2; do
   if [ "$n" -gt 1 ]; then
     # A limit reached while dpkg was unpacking can leave packages half configured.
-    sudo timeout 5m dpkg --configure -a || true
+    sudo timeout --kill-after=10s 2m dpkg --configure -a || true
     skip_preferred_mirror
   fi
   status=0
   attempt "$@" || status=$?
   if [ "$status" -eq 0 ]; then
-    if [ -n "${APT_ARCHIVES:-}" ]; then
-      # Drop versions the mirror no longer offers, so a cache of this directory does not grow.
-      sudo apt-get "${options[@]}" autoclean
-      # Downloads run as root; give the files back to the runner user so the cache can read them.
-      sudo chown -R "$(id -u):$(id -g)" "$APT_ARCHIVES"
-    fi
     exit 0
   fi
   if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
@@ -81,5 +93,6 @@ for n in 1 2; do
     echo "::warning::apt attempt $n of 2 failed with exit status $status"
   fi
 done
+reported=1
 echo "::error::apt could not install the packages in 2 attempts"
 exit 1
