@@ -7,7 +7,7 @@
 --   windows <pid>                    number of windows
 --   minimized <pid> / minimize <pid> read or set the first window's minimized state
 --   close-button <pid>               click the first window's red close button
---   keys <pid> <spec>                cmd-q, cmd-q-twice, cmd-w or type:<text>, sent only
+--   keys <pid> <spec>                cmd-q, cmd-q-twice, cmd-w, left, right or type:<text>, sent only
 --                                    after bringing the app forward ("not-frontmost" if it fails)
 --   keys-as-is <pid> <spec>          the same without bringing the app forward: sent only if
 --                                    it is frontmost already; reports AXMinimized just before
@@ -17,6 +17,8 @@
 --   press <pid> <role> <needle>      AXPress the first match
 --   focus <pid> <role> <needle>      focus the first match (clicks it if focusing fails)
 --   value <pid> <role> <needle>      the first match's value
+--   label <pid> <role> <needle>      the first match's title, description or value that
+--                                    contains the needle (without "="), or <missing>
 --   quit-item <pid>                  the app menu's Quit item and its key equivalent
 --   dump <pid>                       the first window's tree, one element per line
 -- A needle matches an element's title, description or value: "=text" exactly, otherwise
@@ -80,6 +82,16 @@ on run argv
 		tell application "System Events" to set v to value of (item 1 of found)
 		return my textOf(v)
 	end if
+	if cmd is "label" then
+		set needle to item 4 of argv
+		set found to my findAll(p, item 3 of argv, needle)
+		if (count of found) is 0 then return "<missing>"
+		if needle starts with "=" then set needle to text 2 thru -1 of needle
+		repeat with l in my labelsOf(item 1 of found)
+			if (l as text) contains needle then return l as text
+		end repeat
+		return "<missing>"
+	end if
 	if cmd is "quit-item" then return my quitItem(p)
 	if cmd is "dump" then return my dumpTree(p)
 	error "unknown command: " & cmd
@@ -106,6 +118,10 @@ on sendKeys(spec)
 			keystroke "q" using command down
 		else if spec is "cmd-w" then
 			keystroke "w" using command down
+		else if spec is "left" then
+			key code 123
+		else if spec is "right" then
+			key code 124
 		else if spec starts with "type:" then
 			keystroke (text 6 thru -1 of spec)
 		else
