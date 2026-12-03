@@ -12,6 +12,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::auth::api::{Api, StreamFrame};
 use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
+use crate::auth::managed;
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
@@ -137,6 +138,17 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     // Leaked once, at start, to give the store the `'static` name it keeps for the life of
     // the process.
     let service: &'static str = Box::leak(service.into_boxed_str());
+    // Read by the host alone, once, from where only an administrator can write. The line
+    // also goes to the app's log file, which a release build keeps; a failed write never
+    // stops the app.
+    let managed = managed::read(identifier);
+    let line = format!("Sign-in: {}", managed.describe());
+    eprintln!("{line}");
+    if let Ok(dir) = app.path().app_log_dir() {
+        if let Err(error) = managed::append_to_log(&dir.join(managed::LOG_FILE), &line) {
+            eprintln!("Sign-in: the log file could not be written: {error}");
+        }
+    }
     let (opener, emitter) = (app.clone(), app.clone());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new().map_err(StartError::Setup)?,
@@ -170,6 +182,7 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
         owner_lookups: peer::for_this_platform(),
         start_page: browser::START_PAGE,
         secure_store_entry: service,
+        managed,
     }));
     tauri::async_runtime::block_on(manager.restore());
     let confirm = manager.clone();
@@ -276,6 +289,18 @@ pub async fn client_agents(
     session
         .relay()?
         .agents(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_capabilities(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .capabilities(&workspace_id, request_id.as_deref())
         .await
 }
 

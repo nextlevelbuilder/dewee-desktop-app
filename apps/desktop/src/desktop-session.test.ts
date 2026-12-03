@@ -19,20 +19,32 @@ const LAN = {
   server: "self-hosted",
   where: "dewee.acme.example",
 };
+/** Lan with the workspace the host opened at sign-in, for tests where the capability read must not list workspaces. */
+const LAN_WS = { ...LAN, workspace: { id: "ws_acme", name: "Acme" } };
 const signedIn = (generation: number, account: object = LAN) => ({ generation, session: { status: "signed-in", account } });
 const signedOut = (generation: number) => ({ generation, session: { status: "signed-out" } });
 
 type Handler = (args: Record<string, unknown> | undefined) => unknown;
 
+/** The server's capability read with chat on and nothing else reported. */
+const CHAT_ON = { contract_version: "2026-12-02", features: { chat: { state: "on" } } };
+
 /**
  * A fake native host: commands answer from `handlers`, events go to the listener. As the
- * real host does, a chat turn's channel gets the end marker however the turn ended.
+ * real host does, a chat turn's channel gets the end marker however the turn ended. The
+ * capability read answers chat on unless a test gives its own handler; its calls are kept
+ * apart in `capabilityReads`, so `calls` holds what the screens asked for.
  */
 function fakeHost(handlers: Record<string, Handler>) {
   let emit: (payload: unknown) => void = () => {};
   const calls: { command: string; args?: Record<string, unknown> }[] = [];
+  const capabilityReads: (Record<string, unknown> | undefined)[] = [];
   const bridge: HostBridge = {
     async invoke<T>(command: string, args?: Record<string, unknown>) {
+      if (command === "client_capabilities") {
+        capabilityReads.push(args);
+        return ((handlers.client_capabilities ?? (() => CHAT_ON))(args) ?? null) as T;
+      }
       calls.push({ command, args });
       const handler = handlers[command];
       if (!handler) throw new Error(`unexpected command ${command}`);
@@ -51,7 +63,7 @@ function fakeHost(handlers: Record<string, Handler>) {
     },
     channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
   };
-  return { bridge, calls, emit: (payload: unknown) => emit(payload) };
+  return { bridge, calls, capabilityReads, emit: (payload: unknown) => emit(payload) };
 }
 
 const reject = (value: unknown) => () => Promise.reject(value);
@@ -393,7 +405,7 @@ describe("desktop session", () => {
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
     const answer = deferred<unknown>();
-    const host = fakeHost({ auth_session: () => signedIn(1), [command]: () => answer.promise, client_cancel: () => undefined });
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS), [command]: () => answer.promise, client_cancel: () => undefined });
     const { relay } = await createDesktopSession(host.bridge);
     const controller = new AbortController();
     const pending = call(relay, controller.signal);
@@ -456,7 +468,7 @@ describe("desktop session", () => {
     const stopped = deferred<unknown>();
     const turn = deferred<undefined>();
     const host = fakeHost({
-      auth_session: () => signedIn(1),
+      auth_session: () => signedIn(1, LAN_WS),
       client_abort: () => stopped.promise,
       client_stream: () => turn.promise,
       client_cancel: () => undefined,
@@ -520,7 +532,7 @@ describe("desktop session", () => {
   });
 
   it("keeps Gateway requests the relay does not serve unavailable while signed in", async () => {
-    const host = fakeHost({ auth_session: () => signedIn(1) });
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
     const error = await transport.request("usage.summary").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
@@ -572,19 +584,127 @@ describe("desktop chat over the relay", () => {
 
   const SEND = { agentId: "lan-bot", sessionKey: "s1", message: "hi" };
 
-  it("turns chat, agents and conversations on only while someone is signed in", async () => {
+  it("turns chat, agents and conversations on only while someone is signed in and the server says so", async () => {
     const host = fakeHost({ auth_session: () => signedOut(1), client_agents: () => ({ agents: [] }) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
     for (const id of ["chat", "agents", "sessions"] as const) expect(capabilities.get(id), id).toBe("gated");
+    expect(capabilities.reason("chat")).toBe("signed-out");
     await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
+    expect(host.capabilityReads).toEqual([]);
 
     host.emit(signedIn(2, WS_LAN));
-    for (const id of ["chat", "agents", "sessions"] as const) expect(capabilities.get(id), id).toBe("live");
+    // Nothing is on while the read is out.
+    expect([capabilities.get("chat"), capabilities.reason("chat")]).toEqual(["gated", "pending"]);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    for (const id of ["agents", "sessions"] as const) expect(capabilities.get(id), id).toBe("live");
+    expect(host.capabilityReads).toEqual([{ workspaceId: "ws_acme", requestId: expect.any(String) }]);
     await expect(transport.request("agents.list")).resolves.toEqual({ agents: [] });
 
     host.emit(signedOut(3));
+    expect([capabilities.get("chat"), capabilities.reason("chat")]).toEqual(["gated", "signed-out"]);
+  });
+
+  it("keeps chat gated when the server's read says it is off, or cannot be read", async () => {
+    let answer: () => unknown = () => ({ features: { chat: { state: "off", reason: "client_unavailable" } } });
+    const host = fakeHost({ auth_session: ready(), client_capabilities: () => answer() });
+    const { capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("off"));
     expect(capabilities.get("chat")).toBe("gated");
+
+    // The host's code for a server that did not answer.
+    answer = () => Promise.reject({ code: "UNAVAILABLE", message: "", details: { relay_code: "no_answer" } });
+    host.emit(signedIn(2, MINH));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+    expect(capabilities.get("chat")).toBe("gated");
+
+    // Try again recovers once the server answers.
+    answer = () => CHAT_ON;
+    capabilities.refresh();
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+  });
+
+  it("keeps today's chat on a server whose capability route is missing, and nothing else", async () => {
+    let answer: () => unknown = () => Promise.reject({ code: "UNAVAILABLE", message: "", details: { relay_code: "not_json" } });
+    const host = fakeHost({ auth_session: ready(), client_capabilities: () => answer() });
+    const { capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    for (const id of KEPT_FEATURE_IDS) expect(capabilities.get(id), id).toBe("gated");
+    // A 404 page from an older server says the same; a body cut off does not.
+    answer = () => Promise.reject({ code: "NOT_FOUND", message: "", details: { relay_code: "", status: 404 } });
+    host.emit(signedIn(2, MINH));
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    answer = () => Promise.reject({ code: "UNAVAILABLE", message: "", details: { relay_code: "unexpected_answer" } });
+    host.emit(signedIn(3, WS_LAN));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+    // The server's JSON `not_found` is a lost membership, never a missing route.
+    answer = () => Promise.reject({ code: "NOT_FOUND", message: "", details: { relay_code: "not_found", status: 404 } });
+    host.emit(signedIn(4, MINH));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-access"));
+    expect(capabilities.get("chat")).toBe("gated");
+  });
+
+  it("reads again for the account switched to, never showing the previous account's map", async () => {
+    const reads: Array<(value: unknown) => void> = [];
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => new Promise((resolve) => reads.push(resolve)),
+    });
+    const { adapter, capabilities } = await createDesktopSession(host.bridge);
+    reads[0]?.(CHAT_ON);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    const seen: string[] = [];
+    adapter.subscribe(() => seen.push(`${capabilities.get("chat")}:${capabilities.reason("chat")}`));
+    host.emit(signedIn(2, MINH));
+    expect(seen).toEqual(["gated:pending"]);
+    await vi.waitFor(() => expect(host.capabilityReads).toHaveLength(2));
+    reads[1]?.({ features: { chat: { state: "forbidden" } } });
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
+  });
+
+  it("reads again after a new sign-in of the same account, which may grant more", async () => {
+    let chat = "scope_required";
+    const host = fakeHost({
+      auth_session: ready(),
+      auth_begin: () => WS_LAN,
+      client_capabilities: () => ({ features: { chat: { state: chat } } }),
+    });
+    const { adapter, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("scope-required"));
+    chat = "on";
+    await adapter.begin(SERVER, { signal: new AbortController().signal, onWaiting: () => {} });
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+  });
+
+  it("reads the capabilities of the first open workspace when the account has none, and says when none is open", async () => {
+    let open = false;
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_workspaces: () => ({ workspaces: open ? [{ id: "ws_acme", name: "Acme", status: "ready" }] : [] }),
+    });
+    const { capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
+    expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
+    expect(host.capabilityReads).toEqual([]);
+    open = true;
+    capabilities.refresh();
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(host.capabilityReads[0]).toMatchObject({ workspaceId: "ws_acme" });
+  });
+
+  it("lets a route's 403 win over a cached on, and reads the map again", async () => {
+    let chat = "on";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: chat } } }),
+      client_agents: reject({ code: "PERMISSION_DENIED", message: "No", details: { relay_code: "forbidden", status: 403 } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    chat = "forbidden";
+    await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    await vi.waitFor(() => expect(host.capabilityReads).toHaveLength(2));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
   });
 
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {
@@ -662,7 +782,7 @@ describe("desktop chat over the relay", () => {
   });
 
   it("refuses a history position it never handed out before even looking up the workspace", async () => {
-    const host = fakeHost({ auth_session: () => signedIn(1) });
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS) });
     const { transport } = await createDesktopSession(host.bridge);
     for (const key of ["before", "since"]) {
       const bad = await transport.request("chat.history", { agentId: "lan-bot", sessionKey: "s1", [key]: "1e3" }).catch((e: unknown) => e);
@@ -706,22 +826,25 @@ describe("desktop chat over the relay", () => {
       ],
     };
     const host = fakeHost({ auth_session: () => signedIn(1), client_workspaces: () => list, client_agents: () => ({ agents: [] }) });
-    const { transport } = await createDesktopSession(host.bridge);
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    // The capability read finds the workspace first; the requests below reuse it.
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(host.capabilityReads).toEqual([{ workspaceId: "ws_open", requestId: expect.any(String) }]);
     await transport.request("agents.list");
     expect(host.calls.at(-1)).toMatchObject({ command: "client_agents", args: { workspaceId: "ws_open" } });
     // Kept for the session: the list is not read again.
     await transport.request("agents.list");
     expect(host.calls.filter((c) => c.command === "client_workspaces")).toHaveLength(1);
 
-    host.emit(signedIn(2, { ...LAN, id: "other" }));
     list = { workspaces: [] };
+    host.emit(signedIn(2, { ...LAN, id: "other" }));
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(clientReasonOf(error)).toBe("no-workspace");
     expect(classifyError(error, { operation: "read" })).toMatchObject({ kind: "not-found", retryable: true });
 
     // Only a workspace open now (active or ready) is used, as on the web.
-    host.emit(signedIn(3, { ...LAN, id: "third" }));
     list = { workspaces: [{ id: "ws_setup", status: "setting_up" }] };
+    host.emit(signedIn(3, { ...LAN, id: "third" }));
     expect(clientReasonOf(await transport.request("agents.list").catch((e: unknown) => e))).toBe("no-workspace");
     list = {
       workspaces: [
@@ -739,14 +862,19 @@ describe("desktop chat over the relay", () => {
     ["a stop", "chat.abort", { sessionKey: "s1" }],
   ] as const)("sends nothing of %s when the session changed while its workspace was read", async (_name, method, args) => {
     let answer: (list: unknown) => void = () => {};
+    let lists = 0;
     const host = fakeHost({
       auth_session: () => signedIn(1),
+      // The capability reads find no workspace; only the request's own read is held.
       client_workspaces: () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
+        ++lists === 2
+          ? new Promise((resolve) => {
+              answer = resolve;
+            })
+          : { workspaces: [] },
     });
-    const { transport } = await createDesktopSession(host.bridge, () => "vi");
+    const { transport, capabilities } = await createDesktopSession(host.bridge, () => "vi");
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
     const seen = agentEvents(transport);
     const pending = transport.request(method, args);
     await vi.waitFor(() => expect(host.calls.at(-1)?.command).toBe("client_workspaces"));
@@ -757,7 +885,7 @@ describe("desktop chat over the relay", () => {
       code: "ACCOUNT_CHANGED",
       message: "Bạn đã chuyển tài khoản trước khi việc này được gửi, nên Dewee chưa gửi.",
     });
-    expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
+    expect(host.calls.map((c) => c.command).filter((c) => c !== "client_workspaces")).toEqual(["auth_session"]);
     expect(seen).toEqual([]);
   });
 

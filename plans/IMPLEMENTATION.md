@@ -2,7 +2,7 @@
 
 Version 0.9 | 2026-12-01 | Proposed, not started. Universal client and Computer Use roadmap amendments; existing domain work packages retained. Read [decision brief](../DECISIONS.md), [PRD](../docs/PRD.md), [onboarding](../docs/ONBOARDING.md), [federation](../docs/FEDERATION.md) and [Dewee integration](../docs/DEWEE-INTEGRATION.md).
 
-**Initial execution order:** [MVP roadmap](MVP.md) is authoritative for staged pilot delivery; [gap audit](../docs/MVP-GAP-AUDIT.md), [evidence ledger](EVIDENCE.md), [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227) track gates. This full-scope plan remains the later product backlog and its estimates are not MVP estimates.
+**Initial execution order:** [MVP roadmap](MVP.md) is authoritative for staged pilot delivery; [gap audit](../docs/MVP-GAP-AUDIT.md), [evidence ledger](EVIDENCE.md), [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and the upstream coordination epic track gates. This full-scope plan remains the later product backlog and its estimates are not MVP estimates.
 
 ## Universal client amendment (owner decision)
 
@@ -157,7 +157,7 @@ Additional P2a packages:
 
 | Package | Owner | Depends | Agent slices | Work breakdown and DoD |
 | --- | --- | --- | --- | --- |
-| W01 | D/O/S | F04,A01 | 4–6 | DevBox access scopes, session authority, dedicated worker controller, placement/aggregate CPU-RAM admission, generation fencing, async lifecycle ops, typed capabilities. Guest/host separation and no mixed personal credentials; coordinate upstream #2696 and related issues. |
+| W01 | D/O/S | F04,A01 | 4–6 | DevBox access scopes, session authority, dedicated worker controller, placement/aggregate CPU-RAM admission, generation fencing, async lifecycle ops, typed capabilities. Guest/host separation and no mixed personal credentials; coordinate the upstream DevBox epic and related issues. |
 | W02 | D/O | W01 | 4–6 | Guest PTY/tmux if verified, binary stream relay, credits, resize, signals, bounded replay, exclusive control lease and terminate; negative cross-tenant/stale ticket tests. |
 | W03 | E | A06,W02 contract | 3–5 | Official Workbench right sidebar, box/runtime/session picker, xterm.js, tabs, resize/maximize/pop-out, detach/reconnect, lifecycle/error states; task deep link with reauth. |
 | W04 | D/E | W01,W03,B02 | 4–6 | Structured agent adapter contract (ACP/SDK/RPC), one reference runtime first, DSH packaging/ACP verification, safe tool bridge in guest, typed updates, approvals, cancel/resume capabilities. Expand runtime matrix only after tests. |
@@ -180,13 +180,13 @@ Exit: R14–R23, R45 and R47, real terminal and at least one real structured ada
 | Package | Owner | Depends | Agent slices | Work breakdown and DoD |
 | --- | --- | --- | --- | --- |
 | C00 (CU-P0) | E/D/S | F01 | TBD | #15 compare Cua Driver/native/verified alternative on three physical OS families; owner dependency gate. |
-| C01 | E/D/S | A01,F01,C00 | TBD | #16 Rust broker, scoped grants, governance, identity, consent, independent stop; upstream #3258. |
+| C01 | E/D/S | A01,F01,C00 | TBD | #16 Rust broker, scoped grants, governance, identity, consent, independent stop; an upstream request. |
 | C02 | E/D | C01 | TBD | #16 existing Browser Relay, scoped files, revoke, audit, no fallback. |
 | C03 (CU-P1 A) | E/S/D | C02 | TBD | #17 collaborative background-first, macOS/Windows/Linux capability-based, adaptive concurrency, verified isolation, fair conflict queues. |
 | C04 (CU-P2 B) | E/S/D | C03 accepted | TBD | #18 explicit delegated foreground, global input exclusivity, human takeover and stop. |
 | C05 | D/O | A07,W06 | 3–5 | 10k CCU target, hot room/agent flood, media backlog, DevBox disk quotas and idle reconciler, worker capacity/placement, HA, queue tuning; JetStream decision only if evidence. |
 | C06 | S/E/D/O | C00–C05 | TBD | Fault injection, physical OS matrix, privacy, revocation and concurrency evidence. |
-| C07 (CU-P3 C) | E/D/S/O | C03–C04 accepted, owner budget gate | TBD | #19 / Dewee #3259 isolated desktop feasibility, isolation, lifecycle and quotas; not A/B or core MVP blocker. |
+| C07 (CU-P3 C) | E/D/S/O | C03–C04 accepted, owner budget gate | TBD | #19 / an upstream request for isolated desktop feasibility, isolation, lifecycle and quotas; not A/B or core MVP blocker. |
 
 Checklist:
 - [ ] Start with browser and chosen local files, not full desktop control.

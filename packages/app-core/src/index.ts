@@ -10,7 +10,18 @@ export {
 } from "./features/start/sign-in-adapter";
 export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure, type SignInHint } from "./features/start/sign-in-flow";
 export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
-export { type Platform, type Runtime, RuntimeProvider, useAvailability, useConnectionState, useLocale, useRuntime, useT } from "./runtime";
+export {
+  type Platform,
+  type Runtime,
+  RuntimeProvider,
+  useAvailability,
+  useCapabilityRevision,
+  useConnectionState,
+  useGateReason,
+  useLocale,
+  useRuntime,
+  useT,
+} from "./runtime";
 export { type DockApp, useDock } from "./shell/mini-app-dock";
 export { confirmActiveWorkspace, type SessionWorkspace, useSession, type WorkspaceSwitcher, WorkspaceSwitchRefused } from "./shell/session";
 export { createSignedOutParts } from "./signed-out";

@@ -5,6 +5,7 @@ import {
   type Catalog,
   documentPreferences,
   type FeatureId,
+  type GateReason,
   type Locale,
   type PreferencesState,
   type Transport,
@@ -13,7 +14,7 @@ import {
 } from "@dewee/core";
 import { UiLocaleContext } from "@dewee/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
 import type { PwaHost } from "./shell/pwa";
 
@@ -34,6 +35,13 @@ export interface Runtime {
    * lost. Returns an unsubscribe function. Web leaves it unset; `beforeunload` covers it.
    */
   onCloseRequested?(confirm: () => Promise<boolean>): () => void;
+  /**
+   * Desktop only: told whenever unsent work appears, changes or is gone, so the host can
+   * ask before the OS ends the app (logging out, shutting down, the macOS Dock's Quit),
+   * where it must answer at once and cannot wait for `onCloseRequested`. `reason` is a
+   * short sentence in the app's language the OS may show; null means nothing unsent.
+   */
+  reportUnsent?(reason: string | null): void;
   /** Install and update adapter; the web/PWA host provides one, desktop has none. */
   pwa?: PwaHost;
   /**
@@ -62,8 +70,28 @@ export function useT<K extends string>(catalog: Catalog<K>) {
   return useMemo(() => (key: K, vars?: Vars) => translate(catalog, locale, key, vars), [catalog, locale]);
 }
 
+const noSubscription = () => () => {};
+
+/** Follows the capability map, so a screen renders again when the server's read changes it. */
+function useCapabilitySubscription(capabilities: Capabilities): (listener: () => void) => () => void {
+  return useCallback((listener: () => void) => capabilities.subscribe?.(listener) ?? noSubscription(), [capabilities]);
+}
+
 export function useAvailability(feature: FeatureId): Availability {
-  return useRuntime().capabilities.get(feature);
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.get(feature));
+}
+
+/** Why `feature` is not live, when the map says (server-read maps do; fixed maps do not). */
+export function useGateReason(feature: FeatureId): GateReason | undefined {
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.reason?.(feature));
+}
+
+/** A number that changes whenever the capability map may have; for readers of several ids at once. */
+export function useCapabilityRevision(): number {
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.revision?.() ?? 0);
 }
 
 export function useConnectionState() {

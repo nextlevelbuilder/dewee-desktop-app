@@ -17,6 +17,7 @@ use super::api::{Api, ApiError, StreamFrame};
 use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
+use super::managed::{ManagedConfig, ManagedPolicy};
 use super::peer::{self, SameUser, Unchecked};
 use super::reads::Reads;
 use super::secret::Secret;
@@ -93,6 +94,26 @@ impl Harness {
         tombstones: PathBuf,
         start_page: bool,
     ) -> Self {
+        Self::build_managed(
+            server,
+            store,
+            browser,
+            callback_timeout,
+            tombstones,
+            start_page,
+            ManagedConfig::Absent,
+        )
+    }
+
+    fn build_managed(
+        server: FakeServer,
+        store: MemoryStore,
+        browser: Browser,
+        callback_timeout: Duration,
+        tombstones: PathBuf,
+        start_page: bool,
+        managed: ManagedConfig,
+    ) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let opened = Arc::new(Mutex::new(Vec::new()));
         let table_unreadable = Arc::new(AtomicBool::new(false));
@@ -128,6 +149,7 @@ impl Harness {
             owner_lookups: vec![peer::fixed(same_user)],
             start_page,
             secure_store_entry: "sh.dewee.desktop.test",
+            managed,
         };
         Self {
             server,
@@ -156,6 +178,39 @@ impl Harness {
             self.tombstones.clone(),
             self.start_page,
         )
+    }
+
+    /// Another app start that reads `managed` as the organization's policy.
+    fn restart_managed(&self, browser: Browser, managed: ManagedConfig) -> Self {
+        Self::build_managed(
+            self.server.clone(),
+            self.store.clone(),
+            browser,
+            Duration::from_secs(10),
+            self.tombstones.clone(),
+            self.start_page,
+            managed,
+        )
+    }
+
+    /// A policy that locks this device to `server`, as `auth::managed` reads one.
+    fn locked_to(server: &str) -> ManagedConfig {
+        ManagedConfig::Set {
+            source: "test",
+            policy: ManagedPolicy {
+                server: Some(server.to_string()),
+                certificate_pins: Vec::new(),
+                allow_user_certificate_trust: true,
+                lock_server: true,
+            },
+        }
+    }
+
+    /// The fake server's origin, as accounts store it.
+    fn origin(&self) -> String {
+        Issuer::local_for_tests(self.server.port)
+            .as_str()
+            .to_string()
     }
 
     async fn sign_in(&self) -> AccountView {
@@ -680,6 +735,154 @@ async fn switches_between_stored_accounts() {
         }
     );
     assert_eq!(h.manager.accounts().await.unwrap(), vec![lan]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_managed_server_refuses_other_servers_and_keeps_their_accounts_listed() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    let minh = h.sign_in().await;
+
+    // The next start reads a policy that locks this device to another server.
+    let locked = h.restart_managed(
+        Browser::Approve,
+        Harness::locked_to("https://corp.example.com"),
+    );
+    assert_eq!(
+        locked
+            .manager
+            .discover("", "self-hosted")
+            .await
+            .unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+    let opened = locked.opened.lock().unwrap().len();
+    assert_eq!(
+        locked
+            .manager
+            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .await
+            .unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+    assert_eq!(
+        locked.opened.lock().unwrap().len(),
+        opened,
+        "no browser opened"
+    );
+    assert_eq!(
+        locked.manager.switch_to(&lan.id).await.unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+    // The accounts stay listed, and can still be signed out.
+    assert_eq!(locked.manager.accounts().await.unwrap().len(), 2);
+    locked.manager.sign_out(&minh.id).await.unwrap();
+    assert_eq!(locked.manager.accounts().await.unwrap(), vec![lan.clone()]);
+
+    // A policy that locks this device to this server allows it.
+    let allowed = locked.restart_managed(Browser::Approve, Harness::locked_to(&h.origin()));
+    assert!(allowed.manager.discover("", "self-hosted").await.is_ok());
+    assert_eq!(allowed.manager.switch_to(&lan.id).await.unwrap(), lan);
+
+    // A policy that is present but cannot be used allows no server at all.
+    let unusable = h.restart_managed(
+        Browser::Approve,
+        ManagedConfig::Invalid {
+            source: "test",
+            problems: vec!["unknown setting \"LockSever\"".into()],
+        },
+    );
+    assert_eq!(
+        unusable
+            .manager
+            .discover("", "self-hosted")
+            .await
+            .unwrap_err(),
+        AuthFailure::ManagedServer
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_keeps_the_restored_session_off_a_server_it_does_not_allow() {
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+
+    // The next start reads a policy that locks this device to another server.
+    let locked = h.restart_managed(
+        Browser::Ignore,
+        Harness::locked_to("https://corp.example.com"),
+    );
+    let refreshes = h.server.with(|s| s.refresh_calls);
+    locked.manager.restore().await;
+    locked.manager.confirm().await;
+    // Not activated: the person starts at sign-in, and nothing reached that server.
+    assert_eq!(locked.manager.session(), SessionView::SIGNED_OUT);
+    assert_eq!(h.server.with(|s| s.refresh_calls), refreshes, "no refresh");
+    // Kept on this device and still listed.
+    assert_eq!(locked.manager.accounts().await.unwrap(), vec![lan.clone()]);
+    assert_eq!(h.stored_tokens(), 1, "its sign-in is kept");
+
+    // A policy that is present but cannot be used restores nothing either.
+    let unusable = h.restart_managed(
+        Browser::Ignore,
+        ManagedConfig::Invalid {
+            source: "test",
+            problems: vec!["cannot be opened".into()],
+        },
+    );
+    unusable.manager.restore().await;
+    assert_eq!(unusable.manager.session(), SessionView::SIGNED_OUT);
+
+    // Locked to this account's own server, the session is restored as before.
+    let allowed = h.restart_managed(Browser::Ignore, Harness::locked_to(&h.origin()));
+    allowed.manager.restore().await;
+    assert_eq!(
+        allowed.manager.session(),
+        SessionView::SignedIn { account: lan }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_account() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let read = h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert_eq!(read["features"]["chat"]["state"], "on");
+    assert_eq!(
+        code(h.manager.capabilities("../x", None).await),
+        "INVALID_REQUEST"
+    );
+    // A page instead of JSON says the route is missing; the app keeps its chat as before.
+    h.server.with(|s| s.capabilities_page = Some(200));
+    let page = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(page.code, "UNAVAILABLE");
+    assert_eq!(page.details, Some(json!({ "relay_code": "not_json" })));
+    // An older server's 404 page carries no relay code, so the app reads it as a missing route.
+    h.server.with(|s| s.capabilities_page = Some(404));
+    let missing = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "", "status": 404 }))
+    );
+    h.server.with(|s| s.capabilities_page = None);
+    // The server's JSON `not_found` (a workspace this member is not in) keeps its relay code,
+    // which the app reads as no access, never as a missing route.
+    let gone = h.manager.capabilities("ws_other", None).await.unwrap_err();
+    assert_eq!(gone.code, "NOT_FOUND");
+    assert_eq!(
+        gone.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    // The surface switched off answers `client_unavailable`, which the app reads as off.
+    h.server.with(|s| s.gateway_on = false);
+    let off = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

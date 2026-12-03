@@ -1,0 +1,582 @@
+import { describe, expect, it, vi } from "vitest";
+import { DEMO_CAPABILITIES, type FeatureId, KEPT_FEATURE_IDS } from "./capabilities";
+import { ClientError, NoAnswerError, RpcError, type Transport } from "./index";
+import {
+  type CapabilitySource,
+  createServerCapabilities,
+  parseCapabilityRead,
+  RECHECK_GAP_MS,
+  recheckOnRefusal,
+  resolveFeature,
+  SERVER_ENTRIES,
+  type ServerFeatures,
+} from "./server-capabilities";
+
+const ALL_IDS = Object.keys(DEMO_CAPABILITIES) as FeatureId[];
+const CHAT = ["chat", "agents", "sessions"] as const;
+
+/** A read answer with these entry states; `group.child` is reported under the group's `children`. */
+const answer = (states: Record<string, string>) => {
+  const features: Record<string, { state?: string; children?: Record<string, { state: string }> }> = {};
+  for (const [name, state] of Object.entries(states)) {
+    const [group = name, child] = name.split(".");
+    features[group] ??= {};
+    const entry = features[group];
+    if (child) entry.children = { ...entry.children, [child]: { state } };
+    else entry.state = state;
+  }
+  return { contract_version: "2026-12-02", features };
+};
+
+const features = (states: Record<string, string>): ServerFeatures => parseCapabilityRead(answer(states)) ?? {};
+
+/** A relay error as the web BFF carries it (`relayCode`). */
+const webError = (code: string, relayCode: string) => new RpcError({ code, message: "", details: { relayCode } });
+/** The same as the desktop host carries it (`relay_code`). */
+const hostError = (code: string, relayCode: string, status: number) =>
+  new RpcError({ code, message: "", details: { relay_code: relayCode, status } });
+
+interface Deferred {
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+  signal: AbortSignal;
+  fresh: boolean;
+}
+
+/** A capability source whose reads the test answers one by one. */
+function source(initial: string | null = "u1|ws1") {
+  let scope = initial;
+  const reads: Deferred[] = [];
+  const src: CapabilitySource = {
+    scope: () => scope,
+    read: (signal, fresh) =>
+      new Promise((resolve, reject) => {
+        reads.push({ resolve, reject, signal, fresh });
+      }),
+  };
+  return {
+    src,
+    reads,
+    setScope(next: string | null) {
+      scope = next;
+    },
+  };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe("capability read parsing", () => {
+  it("takes the reported groups and refuses anything that is not a read", () => {
+    expect(features({ chat: "on", work: "unsupported" })).toEqual({ chat: "on", work: "unsupported" });
+    for (const raw of [null, "x", [], {}, { features: [] }, { features: "on" }]) expect(parseCapabilityRead(raw)).toBeNull();
+  });
+
+  it("reads child entries only under their group's children", () => {
+    expect(
+      parseCapabilityRead({ features: { chat: { state: "on", children: { pins: { state: "on" }, widgets: "on", odd: {} } } } }),
+    ).toEqual({
+      chat: "on",
+      "chat.pins": "on",
+      "chat.odd": "unsupported",
+    });
+    // A dotted top-level name is not a child entry, whatever it says.
+    expect(parseCapabilityRead({ features: { chat: { state: "on" }, "chat.pins": { state: "on" } } })).toEqual({ chat: "on" });
+  });
+
+  it("counts a state this client does not know as unsupported, and skips entries that are not objects", () => {
+    expect(parseCapabilityRead({ features: { chat: { state: "enabled" }, work: "on", usage: { state: 1 } } })).toEqual({
+      chat: "unsupported",
+      usage: "unsupported",
+    });
+  });
+});
+
+/**
+ * The server entries of every kept design feature, as the keep-all plan's capability table
+ * names them (`plans/261202-0806-keep-all-design-features/plan.md`). The child names are
+ * proposals the server does not report yet.
+ */
+const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
+  "tls-server-trust": ["tls_server_trust"],
+  "apps-isolated": ["packages.entry"],
+  "apps-community": ["packages.catalog"],
+  "apps-business": ["connectors.google", "packages.install"],
+  "widget-refund": ["work.approvals", "work.refund_adapter"],
+  "room-pins": ["chat.pins"],
+  "room-widgets": ["chat.widgets"],
+  "apps-host": ["packages.install"],
+  "agent-commands": ["agents.commands"],
+  "extension-commands": ["packages.commands"],
+  "channel-bridge": ["chat.room_links"],
+  "undo-send": ["chat.retract"],
+  "undo-accept": ["work.accept_revert"],
+  "approval-amend": ["work.approval_amend"],
+  "task-pause": ["work.task_pause"],
+  "task-templates": ["work.task_templates"],
+  "work-metrics": ["usage.work_metrics"],
+  "knowledge-write": ["knowledge.write"],
+  "knowledge-drive": ["connectors.google_drive"],
+  "agent-admin": ["agents.write"],
+  "audit-export": ["activity.export"],
+  "approval-policy": ["policy.agent_approvals"],
+  search: ["search"],
+  "crash-reports": ["diagnostics.crash_reports"],
+  "member-roles": ["members.roles"],
+  "spend-caps": ["usage.caps", "usage.caps_write"],
+};
+
+/** Every entry `entries` needs on: each entry and the group of each child entry. */
+const withGroups = (entries: readonly string[]) => [
+  ...new Set(entries.flatMap((e) => (e.includes(".") ? [e.split(".")[0] ?? e, e] : [e]))),
+];
+
+describe("the kept design features", () => {
+  it("each have an id, and each id maps to the server entries the plan names", () => {
+    expect([...KEPT_FEATURE_IDS].sort()).toEqual(Object.keys(KEPT_ENTRIES).sort());
+    for (const id of KEPT_FEATURE_IDS) expect(SERVER_ENTRIES[id], id).toEqual(KEPT_ENTRIES[id]);
+  });
+
+  it("stay gated until the server reports every entry they need, then go live", () => {
+    for (const id of KEPT_FEATURE_IDS) {
+      const needs = withGroups(KEPT_ENTRIES[id] ?? []);
+      const all = Object.fromEntries(needs.map((name) => [name, "on"]));
+      expect(resolveFeature(id, features(all)), id).toEqual({ availability: "live" });
+      expect(resolveFeature(id, features({})), id).toEqual({ availability: "gated", reason: "unsupported" });
+      for (const name of needs) {
+        // Not reported, or reported anything but on: gated either way.
+        const { [name]: _missing, ...rest } = all;
+        expect(resolveFeature(id, features(rest)), `${id} without ${name}`).toEqual({ availability: "gated", reason: "unsupported" });
+        expect(resolveFeature(id, features({ ...all, [name]: "off" })), `${id} with ${name} off`).toEqual({
+          availability: "gated",
+          reason: "off",
+        });
+      }
+    }
+  });
+});
+
+describe("resolving an id from a read", () => {
+  it("turns chat, agents and conversations on only when the chat group is on", () => {
+    for (const id of CHAT) expect(resolveFeature(id, features({ chat: "on" }))).toEqual({ availability: "live" });
+    const cases: Array<[string, string]> = [
+      ["off", "off"],
+      ["forbidden", "forbidden"],
+      ["scope_required", "scope-required"],
+      ["unsupported", "unsupported"],
+    ];
+    for (const [state, reason] of cases)
+      for (const id of CHAT) expect(resolveFeature(id, features({ chat: state }))).toEqual({ availability: "gated", reason });
+    // An older server that reports no chat group at all.
+    expect(resolveFeature("chat", features({ work: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+  });
+
+  it("keeps every id without a wired client route gated whatever the server reports", () => {
+    const everything = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on" });
+    const unwired = ALL_IDS.filter((id) => !SERVER_ENTRIES[id]);
+    expect(unwired).toContain("approvals");
+    for (const id of unwired) expect(resolveFeature(id, everything).availability, id).toBe("gated");
+  });
+
+  it("never turns a kept id on from its group flag alone", () => {
+    const groups = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on", members: "on" });
+    for (const id of KEPT_FEATURE_IDS) expect(resolveFeature(id, groups), id).toEqual({ availability: "gated", reason: "unsupported" });
+  });
+
+  it("needs a child entry and its group, and every entry an id names", () => {
+    expect(resolveFeature("room-pins", features({ chat: "on", "chat.pins": "on" }))).toEqual({ availability: "live" });
+    expect(resolveFeature("room-pins", features({ chat: "off", "chat.pins": "on" }))).toEqual({ availability: "gated", reason: "off" });
+    expect(resolveFeature("room-pins", features({ "chat.pins": "on" })).availability).toBe("gated");
+    // A write control needs its own entry: the cap read alone does not enable cap edits.
+    expect(resolveFeature("spend-caps", features({ usage: "on", "usage.caps": "on" }))).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+    expect(resolveFeature("spend-caps", features({ usage: "on", "usage.caps": "on", "usage.caps_write": "on" })).availability).toBe("live");
+    expect(resolveFeature("member-roles", features({ members: "on" })).availability).toBe("gated");
+  });
+
+  it("explains what the person cannot change before what they can", () => {
+    const pins = (group: string, child: string) => resolveFeature("room-pins", features({ chat: group, "chat.pins": child })).reason;
+    expect(pins("scope_required", "off")).toBe("off");
+    expect(pins("forbidden", "scope_required")).toBe("scope-required");
+    expect(pins("forbidden", "unsupported")).toBe("unsupported");
+  });
+
+  it("never resolves any id to demo", () => {
+    const everything = Object.fromEntries(Object.values(SERVER_ENTRIES).flatMap((names) => (names ?? []).map((n) => [n, "on"])));
+    const all = features({ ...everything, chat: "on", work: "on", usage: "on", packages: "on", connectors: "on", agents: "on" });
+    for (const id of ALL_IDS) expect(["live", "gated"]).toContain(resolveFeature(id, all).availability);
+  });
+});
+
+describe("the server capability map", () => {
+  it("is signed out until a scope exists, then pending until the read answers", async () => {
+    const s = source(null);
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "signed-out"]);
+    expect(s.reads).toHaveLength(0);
+    s.setScope("u1|ws1");
+    caps.sync();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "pending"]);
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["live", undefined]);
+    expect(caps.get("approvals")).toBe("gated");
+  });
+
+  it("turns chat off when the kill switch or flag is off", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve(answer({ chat: "off" }));
+    await settle();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "off"]);
+  });
+
+  it("drops the previous workspace's map at once on a switch and ignores its late answer", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(caps.get("chat")).toBe("live");
+
+    // Switch while a read for the old workspace is still out.
+    caps.refresh();
+    const stale = s.reads[1];
+    s.setScope("u1|ws2");
+    caps.sync();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "pending"]);
+    expect(stale?.signal.aborted).toBe(true);
+    stale?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(caps.reason("chat")).toBe("pending");
+    s.reads[2]?.resolve(answer({ chat: "forbidden" }));
+    await settle();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "forbidden"]);
+  });
+
+  it("ignores an answer whose scope changed under it, even before the map heard of the change", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.setScope("u2|ws1");
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(caps.get("chat")).toBe("gated");
+  });
+
+  it("goes back to signed out on sign-out, with nothing of the previous map", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    s.setScope(null);
+    caps.sync();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "signed-out"]);
+  });
+
+  it.each<[string, unknown, string]>([
+    ["no answer", new NoAnswerError(), "unreachable"],
+    ["a server error", webError("UNAVAILABLE", "runtime_unavailable"), "unreachable"],
+    ["a non-RPC failure", new TypeError("offline"), "unreachable"],
+    [
+      "no workspace open yet",
+      new ClientError("no-workspace", { code: "NOT_FOUND", message: "", details: { relayCode: "no_workspace" } }),
+      "no-workspace",
+    ],
+    ["the surface switched off (web)", webError("NOT_FOUND", "client_unavailable"), "off"],
+    ["the surface switched off (desktop)", hostError("NOT_IMPLEMENTED", "client_unavailable", 404), "off"],
+    ["a missing scope (web)", webError("PERMISSION_DENIED", "scope_required"), "scope-required"],
+    ["a missing scope (desktop)", hostError("PERMISSION_DENIED", "scope_required", 403), "scope-required"],
+    ["a suspended membership", webError("TENANT_ACCESS_REVOKED", "membership_suspended"), "forbidden"],
+    ["a lost membership (web)", webError("NOT_FOUND", "not_found"), "no-access"],
+    ["a lost membership (desktop)", hostError("NOT_FOUND", "not_found", 404), "no-access"],
+    ["a plain 403", new RpcError({ code: "PERMISSION_DENIED", message: "" }), "forbidden"],
+    ["a 401 on the read itself", new RpcError({ code: "UNAUTHENTICATED", message: "" }), "scope-required"],
+    ["the surface switched off, said with a 404", webError("NOT_FOUND", "client_unavailable"), "off"],
+    ["a body that broke off (desktop)", hostError("UNAVAILABLE", "unexpected_answer", 200), "unreachable"],
+    ["a body that broke off (web)", new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "" }), "unreachable"],
+  ])("keeps everything gated when the read fails with %s", async (_case, error, reason) => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.reject(error);
+    await settle();
+    for (const id of ALL_IDS) expect(caps.get(id), id).toBe("gated");
+    expect(caps.reason("chat")).toBe(reason);
+  });
+
+  it.each<[string, unknown]>([
+    ["a 404 page (desktop)", hostError("NOT_FOUND", "", 404)],
+    ["a 404 page (web)", new RpcError({ code: "NOT_FOUND", message: "" })],
+    ["a 404 page turned away by the web BFF", webError("UNAVAILABLE", "client_api_unavailable")],
+    [
+      "a success answer that is not JSON (web)",
+      new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "", details: { relayCode: "not_json" } }),
+    ],
+    [
+      "a success answer that is not JSON (desktop)",
+      new RpcError({ code: "UNAVAILABLE", message: "", details: { relay_code: "not_json" } }),
+    ],
+  ])("keeps today's chat, and nothing else, on a server without the route: %s", async (_case, error) => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.reject(error);
+    await settle();
+    for (const id of CHAT) expect(caps.get(id), id).toBe("live");
+    for (const id of ALL_IDS.filter((id) => !(CHAT as readonly string[]).includes(id))) expect(caps.get(id), id).toBe("gated");
+    expect(caps.reason("room-pins")).toBe("unsupported");
+    // The fallback never stands for "demo".
+    expect(ALL_IDS.map((id) => caps.get(id))).not.toContain("demo");
+  });
+
+  it("treats an answer that is not a read as a failed read", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve({ chat: "on" });
+    await settle();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "unreachable"]);
+  });
+
+  it("recovers from a failed read on Try again, showing the pending state meanwhile", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.reject(new NoAnswerError());
+    await settle();
+    caps.refresh();
+    expect(caps.reason("chat")).toBe("pending");
+    // A press reads the workspace again past any cache; automatic reads do not.
+    expect(s.reads.map((r) => r.fresh)).toEqual([false, true]);
+    s.reads[1]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(caps.get("chat")).toBe("live");
+  });
+
+  it("notifies only when the map changed", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    const listener = vi.fn();
+    caps.subscribe(listener);
+    caps.sync();
+    expect(listener).toHaveBeenCalledTimes(1);
+    const before = caps.revision();
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(caps.revision()).toBe(before + 1);
+    // The same answer again changes nothing; the shown map stays while it is read.
+    caps.refresh();
+    expect(caps.get("chat")).toBe("live");
+    s.reads[1]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(listener).toHaveBeenCalledTimes(2);
+    // The same scope again starts no read.
+    caps.sync();
+    expect(s.reads).toHaveLength(2);
+  });
+
+  it("stops a read that takes too long, and shows it as failed with Try again", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = source();
+      const caps = createServerCapabilities(s.src, { timeoutMs: 1_000 });
+      caps.sync();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(caps.reason("chat")).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "unreachable"]);
+      expect(s.reads[0]?.signal.aborted).toBe(true);
+      // Its late answer changes nothing; Try again starts a new read.
+      s.reads[0]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(caps.get("chat")).toBe("gated");
+      caps.refresh();
+      expect(s.reads).toHaveLength(2);
+      s.reads[1]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(caps.get("chat")).toBe("live");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps everything gated when the source throws before reading", async () => {
+    const caps = createServerCapabilities({
+      scope: () => "u1|ws1",
+      read: () => {
+        throw new TypeError("broken");
+      },
+    });
+    caps.sync();
+    await settle();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "unreachable"]);
+  });
+
+  it("reads nothing more once disposed", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    caps.dispose();
+    expect(s.reads[0]?.signal.aborted).toBe(true);
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(caps.get("chat")).toBe("gated");
+    caps.refresh();
+    expect(s.reads).toHaveLength(1);
+  });
+});
+
+describe("a route's refusal", () => {
+  function refusingTransport(error: unknown): Transport {
+    return {
+      kind: "web",
+      request: () => Promise.reject(error),
+      subscribe: () => () => {},
+      onState: () => () => {},
+      state: () => "connected",
+      dispose: () => {},
+    };
+  }
+
+  it("wins over a cached on, and has the map read again", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    expect(caps.get("chat")).toBe("live");
+
+    const refusal = new RpcError({ code: "PERMISSION_DENIED", message: "No" });
+    const transport = recheckOnRefusal(refusingTransport(refusal), caps);
+    await expect(transport.request("agents.list")).rejects.toBe(refusal);
+    expect(s.reads).toHaveLength(2);
+    expect(s.reads[1]?.fresh).toBe(false);
+    s.reads[1]?.resolve(answer({ chat: "forbidden" }));
+    await settle();
+    expect([caps.get("chat"), caps.reason("chat")]).toEqual(["gated", "forbidden"]);
+  });
+
+  it.each([
+    webError("NOT_FOUND", "client_unavailable"),
+    hostError("NOT_IMPLEMENTED", "client_unavailable", 404),
+    hostError("PERMISSION_DENIED", "scope_required", 403),
+    webError("TENANT_ACCESS_REVOKED", "membership_suspended"),
+    // A member removed from the workspace: every route answers `not_found`.
+    webError("NOT_FOUND", "not_found"),
+    hostError("NOT_FOUND", "not_found", 404),
+  ])("reads the map again on %o", async (error) => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    await recheckOnRefusal(refusingTransport(error), caps)
+      .request("agents.list")
+      .catch(() => undefined);
+    expect(s.reads).toHaveLength(2);
+  });
+
+  it("does not read the map again for failures that say nothing about it, nor twice at once", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve(answer({ chat: "on" }));
+    await settle();
+    for (const error of [
+      new NoAnswerError(),
+      new RpcError({ code: "NOT_FOUND", message: "" }),
+      new RpcError({ code: "RATE_LIMITED", message: "" }),
+    ])
+      await recheckOnRefusal(refusingTransport(error), caps)
+        .request("agents.list")
+        .catch(() => undefined);
+    expect(s.reads).toHaveLength(1);
+    const denied = recheckOnRefusal(refusingTransport(new RpcError({ code: "PERMISSION_DENIED", message: "" })), caps);
+    await Promise.all([denied.request("agents.list").catch(() => undefined), denied.request("sessions.list").catch(() => undefined)]);
+    expect(s.reads).toHaveLength(2);
+    caps.dispose();
+  });
+
+  it("starts a new re-read gap on a switch, so the new workspace's first refusal reads at once", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = source();
+      const caps = createServerCapabilities(s.src);
+      caps.sync();
+      s.reads[0]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      const refuse = () =>
+        recheckOnRefusal(refusingTransport(new RpcError({ code: "PERMISSION_DENIED", message: "" })), caps)
+          .request("agents.list")
+          .catch(() => undefined);
+      await refuse();
+      expect(s.reads).toHaveLength(2);
+      s.reads[1]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      s.setScope("u2|ws1");
+      caps.sync();
+      expect(s.reads).toHaveLength(3);
+      s.reads[2]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      await refuse();
+      expect(s.reads).toHaveLength(4);
+      caps.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesces refusals within the gap into one read, so they cannot spend the read limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = source();
+      const caps = createServerCapabilities(s.src);
+      caps.sync();
+      s.reads[0]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      const denied = recheckOnRefusal(refusingTransport(new RpcError({ code: "PERMISSION_DENIED", message: "" })), caps);
+      const refuse = () => denied.request("agents.list").catch(() => undefined);
+      // The first refusal reads again at once.
+      await refuse();
+      expect(s.reads).toHaveLength(2);
+      s.reads[1]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      // Refusals within the gap wait for one read at its end.
+      for (let i = 0; i < 20; i += 1) await refuse();
+      expect(s.reads).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(RECHECK_GAP_MS - 1);
+      expect(s.reads).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(s.reads).toHaveLength(3);
+      s.reads[2]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      // A queued read is dropped when the scope changes: the new scope's own read answers.
+      // Several refusals queue one read, so no earlier timer outlives the switch.
+      await refuse();
+      await refuse();
+      s.setScope("u1|ws2");
+      caps.sync();
+      expect(s.reads).toHaveLength(4);
+      s.reads[3]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(RECHECK_GAP_MS);
+      expect(s.reads).toHaveLength(4);
+      // And on dispose: the gap has passed, so one refusal reads at once and the next is queued.
+      await refuse();
+      expect(s.reads).toHaveLength(5);
+      s.reads[4]?.resolve(answer({ chat: "on" }));
+      await vi.advanceTimersByTimeAsync(0);
+      await refuse();
+      caps.dispose();
+      await vi.advanceTimersByTimeAsync(RECHECK_GAP_MS);
+      expect(s.reads).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -48,7 +48,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
 
 /**
- * The client relay cannot start an empty conversation yet (nextlevelbuilder/dewee#3376):
+ * The client relay cannot start an empty conversation yet (an upstream request):
  * a send needs an existing conversation of this member.
  */
 const newConversationUnavailable = () =>
@@ -179,6 +179,32 @@ export class BffTransport implements Transport {
         details: { relayCode: "no_workspace" },
       });
     return `/bff/api/workspaces/${encodeURIComponent(ws)}`;
+  }
+
+  /**
+   * The open workspace's capability read (`/capabilities`): what this sign-in may use there.
+   * Advisory only; the capability map is built from it, and every route still re-checks. A
+   * `fresh` read (a person's Try again) reads the workspace list past the BFF's short cache.
+   */
+  async readCapabilities(signal?: AbortSignal, fresh = false): Promise<unknown> {
+    const res = await this.client.call("GET", `${await this.workspacePath(fresh)}/capabilities`, undefined, signal);
+    // Decided by content type: a page (a body that is not JSON) says the route is missing. A JSON
+    // body that does not parse (cut off) and an empty body are failed reads, never a missing route.
+    const json = /^application\/json\b/i.test(res.headers.get("content-type") ?? "");
+    const text = await res.text();
+    const unexpected = (relayCode?: string) =>
+      new ClientError("unexpected-answer", {
+        code: "UNAVAILABLE",
+        message: "The server gave an unexpected answer.",
+        ...(relayCode ? { details: { relayCode } } : {}),
+      });
+    if (!text.trim()) throw unexpected();
+    if (!json) throw unexpected("not_json");
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw unexpected();
+    }
   }
 
   /**

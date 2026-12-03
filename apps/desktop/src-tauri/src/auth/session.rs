@@ -26,6 +26,7 @@ use tokio::sync::{oneshot, Mutex};
 use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
+use super::managed::ManagedConfig;
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
@@ -176,6 +177,8 @@ pub enum AuthFailure {
     /// The system does not let the app check which account a connection to its sign-in
     /// listener comes from, so the sign-in does not start.
     LocalCheck,
+    /// The organization's managed policy allows only its own server on this device.
+    ManagedServer,
     Failed,
 }
 
@@ -381,6 +384,9 @@ pub struct Host {
     pub start_page: bool,
     /// The secure-store service the accounts are kept under, for messages that name it.
     pub secure_store_entry: &'static str,
+    /// The organization's managed policy (`auth::managed`), read once at start. It decides
+    /// which servers this device may use: sign in, switch to or restore an account there.
+    pub managed: ManagedConfig,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -488,6 +494,16 @@ impl SessionManager {
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
+        }
+    }
+
+    /// Refuses a server the managed policy does not allow. Accounts there stay listed and
+    /// can still be signed out.
+    fn check_server(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if self.host.managed.allows(issuer) {
+            Ok(())
+        } else {
+            Err(AuthFailure::ManagedServer)
         }
     }
 
@@ -713,6 +729,12 @@ impl SessionManager {
         let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) else {
             return;
         };
+        // The lock covers every session, the one restored at start included: an account on
+        // a server the policy does not allow is kept on this device, listed and never used
+        // or refreshed, and the person starts at sign-in.
+        if self.check_server(&issuer).is_err() {
+            return;
+        }
         *active = Some(Active {
             record,
             issuer,
@@ -753,6 +775,7 @@ impl SessionManager {
 
     pub async fn discover(&self, origin: &str, kind: &str) -> Result<ServerView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         match self.host.api.probe(&issuer).await {
             Probe::Available => Ok(ServerView {
                 origin: issuer.as_str().to_string(),
@@ -787,6 +810,7 @@ impl SessionManager {
         on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         // Refuse before the browser opens: a session we could not keep is no session,
         // and a full device is explained before the person consents.
         self.store(|a| a.check_can_add())
@@ -1051,6 +1075,7 @@ impl SessionManager {
         }
         let issuer = (self.host.resolve_issuer)("self-hosted", &record.issuer)
             .map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         let mut candidate = Active {
             record: record.clone(),
             issuer,
@@ -1277,10 +1302,10 @@ impl SessionManager {
     /// one, as the same account only. A cancelled read drops only its request to the
     /// client API, never a token refresh: a refresh dropped after the server rotated the
     /// token would lose the sign-in.
-    async fn call<F, Fut>(&self, kind: Call<'_>, request: F) -> Result<Value, ClientError>
+    async fn call<T, F, Fut>(&self, kind: Call<'_>, request: F) -> Result<T, ClientError>
     where
         F: Fn(Issuer, Secret) -> Fut,
-        Fut: std::future::Future<Output = Result<Value, ApiError>>,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
     {
         let (side_effect, read) = match kind {
             Call::Read(read) => (false, read),
@@ -1317,6 +1342,30 @@ impl SessionManager {
             async move { api.get_json(&issuer, &path, &[], &token).await }
         })
         .await
+    }
+
+    /// The workspace's capability read. Advisory: the app shows or explains features from
+    /// it, and every route still re-checks its scope, permission and flags. A success answer
+    /// whose whole body is not JSON (an older server without the route answering with a page)
+    /// fails with the relay code `not_json`, which the app reads as "no such route".
+    pub async fn capabilities(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "capabilities")?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        let answer = self
+            .call(Call::Read(read.as_ref()), |issuer, token| {
+                let path = path.clone();
+                async move { api.get_json_if_json(&issuer, &path, &token).await }
+            })
+            .await?;
+        answer.ok_or_else(|| {
+            ClientError::new("UNAVAILABLE", "The server gave an unexpected answer.")
+                .with_relay_code("not_json")
+        })
     }
 
     pub async fn sessions(
