@@ -24,9 +24,18 @@ export function tabPanelProps(prefix: string, id: string) {
  */
 export function rovingTarget(e: KeyboardEvent<Element>, index: number, count: number): number | undefined {
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return undefined;
-  const step = e.currentTarget.closest("[dir]")?.getAttribute("dir")?.toLowerCase() === "rtl" ? -1 : 1;
+  const step = isRightToLeft(e.currentTarget) ? -1 : 1;
   const keys: Record<string, number> = { ArrowRight: index + step, ArrowLeft: index - step, Home: 0, End: count - 1 };
   return keys[e.key];
+}
+
+/**
+ * Reading direction of a tab list. The computed `direction` covers `dir="auto"` and CSS
+ * `direction: rtl`; the nearest `dir` attribute is the fallback where no style is computed.
+ */
+function isRightToLeft(el: Element): boolean {
+  if (el.ownerDocument.defaultView?.getComputedStyle(el).direction === "rtl") return true;
+  return el.closest("[dir]")?.getAttribute("dir")?.toLowerCase() === "rtl";
 }
 
 /**
