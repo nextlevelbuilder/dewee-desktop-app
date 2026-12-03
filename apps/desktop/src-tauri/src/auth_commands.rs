@@ -236,24 +236,105 @@ pub async fn client_abort(
     session.relay()?.abort(&request).await
 }
 
-/// Send a chat turn; its events arrive on `on_event` and the command resolves when it ends.
+/// The last message on a chat turn's channel, sent however the turn ended. Channel
+/// messages keep their order, but the command's answer may reach the WebView before them,
+/// so the WebView settles a turn only once this marker arrived.
+pub const STREAM_END: &str = "dewee-host.stream-end";
+
+/// A server frame to forward, or none when it claims to be the host's end marker.
+fn from_server(frame: StreamFrame) -> Option<StreamFrame> {
+    (frame.event != STREAM_END).then_some(frame)
+}
+
+fn stream_end() -> StreamFrame {
+    StreamFrame {
+        event: STREAM_END.to_string(),
+        data: Value::Null,
+    }
+}
+
+/// Hand server frames to `send`, without one that poses as the end marker.
+fn forward(send: &(dyn Fn(StreamFrame) + Sync)) -> impl FnMut(StreamFrame) + Send + '_ {
+    move |frame| {
+        if let Some(frame) = from_server(frame) {
+            send(frame);
+        }
+    }
+}
+
+/// Run a chat turn: the server's frames go to `send`, then the end marker, however the
+/// turn ended (including a build without sign-in).
+async fn relay_turn(
+    relay: Result<&SessionManager, ClientError>,
+    request: &StreamRequest,
+    send: &(dyn Fn(StreamFrame) + Sync),
+) -> Result<(), ClientError> {
+    let outcome = match relay {
+        Ok(manager) => manager.stream(request, &mut forward(send)).await,
+        Err(error) => Err(error),
+    };
+    send(stream_end());
+    outcome
+}
+
+/// Send a chat turn; its events arrive on `on_event`, then the end marker, and the command
+/// resolves when it ends.
 #[tauri::command]
 pub async fn client_stream(
     session: State<'_, Session>,
     request: StreamRequest,
     on_event: Channel<StreamFrame>,
 ) -> Result<(), ClientError> {
-    session
-        .relay()?
-        .stream(&request, &mut |frame| {
-            let _ = on_event.send(frame);
-        })
-        .await
+    let send = |frame: StreamFrame| {
+        let _ = on_event.send(frame);
+    };
+    relay_turn(session.relay(), &request, &send).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::demo_build;
+    use super::{
+        demo_build, forward, from_server, relay_turn, stream_end, ClientError, StreamFrame,
+        StreamRequest, STREAM_END,
+    };
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    fn frame(event: &str) -> StreamFrame {
+        StreamFrame {
+            event: event.to_string(),
+            data: json!({}),
+        }
+    }
+
+    #[test]
+    fn a_server_frame_cannot_pose_as_the_end_of_the_turn() {
+        assert_eq!(
+            from_server(frame("chat.started")),
+            Some(frame("chat.started"))
+        );
+        assert_eq!(from_server(frame(STREAM_END)), None);
+        assert_eq!(stream_end().event, STREAM_END);
+
+        let sent = Mutex::new(Vec::new());
+        let send = |f: StreamFrame| sent.lock().unwrap().push(f.event);
+        let mut to_webview = forward(&send);
+        to_webview(frame("chat.started"));
+        to_webview(frame(STREAM_END));
+        to_webview(frame("chat.done"));
+        assert_eq!(*sent.lock().unwrap(), ["chat.started", "chat.done"]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_fails_still_ends_with_the_marker() {
+        let value = json!({ "workspaceId": "ws_acme", "message": "hi" });
+        let request: StreamRequest = serde_json::from_value(value).unwrap();
+        let sent = Mutex::new(Vec::new());
+        let send = |f: StreamFrame| sent.lock().unwrap().push(f.event);
+        let outcome = relay_turn(Err(ClientError::not_in_this_build()), &request, &send).await;
+        assert_eq!(outcome.unwrap_err().code, "NOT_IMPLEMENTED");
+        assert_eq!(*sent.lock().unwrap(), [STREAM_END]);
+    }
 
     #[test]
     fn keeps_no_session_in_demo_builds() {
