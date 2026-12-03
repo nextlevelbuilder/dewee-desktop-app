@@ -106,7 +106,7 @@ jobs:
       # cancel the job, so the evidence below is still kept.
       - name: Run the logout hold test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 15
+        timeout-minutes: 2 # CONTROL RUN (b)
         run: |
           Xvfb :99 -screen 0 1280x800x24 >"$RUNNER_TEMP/xvfb.log" 2>&1 &
           export DISPLAY=:99

@@ -59,8 +59,8 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 // Every teardown step is bounded (ending the WebDriver session at 30 s, each process group
 // at about 8 s), and in CI the whole teardown takes well under a second. Past this limit
 // something unbounded is stuck: the teardown is reported and the test fails.
-// CONTROL RUN (a): a short limit, so the watchdog fires in about a minute.
-const TEARDOWN_LIMIT_MS = 60_000;
+// CONTROL RUN (b): the watchdog is out of reach, so only the step limit can end the hang.
+const TEARDOWN_LIMIT_MS = 60 * 60_000;
 
 mkdirSync(options.out, { recursive: true });
 // The desktop's own folders live outside --out: its runtime folder holds sockets, which
@@ -297,13 +297,9 @@ async function launch() {
      */
     async quit() {
       if (results.length === 6) {
-        // CONTROL RUN (a): after the checks, a driver that accepts the DELETE and never
-        // answers it, with no usable deadline.
-        const { createServer } = await import("node:http");
-        const silent = createServer(() => {});
-        await new Promise((done) => silent.listen(0, "127.0.0.1", done));
-        await webdriver(`http://127.0.0.1:${silent.address().port}`, "DELETE", base, undefined, 600_000);
-        return "answered";
+        // CONTROL RUN (b): after the checks, the teardown hangs for good.
+        await new Promise(() => setInterval(() => {}, 1000));
+        return "never";
       }
       try {
         await wd("DELETE", base, undefined, 30_000);
