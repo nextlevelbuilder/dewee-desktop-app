@@ -59,6 +59,12 @@ pub struct State {
     /// notified (`arrived` is notified when it is held), then answer with this status:
     /// 401 refuses its token, anything else answers it normally.
     pub hold_once: Option<u16>,
+    /// The client closed the connection of a held request instead of waiting for it.
+    pub left_while_held: bool,
+    /// Hold the next refresh after it was read until `proceed` is notified (`arrived` is
+    /// notified when it is held), then rotate and answer it, whether or not the client
+    /// still waits, as a server that already took the request does.
+    pub hold_refresh: bool,
     /// Each workspace request that passed the sign-in check: its route and its person.
     pub calls: Vec<(String, String)>,
     /// Hold a chat stream after its first frame until released or the flag goes off.
@@ -151,6 +157,8 @@ impl FakeServer {
                 lose_refresh_answer: false,
                 drop_refresh: false,
                 hold_once: None,
+                left_while_held: false,
+                hold_refresh: false,
                 calls: Vec::new(),
                 hold_stream: false,
                 refresh_calls: 0,
@@ -305,6 +313,10 @@ impl FakeServer {
         let Some(b) = exact(body, &["refresh_token", "client_id"]) else {
             return respond(stream, 400, &error("invalid_request", "Bad body.")).await;
         };
+        if self.with(|s| std::mem::take(&mut s.hold_refresh)) {
+            self.arrived.notify_one();
+            self.proceed.notified().await;
+        }
         let answer = self.with(|s| {
             s.refresh_calls += 1;
             if let Some(status) = s.refresh_status {
@@ -373,7 +385,16 @@ impl FakeServer {
         });
         if let Some(status) = hold {
             self.arrived.notify_one();
-            self.proceed.notified().await;
+            // The request was read whole, so the client sends nothing more: a read that
+            // ends means it closed the connection.
+            let mut byte = [0u8; 1];
+            tokio::select! {
+                () = self.proceed.notified() => {}
+                Ok(0) | Err(_) = stream.read(&mut byte) => {
+                    self.with(|s| s.left_while_held = true);
+                    return;
+                }
+            }
             if status == 401 {
                 return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
             }

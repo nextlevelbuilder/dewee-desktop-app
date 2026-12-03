@@ -27,6 +27,7 @@ use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
 use super::peer::{self, Lookup};
+use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tombstones::{LoadError, Mark, Tombstones};
@@ -250,6 +251,12 @@ impl ClientError {
         .with_relay_code("account_changed")
     }
 
+    /// The app stopped waiting for this read and cancelled it. The WebView has already
+    /// moved on, so nobody sees this answer.
+    fn cancelled() -> Self {
+        Self::new("CANCELLED", "The app stopped waiting for this.").with_relay_code("cancelled")
+    }
+
     /// This build keeps no session (demo and beta builds use sample data).
     pub fn not_in_this_build() -> Self {
         Self::new("NOT_IMPLEMENTED", "Sign-in is off in this build.")
@@ -257,7 +264,11 @@ impl ClientError {
 }
 
 /// Map a relay answer to the client's error codes. `side_effect` marks calls whose
-/// outcome is unknown when no answer arrives (a chat turn, a stop).
+/// outcome is unknown when no usable answer arrives (a chat turn, a stop). A call that
+/// got no answer at all carries the `no_answer` relay code, so the app can say the
+/// server did not answer instead of explaining it as the server's own failure. An
+/// answer that came but could not be read carries `unexpected_answer`, as the web
+/// client names it.
 pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     let ApiError::Status {
         status,
@@ -266,14 +277,25 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         retry_after_seconds,
     } = error
     else {
-        return if side_effect {
-            ClientError::new(
-                "INTERNAL",
-                "No answer from the server; the outcome is unknown.",
+        let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
+            (
+                "The server gave an unexpected answer.",
+                "The server's answer could not be read; the outcome is unknown.",
+                UNEXPECTED_ANSWER,
             )
         } else {
-            ClientError::new("UNAVAILABLE", "The server could not be reached.")
+            (
+                "The server could not be reached.",
+                "No answer from the server; the outcome is unknown.",
+                NO_ANSWER,
+            )
         };
+        let failed = if side_effect {
+            ClientError::new("INTERNAL", effect)
+        } else {
+            ClientError::new("UNAVAILABLE", read)
+        };
+        return failed.with_relay_code(relay_code);
     };
     let mapped = match (*status, code.as_str()) {
         (401, _) => "UNAUTHENTICATED",
@@ -300,6 +322,36 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     }
     out.details = Some(json!({ "relay_code": code, "status": status }));
     out
+}
+
+/// Relay code of a call that got no answer at all (see `map_api_error`).
+pub const NO_ANSWER: &str = "no_answer";
+
+/// Relay code of a call whose answer came but could not be read (see `map_api_error`).
+pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
+
+/// What a relay call is. Only a read can be cancelled; a side effect that was sent
+/// cannot be withdrawn, so it has no way to take a cancel.
+enum Call<'a> {
+    Read(Option<&'a Running<'a>>),
+    SideEffect,
+}
+
+/// Wait for `work` unless `read` is cancelled first; then `work` is dropped, unsent or
+/// mid-flight, which ends its request. A read cancelled before it starts is never polled,
+/// so nothing of it is sent.
+pub(crate) async fn unless_cancelled<T>(
+    read: Option<&Running<'_>>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, ClientError> {
+    let Some(read) = read else {
+        return Ok(work.await);
+    };
+    tokio::select! {
+        biased;
+        () = read.cancelled() => Err(ClientError::cancelled()),
+        out = work => Ok(out),
+    }
 }
 
 type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -401,6 +453,8 @@ pub struct SessionManager {
     /// The tombstone file does not hold `doomed` (a rewrite failed); the next store
     /// access retries it.
     tombstones_stale: AtomicBool,
+    /// Reads the app may cancel, by request id.
+    reads: Reads,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -423,6 +477,7 @@ impl SessionManager {
             record: SyncMutex::new(RecordState::Known),
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
+            reads: Reads::default(),
         }
     }
 
@@ -822,7 +877,7 @@ impl SessionManager {
             .exchange(issuer, code, verifier, redirect_uri)
             .await
             .map_err(|e| match e {
-                ApiError::Network => AuthFailure::Unreachable,
+                ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
             })?;
@@ -1017,7 +1072,9 @@ impl SessionManager {
                 self.remove_stored(&record).await;
                 Err(AuthFailure::SecureStore)
             }
-            Err(RefreshError::Other(ApiError::Network)) => Err(AuthFailure::Unreachable),
+            Err(RefreshError::Other(ApiError::Network | ApiError::Unreadable)) => {
+                Err(AuthFailure::Unreachable)
+            }
             Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
         }
     }
@@ -1091,7 +1148,8 @@ impl SessionManager {
     async fn refresh(&self, account: &mut Active) -> Result<Secret, RefreshError> {
         let api = &self.host.api;
         let mut answer = api.refresh(&account.issuer, &account.refresh).await;
-        let lost = matches!(answer, Err(ApiError::Network));
+        // An answer that could not be read is as good as lost: the token may have rotated.
+        let lost = matches!(answer, Err(ApiError::Network | ApiError::Unreadable));
         if lost {
             // The server may have rotated the token and the answer been lost on the way.
             // Asking again with the same token settles it now: either the first request
@@ -1197,18 +1255,37 @@ impl SessionManager {
         })
     }
 
+    /// Start a read the app may cancel under `id`; a read without an id runs to the end.
+    fn start_read(&self, id: Option<&str>) -> Result<Option<Running<'_>>, ClientError> {
+        id.map(|id| self.reads.start(id))
+            .transpose()
+            .map_err(ClientError::invalid)
+    }
+
+    /// Cancel the read started under `id`, or the one that starts under it next: its
+    /// request is dropped, which ends it. Side effects never have an id.
+    pub fn cancel_read(&self, id: &str) {
+        self.reads.cancel(id);
+    }
+
     /// Run a relay call with the current token; after a 401 retry once with a fresh
-    /// one, as the same account only.
-    async fn call<F, Fut>(&self, side_effect: bool, request: F) -> Result<Value, ClientError>
+    /// one, as the same account only. A cancelled read drops only its request to the
+    /// client API, never a token refresh: a refresh dropped after the server rotated the
+    /// token would lose the sign-in.
+    async fn call<F, Fut>(&self, kind: Call<'_>, request: F) -> Result<Value, ClientError>
     where
         F: Fn(Issuer, Secret) -> Fut,
         Fut: std::future::Future<Output = Result<Value, ApiError>>,
     {
+        let (side_effect, read) = match kind {
+            Call::Read(read) => (false, read),
+            Call::SideEffect => (true, None),
+        };
         let (issuer, token, generation) = self.bearer(None).await?;
-        let answer = match request(issuer, token.clone()).await {
+        let answer = match unless_cancelled(read, request(issuer, token.clone())).await? {
             Err(e) if e.status() == Some(401) => {
                 let (issuer, token, _) = self.bearer(Some((generation, &token))).await?;
-                request(issuer, token).await
+                unless_cancelled(read, request(issuer, token)).await?
             }
             other => other,
         };
@@ -1216,26 +1293,32 @@ impl SessionManager {
         answer.map_err(|e| map_api_error(&e, side_effect))
     }
 
-    pub async fn workspaces(&self) -> Result<Value, ClientError> {
+    pub async fn workspaces(&self, id: Option<&str>) -> Result<Value, ClientError> {
+        let read = self.start_read(id)?;
         let api = &self.host.api;
-        self.call(false, |issuer, token| async move {
+        self.call(Call::Read(read.as_ref()), |issuer, token| async move {
             api.get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
                 .await
         })
         .await
     }
 
-    pub async fn agents(&self, workspace_id: &str) -> Result<Value, ClientError> {
+    pub async fn agents(&self, workspace_id: &str, id: Option<&str>) -> Result<Value, ClientError> {
         let path = workspace_path(workspace_id, "agents")?;
+        let read = self.start_read(id)?;
         let api = &self.host.api;
-        self.call(false, |issuer, token| {
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
             let path = path.clone();
             async move { api.get_json(&issuer, &path, &[], &token).await }
         })
         .await
     }
 
-    pub async fn sessions(&self, request: &SessionsRequest) -> Result<Value, ClientError> {
+    pub async fn sessions(
+        &self,
+        request: &SessionsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "sessions")?;
         let mut query = vec![
             (
@@ -1253,15 +1336,20 @@ impl SessionManager {
             }
             query.push(("agent_key", agent_key.clone()));
         }
+        let read = self.start_read(id)?;
         let api = &self.host.api;
-        self.call(false, |issuer, token| {
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
             let (path, query) = (path.clone(), query.clone());
             async move { api.get_json(&issuer, &path, &query, &token).await }
         })
         .await
     }
 
-    pub async fn history(&self, request: &HistoryRequest) -> Result<Value, ClientError> {
+    pub async fn history(
+        &self,
+        request: &HistoryRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/history")?;
         check_text(&request.session_key, 256, "session key")?;
         let mut body = json!({ "session_key": request.session_key });
@@ -1272,7 +1360,8 @@ impl SessionManager {
         if let Some(limit) = request.limit {
             body["limit"] = json!(limit.clamp(1, 200));
         }
-        self.post(path, body, false).await
+        let read = self.start_read(id)?;
+        self.post(path, body, Call::Read(read.as_ref())).await
     }
 
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
@@ -1289,17 +1378,12 @@ impl SessionManager {
             }
             body["agent_key"] = json!(agent_key);
         }
-        self.post(path, body, true).await
+        self.post(path, body, Call::SideEffect).await
     }
 
-    async fn post(
-        &self,
-        path: String,
-        body: Value,
-        side_effect: bool,
-    ) -> Result<Value, ClientError> {
+    async fn post(&self, path: String, body: Value, kind: Call<'_>) -> Result<Value, ClientError> {
         let api = &self.host.api;
-        self.call(side_effect, |issuer, token| {
+        self.call(kind, |issuer, token| {
             let (path, body) = (path.clone(), body.clone());
             async move { api.post_json(&issuer, &path, &body, &token).await }
         })

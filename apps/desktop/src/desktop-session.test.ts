@@ -1,7 +1,7 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
-import { createDesktopSession, type HostBridge, loadAppViewOrigin, SESSION_EVENT } from "./desktop-session";
+import { type ClientRelay, createDesktopSession, type HostBridge, loadAppViewOrigin, SESSION_EVENT } from "./desktop-session";
 
 const LAN = {
   id: "dewee.acme.example|user_lan",
@@ -286,6 +286,173 @@ describe("desktop session", () => {
     await relay.stream({ workspaceId: "ws_acme", message: "hi" }, (f) => frames.push(f));
     expect(frames).toEqual([{ event: "chat.started", data: { run_id: "r1" } }]);
     expect(host.calls.at(-1)?.args).toMatchObject({ request: { workspaceId: "ws_acme", message: "hi" } });
+  });
+
+  it("marks a relay call the server never answered, keeping the host's code and its meaning", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_agents: reject({ code: "UNAVAILABLE", message: "The server could not be reached.", details: { relay_code: "no_answer" } }),
+      client_stream: reject({ code: "INTERNAL", message: "No answer; the outcome is unknown.", details: { relay_code: "no_answer" } }),
+      client_workspaces: reject({ code: "UNAVAILABLE", message: "busy", details: { relay_code: "internal", status: 503 } }),
+    });
+    const { relay } = await createDesktopSession(host.bridge);
+    const read = await relay.agents("ws_acme").catch((e: unknown) => e);
+    expect(read).toBeInstanceOf(NoAnswerError);
+    expect(isNoAnswer(read)).toBe(true);
+    expect(classifyError(read)).toMatchObject({ kind: "unavailable", code: "UNAVAILABLE" });
+    // A chat turn with no answer keeps its unknown outcome.
+    const turn = await relay.stream({ workspaceId: "ws_acme", message: "hi" }, () => {}).catch((e: unknown) => e);
+    expect(isNoAnswer(turn)).toBe(true);
+    expect(classifyError(turn)).toMatchObject({ kind: "unknown", code: "INTERNAL" });
+    // The server's own failure is not marked.
+    expect(isNoAnswer(await relay.workspaces().catch((e: unknown) => e))).toBe(false);
+  });
+
+  it("names an answer that came but could not be read as the web client does, not as no answer", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_agents: reject({
+        code: "UNAVAILABLE",
+        message: "The server gave an unexpected answer.",
+        details: { relay_code: "unexpected_answer" },
+      }),
+      client_stream: reject({
+        code: "INTERNAL",
+        message: "The server's answer could not be read; the outcome is unknown.",
+        details: { relay_code: "unexpected_answer" },
+      }),
+    });
+    const { relay } = await createDesktopSession(host.bridge);
+    const read = await relay.agents("ws_acme").catch((e: unknown) => e);
+    expect(clientReasonOf(read)).toBe("unexpected-answer");
+    expect(isNoAnswer(read)).toBe(false);
+    expect(classifyError(read)).toMatchObject({ kind: "unavailable", code: "UNAVAILABLE" });
+    const turn = await relay.stream({ workspaceId: "ws_acme", message: "hi" }, () => {}).catch((e: unknown) => e);
+    expect(clientReasonOf(turn)).toBe("unexpected-answer");
+    expect(classifyError(turn)).toMatchObject({ kind: "unknown", code: "INTERNAL" });
+  });
+
+  it.each([
+    "Command client_cancel not allowed by ACL",
+    "command client_unknown not found",
+    "invalid args `request` for command `client_sessions`: missing field `workspaceId`",
+  ])("keeps the IPC layer's refusal %j a plain, non-retryable error, never a no-answer", async (refusal) => {
+    const host = fakeHost({ auth_session: () => signedIn(1), client_sessions: () => Promise.reject(refusal) });
+    const { relay } = await createDesktopSession(host.bridge);
+    const error = await relay.sessions({ workspaceId: "ws_acme" }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpcError);
+    expect(error).not.toBeInstanceOf(NoAnswerError);
+    expect(error).toMatchObject({ code: "", message: refusal });
+    expect(isNoAnswer(error)).toBe(false);
+    expect(classifyError(error, { operation: "read" })).toMatchObject({ kind: "unknown", retryable: false });
+  });
+
+  /** A host answer the test settles by hand. */
+  function deferred<T>() {
+    let resolve: (value: T) => void = () => {};
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  const READS: [string, string, (relay: ClientRelay, signal?: AbortSignal) => Promise<unknown>][] = [
+    ["workspaces", "client_workspaces", (relay, signal) => relay.workspaces({ signal })],
+    ["agents", "client_agents", (relay, signal) => relay.agents("ws_acme", { signal })],
+    ["sessions", "client_sessions", (relay, signal) => relay.sessions({ workspaceId: "ws_acme" }, { signal })],
+    ["history", "client_history", (relay, signal) => relay.history({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
+  ];
+
+  it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
+    const answer = deferred<unknown>();
+    const host = fakeHost({ auth_session: () => signedIn(1), [command]: () => answer.promise, client_cancel: () => undefined });
+    const { relay } = await createDesktopSession(host.bridge);
+    const controller = new AbortController();
+    const pending = call(relay, controller.signal);
+    const requestId = host.calls.find((c) => c.command === command)?.args?.requestId;
+    expect(requestId).toEqual(expect.any(String));
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(host.calls.filter((c) => c.command === "client_cancel")).toEqual([{ command: "client_cancel", args: { requestId } }]);
+    // The host's late answer changes nothing.
+    answer.resolve({ late: true });
+    await Promise.resolve();
+  });
+
+  it("names every read apart, and leaves a finished or unsignalled read alone", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1), client_agents: () => ({ agents: [] }), client_cancel: () => undefined });
+    const { relay } = await createDesktopSession(host.bridge);
+    const controller = new AbortController();
+    await relay.agents("ws_acme", { signal: controller.signal });
+    await relay.agents("ws_acme", { signal: controller.signal });
+    const ids = host.calls.filter((c) => c.command === "client_agents").map((c) => c.args?.requestId);
+    expect(new Set(ids).size).toBe(2);
+    // Stopping after the answer came has nothing left to cancel.
+    controller.abort();
+    expect(host.calls.map((c) => c.command)).not.toContain("client_cancel");
+    // An already stopped read is never sent; one without a signal carries no id.
+    await expect(relay.agents("ws_acme", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(host.calls.filter((c) => c.command === "client_agents")).toHaveLength(2);
+    await relay.agents("ws_acme");
+    expect(host.calls.at(-1)?.args).toEqual({ workspaceId: "ws_acme" });
+  });
+
+  it("makes its own request id where the WebView has no randomUUID, and rejects rather than throws without any", async () => {
+    const host = fakeHost({ auth_session: () => signedIn(1), client_agents: () => ({ agents: [] }) });
+    const { relay } = await createDesktopSession(host.bridge);
+    const signal = new AbortController().signal;
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(171) });
+    try {
+      await relay.agents("ws_acme", { signal });
+      expect(host.calls.at(-1)?.args?.requestId).toBe("ab".repeat(16));
+      vi.stubGlobal("crypto", undefined);
+      const call = relay.agents("ws_acme", { signal });
+      await expect(call).rejects.toBeInstanceOf(TypeError);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("still fails a read the host refuses while its caller waits", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_agents: reject({ code: "UNAVAILABLE", message: "The server could not be reached.", details: { relay_code: "no_answer" } }),
+    });
+    const { relay } = await createDesktopSession(host.bridge);
+    const error = await relay.agents("ws_acme", { signal: new AbortController().signal }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NoAnswerError);
+  });
+
+  it("never cancels a side effect, whatever a caller passes", async () => {
+    const stopped = deferred<unknown>();
+    const turn = deferred<undefined>();
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_abort: () => stopped.promise,
+      client_stream: () => turn.promise,
+      client_cancel: () => undefined,
+    });
+    const { relay } = await createDesktopSession(host.bridge);
+    const controller = new AbortController();
+    const stop = relay.abort(
+      { workspaceId: "ws_acme", sessionKey: "s1" },
+      // @ts-expect-error a stop takes no options: once sent it cannot be withdrawn
+      { signal: controller.signal },
+    );
+    const sent = relay.stream(
+      { workspaceId: "ws_acme", message: "hi" },
+      () => {},
+      // @ts-expect-error a chat turn takes no options: once sent it cannot be withdrawn
+      { signal: controller.signal },
+    );
+    controller.abort();
+    stopped.resolve({ aborted: true });
+    turn.resolve(undefined);
+    await expect(stop).resolves.toEqual({ aborted: true });
+    await expect(sent).resolves.toBeUndefined();
+    expect(host.calls.map((c) => c.command)).not.toContain("client_cancel");
+    for (const call of host.calls) expect(call.args ?? {}).not.toHaveProperty("requestId");
   });
 
   it.each([

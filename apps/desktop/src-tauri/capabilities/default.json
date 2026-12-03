@@ -19,6 +19,7 @@
     "allow-client-agents",
     "allow-client-sessions",
     "allow-client-history",
+    "allow-client-cancel",
     "allow-client-abort",
     "allow-client-stream"
   ]

@@ -174,15 +174,18 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   // may be asked again, see `TRANSIENT_ON_READ`), the conflict codes ALREADY_EXISTS,
   // VERSION_CONFLICT, SESSION_CONFLICT, FAILED_PRECONDITION and NOT_LINKED (catalog only;
   // the target's state blocks the call), IDEMPOTENCY_IN_PROGRESS (the first attempt has not
-  // settled) and CHALLENGE_REQUIRED (an admission challenge this client cannot solve).
+  // settled), CHALLENGE_REQUIRED (an admission challenge this client cannot solve) and
+  // CANCELLED (the desktop host's answer to a read this client cancelled; never retried).
 ]);
 
 /**
  * Codes whose retryable flag asks for something other than resending the same request.
  * CHALLENGE_REQUIRED arrives flagged retryable, meaning "resend with the solved
  * challenge"; the client cannot solve it, so a plain retry would loop on the challenge.
+ * CANCELLED is the desktop host's answer to a read this client cancelled itself; the
+ * caller already moved on with an `AbortError`, so nothing should resend it.
  */
-const NEVER_RETRYABLE = new Set(["CHALLENGE_REQUIRED"]);
+const NEVER_RETRYABLE = new Set(["CHALLENGE_REQUIRED", "CANCELLED"]);
 
 /**
  * Codes that stay `unknown` but are treated as transient on a read when the server sent
