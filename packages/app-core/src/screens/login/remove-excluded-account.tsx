@@ -39,20 +39,25 @@ type Removal = { phase: "busy" | "failed"; label: string };
 
 export interface AccountRemovals {
   phaseOf(id: string): Removal["phase"] | null;
-  /** Signs the account out after the person confirmed; ignored while its removal runs. */
+  /** False once the account was removed, until a list without it arrives. */
+  shown(id: string): boolean;
+  /** The account whose confirmation is open, if any. */
+  asking: string | null;
+  ask(id: string | null): void;
+  /** Signs the account out after the person confirmed. */
   remove(account: SignedInAccount, label: string): void;
-  /** The id of the account's button, so focus can return to it after a reload. */
+  /** The id of the account's button, so focus can return to it. */
   buttonId(id: string): string;
-  /** The last removal's outcome, for the card's live region. */
+  /** The last removal's outcome, for the card's live region; cleared by the next action. */
   said: string;
 }
 
 /**
- * Removals of excluded accounts, kept by account id above the rows. A removal's success
- * reloads the list, which unmounts every row for a moment; another removal still running
- * keeps its busy state and its result, and its button cannot send a second sign-out.
- * After a success, focus that was on the removed account's button (or lost) moves to
- * `heading`; after a failure, focus that was lost returns to the account's button.
+ * Removals of excluded accounts, kept by account id above the rows, with the open
+ * confirmation. A success hides the account's row at once and reloads the list, which
+ * keeps the other rows (and an open confirmation, and focus on them) until the new list
+ * arrives. After a success, focus that was on the removed account's button (or lost) moves
+ * to `heading`; after a failure, focus that was lost returns to the account's button.
  */
 export function useAccountRemovals({
   adapter,
@@ -68,8 +73,9 @@ export function useAccountRemovals({
   const t = useT(loginMessages);
   const store = useStoreName();
   const [removals, setRemovals] = useState<ReadonlyMap<string, Removal>>(new Map());
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  const [asking, setAsking] = useState<string | null>(null);
   const [said, setSaid] = useState("");
-  const running = useRef(new Set<string>());
   const prefix = useId();
   const buttonId = (id: string) => `${prefix}-remove-${id}`;
   const wantFocus = useRef<{ heading: true } | { id: string } | null>(null);
@@ -81,7 +87,7 @@ export function useAccountRemovals({
     };
   }, []);
 
-  // A focus request waits for its target: a row being reloaded is not there yet.
+  // A focus request waits for its target to be mounted.
   useEffect(() => {
     const want = wantFocus.current;
     if (!want) return;
@@ -92,12 +98,17 @@ export function useAccountRemovals({
   });
 
   // A failure stays said while the account is still stored; once a loaded list no longer has
-  // it, there is nothing left to retry.
+  // it, there is nothing left to retry. A removed account stays hidden until such a list.
   useEffect(() => {
     if (!accounts) return;
+    const listed = (id: string) => accounts.some((a) => a.id === id);
     setRemovals((now) => {
-      const kept = [...now].filter(([id, r]) => r.phase === "busy" || accounts.some((a) => a.id === id));
+      const kept = [...now].filter(([id, r]) => r.phase === "busy" || listed(id));
       return kept.length === now.size ? now : new Map(kept);
+    });
+    setGone((now) => {
+      const kept = [...now].filter(listed);
+      return kept.length === now.size ? now : new Set(kept);
     });
   }, [accounts]);
 
@@ -109,12 +120,18 @@ export function useAccountRemovals({
       return next;
     });
 
+  // Stable, so the dialog's cancel handler is too.
+  const ask = useCallback((id: string | null) => {
+    if (id) setSaid("");
+    setAsking(id);
+  }, []);
+
   const remove = (account: SignedInAccount, label: string) => {
-    if (!adapter || running.current.has(account.id)) return;
-    running.current.add(account.id);
+    if (!adapter) return;
+    // The outcome said last was cleared when this confirmation opened.
+    setAsking(null);
     set(account.id, { phase: "busy", label });
     void removeStoredAccount(adapter, account).then((outcome) => {
-      running.current.delete(account.id);
       if (!mounted.current) return;
       const active = document.activeElement;
       const lost = !active || active === document.body || !active.isConnected;
@@ -124,13 +141,22 @@ export function useAccountRemovals({
         return;
       }
       set(account.id, null);
+      setGone((now) => new Set(now).add(account.id));
       setSaid(outcome === "removed" ? t("removedExcluded", { account: label }) : t("removedExcludedPending", { account: label, store }));
       if (lost || active?.id === buttonId(account.id)) wantFocus.current = { heading: true };
       reload();
     });
   };
 
-  return { phaseOf: (id) => removals.get(id)?.phase ?? null, remove, buttonId, said };
+  return {
+    phaseOf: (id) => removals.get(id)?.phase ?? null,
+    shown: (id) => !gone.has(id),
+    asking,
+    ask,
+    remove,
+    buttonId,
+    said,
+  };
 }
 
 /**
@@ -153,8 +179,8 @@ export function RemoveExcludedAccount({
   removals: AccountRemovals;
 }) {
   const t = useT(loginMessages);
-  const [confirming, setConfirming] = useState(false);
-  const cancel = useCallback(() => setConfirming(false), []);
+  const { ask } = removals;
+  const cancel = useCallback(() => ask(null), [ask]);
   const phase = removals.phaseOf(account.id);
   const busy = phase === "busy";
   return (
@@ -172,7 +198,7 @@ export function RemoveExcludedAccount({
             e.preventDefault();
             return;
           }
-          setConfirming(true);
+          removals.ask(account.id);
         }}
       >
         {busy ? t("removingExcluded") : t("removeExcluded")}
@@ -184,12 +210,9 @@ export function RemoveExcludedAccount({
       )}
       <SignOutConfirm
         account={account}
-        open={confirming}
+        open={removals.asking === account.id}
         onCancel={cancel}
-        onConfirm={() => {
-          setConfirming(false);
-          removals.remove(account, label);
-        }}
+        onConfirm={() => removals.remove(account, label)}
       >
         {t("removeExcludedBody")}
       </SignOutConfirm>

@@ -345,6 +345,108 @@ describe("signing out an account the organization excludes", () => {
     }
   });
 
+  /** Lets a slowed list answer and the effects after it run. */
+  async function settled() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+  }
+
+  it("keeps another account's open confirmation while a removal reloads the list", async () => {
+    const out = deferred();
+    const { adapter, signOut } = storing(
+      [OTHER, THIRD],
+      async (id, drop) => {
+        if (id === OTHER.id) await out.promise;
+        drop(id);
+      },
+      20,
+    );
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
+    await remove("Minh · Other");
+    const next = await screen.findByRole("button", { name: "Sign out and remove Hoa" });
+    next.focus();
+    fireEvent.click(next);
+    const dialog = screen.getByRole("dialog");
+    await act(async () => out.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    await settled();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(signOut.mock.calls.filter(([id]) => id === THIRD.id)).toHaveLength(0);
+    // Still the question it was: confirming it removes Hoa.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Hoa")).toBeNull());
+  });
+
+  it("keeps focus on another control while a removal reloads the list", async () => {
+    const out = deferred();
+    const { adapter } = storing(
+      [TEST_ACCOUNT, OTHER],
+      async (id, drop) => {
+        await out.promise;
+        drop(id);
+      },
+      20,
+    );
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    await remove("Minh · Other");
+    const allowed = screen.getByLabelText("Switch to Lan · Test Workspace");
+    allowed.focus();
+    await act(async () => out.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    await settled();
+    expect(document.activeElement).toBe(allowed);
+    expect(said().textContent).toBe("Minh · Other is signed out and removed from this device.");
+  });
+
+  it("keeps focus on another busy removal while one finishes", async () => {
+    const first = deferred();
+    const second = deferred();
+    const { adapter } = storing(
+      [OTHER, THIRD],
+      async (id, drop) => {
+        await (id === OTHER.id ? first.promise : second.promise);
+        drop(id);
+      },
+      20,
+    );
+    renderLogin(locked({ excludedAccounts: [OTHER.id, THIRD.id] }), adapter);
+    await remove("Minh · Other");
+    await remove("Hoa");
+    const busy = removeButton("Hoa");
+    expect(document.activeElement).toBe(busy);
+    await act(async () => first.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    await settled();
+    expect(document.activeElement).toBe(busy);
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => second.resolve());
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Hoa")).toBeNull());
+  });
+
+  it("takes a removed account off the list at once, before the reloaded list arrives", async () => {
+    const { adapter } = storing([TEST_ACCOUNT, OTHER], undefined, 100);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    await remove("Minh · Other");
+    await waitFor(() => expect(said().textContent).toBe("Minh · Other is signed out and removed from this device."));
+    // The reload is still under way; the rest of the list stays.
+    expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull();
+    expect(screen.getByLabelText("Switch to Lan · Test Workspace")).toBeTruthy();
+  });
+
+  it("clears the last outcome at the next action, so the same outcome is said again", async () => {
+    const { adapter } = storing([OTHER, THIRD], undefined, 20);
+    renderLogin(invalid({ excludedAccounts: [] }), adapter);
+    await remove("Minh · Other");
+    await waitFor(() => expect(said().textContent).toBe("Minh · Other is signed out and removed from this device."));
+    await settled();
+    fireEvent.click(removeButton("Hoa"));
+    expect(said().textContent).toBe("");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(said().textContent).toBe("");
+  });
+
   it("asks first, and cancelling changes nothing", async () => {
     const { adapter, signOut } = storing([OTHER]);
     renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);

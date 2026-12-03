@@ -200,7 +200,6 @@ export function discardIfSignedOut(adapter: SignInAdapter, account: SignedInAcco
  * device keeps for it and resolve true.
  */
 export function discardIfGone(adapter: SignInAdapter, account: SignedInAccount): Promise<boolean> {
-  setSignOutAdapter(adapter);
   return discardOnProof(adapter, account, "stored");
 }
 

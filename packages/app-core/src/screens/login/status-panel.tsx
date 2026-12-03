@@ -151,6 +151,8 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const heading = useRef<HTMLDivElement>(null);
   const { adapter } = useSignInAdapter();
   const removals = useAccountRemovals({ adapter, accounts: signIn.accounts, reload: signIn.reloadAccounts, heading });
+  // A removed account leaves at once; the reload keeps the other rows until its list arrives.
+  const listed = signIn.accounts?.filter((a) => removals.shown(a.id)) ?? null;
   return (
     <div className="card pad col">
       <div className="row">
@@ -160,7 +162,7 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
         </div>
         {signIn.simulated && signIn.accounts && signIn.accounts.length > 0 && <SampleBadge show />}
       </div>
-      {signIn.accounts === null ? (
+      {listed === null ? (
         <Skeleton lines={2} />
       ) : signIn.accountsFailed ? (
         <div className="row wrap s13" role="alert">
@@ -169,10 +171,10 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
             {ts("retry")}
           </Button>
         </div>
-      ) : signIn.accounts.length === 0 ? (
+      ) : listed.length === 0 ? (
         <div className="s13 sub">{t("accountsEmpty")}</div>
       ) : (
-        signIn.accounts.map((a) => {
+        listed.map((a) => {
           const label = a.workspace ? `${a.user.name} · ${a.workspace.name}` : a.user.name;
           const isExcluded = allExcluded || excluded.has(a.id);
           return (
