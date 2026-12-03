@@ -53,7 +53,8 @@ describe("conversation reads follow the shared read rule", () => {
     expect(screen.queryByText(/didn't answer/)).toBeNull();
     expect(history).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await flush(50);
+    // Past the automatic retry's backoff (1 s or more): the click's failure is not asked again.
+    await flush(3_000);
     expect(history).toHaveBeenCalledTimes(3);
   });
 
@@ -64,8 +65,18 @@ describe("conversation reads follow the shared read rule", () => {
     expect(await screen.findByText(/^Couldn't load conversations\./)).toBeTruthy();
     expect(list).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await flush(50);
+    // Past the automatic retry's backoff (1 s or more): the click's failure is not asked again.
+    await flush(3_000);
     expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("history: an expired session the server flags retryable asks the person to sign in, with no retry and no Try again", async () => {
+    const history = fails(() => new RpcError({ code: "UNAUTHENTICATED", message: "expired", retryable: true }));
+    setup("/chat/s-1", { "chat.history": history });
+    await flush(3_000);
+    expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(history).toHaveBeenCalledTimes(1);
   });
 
   it("history: leaves a server wait over 5 s to the person, with no automatic retry and a Try again that counts down", async () => {
@@ -86,7 +97,12 @@ describe("conversation reads follow the shared read rule", () => {
     // Once the wait is over, the next request is still the person's to make.
     for (let i = 0; i < 8; i++) await flush(1_000);
     expect(history).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
+    const enabled = screen.getByRole("button", { name: "Try again" });
+    expect(enabled.getAttribute("aria-disabled")).toBeNull();
+    // One click once the wait is over sends exactly one request.
+    fireEvent.click(enabled);
+    await flush(3_000);
+    expect(history).toHaveBeenCalledTimes(2);
   });
 });
 
