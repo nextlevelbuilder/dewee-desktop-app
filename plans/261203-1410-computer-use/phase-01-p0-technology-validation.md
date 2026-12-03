@@ -50,7 +50,7 @@ For each: real repo and pinned commit, licence and transitive licences from the 
 - [x] Proposed targets compared honestly: >=99% primitive, >=95% simple workflow, observe p95 <=500 ms under a declared workload, local stop p95 <=250 ms, zero out-of-scope effects, duplicate effects and leaks in negative tests. With zero failures, the lower bound of a two-sided 95% Wilson interval reaches 99% only from n=381, and 95% only from n=73; smaller samples are reported with their interval, not as meeting the target.
 - [x] macOS and Linux recorded as BLOCKED by hardware; any runner results labelled VM/CI.
 - [x] ADR 0007 and D11 updated as **Proposed** with a per-OS go/no-go recommendation, in a separate draft docs PR labelled for owner decision.
-- [ ] Independent security review of the report recorded on #15.
+- [x] Independent security review of the report recorded on #15 ([review](../reports/261203-1530-code-reviewer-computer-use-p0-security-review.md); fixes in the revised report).
 - [ ] Owner decision recorded in D11 / ADR 0007 (owner only).
 
 ## What can start before owner acceptance
