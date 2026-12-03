@@ -1679,3 +1679,21 @@ async fn a_cancel_that_reaches_the_host_before_its_read_still_stops_it() {
         "INVALID_REQUEST"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_read_still_finishes_the_token_refresh_it_started() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.expire_access_tokens());
+    let refreshes = h.server.with(|s| s.refresh_calls);
+    h.manager.cancel_read("read-3");
+    assert_eq!(
+        code(h.manager.workspaces(Some("read-3")).await),
+        "CANCELLED"
+    );
+    // Only the client API request is dropped: the refresh ran and its token was kept.
+    assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
+    assert!(h.manager.workspaces(None).await.is_ok());
+    assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
+    assert_eq!(h.server.with(|s| s.live_families()), 1);
+}
