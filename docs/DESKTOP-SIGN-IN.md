@@ -350,6 +350,13 @@ and the read under that id is then never sent, though it may first finish a toke
 needs (up to the 30-second request limit). Side effects (a stop, a chat turn) never take a
 signal or an id, because one that was sent cannot be withdrawn.
 
+Besides `dewee://session`, the host sends the main window one other event, `dewee://menu`,
+for an app menu item the WebView carries out. Its payload is a fixed action name, never a
+path: today only `"settings"`, from Settings… (Cmd+,) in the macOS app menu. The WebView
+(`apps/desktop/src/app-menu.ts`) follows only the actions it knows and opens their screen
+through its router, so a conversation with unsent work asks first. A build that refused to
+start never sends it, and its menu never shows the hidden window again.
+
 ## Demo builds
 
 Development (`tauri dev`) and any build with `VITE_DEWEE_DEMO=1` in the build environment (the
