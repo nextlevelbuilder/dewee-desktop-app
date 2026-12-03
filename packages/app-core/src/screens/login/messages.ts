@@ -110,7 +110,6 @@ export const loginMessages = defineMessages({
       "Your organization doesn't allow this account's server on this computer. Signing out ends the sign-in on that server when it can be reached, and removes the sign-in and the account's cached data from this device.",
     removeExcludedFailed: "Couldn't remove {account}. It's still on this device; try again.",
     removedExcluded: "{account} is signed out and removed from this device.",
-
     accountLockedNone: "Set by your organization: this computer can't use any server until your IT admin fixes its Dewee settings.",
     policyInvalidTitle: "Your organization's Dewee settings can't be used",
     policyInvalidBody: "Dewee won't connect to any server until your IT admin fixes them. Nothing was signed out.",
@@ -233,7 +232,6 @@ export const loginMessages = defineMessages({
       "Tổ chức của bạn không cho phép dùng máy chủ của tài khoản này trên máy tính này. Đăng xuất sẽ kết thúc phiên đăng nhập trên máy chủ đó nếu kết nối được, và xóa thông tin đăng nhập cùng dữ liệu tạm của tài khoản khỏi thiết bị này.",
     removeExcludedFailed: "Chưa xóa được {account}. Tài khoản vẫn còn trên thiết bị này; hãy thử lại.",
     removedExcluded: "Đã đăng xuất và xóa {account} khỏi thiết bị này.",
-
     accountLockedNone:
       "Do tổ chức của bạn thiết lập: máy tính này không dùng được máy chủ nào cho đến khi quản trị viên IT sửa thiết lập Dewee.",
     policyInvalidTitle: "Không dùng được thiết lập Dewee của tổ chức bạn",
