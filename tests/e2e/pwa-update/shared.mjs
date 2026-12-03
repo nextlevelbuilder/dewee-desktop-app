@@ -26,12 +26,15 @@ export function entryOf(buildDir) {
 }
 
 /**
- * A folder given on the command line, as an absolute path. On Windows a Git Bash path such
- * as `/d/Temp/x` is turned into `D:\Temp\x`: with MSYS_NO_PATHCONV=1 the shell passes it
- * unchanged, and Node would read it as `\d\Temp\x` on the current drive. Any other
- * absolute path without a drive is refused, since its drive is a guess.
+ * A folder given on the command line, as an absolute path. An empty value is refused.
+ * On Windows a Git Bash path is mapped the way Git Bash maps it: a one-letter top folder is
+ * a drive, so `/d/Temp/x` is `D:\Temp\x`. With MSYS_NO_PATHCONV=1 the shell passes it
+ * unchanged, and Node would read it as `\d\Temp\x` on the current drive. Any other absolute
+ * path without a drive (`/tmp/x`, `\Temp\x`) is refused, since its drive is a guess. A
+ * network share (`\\server\share` or `//server/share`) is kept.
  */
 export function localPath(value, platform = process.platform) {
+  if (value.trim() === "") throw new Error("a folder must not be empty");
   if (platform !== "win32") return resolve(value);
   const msys = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(value);
   if (msys) return win32.resolve(`${msys[1].toUpperCase()}:\\`, msys[2] ?? "");

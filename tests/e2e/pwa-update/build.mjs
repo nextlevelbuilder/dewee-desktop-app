@@ -13,8 +13,15 @@ import { parseArgs } from "node:util";
 import { entryOf, here, localPath, VERSIONS } from "./shared.mjs";
 
 const { values: options } = parseArgs({ options: { out: { type: "string", default: resolve(here, "builds") } } });
-// Resolved here, not by the shell, so a Git Bash path cannot land elsewhere.
-const out = localPath(options.out);
+// Resolved here, not by the shell, so a Git Bash path cannot land elsewhere. A refused
+// folder exits 2 with one line, as in run.mjs.
+let out;
+try {
+  out = localPath(options.out);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(2);
+}
 const web = resolve(here, "../../../apps/web");
 // The web app's own Vite, so the builds match `pnpm --filter @dewee/web build`.
 const vite = await import(pathToFileURL(createRequire(join(web, "package.json")).resolve("vite")).href);

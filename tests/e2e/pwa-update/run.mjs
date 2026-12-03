@@ -77,7 +77,7 @@ try {
   BUILDS = localPath(options.builds);
   OUT = localPath(options.out);
 } catch (error) {
-  console.error(error.message);
+  console.error(error instanceof Error ? error.message : error);
   process.exit(2);
 }
 const WORKER = resolve(here, "../../../apps/web-worker");

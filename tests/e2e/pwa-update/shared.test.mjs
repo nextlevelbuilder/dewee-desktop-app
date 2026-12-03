@@ -18,6 +18,14 @@ test("an absolute path without a drive is refused on Windows", () => {
 
 test("a network share is kept on Windows", () => {
   assert.equal(localPath("\\\\server\\share\\x", "win32"), "\\\\server\\share\\x");
+  assert.equal(localPath("//server/share/x", "win32"), "\\\\server\\share\\x");
+});
+
+test("an empty folder is refused", () => {
+  for (const platform of ["win32", "linux"]) {
+    assert.throws(() => localPath("", platform), /must not be empty/);
+    assert.throws(() => localPath("  ", platform), /must not be empty/);
+  }
 });
 
 test("other systems resolve the path as given", () => {

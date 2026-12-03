@@ -66,6 +66,10 @@ jobs:
           node-version: 24
           # setup-node always saves its cache; the pnpm store is cached below instead.
           package-manager-cache: false
+      # Node built-ins only, so they run before any install or browser setup.
+      - name: Harness helper tests
+        working-directory: tests/e2e/pwa-update
+        run: node --test shared.test.mjs
       # Pull requests restore the dev caches but never save their own: the repository's
       # cache store is shared with the required ci.yml jobs.
       - id: pnpm-store
@@ -106,9 +110,6 @@ jobs:
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
           key: ${{ steps.browsers.outputs.cache-primary-key }}
-      - name: Harness helper tests
-        working-directory: tests/e2e/pwa-update
-        run: node --test shared.test.mjs
       - name: Build the four deploys (v1 to v4)
         working-directory: tests/e2e/pwa-update
         run: node build.mjs
