@@ -1,6 +1,7 @@
 export * from "./app-view";
 export * from "./capabilities";
 export * from "./classify-error";
+export * from "./client-relay";
 export * from "./fixture-transport";
 export * from "./i18n";
 export * from "./preferences";

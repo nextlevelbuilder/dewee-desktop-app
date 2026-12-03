@@ -308,7 +308,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts |
 | `client_workspaces`, `client_agents`, `client_sessions` | Client API reads; optional `requestId` |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
-| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel |
+| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end` |
 | `client_cancel` | Cancel the read sent with `requestId`, or the next read under it |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
@@ -354,8 +354,36 @@ builds. Their host keeps no session: it never restores, refreshes or uses a stor
 `auth_session` answers signed out, sign-in commands fail with `not-offered`, and relay commands
 fail with `NOT_IMPLEMENTED`.
 
+## Chat in the app
+
+While someone is signed in, the desktop transport serves `agents.list`, `sessions.list`,
+`chat.history`, `chat.send` and `chat.abort` over these commands, and the `chat`, `agents` and
+`sessions` features are on. Signed out, they are gated and every request answers
+`UNAUTHENTICATED` without reaching the host. Answers are translated to the shapes the web
+transport returns (`@dewee/core` `client-relay`), so the shared screens read both alike.
+
+- Requests go to the account's workspace, the one the host picked at sign-in. When the account
+  has none, the first ready workspace the relay lists is used for that session; with none open,
+  a read fails as `no-workspace` and can be retried.
+- History reads the newest 200 entries; paging back through older ones is not offered on desktop
+  yet. A conversation list asks for 50.
+- A chat turn resolves once its first frame came (the run started) and delivers every frame on
+  the `agent` channel. A first frame `chat.error` refuses the message. No answer before any frame
+  leaves the outcome unknown (`INTERNAL`, `no_answer`), and the turn is never resent. A turn the
+  server ended before it started fails as `closed-early`; one cut off after it started reports
+  `run.failed` ("The answer was interrupted").
+- The host sends `dewee-host.stream-end` on the channel after a turn's last frame, and drops any
+  server frame of that name. Channel messages keep their order, but the command's answer may
+  reach the WebView first, so a turn settles only once the marker came (or 1 second after the
+  command settled, if it never does).
+- A session change stops every running turn: nothing more of it is delivered, and an
+  `ACCOUNT_CHANGED` or `UNAUTHENTICATED` end says nothing either. A turn cut off before it
+  started fails with that code.
+- Stop (`chat.abort`) and send take no caller signal. Reads take it and cancel the host request.
+
 ## Not yet
 
-- Feature capabilities stay gated and Gateway RPC requests answer `NOT_IMPLEMENTED`: no screen
-  uses the relay yet, and the client API's shapes differ from Gateway RPC.
+- Every feature other than chat, agents and conversations stays gated, and their Gateway RPC
+  requests answer `NOT_IMPLEMENTED`.
+- Starting a new conversation: the client relay needs an existing one.
 - Linux needs a running Secret Service (GNOME Keyring, KWallet); without it sign-in is refused.

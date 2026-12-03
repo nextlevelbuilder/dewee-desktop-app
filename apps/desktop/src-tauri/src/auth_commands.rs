@@ -236,24 +236,65 @@ pub async fn client_abort(
     session.relay()?.abort(&request).await
 }
 
-/// Send a chat turn; its events arrive on `on_event` and the command resolves when it ends.
+/// The last message on a chat turn's channel, sent however the turn ended. Channel
+/// messages keep their order, but the command's answer may reach the WebView before them,
+/// so the WebView settles a turn only once this marker arrived.
+pub const STREAM_END: &str = "dewee-host.stream-end";
+
+/// A server frame to forward, or none when it claims to be the host's end marker.
+fn from_server(frame: StreamFrame) -> Option<StreamFrame> {
+    (frame.event != STREAM_END).then_some(frame)
+}
+
+fn stream_end() -> StreamFrame {
+    StreamFrame {
+        event: STREAM_END.to_string(),
+        data: Value::Null,
+    }
+}
+
+/// Send a chat turn; its events arrive on `on_event`, then the end marker, and the command
+/// resolves when it ends.
 #[tauri::command]
 pub async fn client_stream(
     session: State<'_, Session>,
     request: StreamRequest,
     on_event: Channel<StreamFrame>,
 ) -> Result<(), ClientError> {
-    session
-        .relay()?
-        .stream(&request, &mut |frame| {
-            let _ = on_event.send(frame);
-        })
-        .await
+    let outcome = match session.relay() {
+        Ok(manager) => {
+            manager
+                .stream(&request, &mut |frame| {
+                    if let Some(frame) = from_server(frame) {
+                        let _ = on_event.send(frame);
+                    }
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    let _ = on_event.send(stream_end());
+    outcome
 }
 
 #[cfg(test)]
 mod tests {
-    use super::demo_build;
+    use super::{demo_build, from_server, stream_end, StreamFrame, STREAM_END};
+    use serde_json::json;
+
+    #[test]
+    fn a_server_frame_cannot_pose_as_the_end_of_the_turn() {
+        let frame = |event: &str| StreamFrame {
+            event: event.to_string(),
+            data: json!({}),
+        };
+        assert_eq!(
+            from_server(frame("chat.started")),
+            Some(frame("chat.started"))
+        );
+        assert_eq!(from_server(frame(STREAM_END)), None);
+        assert_eq!(stream_end().event, STREAM_END);
+    }
 
     #[test]
     fn keeps_no_session_in_demo_builds() {
