@@ -704,9 +704,8 @@ mod linux {
     /// lost connection: it is dropped and made again.
     const METHOD_TIMEOUT: Duration = Duration::from_secs(25);
 
-    fn connect(builder: Builder<'_>, timeout: Duration) -> zbus::Result<Connection> {
-        builder.method_timeout(timeout).build()
-    }
+    /// Where a new connection comes from: the session bus, or a stand-in in tests.
+    type Open = Box<dyn FnMut() -> zbus::Result<Builder<'static>> + Send>;
 
     /// `GTK_APPLICATION_INHIBIT_LOGOUT`, which the portal shares.
     const INHIBIT_LOGOUT: u32 = 1;
@@ -721,15 +720,28 @@ mod linux {
     struct Bus {
         app_id: String,
         connection: Option<Connection>,
+        open: Open,
+        timeout: Duration,
     }
 
     impl Bus {
+        /// The app's connection to the session bus, made on the first call.
+        fn new(app_id: String) -> Self {
+            Self {
+                app_id,
+                connection: None,
+                open: Box::new(Builder::session),
+                timeout: METHOD_TIMEOUT,
+            }
+        }
+
         fn connection(&mut self) -> Result<Connection, HoldError> {
             if let Some(connection) = &self.connection {
                 return Ok(connection.clone());
             }
-            let connection = Builder::session()
-                .and_then(|builder| connect(builder, METHOD_TIMEOUT))
+            let timeout = self.timeout;
+            let connection = (self.open)()
+                .and_then(|builder| builder.method_timeout(timeout).build())
                 .map_err(|error| HoldError::Lost(format!("no session bus: {error}")))?;
             self.connection = Some(connection.clone());
             Ok(connection)
@@ -844,10 +856,7 @@ mod linux {
         };
         let (wake, woken) = mpsc::channel::<()>();
         let watched = app.clone();
-        let mut bus = Bus {
-            app_id: desktop_id(app.package_info()),
-            connection: None,
-        };
+        let mut bus = Bus::new(desktop_id(app.package_info()));
         let spawned = std::thread::Builder::new()
             .name("logout-hold".into())
             .spawn(move || {
@@ -869,7 +878,7 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
-        use super::{connect, Builder, Bus, HoldError, LogoutHold, METHOD_TIMEOUT};
+        use super::{Builder, Bus, HoldError, LogoutHold, METHOD_TIMEOUT};
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
 
@@ -887,14 +896,22 @@ mod linux {
                     .server(zbus::Guid::generate())
                     .and_then(|builder| builder.p2p().build())
             });
-            #[allow(deprecated)]
-            let connection = connect(Builder::unix_stream(ours).p2p(), Duration::from_millis(300))
-                .expect("connected to the peer");
-            let desktop = desktop.join().expect("the peer thread").expect("the peer");
-            let mut bus = Bus {
-                app_id: "Dewee".into(),
-                connection: Some(connection),
-            };
+            // The app's own bus, with the timeout it is made with, connecting to the peer
+            // instead of the session bus. The timeout is shortened only after it is checked.
+            let mut bus = Bus::new("Dewee".into());
+            assert_eq!(
+                bus.timeout, METHOD_TIMEOUT,
+                "the app's bus waits GDBus's default"
+            );
+            assert!(bus.connection.is_none(), "connected on the first call");
+            bus.timeout = Duration::from_millis(300);
+            let mut ours = Some(ours);
+            bus.open = Box::new(move || {
+                let ours = ours.take().ok_or(zbus::Error::Unsupported)?;
+                #[allow(deprecated)]
+                let builder = Builder::unix_stream(ours).p2p();
+                Ok(builder)
+            });
             // The call runs on its own thread, so a call that never times out fails the test
             // instead of stalling it.
             let (done, outcome) = std::sync::mpsc::channel();
@@ -908,6 +925,7 @@ mod linux {
             let error = error.expect("no answer, no hold");
             assert!(matches!(error, HoldError::Lost(_)), "{error}");
             assert!(dropped, "the connection is dropped");
+            let desktop = desktop.join().expect("the peer thread").expect("the peer");
             drop(desktop);
         }
     }
