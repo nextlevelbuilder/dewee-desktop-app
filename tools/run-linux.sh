@@ -34,13 +34,14 @@ if [ "$mode" = x11 ]; then
   sleep 4
   export CU_P0_ENV_LABEL="ubuntu VM, Xvfb 1920x1080 + mutter X11 WM"
   python3 posix/harness.py --decoy --scale 1.0 --out "$out/$prefix-x11.json" "$@" || rc=1
-  # Egress: the action session again (no kill path, so ptrace does not change kill
-  # timing) under strace -f, plus a positive control that reaches the network.
+  # Egress: the whole run again, kill path included, at full scale under strace -f,
+  # plus a positive control that reaches the network. Only its egress result is
+  # reported; ptrace slows it, so its timings are not used.
   trace=execve,clone,clone3,fork,vfork,connect,sendto,sendmsg,bind
   strace -f -tt -e trace=$trace -s 256 -o "$out/control.strace" \
     curl -s -o /dev/null -w 'control http %{http_code}\n' https://example.com
   strace -f -tt -e trace=$trace -s 256 -o "$out/run.strace" \
-    python3 posix/harness.py --skip-kill-path --scale 0.3 --out "$out/$prefix-x11-egress-session.json" "$@" || rc=1
+    python3 posix/harness.py --scale 1.0 --out "$out/$prefix-x11-egress-session.json" "$@" || rc=1
   python3 tools/strace_egress.py --control-log "$out/control.strace" --out "$out/$prefix-egress.json" "$out/run.strace" || rc=1
   rm -f "$out/control.strace" "$out/run.strace"
 else
