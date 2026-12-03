@@ -195,8 +195,7 @@ export function MessageList({
   useLayoutEffect(() => {
     if (hasOlder || !olderFocused.current) return;
     olderFocused.current = false;
-    const focused = document.activeElement;
-    if (!focused || focused === document.body) scroller.current?.focus();
+    scroller.current?.focus();
   }, [hasOlder]);
 
   // Keep the newest message in view unless the reader scrolled up; then offer a jump.

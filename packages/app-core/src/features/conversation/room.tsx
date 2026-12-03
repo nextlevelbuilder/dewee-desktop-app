@@ -182,10 +182,10 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
     );
   }
 
-  // Not found once the list was read to its end, or as far as it is looked through.
+  // While the list is read, or a page of it failed, the pane says so before saying it is missing.
   const finding = unlisted && (listStatus === "pending" || seeking);
   const findFailed = unlisted && !!more?.failed;
-  const missing = listStatus === "success" && !room && !session && !finding && !findFailed;
+  const missing = listStatus === "success" && !room && !session;
   const title = room ? `# ${room.name}` : (session?.title ?? "");
   const names = [...agents.map((a) => a.name), ...(samples?.DEMO_PEOPLE ?? []), me?.name ?? ""];
   const taskCount = chat.messages.filter((m) => m.widget?.kind === "task").length;

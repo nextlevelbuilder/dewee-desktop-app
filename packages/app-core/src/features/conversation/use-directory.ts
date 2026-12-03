@@ -82,8 +82,8 @@ export function useSessions(enabled = true) {
   const loadMore = useCallback(async () => {
     const key = keyNow.current;
     await fetchNextPage();
-    // Another account or workspace meanwhile: its list is its own.
-    if (keyNow.current !== key) return;
+    // A switch to another account or workspace meanwhile cancels this read (its signal is
+    // consumed), so its answer never lands in the list read here.
     const data = queryClient.getQueryData<InfiniteData<SessionsPage>>(key);
     const last = data?.pages.at(-1);
     if (!data || !last || data.pages.length < 2) return;

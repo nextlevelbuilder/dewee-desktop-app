@@ -139,6 +139,25 @@ describe("conversation list paging", () => {
     expect(list.cursors.length).toBe(reads);
   });
 
+  it("shows each conversation once when the list moves again while it is read again", async () => {
+    const lists = { "ws-a": ["s-0", "s-1", "s-2", "s-3"] };
+    const list = pagedSessions(lists);
+    const handler: FixtureHandler = (params, emit, options) => {
+      // The fourth read (the second page, read again) finds yet another new conversation.
+      if (list.cursors.length === 3) lists["ws-a"].unshift("s-newer");
+      return list.handler(params, emit, options);
+    };
+    setup("/chat/s-0", handler);
+    await flush(50);
+    lists["ws-a"].unshift("s-new");
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await flush(100);
+    expect(list.cursors).toEqual([undefined, "2", undefined, "2"]);
+    const shown = listed();
+    expect(new Set(shown).size).toBe(shown.length);
+    expect(shown).toContain("Conversation s-0");
+  });
+
   it("does not read the list again when the next page only adds new conversations", async () => {
     const list = pagedSessions({ "ws-a": ["s-0", "s-1", "s-2", "s-3"] });
     setup("/chat/s-0", list.handler);
