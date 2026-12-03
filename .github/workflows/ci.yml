@@ -44,6 +44,7 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'tsconfig.base.json'
               - 'biome.json'
+              - 'tests/smoke/**'
             rust:
               - 'apps/desktop/src-tauri/**'
               # The desktop host embeds the view proxy and checks its origin rules against the shared vectors.
@@ -113,6 +114,13 @@ jobs:
           else
             pnpm exec biome ci
           fi
+      - name: Staging smoke syntax and fail-closed check
+        # The smoke sends nothing without released credentials: with no origins it must exit 2.
+        run: |
+          node --check tests/smoke/staging-smoke.mjs
+          set +e
+          env -u STAGING_WEB_ORIGIN -u STAGING_IDP_ORIGIN -u SMOKE_EMAIL_REF -u SMOKE_PASSWORD_REF -u SMOKE_EMAIL -u SMOKE_PASSWORD node tests/smoke/staging-smoke.mjs
+          test $? -eq 2
       - name: Typecheck and test affected packages
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
