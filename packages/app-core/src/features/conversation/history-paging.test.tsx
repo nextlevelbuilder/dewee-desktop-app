@@ -258,7 +258,8 @@ describe("useChatSession earlier messages", () => {
       const p = params as { since?: string; before?: string };
       if (p.since) {
         log.calls.push({ ...p });
-        throw new RpcError({ code: "PERMISSION_DENIED", message: "no" });
+        // Fails a moment later, so the screen sees the read in flight and then failed.
+        return new Promise((_resolve, reject) => setTimeout(() => reject(new RpcError({ code: "PERMISSION_DENIED", message: "no" })), 10));
       }
       if (log.calls.length === 1 && !p.before) {
         return new Promise((resolve) => {

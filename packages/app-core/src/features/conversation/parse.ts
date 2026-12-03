@@ -211,7 +211,7 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
  * or built. Anything that is not a short string means "no more".
  */
 function pagePosition(v: unknown): string | undefined {
-  return typeof v === "string" && v.length > 0 && v.length <= 64 ? v : undefined;
+  return typeof v === "string" && v.length <= 64 ? v : undefined;
 }
 
 /**
