@@ -18,7 +18,7 @@ use super::fake_server::FakeServer;
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
-use super::media::{MediaRef, UploadMeta, MAX_MEDIA_BYTES};
+use super::media::{parse_upload_meta, MediaRef, UploadMeta, MAX_MEDIA_BYTES};
 use super::peer::{self, SameUser, Unchecked};
 use super::pinning_tests::World;
 use super::reads::Reads;
@@ -32,6 +32,7 @@ use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
 use super::tls_pins::PinStore;
 use super::tombstones::{test_path, Tombstones};
+use bytes::Bytes;
 
 #[derive(Clone, Copy)]
 enum Browser {
@@ -1086,7 +1087,16 @@ fn upload_meta() -> UploadMeta {
         file_name: "notes.txt".into(),
         request_id: "upload-1".into(),
         progress: "__CHANNEL__:1".into(),
+        mime_type: "text/plain".into(),
     }
+}
+
+/// The one part of a stored upload: its header lines and its content.
+fn upload_part(body: &str) -> (&str, &str) {
+    let start = body.find("Content-Disposition").expect("a part");
+    let (head, rest) = body[start..].split_once("\r\n\r\n").expect("part headers");
+    let content = rest.rsplit_once("\r\n--").map_or(rest, |(c, _)| c);
+    (head, content)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1097,10 +1107,12 @@ async fn uploads_a_file_as_one_form_part_and_reports_its_bytes() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     let progress: Progress = Arc::new(move |sent, total| log.lock().unwrap().push((sent, total)));
-    let bytes: Arc<[u8]> = Arc::from(&b"hello from the desktop"[..]);
+    // Several chunks, so progress moves more than once and restarts with the second attempt.
+    let text = "hello from the desktop ".repeat(10_000);
+    let total = text.len() as u64;
     let stored = h
         .manager
-        .upload(&upload_meta(), bytes, progress)
+        .upload(&upload_meta(), Bytes::from(text.clone()), progress)
         .await
         .unwrap();
     assert_eq!(
@@ -1112,10 +1124,53 @@ async fn uploads_a_file_as_one_form_part_and_reports_its_bytes() {
     assert_eq!(uploads.len(), 1);
     let (content_type, body) = &uploads[0];
     assert!(content_type.starts_with("multipart/form-data; boundary="));
-    assert!(body.contains("name=\"file\"; filename=\"notes.txt\""));
-    assert!(body.contains("hello from the desktop"));
+    let (head, content) = upload_part(body);
+    assert!(head.contains("name=\"file\"; filename=\"notes.txt\""));
+    assert!(head.contains("Content-Type: text/plain"));
+    assert_eq!(content, text);
     assert_eq!(body.matches("Content-Disposition").count(), 1);
-    assert_eq!(seen.lock().unwrap().last(), Some(&(22, 22)));
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.iter().all(|&(_, t)| t == total));
+    assert_eq!(seen.last(), Some(&(total, total)));
+    // Each attempt counts from nothing: the refused one, then the one stored.
+    assert_eq!(
+        seen.iter().filter(|&&(sent, _)| sent == 0).count(),
+        2,
+        "{seen:?}"
+    );
+    let second = seen.iter().rposition(|&(sent, _)| sent == 0).unwrap();
+    assert!(
+        seen[second..].windows(2).all(|w| w[0].0 < w[1].0),
+        "{seen:?}"
+    );
+    assert!(
+        seen[second..].len() > 3,
+        "progress moves chunk by chunk: {seen:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_keeps_its_own_name_and_type_on_the_wire() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let quiet: Progress = Arc::new(|_, _| {});
+    let meta = parse_upload_meta(
+        "workspace=ws_acme&name=B%C3%A1o%20c%C3%A1o%20%22Q4%22.pdf&request=upload-2&progress=__CHANNEL__%3A2",
+    )
+    .unwrap();
+    h.manager
+        .upload(&meta, Bytes::from_static(b"%PDF-1.7"), quiet)
+        .await
+        .unwrap();
+    let (_, body) = h.server.with(|s| s.uploads[0].clone());
+    let (head, content) = upload_part(&body);
+    // UTF-8 as browsers write it, with the quotes escaped.
+    assert!(
+        head.contains("filename=\"Báo cáo \\\"Q4\\\".pdf\""),
+        "{head}"
+    );
+    assert!(head.contains("Content-Type: application/pdf"), "{head}");
+    assert_eq!(content, "%PDF-1.7");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1125,11 +1180,11 @@ async fn an_upload_outside_the_bounds_never_leaves() {
     let quiet: Progress = Arc::new(|_, _| {});
     let empty = h
         .manager
-        .upload(&upload_meta(), Arc::from(&b""[..]), quiet.clone())
+        .upload(&upload_meta(), Bytes::new(), quiet.clone())
         .await
         .unwrap_err();
     assert_eq!(empty.code, "INVALID_REQUEST");
-    let large: Arc<[u8]> = vec![0u8; MAX_MEDIA_BYTES + 1].into();
+    let large = Bytes::from(vec![0u8; MAX_MEDIA_BYTES + 1]);
     let too_large = h
         .manager
         .upload(&upload_meta(), large, quiet.clone())
@@ -1142,7 +1197,7 @@ async fn an_upload_outside_the_bounds_never_leaves() {
     };
     let refused = h
         .manager
-        .upload(&elsewhere, Arc::from(&b"x"[..]), quiet)
+        .upload(&elsewhere, Bytes::from_static(b"x"), quiet)
         .await
         .unwrap_err();
     assert_eq!(refused.code, "INVALID_REQUEST");

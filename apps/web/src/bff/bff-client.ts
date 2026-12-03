@@ -167,6 +167,16 @@ const UPLOAD_HEADERS = ["content-type", "retry-after", ACCOUNT_HEADER] as const;
 
 const abortError = () => new DOMException("The upload was stopped.", "AbortError");
 
+/** The error code of an answer's envelope, read from a copy so the answer itself stays unread. */
+async function errorCode(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.clone().json()) as { error?: { code?: unknown } };
+    return typeof body.error?.code === "string" ? body.error.code : null;
+  } catch {
+    return null;
+  }
+}
+
 export class BffClient {
   private readonly fetchFn: typeof fetch;
   private readonly xhrFn: () => XMLHttpRequest;
@@ -354,13 +364,26 @@ export class BffClient {
    * CSRF headers as `call`, and its answer is checked the same way. All bytes sent is not
    * done: the BFF and the server still store the file before they answer.
    */
-  async upload<T = unknown>(path: string, file: Blob, fileName: string, { signal, onProgress }: UploadOptions = {}): Promise<T> {
-    if (this.changed) throw accountChangedError();
-    if (signal?.aborted) throw abortError();
+  async upload<T = unknown>(path: string, file: Blob, fileName: string, options: UploadOptions = {}): Promise<T> {
+    let res = await this.sendFile(path, file, fileName, options);
+    // The BFF refreshed a refused token, but the file went with the refused call: send it once more.
+    if (res.status === 409 && (await errorCode(res)) === "upload_retry") res = await this.sendFile(path, file, fileName, options);
+    res = await this.answer(res);
+    try {
+      return (await res.json()) as T;
+    } catch {
+      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+    }
+  }
+
+  /** Sends `file` as a form with one `file` part over XHR, for its upload progress; resolves with the raw answer. */
+  private sendFile(path: string, file: Blob, fileName: string, { signal, onProgress }: UploadOptions): Promise<Response> {
+    if (this.changed) return Promise.reject(accountChangedError());
+    if (signal?.aborted) return Promise.reject(abortError());
     const form = new FormData();
     form.append("file", file, fileName);
     const xhr = this.xhrFn();
-    const sent = new Promise<Response>((resolve, reject) => {
+    return new Promise<Response>((resolve, reject) => {
       const stop = () => xhr.abort();
       const done = () => signal?.removeEventListener("abort", stop);
       xhr.open("POST", path);
@@ -395,12 +418,6 @@ export class BffClient {
       signal?.addEventListener("abort", stop, { once: true });
       xhr.send(form);
     });
-    const res = await this.answer(await sent);
-    try {
-      return (await res.json()) as T;
-    } catch {
-      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
-    }
   }
 
   async json<T = unknown>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

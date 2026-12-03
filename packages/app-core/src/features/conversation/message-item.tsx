@@ -118,6 +118,7 @@ export const MessageItem = memo(function MessageItem({
   handlers: MessageHandlers;
 }) {
   const t = useT(convMessages);
+  const files = m.fileNames ?? m.media?.map((f) => f.filename) ?? [];
   const locale = useLocale();
   const name = m.author.name || (m.author.kind === "me" ? t("you") : m.author.kind === "agent" ? t("agentFallback") : t("unknownMember"));
   const meta = [m.at === undefined ? "" : formatTime(new Date(m.at), locale), m.forName ? t("forName", { name: m.forName }) : ""]
@@ -141,10 +142,11 @@ export const MessageItem = memo(function MessageItem({
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
         {m.text && <MessageText text={m.text} names={names} small={compact} />}
-        {m.media && m.media.length > 0 && (
+        {files.length > 0 && (
           <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
-            {m.media.map((f) => (
-              <li key={f.path}>{f.filename}</li>
+            {files.map((name, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
+              <li key={i}>{name}</li>
             ))}
           </ul>
         )}

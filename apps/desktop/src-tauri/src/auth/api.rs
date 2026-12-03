@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use bytes::Bytes;
+
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,7 @@ use serde_json::Value;
 
 use super::issuer::Issuer;
 use super::managed::CertificatePin;
+use super::media::UploadMeta;
 use super::pinning::{pin_refusal, PinnedVerifier};
 use super::secret::Secret;
 
@@ -452,30 +455,36 @@ impl Api {
         json_answer(resp).await
     }
 
-    /// Upload one chat file as a form with a single `file` part and read the JSON answer.
-    /// `progress` is told as each chunk is handed to the connection; all bytes handed over
-    /// is not done, the answer is.
+    /// Upload one chat file as a form with a single `file` part, under `file`'s name and type, and read
+    /// the JSON answer. The parts are slices of `bytes`, never copies. `progress` counts the
+    /// bytes the connection has taken: a chunk is counted when the next one is asked for (or
+    /// the body ends), so all bytes counted means all bytes taken, and the answer is still to come.
     pub async fn upload(
         &self,
         issuer: &Issuer,
         path: &str,
-        file_name: &str,
-        bytes: Arc<[u8]>,
+        file: &UploadMeta,
+        bytes: Bytes,
         token: &Secret,
         progress: Progress,
     ) -> Result<Value, ApiError> {
         let total = bytes.len();
-        let chunks = futures_util::stream::iter((0..total).step_by(UPLOAD_CHUNK).map(move |at| {
-            let end = (at + UPLOAD_CHUNK).min(total);
-            progress(end as u64, total as u64);
-            Ok::<Vec<u8>, std::io::Error>(bytes[at..end].to_vec())
-        }));
+        let chunks = futures_util::stream::unfold(0usize, move |at| {
+            let (bytes, progress) = (bytes.clone(), progress.clone());
+            async move {
+                progress(at as u64, total as u64);
+                (at < total).then(|| {
+                    let end = (at + UPLOAD_CHUNK).min(total);
+                    (Ok::<Bytes, std::io::Error>(bytes.slice(at..end)), end)
+                })
+            }
+        });
         let part = reqwest::multipart::Part::stream_with_length(
             reqwest::Body::wrap_stream(chunks),
             total as u64,
         )
-        .file_name(file_name.to_string())
-        .mime_str("application/octet-stream")
+        .file_name(file.file_name.clone())
+        .mime_str(&file.mime_type)
         .map_err(|_| ApiError::Network)?;
         let resp = self
             .clients(issuer)?

@@ -38,6 +38,59 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.is_empty() && value.encode_utf16().count() <= max && !value.chars().any(char::is_control)
 }
 
+/// Characters a file name never has, the same set the WebView's `mediaFileName` removes
+/// (`packages/core/src/chat-media.ts`): C0 and C1 controls and DEL (`char::is_control`),
+/// Unicode format characters that make a name read differently from what it is (bidi marks,
+/// embeddings, overrides and isolates, the zero-width space, invisible operators, the
+/// byte-order mark, soft hyphen, interlinear annotations and tags), and path separators.
+/// The zero-width joiners stay: emoji and several scripts need them.
+fn unsafe_in_name(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+                | '/'
+                | '\\'
+        )
+}
+
+/// A file name the server accepts and the WebView would send as it is (`isMediaFileName`).
+pub fn is_media_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.encode_utf16().count() <= MAX_FILENAME
+        && !name.chars().any(unsafe_in_name)
+        && name.trim() == name
+        && name != "."
+        && name != ".."
+}
+
+/// A media type as a browser names it (`type/subtype`, no parameters).
+fn is_media_type(value: &str) -> bool {
+    let token = |t: &str| {
+        !t.is_empty()
+            && t.len() <= 64
+            && t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+            && t.as_bytes()[0].is_ascii_alphanumeric()
+    };
+    value.len() <= MAX_TYPE
+        && value
+            .split_once('/')
+            .is_some_and(|(a, b)| token(a) && token(b))
+}
+
 /// A turn's references: at most `MAX_MEDIA_FILES`, each within the server's bounds.
 pub fn check_media(media: &[MediaRef]) -> Result<(), &'static str> {
     if media.len() > MAX_MEDIA_FILES {
@@ -66,21 +119,27 @@ pub struct UploadMeta {
     pub request_id: String,
     /// The channel progress goes to (`__CHANNEL__:<id>`).
     pub progress: String,
+    /// The type the file part is sent as: the WebView's own when well formed, else one
+    /// guessed from the name, else `application/octet-stream`. The server keeps the part's
+    /// type and detects one from the name only when the part names none.
+    pub mime_type: String,
 }
 
 /// Reads an upload's metadata: exactly the keys `workspace`, `name`, `request` and
-/// `progress`, each once, with a file name the server accepts.
+/// `progress`, each once, and `type` at most once, with a file name the server accepts.
 pub fn parse_upload_meta(header: &str) -> Result<UploadMeta, &'static str> {
     if header.len() > MAX_META {
         return Err("invalid upload");
     }
-    let (mut workspace, mut name, mut request, mut progress) = (None, None, None, None);
+    let (mut workspace, mut name, mut request, mut progress, mut kind) =
+        (None, None, None, None, None);
     for (key, value) in form_urlencoded::parse(header.as_bytes()) {
         let slot = match key.as_ref() {
             "workspace" => &mut workspace,
             "name" => &mut name,
             "request" => &mut request,
             "progress" => &mut progress,
+            "type" => &mut kind,
             _ => return Err("invalid upload"),
         };
         if slot.replace(value.into_owned()).is_some() {
@@ -92,14 +151,23 @@ pub fn parse_upload_meta(header: &str) -> Result<UploadMeta, &'static str> {
     else {
         return Err("invalid upload");
     };
-    if !bounded(&file_name, MAX_FILENAME) {
+    if !is_media_file_name(&file_name) {
         return Err("invalid file name");
     }
+    let mime_type = kind
+        .filter(|t| is_media_type(t))
+        .or_else(|| {
+            mime_guess::from_path(&file_name)
+                .first_raw()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
     Ok(UploadMeta {
         workspace_id,
         file_name,
         request_id,
         progress,
+        mime_type,
     })
 }
 
@@ -161,16 +229,75 @@ mod tests {
         assert_eq!(meta.file_name, "Báo cáo.pdf");
         assert_eq!(meta.request_id, "r1");
         assert_eq!(meta.progress, "__CHANNEL__:7");
+        // No type from the WebView: guessed from the name.
+        assert_eq!(meta.mime_type, "application/pdf");
         for bad in [
             "workspace=w&name=a&request=r",
             "workspace=w&name=a&request=r&progress=p&path=%2Fetc%2Fpasswd",
             "workspace=w&workspace=v&name=a&request=r&progress=p",
             "workspace=w&name=&request=r&progress=p",
             "workspace=w&name=a%0Ab&request=r&progress=p",
+            "workspace=w&name=a&request=r&progress=p&type=x&type=y",
+            "workspace=w&name=a%C2%85b&request=r&progress=p",
+            "workspace=w&name=a%E2%80%AEb&request=r&progress=p",
+            "workspace=w&name=..%2Fa&request=r&progress=p",
+            "workspace=w&name=..&request=r&progress=p",
         ] {
             assert!(parse_upload_meta(bad).is_err(), "{bad}");
         }
         assert!(parse_upload_meta(&"a".repeat(MAX_META + 1)).is_err());
+    }
+
+    #[test]
+    fn the_part_type_is_the_webviews_then_the_names_then_plain_bytes() {
+        let typed = |query: &str| parse_upload_meta(query).unwrap().mime_type;
+        let base = "workspace=w&request=r&progress=p";
+        assert_eq!(
+            typed(&format!("{base}&name=a.png&type=image%2Fpng")),
+            "image/png"
+        );
+        // The WebView's type wins over the name's.
+        assert_eq!(
+            typed(&format!("{base}&name=a.txt&type=image%2Fpng")),
+            "image/png"
+        );
+        assert_eq!(typed(&format!("{base}&name=a.png&type=")), "image/png");
+        assert_eq!(
+            typed(&format!("{base}&name=a.png&type=text%2Fhtml%3B%20x%3D1")),
+            "image/png"
+        );
+        assert_eq!(
+            typed(&format!("{base}&name=notes")),
+            "application/octet-stream"
+        );
+    }
+
+    /// The same cases as `chat-media.test.ts`: the WebView sends only names the host takes.
+    #[test]
+    fn file_names_follow_the_webviews_rules() {
+        for unsafe_name in [
+            "a\u{85}b",
+            "a\u{202e}b",
+            "a\u{2066}b",
+            "a/b",
+            "a\\b",
+            "..",
+            ".",
+            " a",
+            "a\u{ad}b",
+            "a\u{e0041}b",
+        ] {
+            assert!(!is_media_file_name(unsafe_name), "{unsafe_name:?}");
+        }
+        for safe in [
+            "Báo cáo \"Q4\".txt",
+            "a.b",
+            "💾 notes.md",
+            "日本語.pdf",
+            "🧑\u{200d}💻.png",
+        ] {
+            assert!(is_media_file_name(safe), "{safe}");
+        }
     }
 
     #[test]

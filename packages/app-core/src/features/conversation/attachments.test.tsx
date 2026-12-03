@@ -20,8 +20,10 @@ import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from "@t
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import { guardFileDrops } from "../../shell/file-drop-guard";
 import { useSession } from "../../shell/session";
 import { createTestRuntime, renderScreen, stubMatchMedia } from "../start/test-runtime.test-utils";
+import { attachedCount } from "./attached-files";
 import { Composer } from "./composer";
 import { discardUnsettled } from "./unsettled";
 import { uploadProblem } from "./use-attachments";
@@ -61,10 +63,21 @@ function setup(availability: Availability = "live", locale: "en" | "vi" = "en") 
   const { transport, uploads } = uploadTransport();
   const { runtime } = createTestRuntime({ demo: false, locale });
   runtime.transport = transport;
-  runtime.capabilities = createCapabilities({ attachments: availability });
+  // A map the server can change while the composer is open.
+  let attachments = availability;
+  const changed = new Emitter<void>();
+  runtime.capabilities = {
+    get: (id) => (id === "attachments" ? attachments : createCapabilities({}).get(id)),
+    subscribe: (l) => changed.on(l),
+  };
   const onSend = vi.fn<(text: string, media?: MediaRef[]) => void>();
   const view = renderScreen(runtime, <Composer draftKey="agent:a1" placeholder="Message" onSend={onSend} />, "/chat/a1");
-  return { uploads, onSend, ...view };
+  const turn = (next: Availability) =>
+    act(() => {
+      attachments = next;
+      changed.emit();
+    });
+  return { uploads, onSend, turn, ...view };
 }
 
 const box = () => screen.getByRole("textbox", { name: "Message" });
@@ -77,6 +90,14 @@ const choose = (...files: File[]) => {
 const text = (name: string, body = "hello") => new File([body], name, { type: "text/plain" });
 const sendButton = () => screen.getByRole("button", { name: "Send" });
 const files = () => screen.getByRole("list", { name: "Attached files" });
+const said = () => screen.getByTestId("files-said").textContent;
+const composerCard = () => box().closest(".card") as HTMLElement;
+/** Drops `dropped` on `target`; false when something took the drop (cancelled it). */
+const drop = (target: Element | Window, dropped: File[]) => {
+  const dataTransfer = { types: ["Files"], files: dropped, dropEffect: "copy" };
+  fireEvent.dragOver(target, { dataTransfer });
+  return fireEvent.drop(target, { dataTransfer });
+};
 
 beforeAll(stubMatchMedia);
 afterEach(() => {
@@ -187,12 +208,140 @@ describe("composer attachments", () => {
     expect(uploads).toHaveLength(0);
   });
 
+  it("take files dropped on the composer, and only files", async () => {
+    const { uploads } = setup();
+    expect(drop(composerCard(), [text("a.txt")])).toBe(false);
+    expect(within(files()).getAllByRole("listitem")).toHaveLength(1);
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    // Text dragged within the page is not a file drop: left to the browser.
+    const words = { types: ["text/plain"], files: [] };
+    expect(fireEvent.drop(composerCard(), { dataTransfer: words })).toBe(true);
+    expect(within(files()).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("take no pasted or dropped file while off, and a file dropped anywhere never opens as the page", () => {
+    const { uploads } = setup("gated");
+    const stop = guardFileDrops();
+    try {
+      const paste = fireEvent.paste(box(), { clipboardData: { files: [text("a.txt")], types: ["Files"] } });
+      expect(paste).toBe(true);
+      // The composer leaves the drop; the window's guard cancels it so the browser does not open it.
+      expect(drop(composerCard(), [text("b.txt")])).toBe(false);
+      expect(drop(window, [text("c.txt")])).toBe(false);
+      expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
+      expect(uploads).toHaveLength(0);
+    } finally {
+      stop();
+    }
+  });
+
+  it("hold files attached before attachments turned off, saying why, until they are removed", async () => {
+    const { uploads, onSend, turn } = setup();
+    choose(text("notes.txt"));
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    await act(async () => uploads[0]?.resolve(REF));
+    fireEvent.change(box(), { target: { value: "Read this" } });
+    expect(sendButton()).toHaveProperty("disabled", false);
+    turn("gated");
+    expect(sendButton()).toHaveProperty("disabled", true);
+    expect(screen.getByText("Attachments were turned off. Remove the files to send your message.")).toBeTruthy();
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledWith("Read this", undefined);
+  });
+
+  it("queue an early Retry of a rate-limited file until the wait is over, counting it down", async () => {
+    const { uploads } = setup();
+    choose(text("a.txt"));
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "Date"] });
+    try {
+      await act(async () => uploads[0]?.reject(new RpcError({ code: "RATE_LIMITED", message: "", retryAfterMs: 5000 })));
+      expect(within(files()).getByText(/Sends again in 5 s/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Retry a.txt (sends again in 5 s)" }));
+      expect(within(files()).getByText(/Sends again in 5 s/)).toBeTruthy();
+      act(() => vi.advanceTimersByTime(2000));
+      expect(within(files()).getByText(/Sends again in 3 s/)).toBeTruthy();
+      expect(uploads).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(3000));
+      expect(uploads).toHaveLength(2);
+      expect(within(files()).getByText(/Uploading 0%/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("explain a changed server certificate, with no Retry", async () => {
+    const { uploads } = setup();
+    choose(text("a.txt"));
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    await act(async () =>
+      uploads[0]?.reject(
+        new RpcError({ code: "UNAVAILABLE", message: "", details: { relay_code: "no_answer", certificate_changed: true } }),
+      ),
+    );
+    expect(within(files()).getByText(/certificate changed/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+  });
+
+  it("keep focus on the files: the next one after Remove, Attach after the last, the same one after Retry", async () => {
+    const { uploads } = setup();
+    choose(text("a.txt"), text("b.txt"));
+    await waitFor(() => expect(uploads).toHaveLength(2));
+    await act(async () => uploads[1]?.reject(new RpcError({ code: "UNAVAILABLE", message: "" })));
+    fireEvent.click(screen.getByRole("button", { name: "Retry b.txt" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Stop uploading b.txt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop uploading a.txt" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Stop uploading b.txt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop uploading b.txt" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Attach/ }));
+  });
+
+  it("say progress at each quarter, Ready and failures politely, with the alert always in place", async () => {
+    const { uploads } = setup();
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe("");
+    choose(text("a.txt", "hello world"), text("b.txt"));
+    await waitFor(() => expect(uploads).toHaveLength(2));
+    act(() => uploads[0]?.options.onProgress?.(1, 10));
+    expect(said()).toBe("");
+    act(() => uploads[0]?.options.onProgress?.(3, 10));
+    expect(said()).toBe("a.txt: 25% uploaded");
+    act(() => uploads[0]?.options.onProgress?.(4, 10));
+    expect(said()).toBe("a.txt: 25% uploaded");
+    act(() => uploads[0]?.options.onProgress?.(6, 10));
+    expect(said()).toBe("a.txt: 50% uploaded");
+    await act(async () => uploads[0]?.resolve(REF));
+    expect(said()).toBe("a.txt is attached");
+    await act(async () => uploads[1]?.reject(new RpcError({ code: "UNAVAILABLE", message: "" })));
+    expect(said()).toMatch(/^b\.txt: Didn't upload/);
+    // The chips are not alerts: the live region says it once.
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(document.querySelector('[role="alert"]')).toBe(alert);
+  });
+
+  it("count toward the warnings about unsent work while attached", async () => {
+    const { uploads, unmount } = setup();
+    expect(attachedCount()).toBe(0);
+    choose(text("a.txt"), text("b.txt"));
+    await waitFor(() => expect(uploads).toHaveLength(2));
+    expect(attachedCount()).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "Stop uploading a.txt" }));
+    expect(attachedCount()).toBe(1);
+    unmount();
+    expect(attachedCount()).toBe(0);
+  });
+
   it("speak Vietnamese", async () => {
     const { uploads } = setup("live", "vi");
     expect(screen.getByRole("button", { name: /Đính kèm/ })).toBeTruthy();
     choose(text("báo-cáo.txt"));
     await waitFor(() => expect(uploads).toHaveLength(1));
     expect(within(screen.getByRole("list", { name: "Tệp đính kèm" })).getByText(/Đang tải lên 0%/)).toBeTruthy();
+    await act(async () => uploads[0]?.resolve(REF));
+    expect(said()).toBe("Đã đính kèm báo-cáo.txt");
   });
 });
 
@@ -210,6 +359,9 @@ describe("an upload's failure", () => {
       problem: "off",
     });
     expect(uploadProblem(new RpcError({ code: "INVALID_REQUEST", message: "" }))).toEqual({ problem: "refused" });
+    expect(
+      uploadProblem(new RpcError({ code: "UNAVAILABLE", message: "", details: { relay_code: "no_answer", certificate_changed: true } })),
+    ).toEqual({ problem: "certificate" });
     expect(uploadProblem(new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "" }))).toEqual({ problem: "failed" });
   });
 });
@@ -273,5 +425,44 @@ describe("a message's files", () => {
     await act(() => result.current.retry(id));
     expect(send).toHaveBeenCalledTimes(2);
     for (const call of send.mock.calls) expect(call[0]).toMatchObject({ media: [REF] });
+  });
+
+  it("are used once: Check and retry finds a message the server took, and keeps its file names", async () => {
+    let stored: unknown[] = [];
+    let fail: (e: Error) => void = () => {};
+    const send = vi.fn(
+      () =>
+        new Promise((_resolve, reject) => {
+          stored = [{ role: "user", content: "Read this", author: { id: "me", name: "Duy" } }];
+          fail = reject;
+        }),
+    );
+    const { result } = harness({ "chat.history": () => ({ messages: stored }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("Read this", undefined, [REF]));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    act(() => fail(new Error("socket closed")));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    await act(() => result.current.retry(result.current.messages.at(-1)?.id ?? ""));
+    await waitFor(() => expect(result.current.messages.map((m) => m.delivery)).toEqual([undefined]));
+    // Not sent again: its files were the turn's, and the server's copy still names them.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages[0]?.fileNames).toEqual(["notes.txt"]);
+  });
+
+  it("are used once: a resend the server refuses asks for the files again, with no Retry", async () => {
+    let lost = true;
+    const send = vi.fn((_params: unknown) => {
+      if (lost) throw new Error("socket closed");
+      throw new RpcError({ code: "INVALID_REQUEST", message: "invalid media path" });
+    });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("Read this", undefined, [REF]));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("unknown"));
+    lost = false;
+    await act(() => result.current.retry(result.current.messages.at(-1)?.id ?? ""));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
+    expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, clientReason: "files-used" });
   });
 });

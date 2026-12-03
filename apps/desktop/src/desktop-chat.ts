@@ -269,7 +269,7 @@ export function createDesktopChat(
     if (!file) throw invalid("A file of at most 10 MB is required.");
     const workspaceId = await sideEffectWorkspace();
     const bytes = new Uint8Array(await file.file.arrayBuffer());
-    const answer = await relay.upload({ workspaceId, fileName: file.fileName, bytes }, { signal, onProgress });
+    const answer = await relay.upload({ workspaceId, fileName: file.fileName, type: file.file.type, bytes }, { signal, onProgress });
     const ref = parseMediaRef(answer);
     if (!ref) throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
     return ref;

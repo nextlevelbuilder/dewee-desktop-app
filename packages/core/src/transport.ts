@@ -78,6 +78,7 @@ export const CLIENT_REASONS = [
   "incomplete-request",
   "new-conversation-unavailable",
   "not-on-web",
+  "files-used",
 ] as const;
 export type ClientReason = (typeof CLIENT_REASONS)[number];
 const clientReasons: ReadonlySet<string> = new Set(CLIENT_REASONS);

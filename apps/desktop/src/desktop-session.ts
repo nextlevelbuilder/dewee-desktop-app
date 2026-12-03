@@ -130,7 +130,8 @@ export interface ClientRelay {
    * Upload one chat file; resolves with the server's answer (its reference to the stored
    * file). Its signal stops it, like a read's.
    */
-  upload(request: { workspaceId: string; fileName: string; bytes: Uint8Array }, options?: UploadOptions): Promise<unknown>;
+  /** `type`: the file's type as the WebView knows it (`File.type`); the host guesses one from the name when it is empty. */
+  upload(request: { workspaceId: string; fileName: string; type?: string; bytes: Uint8Array }, options?: UploadOptions): Promise<unknown>;
 }
 
 export interface DesktopSession {
@@ -445,7 +446,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     const { signal, onProgress } = options;
     if (signal?.aborted) throw abortError();
     const requestId = newRequestId();
-    const meta = { workspace: request.workspaceId, name: request.fileName, request: requestId };
+    const meta: Record<string, string> = { workspace: request.workspaceId, name: request.fileName, request: requestId };
+    if (request.type) meta.type = request.type;
     const progress = (value: unknown) => {
       if (typeof value !== "object" || value === null) return;
       const { sent, total } = value as { sent?: unknown; total?: unknown };

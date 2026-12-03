@@ -1,4 +1,4 @@
-import type { MediaRef, RequestOptions, Transport } from "@dewee/core";
+import { type MediaRef, type RequestOptions, RpcError, type Transport } from "@dewee/core";
 import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useConnectionState, useRuntime } from "../../runtime";
@@ -301,8 +301,14 @@ export function useChatSession(target: ChatTarget | null) {
         // whether the message was refused or its outcome is unknown: neither Retry nor
         // "Check and retry" sends it again before then.
         const wait = f.retryAfterMs === undefined ? {} : { retryAt: Date.now() + clampRetryAfter(f.retryAfterMs) };
-        const failure: ChatMessage["failure"] =
-          f.delivery === "failed"
+        // A file reference is good for one turn: the server removes the file once a turn used
+        // it, and sweeps unused ones after a day. A refused turn with files most often names a
+        // file a turn already took (one whose outcome was unknown, say); sending it again
+        // cannot work, so the person is told to attach the files again.
+        const filesUsed = f.delivery === "failed" && !!media?.length && err instanceof RpcError && err.code === "INVALID_REQUEST";
+        const failure: ChatMessage["failure"] = filesUsed
+          ? { retryable: false, clientReason: "files-used" }
+          : f.delivery === "failed"
             ? { retryable: f.retryable, reason: f.reason, clientReason: f.clientReason, ...wait }
             : "retryAt" in wait
               ? { retryable: true, ...wait }
@@ -433,7 +439,8 @@ export function useChatSession(target: ChatTarget | null) {
 
   /**
    * After a failed run: ask the agent that failed again, with what the user last asked. The
-   * words only: files sent with it were used by the run that failed, so they are attached again.
+   * words only: files sent with it were used by the run that failed, so they are not attached
+   * again (a file reference is good for one turn).
    */
   const retryRun = useCallback(() => {
     const failed = stateRef.current.run;

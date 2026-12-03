@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ACCOUNT_HEADER } from "./account-header";
 import { handle } from "./handler";
 import { CSRF_COOKIE, CSRF_HEADER, LOGIN_COOKIE, SESSION_COOKIE } from "./http";
-import { APP, cookieValue, createHarness, type Harness, SECRET } from "./test-harness";
+import { APP, cookieValue, createHarness, type Harness, SECRET, type UpstreamCall } from "./test-harness";
 
 const ACCOUNT = "u_1";
 const MEDIA = "/bff/api/workspaces/ws_1/chat/media";
@@ -57,12 +57,37 @@ const postJson = (path: string, body: unknown, c: Cookies) =>
 
 const file = (text: string, type = "text/plain") => new Blob([text], { type });
 
+/** The form an upstream call carried, parsed as the server parses it. */
+async function sentForm(call: UpstreamCall | undefined): Promise<FormData> {
+  return new Response(call?.bytes, { headers: { "content-type": call?.headers.get("content-type") ?? "" } }).formData();
+}
+
+/** A request body that streams `chunks` of `size` bytes each, like a large upload arriving. */
+function streamed(c: Cookies, chunks: number, size: number): { request: Request; pulled: () => number } {
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent === chunks) return controller.close();
+      sent++;
+      controller.enqueue(new Uint8Array(size));
+    },
+  });
+  const request = req(MEDIA, {
+    method: "POST",
+    headers: { ...pageHeaders(c), "content-type": "multipart/form-data; boundary=x" },
+    body,
+    cookies: cookies(c),
+    duplex: "half",
+  } as RequestInit);
+  return { request, pulled: () => sent };
+}
+
 describe("chat media upload", () => {
-  it("sends a rebuilt form with the one file and answers the stored reference", async () => {
+  it("streams the browser's form upstream as sent and answers the stored reference", async () => {
     const h = createHarness();
     h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () => Response.json(STORED, { status: 201 }));
     const c = await signIn(h);
-    const res = await handle(upload(c, [["file", file("hello"), "notes.txt"]]), h.deps);
+    const res = await handle(upload(c, [["file", file("hello"), 'Báo cáo "Q4".txt']]), h.deps);
     expect(res.status).toBe(201);
     expect(res.headers.get(ACCOUNT_HEADER)).not.toBeNull();
     const text = await res.text();
@@ -72,15 +97,47 @@ describe("chat media upload", () => {
     expect(call?.headers.get("authorization")).toBe("Bearer dfa_access_1");
     expect(call?.headers.get("cookie")).toBeNull();
     expect(call?.headers.get("origin")).toBeNull();
-    const sent = [...(call?.form?.entries() ?? [])];
+    expect(call?.headers.get(CSRF_HEADER)).toBeNull();
+    expect(call?.headers.get("content-type")).toMatch(/^multipart\/form-data; boundary=/);
+    const sent = [...(await sentForm(call)).entries()];
     expect(sent.map(([name]) => name)).toEqual(["file"]);
     const part = sent[0]?.[1] as File;
-    expect(part.name).toBe("notes.txt");
+    expect(part.name).toBe('Báo cáo "Q4".txt');
     expect(part.type).toBe("text/plain");
     expect(await part.text()).toBe("hello");
   });
 
-  it("sends the same form again once a refused token is refreshed", async () => {
+  it("streams a large body through in its chunks", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () => Response.json(STORED, { status: 201 }));
+    const c = await signIn(h);
+    // 10 MiB in 64 KiB chunks: within the cap with room for the form's framing.
+    const { request, pulled } = streamed(c, 160, 64 * 1024);
+    const res = await handle(request, h.deps);
+    expect(res.status).toBe(201);
+    expect(pulled()).toBe(160);
+    expect(h.upstream.callsTo(UPSTREAM_MEDIA)[0]?.bytes?.byteLength).toBe(160 * 64 * 1024);
+  });
+
+  it("stops a body that streams past the cap, whatever it declared, and answers 413", async () => {
+    const h = createHarness();
+    let answered = false;
+    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () => {
+      answered = true;
+      return Response.json(STORED, { status: 201 });
+    });
+    const c = await signIn(h);
+    // No declared length; 200 chunks of 64 KiB is 12.5 MiB.
+    const { request, pulled } = streamed(c, 200, 64 * 1024);
+    const res = await handle(request, h.deps);
+    expect(res.status).toBe(413);
+    expect((await res.json()) as unknown).toMatchObject({ error: { code: "request_too_large" } });
+    expect(answered).toBe(false);
+    // The read stopped at the chunk that passed the cap (plus what the stream had queued).
+    expect(pulled()).toBeLessThan(200);
+  });
+
+  it("asks the page to send the file again once a refused token is refreshed", async () => {
     const h = createHarness();
     let calls = 0;
     h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () =>
@@ -89,20 +146,13 @@ describe("chat media upload", () => {
         : Response.json(STORED, { status: 201 }),
     );
     const c = await signIn(h);
-    const res = await handle(upload(c, [["file", file("hello"), "notes.txt"]]), h.deps);
-    expect(res.status).toBe(201);
-    const forms = h.upstream.callsTo(UPSTREAM_MEDIA).map((x) => x.form);
-    expect(forms).toHaveLength(2);
-    expect(await (forms[1]?.get("file") as File | undefined)?.text()).toBe("hello");
-  });
-
-  it("names an unknown or malformed type as plain bytes; the server detects it from the name", async () => {
-    const h = createHarness();
-    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () => Response.json(STORED, { status: 201 }));
-    const c = await signIn(h);
-    await handle(upload(c, [["file", file("a", "text/html; x=<script>"), "a.html"]]), h.deps);
-    const part = h.upstream.callsTo(UPSTREAM_MEDIA)[0]?.form?.get("file") as File;
-    expect(part.type).toBe("application/octet-stream");
+    const first = await handle(upload(c, [["file", file("hello"), "notes.txt"]]), h.deps);
+    expect(first.status).toBe(409);
+    expect((await first.json()) as unknown).toMatchObject({ error: { code: "upload_retry" } });
+    const again = await handle(upload(c, [["file", file("hello"), "notes.txt"]]), h.deps);
+    expect(again.status).toBe(201);
+    const sentWith = h.upstream.callsTo(UPSTREAM_MEDIA);
+    expect(sentWith.map((x) => x.headers.get("authorization"))).toEqual(["Bearer dfa_access_1", "Bearer dfa_access_2"]);
   });
 
   it("refuses an upload that fails the CSRF check before its body is read", async () => {
@@ -115,34 +165,21 @@ describe("chat media upload", () => {
     expect(h.upstream.callsTo(UPSTREAM_MEDIA)).toHaveLength(0);
   });
 
-  it.each<[string, Part[], number]>([
-    ["no file", [], 400],
-    [
-      "two files",
-      [
-        ["file", file("a"), "a.txt"],
-        ["file", file("b"), "b.txt"],
-      ],
-      400,
-    ],
-    ["a text field instead of a file", [["file", "hello"]], 400],
-    [
-      "another field beside the file",
-      [
+  it("passes the server's own refusal of a form through", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () =>
+      Response.json({ error: { code: "invalid_request", message: "Attach exactly one file." } }, { status: 400 }),
+    );
+    const c = await signIn(h);
+    const res = await handle(
+      upload(c, [
         ["file", file("a"), "a.txt"],
         ["owner", "u_2"],
-      ],
-      400,
-    ],
-    ["an empty file", [["file", file(""), "a.txt"]], 400],
-    ["a name with a control character", [["file", file("a"), "a\u0007.txt"]], 400],
-    ["a file past 10 MB", [["file", new Blob([new Uint8Array(10 * 1024 * 1024 + 1)]), "big.bin"]], 413],
-  ])("refuses %s, sending nothing", async (_label, parts, status) => {
-    const h = createHarness();
-    const c = await signIn(h);
-    const res = await handle(upload(c, parts), h.deps);
-    expect(res.status).toBe(status);
-    expect(h.upstream.callsTo(UPSTREAM_MEDIA)).toHaveLength(0);
+      ]),
+      h.deps,
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()) as unknown).toMatchObject({ error: { code: "invalid_request" } });
   });
 
   it("refuses a body that is not a form, or declares more than the cap, before reading it", async () => {

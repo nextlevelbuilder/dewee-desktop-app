@@ -132,6 +132,30 @@ describe("chat file upload on the web", () => {
     expect(onSessionEnded).toHaveBeenCalled();
   });
 
+  it("sends the file once more when the BFF refreshed a refused token, and no more than once", async () => {
+    const { transport } = await setup();
+    const done = transport.request("chat.media.upload", { file, fileName: "a.txt" });
+    await tick();
+    const first = sent();
+    first.answer(409, { error: { code: "upload_retry", message: "Send the file again." } });
+    await tick();
+    const second = sent();
+    expect(second).not.toBe(first);
+    expect((second.body?.get("file") as File | undefined)?.name).toBe("a.txt");
+    second.answer(201, STORED);
+    await expect(done).resolves.toMatchObject({ path: STORED.path });
+
+    const twice = transport.request("chat.media.upload", { file, fileName: "a.txt" }).catch((e: unknown) => e);
+    await tick();
+    sent().answer(409, { error: { code: "upload_retry", message: "Send the file again." } });
+    await tick();
+    const last = sent();
+    last.answer(409, { error: { code: "upload_retry", message: "Send the file again." } });
+    await tick();
+    expect(sent()).toBe(last);
+    await expect(twice).resolves.toMatchObject({ details: { relayCode: "upload_retry" } });
+  });
+
   it("discards an answer for another account", async () => {
     const { transport } = await setup();
     const other = transport.request("chat.media.upload", { file, fileName: "a.txt" });

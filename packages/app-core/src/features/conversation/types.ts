@@ -56,6 +56,11 @@ export interface ChatMessage {
    * turn that uses it.
    */
   media?: MediaRef[];
+  /**
+   * The names of the files sent with an own message in history, carried over from its copy
+   * typed on this device: history does not list a turn's files. Memory only.
+   */
+  fileNames?: string[];
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
   ownBefore?: number;
   /**

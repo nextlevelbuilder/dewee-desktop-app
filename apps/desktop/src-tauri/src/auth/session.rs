@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
@@ -320,11 +321,13 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     else {
         if matches!(error, ApiError::CertificateChanged) {
             // Refused before any request was sent, so the outcome is known: nothing happened.
-            return ClientError::new(
+            // `certificate_changed` lets a screen say why, instead of "check your connection".
+            let mut refused = ClientError::new(
                 "UNAVAILABLE",
                 "Nothing was sent: the server's certificate does not match the CA pinned for it.",
-            )
-            .with_relay_code(NO_ANSWER);
+            );
+            refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
+            return refused;
         }
         let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
             (
@@ -1613,7 +1616,7 @@ impl SessionManager {
     pub async fn upload(
         &self,
         meta: &UploadMeta,
-        bytes: Arc<[u8]>,
+        bytes: Bytes,
         progress: Progress,
     ) -> Result<Value, ClientError> {
         let path = workspace_path(&meta.workspace_id, "chat/media")?;
@@ -1623,7 +1626,7 @@ impl SessionManager {
         self.call(Call::Read(read.as_ref()), |issuer, token| {
             let (path, bytes, progress) = (path.clone(), bytes.clone(), progress.clone());
             async move {
-                api.upload(&issuer, &path, &meta.file_name, bytes, &token, progress)
+                api.upload(&issuer, &path, meta, bytes, &token, progress)
                     .await
             }
         })

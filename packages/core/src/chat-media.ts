@@ -43,23 +43,66 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 
 const bounded = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max && !CONTROL.test(v);
 
-/** True for a file name the server accepts as it is. */
+/**
+ * Characters a file name never keeps, the same set the desktop host refuses (`auth/media.rs`):
+ * C0 and C1 controls and DEL; Unicode format characters that make a name read differently
+ * from what it is (bidi marks, embeddings, overrides and isolates, the zero-width space,
+ * invisible operators, the byte-order mark, soft hyphen, interlinear annotations and tags);
+ * and the path separators `/` and `\`. The zero-width joiners stay: emoji and several
+ * scripts need them.
+ */
+const NAME_UNSAFE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this lists
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb/\\]|\udb40[\udc01\udc20-\udc7f]/;
+const NAME_UNSAFE_ALL = new RegExp(NAME_UNSAFE.source, "g");
+
+/** True for a file name the server accepts and this client would send as it is. */
 export function isMediaFileName(name: string): boolean {
-  return bounded(name, MAX_MEDIA_FILENAME);
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    name.length <= MAX_MEDIA_FILENAME &&
+    !NAME_UNSAFE.test(name) &&
+    name.trim() === name &&
+    name !== "." &&
+    name !== ".."
+  );
+}
+
+/** The user-perceived characters of `text`, so a cut never splits an emoji, an accent or a surrogate pair. */
+function graphemes(text: string): string[] {
+  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+    return Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (s) => s.segment);
+  }
+  return Array.from(text);
+}
+
+/** `text` cut to at most `max` UTF-16 code units, on a grapheme boundary. */
+function cutTo(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let out = "";
+  for (const g of graphemes(text)) {
+    if (out.length + g.length > max) break;
+    out += g;
+  }
+  return out;
 }
 
 /**
- * The name a file is uploaded under: its own name without control characters, shortened to
- * the server's bound with its extension kept, or `file` when nothing is left.
+ * The name a file is uploaded under, the same on the web and on desktop: its own name with
+ * every unsafe character removed (`NAME_UNSAFE`, path separators included, so only the last
+ * part of a path-like name is kept), trimmed, then shortened to the server's bound on a
+ * grapheme boundary with its extension kept. `file` when nothing usable is left.
  */
 export function mediaFileName(name: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this removes
-  const clean = name.replace(/[\u0000-\u001f\u007f]/g, "").trim();
-  if (!clean) return "file";
+  const last = name.split(/[/\\]/).pop() ?? "";
+  const clean = last.replace(NAME_UNSAFE_ALL, "").trim();
+  if (!clean || clean === "." || clean === "..") return "file";
   if (clean.length <= MAX_MEDIA_FILENAME) return clean;
   const dot = clean.lastIndexOf(".");
   const ext = dot > 0 && clean.length - dot <= 16 ? clean.slice(dot) : "";
-  return clean.slice(0, MAX_MEDIA_FILENAME - ext.length) + ext;
+  const cut = cutTo(clean.slice(0, clean.length - ext.length), MAX_MEDIA_FILENAME - ext.length).trimEnd();
+  return cut ? cut + ext : cutTo(clean, MAX_MEDIA_FILENAME);
 }
 
 /** A reference from an upload answer (`{path, filename, mime_type}`), or null when it is not one. */

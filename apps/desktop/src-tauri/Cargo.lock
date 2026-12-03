@@ -933,11 +933,13 @@ name = "dewee-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "futures-util",
  "getrandom 0.3.4",
  "idna",
  "keyring",
  "libc",
+ "mime_guess",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

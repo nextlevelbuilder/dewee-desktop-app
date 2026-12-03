@@ -11,10 +11,12 @@ export const PARALLEL_UPLOADS = 2;
  * - empty:        no bytes, never sent.
  * - off:          attachments are not available for this sign-in or workspace now.
  * - refused:      the server would not take this file.
- * - rate-limited: too many uploads for now; Retry works after `retryAt`.
+ * - rate-limited: too many uploads for now; Retry queues it until `retryAt`.
+ * - certificate:  the server's certificate no longer matches the one pinned for it; nothing
+ *                 was sent, and Retry cannot help.
  * - failed:       no answer or a server failure; Retry sends it again.
  */
-export type AttachmentProblem = "too-large" | "empty" | "off" | "refused" | "rate-limited" | "failed";
+export type AttachmentProblem = "too-large" | "empty" | "off" | "refused" | "rate-limited" | "certificate" | "failed";
 
 export interface Attachment {
   id: string;
@@ -26,7 +28,7 @@ export interface Attachment {
   sent: number;
   ref?: MediaRef;
   problem?: AttachmentProblem;
-  /** When a rate-limited file may be sent again (epoch ms). */
+  /** When a rate-limited file may be sent again (epoch ms); a waiting file is held until then. */
   retryAt?: number;
 }
 
@@ -58,6 +60,7 @@ export function uploadProblem(err: unknown): { problem: AttachmentProblem; retry
     return { problem: "rate-limited", retryAt: Date.now() + clampRetryAfter(typeof after === "number" ? after : undefined) };
   }
   if (code === "REQUEST_TOO_LARGE" || status === 413) return { problem: "too-large" };
+  if (field(details, "certificate_changed") === true || field(details, "certificateChanged") === true) return { problem: "certificate" };
   if (relayCode === "client_unavailable" || relayCode === "client_api_unavailable" || (typeof code === "string" && OFF_CODES.has(code)))
     return { problem: "off" };
   if (code === "INVALID_REQUEST") return { problem: "refused" };
@@ -107,9 +110,11 @@ export function useAttachments(transport: Transport, resetKey: string) {
       const controller = new AbortController();
       running.current.set(id, controller);
       patch(id, { state: "uploading", sent: 0, problem: undefined, retryAt: undefined });
+      // Every byte taken is not done: the server still stores the file. A send that starts
+      // again (a refreshed sign-in, a short rate limit) counts from nothing, back to uploading.
       const onProgress = (sent: number, total: number) => {
         if (controller.signal.aborted) return;
-        patch(id, sent >= total ? { state: "finishing", sent } : { sent });
+        patch(id, { state: sent >= total ? "finishing" : "uploading", sent });
       };
       transport
         .request<unknown>("chat.media.upload", { file, fileName: mediaFileName(file.name) }, { signal: controller.signal, onProgress })
@@ -135,17 +140,28 @@ export function useAttachments(transport: Transport, resetKey: string) {
     [transport, patch],
   );
 
-  // Starts waiting files while fewer than `PARALLEL_UPLOADS` run.
+  // Starts waiting files while fewer than `PARALLEL_UPLOADS` run. A file held for a rate
+  // limit's wait starts once it is over: a timer wakes the queue then.
+  const [wake, setWake] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `wake` re-runs the queue when a held file's wait ends
   useEffect(() => {
+    const now = Date.now();
     let free = PARALLEL_UPLOADS - items.filter((a) => a.state === "uploading" || a.state === "finishing").length;
+    let next = Number.POSITIVE_INFINITY;
     for (const a of items) {
-      if (free <= 0) break;
-      if (a.state === "waiting") {
-        start(a.id);
-        free--;
+      if (a.state !== "waiting") continue;
+      if (a.retryAt !== undefined && a.retryAt > now) {
+        next = Math.min(next, a.retryAt);
+        continue;
       }
+      if (free <= 0) break;
+      start(a.id);
+      free--;
     }
-  }, [items, start]);
+    if (next === Number.POSITIVE_INFINITY) return;
+    const timer = setTimeout(() => setWake((n) => n + 1), next - now);
+    return () => clearTimeout(timer);
+  }, [items, start, wake]);
 
   /** Attaches `added`: files past the limit of one message are not added, and say so. */
   const add = useCallback((added: readonly File[]) => {
@@ -174,14 +190,13 @@ export function useAttachments(transport: Transport, resetKey: string) {
     setItems((list) => list.filter((a) => a.id !== id));
   }, []);
 
-  /** Sends a failed file again, once any wait the server asked for has passed. */
+  /**
+   * Sends a failed file again. Pressed before a rate limit's wait is over, the file waits
+   * in the queue until then (`retryAt` kept) instead of doing nothing.
+   */
   const retry = useCallback((id: string) => {
     setItems((list) =>
-      list.map((a) =>
-        a.id === id && canRetry(a) && files.current.has(id) && (a.retryAt === undefined || Date.now() >= a.retryAt)
-          ? { ...a, state: "waiting", problem: undefined, retryAt: undefined, sent: 0 }
-          : a,
-      ),
+      list.map((a) => (a.id === id && canRetry(a) && files.current.has(id) ? { ...a, state: "waiting", problem: undefined, sent: 0 } : a)),
     );
   }, []);
 

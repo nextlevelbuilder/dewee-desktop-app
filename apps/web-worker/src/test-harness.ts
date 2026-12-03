@@ -40,8 +40,8 @@ export interface UpstreamCall {
   path: string;
   headers: Headers;
   body: unknown;
-  /** A form body, as sent (chat media uploads). */
-  form?: FormData;
+  /** A streamed body (chat media uploads), read to its end as the network reads it. */
+  bytes?: Uint8Array;
   /** The caller's redirect mode, as it asked for it (`undefined` means fetch's default, `follow`). */
   redirect: RequestInit["redirect"];
 }
@@ -106,8 +106,9 @@ export class FakeUpstream {
     const method = init?.method ?? "GET";
     const headers = new Headers(init?.headers);
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
-    const form = init?.body instanceof FormData ? init.body : undefined;
-    const call = { method, path: `${url.pathname}${url.search}`, headers, body, form, redirect: init?.redirect };
+    // A failed stream fails the call, as on the network.
+    const bytes = init?.body instanceof ReadableStream ? new Uint8Array(await new Response(init.body).arrayBuffer()) : undefined;
+    const call = { method, path: `${url.pathname}${url.search}`, headers, body, bytes, redirect: init?.redirect };
     this.calls.push(call);
     if (!headers.has("authorization") && url.pathname.startsWith("/api/client/v1/") && !url.pathname.startsWith("/api/client/v1/auth/"))
       return this.anonymous(call);

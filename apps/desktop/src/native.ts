@@ -7,6 +7,22 @@ export function openUrl(url: string): Promise<void> {
   return invoke("open_external", { url });
 }
 
+/**
+ * Whether invoke bodies reach the host as raw bytes (Tauri's custom-protocol IPC). Where the
+ * WebView falls back to postMessage, a body is serialized to JSON first, a number per byte,
+ * before the host can refuse it; so the host is asked once, with an empty body, and a file
+ * is never sent where raw bodies do not arrive. The fallback lasts for the page, so the
+ * answer does too.
+ */
+let rawBodies: Promise<boolean> | null = null;
+function rawBodiesReachHost(command: string): Promise<boolean> {
+  rawBodies ??= invoke(command, new Uint8Array(0), { headers: { "x-dewee-upload": "probe" } }).then(
+    () => true,
+    () => false,
+  );
+  return rawBodies;
+}
+
 /** The native host's typed commands and events, for the desktop session. */
 export const hostBridge: HostBridge = {
   invoke<T>(command: string, args?: Record<string, unknown>) {
@@ -20,7 +36,11 @@ export const hostBridge: HostBridge = {
     channel.onmessage = onMessage;
     return channel;
   },
-  invokeBytes<T>(command: string, body: Uint8Array, meta: Record<string, string>, onProgress: (value: unknown) => void) {
+  async invokeBytes<T>(command: string, body: Uint8Array, meta: Record<string, string>, onProgress: (value: unknown) => void) {
+    if (!(await rawBodiesReachHost(command))) {
+      // The host's own error shape, so the session explains it like any other refusal.
+      throw { code: "NOT_IMPLEMENTED", message: "This system's WebView cannot hand files to Dewee directly." };
+    }
     const channel = new Channel<unknown>();
     channel.onmessage = onProgress;
     // A raw body leaves no JSON arguments, so the metadata and the progress channel travel

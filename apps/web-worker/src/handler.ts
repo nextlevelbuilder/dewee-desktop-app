@@ -33,7 +33,7 @@ import {
 } from "./http";
 import type { IssuerReadiness } from "./issuer-readiness";
 import { authorizeUrl, CLIENT_API, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
-import { type RelayOperation, readUpload, resolveOperation } from "./relay";
+import { countedUpload, type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
 import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
@@ -412,16 +412,19 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
     accept: op.stream ? "text/event-stream" : "application/json",
   };
   if (op.body) headers["content-type"] = "application/json";
+  if (op.uploadBody) headers["content-type"] = op.uploadBody.type;
+  // `duplex` is how a streamed request body is declared to fetch; the Workers runtime streams it either way.
+  const init: RequestInit & { duplex?: "half" } = {
+    method: op.method,
+    headers,
+    body: op.uploadBody?.stream ?? (op.body ? JSON.stringify(op.body) : undefined),
+    redirect: "manual",
+    // A stream runs as long as the answer; it ends when either side closes it.
+    signal: op.stream ? undefined : AbortSignal.timeout(op.upload ? UPLOAD_TIMEOUT_MS : RELAY_TIMEOUT_MS),
+  };
+  if (op.uploadBody) init.duplex = "half";
   try {
-    return await deps.fetch(`${issuer}${CLIENT_API}${op.upstreamPath}`, {
-      method: op.method,
-      headers,
-      // A form sets its own content type, with its boundary.
-      body: op.form ?? (op.body ? JSON.stringify(op.body) : undefined),
-      redirect: "manual",
-      // A stream runs as long as the answer; it ends when either side closes it.
-      signal: op.stream ? undefined : AbortSignal.timeout(op.upload ? UPLOAD_TIMEOUT_MS : RELAY_TIMEOUT_MS),
-    });
+    return await deps.fetch(`${issuer}${CLIENT_API}${op.upstreamPath}`, init);
   } catch {
     return null;
   }
@@ -549,12 +552,12 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
   // another account is refused too; a read naming none (a page built before pages named it) is not.
   const refused = unsafe ? refuseStateChange(request, config, who, op.name) : refuseForAccount(request, account, op.name, false);
   if (refused) return refused;
-  // An upload's body is read only now, once the session and CSRF checks passed, and kept
-  // whole: a refused token sends the same form again.
+  // An upload's body is opened only now, once the session and CSRF checks passed. It streams
+  // upstream and is never held, so it can be sent once only.
   if (op.upload) {
-    const form = await readUpload(request);
-    if (form instanceof Response) return form;
-    op.form = form;
+    const body = countedUpload(request);
+    if (body instanceof Response) return body;
+    op.uploadBody = body;
   }
 
   let access = await session.accessToken();
@@ -569,11 +572,17 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
     }
   }
   let upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
+  if (op.uploadBody?.overLimit()) {
+    void upstream?.body?.cancel();
+    return errorResponse(413, "request_too_large", "The file is larger than 10 MB.");
+  }
   if (upstream?.status === 401) {
     // The access token was refused before anything ran: refresh once (unless another request did) and retry.
     void upstream.body?.cancel();
     access = await session.refreshAfterReject(access.token);
     if (!access.ok) return access.reason === "ended" ? sessionEnded() : upstreamUnavailable();
+    // An upload's body went with the refused call: the page sends the file again, once, under the new token.
+    if (op.upload) return errorResponse(409, "upload_retry", "Send the file again.");
     upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
     if (upstream?.status === 401) {
       void upstream.body?.cancel();

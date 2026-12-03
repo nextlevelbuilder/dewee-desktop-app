@@ -6,7 +6,6 @@
  * Anything not in this table is refused before a token is even loaded.
  */
 import {
-  isMediaFileName,
   MAX_MEDIA_BYTES,
   MAX_MEDIA_FILENAME,
   MAX_MEDIA_FILES,
@@ -28,12 +27,11 @@ export type RelayOperation = {
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
   fresh?: boolean;
   /**
-   * Chat media only: the operation carries one file. Its body is read (`readUpload`) only
-   * after the session and CSRF checks passed, and is then sent as `form`.
+   * Chat media only: the operation carries one file. Its body is opened (`countedUpload`) only
+   * after the session and CSRF checks passed, and is then streamed upstream as `uploadBody`.
    */
   upload?: true;
-  /** The rebuilt multipart body of an upload: exactly one `file` part. */
-  form?: FormData;
+  uploadBody?: CountedUpload;
 };
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -153,9 +151,6 @@ function sessionsQuery(search: URLSearchParams): string | null {
   return q ? `?${q}` : "";
 }
 
-/** A media type as a browser names it (`type/subtype`), else none: the server detects the type from the name anyway. */
-const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/i;
-
 const notFound = () => errorResponse(404, "not_found", "This operation is not available.");
 const badRequest = () => errorResponse(400, "invalid_request", "The request is not valid.");
 const wrongMethod = () => errorResponse(405, "method_not_allowed", "This method is not allowed here.");
@@ -175,64 +170,41 @@ async function readBody(request: Request): Promise<unknown | Response> {
   }
 }
 
-/** Reads at most `max` bytes of `request`'s body, or null when it is longer. */
-async function readAtMost(request: Request, max: number): Promise<Uint8Array | null> {
-  const reader = request.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > max) {
-        void reader.cancel().catch(() => undefined);
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.byteLength;
-  }
-  return out;
-}
-
 const tooLarge = () => errorResponse(413, "request_too_large", "The file is larger than 10 MB.");
 
+/** An upload body on its way upstream: the browser's form as sent, counted as it passes. */
+export type CountedUpload = {
+  /** The form's own content type, with its boundary. */
+  type: string;
+  stream: ReadableStream<Uint8Array>;
+  /** True once more than `MAX_UPLOAD_BYTES` passed: the stream then ends in an error. */
+  overLimit(): boolean;
+};
+
 /**
- * Reads a chat media upload, counting its bytes whatever length it declares, and rebuilds it:
- * the upstream gets a new form with exactly one `file` part (its name and, when well formed,
- * its type), never the browser's body as sent. Answers why when the body is not exactly one
- * non-empty file within the server's cap under a name the server accepts.
+ * Opens a chat media upload as a stream that goes straight upstream, never held whole: each
+ * chunk is counted as it passes, whatever length the request declared, and the stream fails
+ * once the count passes `max`, so the upstream call ends without the rest. The form is the
+ * browser's own; the server takes exactly one `file` part and checks its size, name and type.
  */
-export async function readUpload(request: Request): Promise<FormData | Response> {
-  const type = request.headers.get("content-type") ?? "";
-  const bytes = await readAtMost(request, MAX_UPLOAD_BYTES);
-  if (!bytes) return tooLarge();
-  let form: FormData;
-  try {
-    form = await new Response(bytes, { headers: { "content-type": type } }).formData();
-  } catch {
-    return badRequest();
-  }
-  const entries = [...form.entries()];
-  const [only] = entries;
-  if (entries.length !== 1 || !only || only[0] !== "file" || typeof only[1] === "string") return badRequest();
-  const file = only[1] as File;
-  if (file.size < 1) return badRequest();
-  if (file.size > MAX_MEDIA_BYTES) return tooLarge();
-  if (!isMediaFileName(file.name)) return badRequest();
-  const out = new FormData();
-  const mediaType = MEDIA_TYPE.test(file.type) ? file.type : "application/octet-stream";
-  out.append("file", new File([await file.arrayBuffer()], file.name, { type: mediaType }), file.name);
-  return out;
+export function countedUpload(request: Request, max = MAX_UPLOAD_BYTES): CountedUpload | Response {
+  if (!request.body) return badRequest();
+  let size = 0;
+  let over = false;
+  const stream = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        if (size > max) {
+          over = true;
+          controller.error(new RangeError("The upload is larger than its limit."));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  return { type: request.headers.get("content-type") ?? "", stream, overLimit: () => over };
 }
 
 /**
