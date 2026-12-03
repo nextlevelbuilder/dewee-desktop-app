@@ -8,7 +8,7 @@ import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, visibleMessages } from "./chat-reducer";
 import { sendFailure } from "./errors";
-import { parseAgentEvent, parseHistory } from "./parse";
+import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
 import { scopeOf, useConversationScope } from "./scope";
 import type { ChatMessage } from "./types";
 import {
@@ -23,12 +23,21 @@ import {
 } from "./unsettled";
 import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
-type HistoryTarget = { scope: string; agentId?: string; sessionKey?: string; meId?: string; ownSession: boolean };
+type HistoryTarget = {
+  scope: string;
+  agentId?: string;
+  sessionKey?: string;
+  meId?: string;
+  ownSession: boolean;
+  /** Earlier pages are shown: the newest read keeps starting here (`OlderPages.floor`). */
+  since?: string;
+};
 
-/** One read of a conversation's history, cancelled only through `options.signal`. */
-async function readHistory(transport: Transport, c: HistoryTarget, options?: RequestOptions): Promise<ChatMessage[]> {
-  const raw = await transport.request("chat.history", { agentId: c.agentId, sessionKey: c.sessionKey }, options);
-  return parseHistory(raw, { meId: c.meId, ownSession: c.ownSession });
+/** One read of a conversation's newest history, cancelled only through `options.signal`. */
+async function readHistory(transport: Transport, c: HistoryTarget, options?: RequestOptions): Promise<HistoryPage> {
+  const target = { agentId: c.agentId, sessionKey: c.sessionKey };
+  const raw = await transport.request("chat.history", c.since === undefined ? target : { ...target, since: c.since }, options);
+  return parseHistoryPage(raw, { meId: c.meId, ownSession: c.ownSession });
 }
 
 /**
@@ -64,6 +73,12 @@ export interface ChatTarget {
 }
 
 const NO_MESSAGES: ChatMessage[] = [];
+
+/** True when a message read before comes back under the same id with other words. */
+function rewritten(before: ChatMessage[], after: ChatMessage[]): boolean {
+  const text = new Map(before.map((m) => [m.id, m.text]));
+  return after.some((m) => text.has(m.id) && text.get(m.id) !== m.text);
+}
 
 function newClientId(): string {
   return `c-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -119,7 +134,9 @@ export function useChatSession(target: ChatTarget | null) {
   /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
   const current = state.owner === owner;
 
-  const historyOptions = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession });
+  // While earlier pages are shown, the newest read keeps starting where they end.
+  const since = current ? state.older?.floor : undefined;
+  const historyOptions = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession, since });
   const history = useQuery({
     ...historyOptions,
     enabled: !!agentId && !!sessionKey,
@@ -127,8 +144,26 @@ export function useChatSession(target: ChatTarget | null) {
     // The transport, not the browser's online flag, knows whether the Gateway is reachable.
     networkMode: "always",
   });
+  const headRef = useRef(history.data);
+  headRef.current = history.data;
+  const refetchedFor = useRef<HistoryPage | undefined>(undefined);
 
   const historyShown = useRetryInPlace({ ...history, queryKey: historyOptions.queryKey });
+
+  /** The read of an earlier page in flight, stopped when the conversation, account or workspace changes. */
+  const olderRead = useRef<AbortController | null>(null);
+  const [olderFailure, setOlderFailure] = useState<{ error: unknown } | null>(null);
+  const [olderBusy, setOlderBusy] = useState(false);
+  useEffect(() => {
+    // `base` is the dependency: each conversation (under its account and workspace) reads its own pages.
+    void base;
+    return () => {
+      olderRead.current?.abort();
+      olderRead.current = null;
+      setOlderBusy(false);
+      setOlderFailure(null);
+    };
+  }, [base]);
 
   // A new conversation or identity starts clean, apart from its own kept unsettled messages.
   // When only verification changed (the sign-in adapter finished loading, say), the same
@@ -184,8 +219,29 @@ export function useChatSession(target: ChatTarget | null) {
 
   // Re-applied after every reset too: the query key may not change when the owner does.
   useEffect(() => {
-    if (history.data && state.owner) dispatch({ type: "history", messages: history.data });
+    const data = history.data;
+    if (!data || !state.owner) return;
+    // A log is only ever added to, so a message at the same position with other words means it
+    // was cut and grew back (a server may keep only its last turns): earlier pages no longer fit.
+    const prev = stateRef.current;
+    if (prev.older && rewritten(prev.history, data.messages)) dispatch({ type: "dropOlder" });
+    dispatch({ type: "history", messages: data.messages });
   }, [history.data, state.owner]);
+
+  // A read that says the log started over drops earlier pages, once: pages read after it fit.
+  useEffect(() => {
+    if (history.data?.reset) dispatch({ type: "dropOlder" });
+  }, [history.data]);
+
+  // A newest read that does not start where earlier pages end (it began before they were
+  // asked for) is read again from there, once per answer, so no message falls between them.
+  const floor = current ? state.older?.floor : undefined;
+  useEffect(() => {
+    const data = history.data;
+    if (!floor || !data || data.reset || data.before === floor || history.isFetching || refetchedFor.current === data) return;
+    refetchedFor.current = data;
+    void history.refetch();
+  }, [floor, history.data, history.isFetching, history.refetch]);
 
   /** Asks the server whether a run is in flight: resume it, or clear one that lost its end event. */
   const checkRun = useCallback(async () => {
@@ -313,10 +369,11 @@ export function useChatSession(target: ChatTarget | null) {
       if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
       if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
-      const conversation: HistoryTarget = { scope, agentId, sessionKey, meId: me?.id, ownSession };
+      // Read the same window the screen shows, so the answer can stand in for its newest read.
+      const conversation: HistoryTarget = { scope, agentId, sessionKey, meId: me?.id, ownSession, since: stateRef.current.older?.floor };
       checksInFlight.add(id);
       settleSend(from, id, { delivery: "sending" });
-      let fresh: ChatMessage[] | null = null;
+      let fresh: HistoryPage | null = null;
       try {
         // The check's own read, with no signal: bound to this outcome, not to the screen, so
         // it finishes even after the person switches away (and never joins a screen fetch
@@ -333,7 +390,7 @@ export function useChatSession(target: ChatTarget | null) {
         checksInFlight.delete(id);
       }
       if (!fresh) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
-      if (hasLanded(fresh, m)) return settleSend(from, id, { retired: true });
+      if (hasLanded(fresh.messages, m)) return settleSend(from, id, { retired: true });
       // A sign-out being confirmed now (here or heard from another window) may discard it:
       // let that finish, then check again right before sending.
       await signOutsSettled();
@@ -368,6 +425,41 @@ export function useChatSession(target: ChatTarget | null) {
     if (text) send(text, to && to !== agentId ? to : undefined);
   }, [send, agentId]);
 
+  /**
+   * Reads the page before the earliest message shown. The first read pins where the newest
+   * read starts. Its answer applies only to the conversation it was read for, and only where
+   * the next page still starts; a switch meanwhile stops it.
+   */
+  const loadOlder = useCallback(async () => {
+    const s = stateRef.current;
+    const from = s.older ? s.older.before : headRef.current?.before;
+    if (!from || !agentId || !sessionKey || !s.owner || olderRead.current) return;
+    if (!s.older) dispatch({ type: "pin", floor: from });
+    const controller = new AbortController();
+    olderRead.current = controller;
+    setOlderBusy(true);
+    setOlderFailure(null);
+    try {
+      const raw = await transport.request("chat.history", { agentId, sessionKey, before: from }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      const page = parseHistoryPage(raw, { meId: me?.id, ownSession });
+      if (page.reset) {
+        // The log started over: what is shown no longer fits; read the newest page again.
+        dispatch({ type: "dropOlder" });
+        void history.refetch();
+      } else dispatch({ type: "older", from, messages: page.messages, before: page.before });
+    } catch (error) {
+      if (!controller.signal.aborted) setOlderFailure({ error });
+    } finally {
+      if (olderRead.current === controller) {
+        olderRead.current = null;
+        setOlderBusy(false);
+      }
+    }
+  }, [transport, agentId, sessionKey, me?.id, ownSession, history.refetch]);
+
+  const hasOlder = current && (state.older ? state.older.before !== undefined : !!history.data?.before);
+
   const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
   /** Unsettled messages that leaving this conversation would discard: none once a verified key keeps them. */
   const unkept = useMemo(() => (state.keep ? 0 : state.local.filter(isUnsettled).length), [state.keep, state.local]);
@@ -393,6 +485,8 @@ export function useChatSession(target: ChatTarget | null) {
       if (historyShown.failed) historyShown.retry();
       else await history.refetch();
     },
+    // Earlier messages: offered only while the transport says there are some.
+    older: hasOlder ? { loading: olderBusy, error: olderFailure?.error, failed: !!olderFailure, load: loadOlder } : undefined,
     stopError,
     unkept,
     discardUnkept,

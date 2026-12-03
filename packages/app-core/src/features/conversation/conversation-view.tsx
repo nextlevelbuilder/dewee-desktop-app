@@ -11,7 +11,7 @@ import { Composer, type ComposerItem } from "./composer";
 import type { DemoPin } from "./demo-store";
 import { useFailureReason } from "./errors";
 import type { MessageHandlers } from "./message-item";
-import { MessageList } from "./message-list";
+import { MessageList, type OlderMessages } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
 import { SignInLink } from "./sign-in-link";
 import type { ChatMessage } from "./types";
@@ -36,6 +36,8 @@ export interface ConversationModel {
   stop(): void;
   retryRun(): void;
   dismissRun(): void;
+  /** Earlier messages the person can ask for; absent when there are none or the transport cannot page. */
+  older?: OlderMessages;
   /** Messages are only kept on this device (demo person-to-person DMs). */
   localOnly?: boolean;
 }
@@ -212,6 +214,7 @@ export function ConversationView({
         handlers={handlers}
         onRetryRun={model.retryRun}
         onDismissRun={model.dismissRun}
+        older={model.older}
         empty={<StateNotice title={t("emptyRoom")} body={emptyBody} />}
       />
     );
