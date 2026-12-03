@@ -182,6 +182,15 @@ export class BffTransport implements Transport {
   }
 
   /**
+   * The open workspace's capability read (`/capabilities`): what this sign-in may use there.
+   * Advisory only; the capability map is built from it, and every route still re-checks. A
+   * `fresh` read (a person's Try again) reads the workspace list past the BFF's short cache.
+   */
+  async readCapabilities(signal?: AbortSignal, fresh = false): Promise<unknown> {
+    return this.client.json("GET", `${await this.workspacePath(fresh)}/capabilities`, undefined, signal);
+  }
+
+  /**
    * Reads take the caller's `signal`, which cancels their `fetch`, and its `fresh` flag. A
    * side effect (send, stop) takes neither: once sent it cannot be withdrawn.
    */

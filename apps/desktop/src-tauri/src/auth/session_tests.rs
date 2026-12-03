@@ -683,6 +683,26 @@ async fn switches_between_stored_accounts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_account() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let read = h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert_eq!(read["features"]["chat"]["state"], "on");
+    assert_eq!(
+        code(h.manager.capabilities("../x", None).await),
+        "INVALID_REQUEST"
+    );
+    // The surface switched off answers `client_unavailable`, which the app reads as off.
+    h.server.with(|s| s.gateway_on = false);
+    let off = h.manager.capabilities("ws_acme", None).await.unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn relay_errors_keep_the_client_error_codes() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;

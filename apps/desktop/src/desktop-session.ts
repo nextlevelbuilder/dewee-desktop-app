@@ -11,22 +11,23 @@ import {
 } from "@dewee/app-core";
 import {
   appViewOrigin,
-  type Capabilities,
   ClientError,
   type ClientMethod,
   type ConnectionState,
+  createServerCapabilities,
   defineMessages,
   Emitter,
   type ErrorShape,
-  type FeatureId,
   type Locale,
   NoAnswerError,
   type RequestOptions,
   RpcError,
+  recheckOnRefusal,
+  type ServerCapabilities,
   type Transport,
   translate,
 } from "@dewee/core";
-import { createDesktopChat, type DesktopChat } from "./desktop-chat";
+import { createDesktopChat, type DesktopChat, noWorkspace } from "./desktop-chat";
 
 /** The host's relay code for a call that got no answer at all from the server. */
 const NO_ANSWER = "no_answer";
@@ -56,9 +57,6 @@ export const STREAM_END = "dewee-host.stream-end";
 
 /** How long a turn whose command already settled waits for the end marker. */
 export const STREAM_END_GRACE_MS = 1000;
-
-/** The features the relay serves; each is on only while someone is signed in. */
-const RELAY_FEATURES: ReadonlySet<FeatureId> = new Set<FeatureId>(["chat", "agents", "sessions"]);
 
 /**
  * The origin mini-app views are served from (the host's `dewee-app` scheme), or null on
@@ -101,6 +99,8 @@ export type ReadOptions = Pick<RequestOptions, "signal">;
 export interface ClientRelay {
   workspaces(options?: ReadOptions): Promise<unknown>;
   agents(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  /** The workspace's capability read: advisory, every route re-checks on its own. */
+  capabilities(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   sessions(request: { workspaceId: string; agentKey?: string; limit?: number; offset?: number }, options?: ReadOptions): Promise<unknown>;
   history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
@@ -117,7 +117,8 @@ export interface ClientRelay {
 export interface DesktopSession {
   adapter: SignInAdapter;
   transport: Transport;
-  capabilities: Capabilities;
+  /** Built from the server's capability read for the signed-in account and its workspace. */
+  capabilities: ServerCapabilities;
   relay: ClientRelay;
 }
 
@@ -248,6 +249,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const stateOf = (session: SignInSession): ConnectionState => (session.status === "signed-in" ? "connected" : "signed-out");
   /** Set once the relay exists; a session change before that has no turn to stop. */
   let chat: DesktopChat | null = null;
+  /** Set with the relay; a session change before that has no map to drop. */
+  let capabilities: ServerCapabilities | null = null;
 
   /** Take a host snapshot unless a newer one was already seen. */
   const apply = (next: unknown) => {
@@ -261,6 +264,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     if (!changed) return;
     // A running turn belongs to the session it was sent in: it delivers nothing more.
     chat?.cut();
+    // Nor is the previous account's or workspace's capability map shown any longer.
+    capabilities?.sync();
     // The transport reports the new state before anyone hears of the change.
     states.emit(stateOf(current.session));
     for (const listener of [...listeners]) {
@@ -311,6 +316,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
         // A sign-in it finished first stays: signing that account out here would also
         // remove an account this device already kept.
         await sync();
+        // A new sign-in may grant what the previous one did not, even for the same account.
+        capabilities?.refresh();
         if (signal.aborted) throw abortError();
         return account;
       } catch (error) {
@@ -412,6 +419,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const clientRelay: ClientRelay = {
     workspaces: (options) => read("client_workspaces", {}, options?.signal),
     agents: (workspaceId, options) => read("client_agents", { workspaceId }, options?.signal),
+    capabilities: (workspaceId, options) => read("client_capabilities", { workspaceId }, options?.signal),
     sessions: (request, options) => read("client_sessions", { request }, options?.signal),
     history: (request, options) => read("client_history", { request }, options?.signal),
     abort: (request) => relay("client_abort", { request }),
@@ -419,8 +427,25 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   };
   const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
   chat = conversation;
+  const map = createServerCapabilities({
+    scope() {
+      const session = current.session;
+      return session.status === "signed-in" ? JSON.stringify([session.account.id, session.account.workspace?.id ?? null]) : null;
+    },
+    // The account's workspace. An account that had none open at sign-in has the workspaces
+    // listed again only on a person's Try again, as the chat screens would.
+    async read(signal, fresh) {
+      const session = current.session;
+      const own = session.status === "signed-in" ? session.account.workspace?.id : undefined;
+      const workspaceId = own ?? (fresh ? await conversation.workspace(signal) : null);
+      if (!workspaceId) throw noWorkspace();
+      return clientRelay.capabilities(workspaceId, { signal });
+    },
+  });
+  capabilities = map;
+  map.sync();
 
-  const transport: Transport = {
+  const relayTransport: Transport = {
     kind: "desktop",
     async request<T>(method: ClientMethod, params?: unknown, options: RequestOptions = {}): Promise<T> {
       if (current.session.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: `Sign in to use ${method}` });
@@ -432,6 +457,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     dispose() {
       stopListening();
       conversation.dispose();
+      map.dispose();
       states.clear();
       listeners.clear();
     },
@@ -439,10 +465,11 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
 
   return {
     adapter,
-    transport,
-    // Chat, agents and conversations run over the relay while someone is signed in; every
-    // other feature stays gated until the client API serves it.
-    capabilities: { get: (id) => (current.session.status === "signed-in" && RELAY_FEATURES.has(id) ? "live" : "gated") },
+    // A route that refuses for a scope, a flag or a permission has the map read again.
+    transport: recheckOnRefusal(relayTransport, map),
+    // Chat, agents and conversations are on only while the server's capability read says so
+    // for this account and workspace; every other feature stays gated until it is wired.
+    capabilities: map,
     relay: clientRelay,
   };
 }

@@ -17,6 +17,7 @@
     "allow-auth-sign-out",
     "allow-client-workspaces",
     "allow-client-agents",
+    "allow-client-capabilities",
     "allow-client-sessions",
     "allow-client-history",
     "allow-client-cancel",

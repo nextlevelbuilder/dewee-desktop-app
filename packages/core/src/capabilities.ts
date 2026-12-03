@@ -61,8 +61,9 @@ export type FeatureId =
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
- * `dark` or `gated`, and production maps leave them absent, so they resolve to `gated`
- * unless the server's capability read enables them.
+ * `dark` or `gated`, and production maps resolve them through `SERVER_ENTRIES`
+ * (`server-capabilities.ts`), so each stays `gated` until the server's capability read
+ * reports its own entry `on`.
  */
 export const KEPT_FEATURE_IDS: readonly FeatureId[] = [
   "tls-server-trust",
@@ -95,8 +96,29 @@ export const KEPT_FEATURE_IDS: readonly FeatureId[] = [
 
 export type CapabilityMap = Partial<Record<FeatureId, Availability>>;
 
+/**
+ * Why a feature is not live, so its screen explains the state it is in:
+ * - signed-out:     nobody is signed in.
+ * - pending:        the server's capability read is in flight; show a skeleton, never an earlier map.
+ * - unreachable:    the read failed; nothing is on until it is read again.
+ * - no-workspace:   no workspace is open yet (one may still be setting up), so there is nothing to read.
+ * - off:            switched off on the server (a flag, or the kill switch).
+ * - forbidden:      this member's role does not allow it in this workspace.
+ * - scope-required: this sign-in does not cover it; signing in again asks for it.
+ * - unsupported:    this server does not offer it.
+ */
+export type GateReason = "signed-out" | "pending" | "unreachable" | "no-workspace" | "off" | "forbidden" | "scope-required" | "unsupported";
+
 export interface Capabilities {
   get(id: FeatureId): Availability;
+  /** Why `id` is not live, where the map knows; undefined while it is live or for a fixed map. */
+  reason?(id: FeatureId): GateReason | undefined;
+  /** Follows changes to the map (sign-in, workspace switch, a new read); fixed maps omit it. */
+  subscribe?(listener: () => void): () => void;
+  /** A number that changes whenever any answer of `get` or `reason` may have changed. */
+  revision?(): number;
+  /** Reads the server's capabilities again (and the open workspace, past any cache), for a Retry press. */
+  refresh?(): void;
 }
 
 export function createCapabilities(map: CapabilityMap, fallback: Availability = "gated"): Capabilities {

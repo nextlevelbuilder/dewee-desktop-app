@@ -1319,6 +1319,23 @@ impl SessionManager {
         .await
     }
 
+    /// The workspace's capability read. Advisory: the app shows or explains features from
+    /// it, and every route still re-checks its scope, permission and flags.
+    pub async fn capabilities(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "capabilities")?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let path = path.clone();
+            async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
+    }
+
     pub async fn sessions(
         &self,
         request: &SessionsRequest,

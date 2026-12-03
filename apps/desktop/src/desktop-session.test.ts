@@ -24,15 +24,25 @@ const signedOut = (generation: number) => ({ generation, session: { status: "sig
 
 type Handler = (args: Record<string, unknown> | undefined) => unknown;
 
+/** The server's capability read with chat on and nothing else reported. */
+const CHAT_ON = { contract_version: "2026-12-02", features: { chat: { state: "on" } } };
+
 /**
  * A fake native host: commands answer from `handlers`, events go to the listener. As the
- * real host does, a chat turn's channel gets the end marker however the turn ended.
+ * real host does, a chat turn's channel gets the end marker however the turn ended. The
+ * capability read answers chat on unless a test gives its own handler; its calls are kept
+ * apart in `capabilityReads`, so `calls` holds what the screens asked for.
  */
 function fakeHost(handlers: Record<string, Handler>) {
   let emit: (payload: unknown) => void = () => {};
   const calls: { command: string; args?: Record<string, unknown> }[] = [];
+  const capabilityReads: (Record<string, unknown> | undefined)[] = [];
   const bridge: HostBridge = {
     async invoke<T>(command: string, args?: Record<string, unknown>) {
+      if (command === "client_capabilities") {
+        capabilityReads.push(args);
+        return ((handlers.client_capabilities ?? (() => CHAT_ON))(args) ?? null) as T;
+      }
       calls.push({ command, args });
       const handler = handlers[command];
       if (!handler) throw new Error(`unexpected command ${command}`);
@@ -51,7 +61,7 @@ function fakeHost(handlers: Record<string, Handler>) {
     },
     channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
   };
-  return { bridge, calls, emit: (payload: unknown) => emit(payload) };
+  return { bridge, calls, capabilityReads, emit: (payload: unknown) => emit(payload) };
 }
 
 const reject = (value: unknown) => () => Promise.reject(value);
@@ -572,19 +582,107 @@ describe("desktop chat over the relay", () => {
 
   const SEND = { agentId: "lan-bot", sessionKey: "s1", message: "hi" };
 
-  it("turns chat, agents and conversations on only while someone is signed in", async () => {
+  it("turns chat, agents and conversations on only while someone is signed in and the server says so", async () => {
     const host = fakeHost({ auth_session: () => signedOut(1), client_agents: () => ({ agents: [] }) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
     for (const id of ["chat", "agents", "sessions"] as const) expect(capabilities.get(id), id).toBe("gated");
+    expect(capabilities.reason("chat")).toBe("signed-out");
     await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
+    expect(host.capabilityReads).toEqual([]);
 
     host.emit(signedIn(2, WS_LAN));
-    for (const id of ["chat", "agents", "sessions"] as const) expect(capabilities.get(id), id).toBe("live");
+    // Nothing is on while the read is out.
+    expect([capabilities.get("chat"), capabilities.reason("chat")]).toEqual(["gated", "pending"]);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    for (const id of ["agents", "sessions"] as const) expect(capabilities.get(id), id).toBe("live");
+    expect(host.capabilityReads).toEqual([{ workspaceId: "ws_acme", requestId: expect.any(String) }]);
     await expect(transport.request("agents.list")).resolves.toEqual({ agents: [] });
 
     host.emit(signedOut(3));
+    expect([capabilities.get("chat"), capabilities.reason("chat")]).toEqual(["gated", "signed-out"]);
+  });
+
+  it("keeps chat gated when the server's read says it is off, or cannot be read", async () => {
+    let answer: () => unknown = () => ({ features: { chat: { state: "off", reason: "client_unavailable" } } });
+    const host = fakeHost({ auth_session: ready(), client_capabilities: () => answer() });
+    const { capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("off"));
     expect(capabilities.get("chat")).toBe("gated");
+
+    // The host's code for a server that did not answer.
+    answer = () => Promise.reject({ code: "UNAVAILABLE", message: "", details: { relay_code: "no_answer" } });
+    host.emit(signedIn(2, MINH));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+    expect(capabilities.get("chat")).toBe("gated");
+
+    // Try again recovers once the server answers.
+    answer = () => CHAT_ON;
+    capabilities.refresh();
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+  });
+
+  it("reads again for the account switched to, never showing the previous account's map", async () => {
+    const reads: Array<(value: unknown) => void> = [];
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => new Promise((resolve) => reads.push(resolve)),
+    });
+    const { adapter, capabilities } = await createDesktopSession(host.bridge);
+    reads[0]?.(CHAT_ON);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    const seen: string[] = [];
+    adapter.subscribe(() => seen.push(`${capabilities.get("chat")}:${capabilities.reason("chat")}`));
+    host.emit(signedIn(2, MINH));
+    expect(seen).toEqual(["gated:pending"]);
+    expect(host.capabilityReads).toHaveLength(2);
+    reads[1]?.({ features: { chat: { state: "forbidden" } } });
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
+  });
+
+  it("reads again after a new sign-in of the same account, which may grant more", async () => {
+    let chat = "scope_required";
+    const host = fakeHost({
+      auth_session: ready(),
+      auth_begin: () => WS_LAN,
+      client_capabilities: () => ({ features: { chat: { state: chat } } }),
+    });
+    const { adapter, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("scope-required"));
+    chat = "on";
+    await adapter.begin(SERVER, { signal: new AbortController().signal, onWaiting: () => {} });
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+  });
+
+  it("lists workspaces for an account without one only on Try again", async () => {
+    let open = false;
+    const host = fakeHost({
+      auth_session: () => signedIn(1),
+      client_workspaces: () => ({ workspaces: open ? [{ id: "ws_acme", name: "Acme", status: "ready" }] : [] }),
+    });
+    const { capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
+    expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
+    open = true;
+    capabilities.refresh();
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
+    expect(host.capabilityReads[0]).toMatchObject({ workspaceId: "ws_acme" });
+  });
+
+  it("lets a route's 403 win over a cached on, and reads the map again", async () => {
+    let chat = "on";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: chat } } }),
+      client_agents: reject({ code: "PERMISSION_DENIED", message: "No", details: { relay_code: "forbidden", status: 403 } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    chat = "forbidden";
+    await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(host.capabilityReads).toHaveLength(2);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
   });
 
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {

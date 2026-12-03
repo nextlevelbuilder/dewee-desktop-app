@@ -154,10 +154,12 @@ export async function resolveOperation(request: Request, path: string, search: U
   const base = `/workspaces/${encodeURIComponent(workspace)}`;
   const tail = parts.slice(2).join("/");
 
-  if (tail === "agents") {
+  // The capability read is advisory: the client shows or explains features from it, and every
+  // route re-checks its own scope, permission and flags.
+  if (tail === "agents" || tail === "capabilities") {
     if (method !== "GET") return wrongMethod();
     if ([...search.keys()].length) return badRequest();
-    return { name: "agents", method: "GET", upstreamPath: `${base}/agents`, stream: false };
+    return { name: tail, method: "GET", upstreamPath: `${base}/${tail}`, stream: false };
   }
   if (tail === "sessions") {
     if (method !== "GET") return wrongMethod();

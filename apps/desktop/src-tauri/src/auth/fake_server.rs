@@ -436,6 +436,14 @@ impl FakeServer {
                 )
                 .await
             }
+            ("GET", Some("capabilities")) => {
+                respond(
+                    stream,
+                    200,
+                    &json!({ "features": { "chat": { "state": "on" } } }),
+                )
+                .await
+            }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
             ("POST", Some("chat/history")) => {
                 respond(stream, 200, &json!({ "messages": [], "next_cursor": null })).await

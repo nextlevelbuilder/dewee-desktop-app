@@ -912,6 +912,7 @@ describe("the account a state-changing request acts for", () => {
     "/bff/api/workspaces?fresh=1",
     "/bff/api/workspaces/ws_1/agents",
     "/bff/api/workspaces/ws_1/sessions",
+    "/bff/api/workspaces/ws_1/capabilities",
   ];
   const read = (path: string, session: string, named?: string) =>
     req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
@@ -930,6 +931,7 @@ describe("the account a state-changing request acts for", () => {
     const { h, b } = await switchToB();
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () => Response.json({ sessions: [] }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/capabilities", () => Response.json({ features: {} }));
     for (const named of [B, undefined]) {
       const res = await handle(read(path, b.session, named), h.deps);
       expect(res.status).toBe(200);
@@ -1050,6 +1052,9 @@ describe("relay allowlist", () => {
     ["GET", "/bff/api/workspaces?all=1", 400],
     ["GET", "/bff/api/workspaces/ws_1/sessions?limit=500", 400],
     ["GET", "/bff/api/workspaces/ws_1/sessions?agent_key=Bad%20Key", 400],
+    ["POST", "/bff/api/workspaces/ws_1/capabilities", 405],
+    ["GET", "/bff/api/workspaces/ws_1/capabilities?group=chat", 400],
+    ["GET", "/bff/api/workspaces/ws_1/capabilities/chat", 404],
   ])("refuses %s %s with %i before any upstream call", async (method, path, status) => {
     const h = createHarness();
     const c = await signIn(h);
@@ -1116,6 +1121,18 @@ describe("relay allowlist", () => {
     );
     expect(res.headers.get("content-type")).toBe("text/event-stream");
     expect(await res.text()).toBe(frames);
+  });
+
+  it("relays the capability read of the named workspace as is, never cached", async () => {
+    const h = createHarness();
+    const features = { chat: { state: "on" }, work: { state: "unsupported", reason: "unsupported" } };
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/capabilities", () => Response.json({ contract_version: "x", features }));
+    const c = await signIn(h);
+    const res = await handle(req("/bff/api/workspaces/ws_1/capabilities", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(((await res.json()) as { features: unknown }).features).toEqual(features);
+    expect(h.upstream.callsTo("/api/client/v1/workspaces/ws_1/capabilities")).toHaveLength(1);
   });
 
   it("passes membership and flag errors through with their codes", async () => {

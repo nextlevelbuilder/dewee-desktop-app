@@ -7,14 +7,18 @@
  * reachable, so the page says it is busy and retries after the wait it asked for.
  */
 import type { Runtime, SignInAdapter } from "@dewee/app-core";
-import { type Capabilities, createCapabilities, RpcError, type Transport } from "@dewee/core";
+import {
+  type Capabilities,
+  createServerCapabilities,
+  RpcError,
+  recheckOnRefusal,
+  type ServerCapabilities,
+  type Transport,
+} from "@dewee/core";
 import { safeReturnPath } from "@dewee/web-worker/return-path";
 import { BffClient } from "./bff-client";
 import { type BffAdapterOptions, BffSignInAdapter, type Navigator, WORKSPACE_READ_MS } from "./bff-sign-in-adapter";
 import { BffTransport } from "./bff-transport";
-
-/** Features the first-party client relay serves; everything else stays gated. */
-export const BFF_CAPABILITIES = createCapabilities({ chat: "live", agents: "live", sessions: "live" }, "gated");
 
 export interface BffParts {
   adapter: BffSignInAdapter & SignInAdapter;
@@ -63,13 +67,41 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
   if (info.signIn !== "available" || !info.issuer) return { status: "unavailable", appViewOrigin: info.appViewOrigin };
   const adapter = new BffSignInAdapter(client, info.issuer, opts.nav, opts);
   const transport = new BffTransport(client, adapter);
-  adapter.onChange((session) => transport.sessionChanged(session.status === "signed-in"));
+  const capabilities = bffCapabilities(adapter, transport);
+  adapter.onChange((session) => {
+    transport.sessionChanged(session.status === "signed-in");
+    // Before anyone hears of the change: no previous principal's or workspace's map is shown.
+    capabilities.sync();
+  });
   // The page's account ended on this device: nothing more of it is read either.
   adapter.onStopped(() => {
     if (adapter.stopped()?.reason === "account-changed") transport.abortStreams();
   });
   await adapter.restore(info, AbortSignal.timeout(WORKSPACE_READ_MS)).catch(() => undefined);
-  return { status: "ready", bff: { adapter, parts: { transport, capabilities: BFF_CAPABILITIES } }, appViewOrigin: info.appViewOrigin };
+  capabilities.sync();
+  return {
+    status: "ready",
+    bff: { adapter, parts: { transport: recheckOnRefusal(transport, capabilities), capabilities } },
+    appViewOrigin: info.appViewOrigin,
+  };
+}
+
+/**
+ * The capability map from the server's capability read, through the BFF, for the signed-in
+ * account and its open workspace. Read again whenever either changes.
+ */
+export function bffCapabilities(
+  adapter: Pick<BffSignInAdapter, "getSession">,
+  transport: Pick<BffTransport, "readCapabilities">,
+): ServerCapabilities {
+  return createServerCapabilities({
+    scope() {
+      const session = adapter.getSession();
+      if (session.status !== "signed-in") return null;
+      return JSON.stringify([session.account.id, session.account.workspace?.id ?? null]);
+    },
+    read: (signal, fresh) => transport.readCapabilities(signal, fresh),
+  });
 }
 
 /**

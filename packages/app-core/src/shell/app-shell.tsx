@@ -1,9 +1,9 @@
-import type { FeatureId } from "@dewee/core";
+import type { FeatureId, GateReason } from "@dewee/core";
 import { DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNotice } from "@dewee/ui";
 import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import type { ScreenId } from "../routes";
-import { useAvailability, useRuntime, useT } from "../runtime";
+import { useAvailability, useCapabilityRevision, useRuntime, useT } from "../runtime";
 import { AccountMenu } from "./account-menu";
 import { CommandPalette } from "./command-palette";
 import { ConnectionDot, useConnectionStatus } from "./connection-status";
@@ -46,6 +46,8 @@ function ConnectionIndicator() {
 
 function useNav(items: readonly NavItem[]): NavEntry[] {
   const { capabilities } = useRuntime();
+  // Renders again when the server's capability read changes the map.
+  useCapabilityRevision();
   return navEntries(items, (f: FeatureId) => capabilities.get(f));
 }
 
@@ -167,25 +169,52 @@ function screenOf(handle: unknown): ScreenId | undefined {
 }
 
 /** Rendered instead of a screen whose feature is unavailable, with the honest reason. */
-export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reason?: "server" | "signed-out" }) {
+/**
+ * Why a feature is not shown. `signed-out` is a build that cannot sign in yet; `server` (or
+ * `unsupported`) a server that does not offer it; the rest come from the server's capability
+ * read. A failed read offers to read it again; a sign-in that does not cover the feature
+ * offers to sign in again.
+ */
+export type UnavailableReason = "server" | Exclude<GateReason, "pending">;
+
+const UNAVAILABLE_TEXT = {
+  server: ["unavailableTitle", "unavailableBody"],
+  unsupported: ["unavailableTitle", "unavailableBody"],
+  "signed-out": ["signedOutTitle", "signedOutBody"],
+  off: ["capOffTitle", "capOffBody"],
+  forbidden: ["capForbiddenTitle", "capForbiddenBody"],
+  "scope-required": ["capScopeTitle", "capScopeBody"],
+  unreachable: ["capUnreachableTitle", "capUnreachableBody"],
+  "no-workspace": ["capNoWorkspaceTitle", "capNoWorkspaceBody"],
+} as const satisfies Record<UnavailableReason, readonly [string, string]>;
+
+export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reason?: UnavailableReason }) {
   const t = useT(shellMessages);
-  const [title, body] = dark
-    ? [t("darkTitle"), t("darkBody")]
-    : reason === "signed-out"
-      ? [t("signedOutTitle"), t("signedOutBody")]
-      : [t("unavailableTitle"), t("unavailableBody")];
+  const { capabilities } = useRuntime();
+  const { pathname } = useLocation();
+  const [titleKey, bodyKey] = dark ? (["darkTitle", "darkBody"] as const) : UNAVAILABLE_TEXT[reason];
+  let action = (
+    <Link className="btn" to="/">
+      {t("backHome")}
+    </Link>
+  );
+  if (!dark && (reason === "unreachable" || reason === "no-workspace") && capabilities.refresh) {
+    const refresh = capabilities.refresh;
+    action = (
+      <button type="button" className="btn" onClick={() => refresh()}>
+        {t("retry")}
+      </button>
+    );
+  } else if (!dark && reason === "scope-required") {
+    action = (
+      <Link className="btn" to="/login" state={{ from: pathname }}>
+        {t("signInAgain")}
+      </Link>
+    );
+  }
   return (
     <div className="main" style={{ padding: 28 }}>
-      <StateNotice
-        tone={dark ? "warn" : "neutral"}
-        title={title}
-        body={body}
-        action={
-          <Link className="btn" to="/">
-            {t("backHome")}
-          </Link>
-        }
-      />
+      <StateNotice tone={dark ? "warn" : "neutral"} title={t(titleKey)} body={t(bodyKey)} action={action} />
     </div>
   );
 }

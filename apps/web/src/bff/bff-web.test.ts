@@ -46,6 +46,9 @@ function fakeBff(routes: Record<string, Handler>) {
   return { fetch, calls };
 }
 
+/** The server's capability read with chat on and nothing else reported. */
+const CHAT_ON = { contract_version: "2026-12-02", features: { chat: { state: "on" } } };
+
 const nav = () => ({ assign: vi.fn<(url: string) => void>(), returnPath: () => "/chat?x=1", reload: vi.fn<() => void>() });
 
 const workspaces = () =>
@@ -57,7 +60,12 @@ const workspaces = () =>
   });
 
 async function boot(routes: Record<string, Handler>, opts: BffAdapterOptions = {}) {
-  const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces, ...routes });
+  const bff = fakeBff({
+    "GET /bff/session": () => Response.json(SESSION),
+    "GET /bff/api/workspaces": workspaces,
+    "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json(CHAT_ON),
+    ...routes,
+  });
   const n = nav();
   // Requests here are automatic unless a test says otherwise (Node has no user activation).
   const probe = await probeBff({ fetch: bff.fetch, nav: n, timeoutMs: 2_500, ...opts });
@@ -165,7 +173,9 @@ describe("capability gating", () => {
     expect(session.account.workspace).toEqual({ id: "ws_1", name: "Acme" });
     expect(session.account.where).toBe("issuer.example");
     expect(parts.parts.transport.state()).toBe("connected");
-    expect(parts.parts.capabilities.get("chat")).toBe("live");
+    // Nothing is on until the workspace's capability read answers.
+    expect(parts.parts.capabilities.reason?.("chat")).toBe("pending");
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("chat")).toBe("live"));
     expect(parts.parts.capabilities.get("approvals")).toBe("gated");
     for (const id of KEPT_FEATURE_IDS) expect(parts.parts.capabilities.get(id), id).toBe("gated");
     expect(openWorkspaces({ workspaces: [{ id: "x", status: "suspended" }] })).toEqual([]);
@@ -722,6 +732,47 @@ describe("workspace switching", () => {
     expect([...storage.data.entries()]).toEqual([["dewee.web.workspace:issuer.example:u_1", "ws_2"]]);
   });
 
+  it("reads the capabilities of the workspace switched to, never showing the previous one's", async () => {
+    let releaseBeta: () => void = () => {};
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces": threeWorkspaces,
+      "GET /bff/api/workspaces/ws_2/capabilities": () =>
+        new Promise<Response>((resolve) => {
+          releaseBeta = () => resolve(Response.json({ features: { chat: { state: "off", reason: "client_unavailable" } } }));
+        }),
+    });
+    const caps = parts.parts.capabilities;
+    await vi.waitFor(() => expect(caps.get("chat")).toBe("live"));
+    const seen: string[] = [];
+    // Listeners hear of the switch with the previous workspace's map already gone.
+    parts.adapter.subscribe(() => seen.push(`${parts.adapter.workspaceId()}:${caps.get("chat")}:${caps.reason?.("chat")}`));
+    await parts.adapter.switchWorkspace("ws_2");
+    expect(seen).toEqual(["ws_2:gated:pending"]);
+    await vi.waitFor(() => expect(bff.calls.some((c) => c.path === "/bff/api/workspaces/ws_2/capabilities")).toBe(true));
+    releaseBeta();
+    await vi.waitFor(() => expect(caps.reason?.("chat")).toBe("off"));
+    expect(caps.get("chat")).toBe("gated");
+  });
+
+  it("drops the map on sign-out and keeps a route's refusal over a cached on, reading again", async () => {
+    let chat = "on";
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: chat } } }),
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ error: { code: "forbidden", message: "No" } }, { status: 403 }),
+      "POST /bff/auth/logout": () => Response.json({ signedOut: true, revoked: true }),
+    });
+    const caps = parts.parts.capabilities;
+    await vi.waitFor(() => expect(caps.get("chat")).toBe("live"));
+    chat = "forbidden";
+    const reads = () => bff.calls.filter((c) => c.path.endsWith("/capabilities")).length;
+    const before = reads();
+    await expect(parts.parts.transport.request("agents.list")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(reads()).toBe(before + 1);
+    await vi.waitFor(() => expect(caps.reason?.("chat")).toBe("forbidden"));
+    await parts.adapter.signOut("u_1", new AbortController().signal);
+    expect([caps.get("chat"), caps.reason?.("chat")]).toEqual(["gated", "signed-out"]);
+  });
+
   it("opens the remembered workspace next time, unless it is no longer open", async () => {
     const storage = memoryStorage();
     storage.set("dewee.web.workspace:issuer.example:u_1", "ws_2");
@@ -864,6 +915,8 @@ describe("no open workspace", () => {
     const { parts } = await boot({
       "GET /bff/api/workspaces": () => (fail ? Response.json({ error: { code: "internal" } }, { status: 503 }) : none()),
     });
+    // The capability read found no workspace first; the request below reads the list on its own.
+    await vi.waitFor(() => expect(parts.parts.capabilities.reason?.("chat")).toBe("no-workspace"));
     fail = true;
     const err = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
     expect((err as RpcError).details).not.toEqual({ relayCode: "no_workspace" });
