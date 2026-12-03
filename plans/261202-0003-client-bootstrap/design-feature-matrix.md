@@ -1071,7 +1071,7 @@ Client issues are in this repository. Upstream owners are in nextlevelbuilder/de
 | C07, C15, C16, C26, C35, X22, X23, X25 pins and widgets | c | #120 | an upstream request |
 | S10, C24, Z13, C44, X08, X27, X09, X13 dock, panel, room bindings, SDK, app settings, data and access | a, c | #121 | upstream requests |
 | C38 agent commands, C22 extension commands | b, c | #122 | upstream requests |
-| C45 channel bridge | c, d | #123 | an upstream request (an upstream request is closed) |
+| C45 channel bridge | c, d | #123 | an upstream request (an earlier one is closed) |
 | Z09 undo send | c, d | #124 | an upstream request |
 | W08 undo acceptance | c, d | #137 | an upstream request |
 | C14 edit approval draft | c, d | #125 | an upstream request |
@@ -1080,10 +1080,10 @@ Client issues are in this repository. Upstream owners are in nextlevelbuilder/de
 | K10, K11, K15 sources, filters, reader-only answers; K13 add document, K14 connect Drive | b, c, d | #128 | upstream requests (K15 search), an upstream request (text), an upstream request (upload), an upstream request (Drive) |
 | K03 new agent, K08 change permissions | b | #129 | an upstream request |
 | M07, M08 audit table and filters, M09 export, M10 parity note | b, c | #130 | upstream requests (activity MCP parity) |
-| U20 agent approval policy | c, d | #131 | an upstream request (related an upstream request) |
+| U20 agent approval policy | c, d | #131 | an upstream request (and a related one) |
 | C36, C37 search | c, d | #138 | an upstream request |
 | M18 density | a | #140 | none |
 | M23 crash reports | c, d | #141 | an upstream request (Gateway intake; local export fallback) |
 | M04 change role | b, d | #147 | upstream requests |
 | M11 period, M14 edit caps, M15 agents pause at the cap | b, d | #148 | upstream requests |
-| CLI/MCP parity for the relay domains | b | none | upstream requests (tracker an upstream request) |
+| CLI/MCP parity for the relay domains | b | none | upstream requests, one per domain, under an upstream tracker |

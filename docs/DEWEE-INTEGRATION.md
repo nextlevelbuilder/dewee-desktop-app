@@ -28,10 +28,10 @@ Client delivery uses one shared web/PWA and desktop product. Existing Dewee CCP 
 - D-C: agent task/run/interaction/inbox projections and controlled routing; trace coverage and server actions.
 - D-D: attachment metadata/authorization/scan lifecycle and storage provider.
 - D-E: DevBox execution/session authority, dedicated worker, access, generation fencing, account isolation, PTY and structured adapters.
-- D-F: upstream requests P0–P2 shared typed protocol, configurable governance, adaptive dispatch and local enforcement; an upstream request P3 isolated desktop feasibility, lifecycle and budget. Reuse existing Browser Relay and DevBox foundations; consumer Dewee client #12/#15–#19.
+- D-F: upstream requests cover P0–P2 (shared typed protocol, configurable governance, adaptive dispatch and local enforcement) and P3 (isolated desktop feasibility, lifecycle and budget). Reuse existing Browser Relay and DevBox foundations; consumer Dewee client #12/#15–#19.
 - D-G: approved extension catalog metadata/distribution and private registry integration (later if available).
 
-DevBox upstream epic an upstream request and access/accounts/repositories/work/usage/extensions/storage/activity issue references an upstream request through an upstream request were seen in the reviewed UI capability map, not independently confirmed current. Reconcile with those issues; do not create duplicates or mark them done based on UI placeholders.
+The DevBox upstream epic and a range of upstream access, accounts, repositories, work, usage, extensions, storage and activity issues were seen in the reviewed UI capability map, not independently confirmed current. Reconcile with those issues; do not create duplicates or mark them done based on UI placeholders.
 
 - D-H: federation contract runway, then mutual partner relationship, scoped shared room/DM, resource/agent grants, policy and cross-cell relay after approval. Keep tenant ownership and existing agent peer semantics intact.
 
@@ -43,11 +43,11 @@ For each operable feature: authoritative Gateway route and policy; documented CL
 
 ## MVP upstream coordination
 
-An upstream request coordinates new native contracts upstream requests; [MVP roadmap](../plans/MVP.md) maps each consumer and [gap audit](MVP-GAP-AUDIT.md) records the current evidence. Reuse existing MCP Tasks an upstream request, Agent Store upstream requests, DevBox upstream requests and safety prerequisites, rather than duplicate. Verify upstream media/isolation security prerequisites (tracked privately) before enabling affected paths.
+An upstream coordination issue tracks the new native contracts; [MVP roadmap](../plans/MVP.md) maps each consumer and [gap audit](MVP-GAP-AUDIT.md) records the current evidence. Reuse the existing upstream MCP Tasks, Agent Store and DevBox work and safety prerequisites, rather than duplicate them. Verify upstream media/isolation security prerequisites (tracked privately) before enabling affected paths.
 
 ## Mobile coordination
 
-[Dewee Mobile](https://github.com/nextlevelbuilder/dewee-mobile-app) is an independent public Apache-2.0 Swift/Kotlin client repository. It shares canonical Gateway contracts and golden conformance fixtures, not the React application core. An upstream request coordinates cross-client contracts; an upstream request includes separate mobile session issuance; an upstream request owns task/inbox projections; an upstream request owns shared notification delivery (APNs/FCM/Web Push). Preserve existing domain issue ownership and desktop/web G7. Mobile releases are independent; no new identity store, task engine or backend.
+[Dewee Mobile](https://github.com/nextlevelbuilder/dewee-mobile-app) is an independent public Apache-2.0 Swift/Kotlin client repository. It shares canonical Gateway contracts and golden conformance fixtures, not the React application core. Separate upstream requests coordinate cross-client contracts, include separate mobile session issuance, own task/inbox projections and own shared notification delivery (APNs/FCM/Web Push). Preserve existing domain issue ownership and desktop/web G7. Mobile releases are independent; no new identity store, task engine or backend.
 
 ## Sequencing and ownership
 

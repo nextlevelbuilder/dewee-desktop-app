@@ -186,7 +186,7 @@ Exit: R14–R23, R45 and R47, real terminal and at least one real structured ada
 | C04 (CU-P2 B) | E/S/D | C03 accepted | TBD | #18 explicit delegated foreground, global input exclusivity, human takeover and stop. |
 | C05 | D/O | A07,W06 | 3–5 | 10k CCU target, hot room/agent flood, media backlog, DevBox disk quotas and idle reconciler, worker capacity/placement, HA, queue tuning; JetStream decision only if evidence. |
 | C06 | S/E/D/O | C00–C05 | TBD | Fault injection, physical OS matrix, privacy, revocation and concurrency evidence. |
-| C07 (CU-P3 C) | E/D/S/O | C03–C04 accepted, owner budget gate | TBD | #19 / an upstream request isolated desktop feasibility, isolation, lifecycle and quotas; not A/B or core MVP blocker. |
+| C07 (CU-P3 C) | E/D/S/O | C03–C04 accepted, owner budget gate | TBD | #19 / an upstream request for isolated desktop feasibility, isolation, lifecycle and quotas; not A/B or core MVP blocker. |
 
 Checklist:
 - [ ] Start with browser and chosen local files, not full desktop control.

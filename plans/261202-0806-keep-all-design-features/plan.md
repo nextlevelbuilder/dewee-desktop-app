@@ -39,7 +39,7 @@ PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DE
 - A `dark` id shows its screen inside the "off in this build" frame in demo builds.
 - A `gated` id shows nothing.
 
-#135 resolves each id from the server's capability read (an upstream request); the table below matches `SERVER_ENTRIES` in `packages/core/src/server-capabilities.ts` and the copy of it (`KEPT_ENTRIES`) in `server-capabilities.test.ts`. The test does not read this file: a change to an id's entries changes all three together. The test checks that `SERVER_ENTRIES` matches its copy and proves each kept id stays `gated` until every entry it needs is `on`. An id is `live` only when its group, and its child entry where the table names one, are `on`. A kept id that enables a write needs its own server entry: `member-roles` needs `members.roles`, and `spend-caps` needs `usage.caps` (the cap read) and `usage.caps_write`. While the server does not report that entry, the id resolves to `gated`, so a group flag alone never turns it on. An upstream request reports coarse groups today; the `group.child` names below are proposals requested on an upstream request. The role-change control of #147 and the spend-cap edits of #148 sit inside the Members and Usage pages, which render in demo builds, so they have their own ids, `member-roles` and `spend-caps`, `gated` in demo builds (PR #153). The pages keep `members` and `usage`.
+#135 resolves each id from the server's capability read (an upstream request); the table below matches `SERVER_ENTRIES` in `packages/core/src/server-capabilities.ts` and the copy of it (`KEPT_ENTRIES`) in `server-capabilities.test.ts`. The test does not read this file: a change to an id's entries changes all three together. The test checks that `SERVER_ENTRIES` matches its copy and proves each kept id stays `gated` until every entry it needs is `on`. An id is `live` only when its group, and its child entry where the table names one, are `on`. A kept id that enables a write needs its own server entry: `member-roles` needs `members.roles`, and `spend-caps` needs `usage.caps` (the cap read) and `usage.caps_write`. While the server does not report that entry, the id resolves to `gated`, so a group flag alone never turns it on. The capability read reports coarse groups today; the `group.child` names below are proposals requested on an upstream request. The role-change control of #147 and the spend-cap edits of #148 sit inside the Members and Usage pages, which render in demo builds, so they have their own ids, `member-roles` and `spend-caps`, `gated` in demo builds (PR #153). The pages keep `members` and `usage`.
 
 | Id | Demo state (#144) | Issue | Server group.child (proposal) | Upstream owner |
 | --- | --- | --- | --- | --- |
@@ -70,7 +70,7 @@ PR #144 (merged) implements #111. It adds the kept ids to `FeatureId` and to `DE
 
 No id: #114 (an explicit Cargo feature `dev-reload` and a web build flag, both off in release), #115 and #116 (the native `app_view_origin` command from #85), #139 (local managed policy), #140 (a local preference).
 
-**Parity gate.** A relay child flag in an upstream parity domain stays off, and its client issue is not done, until that domain's parity issue lands: approvals an upstream request, team tasks an upstream request, usage and caps an upstream request, members an upstream request.
+**Parity gate.** A relay child flag in an upstream parity domain stays off, and its client issue is not done, until that domain's upstream parity issue lands, one each for approvals, team tasks, usage and caps, and members.
 
 ## Data flow (every kept feature)
 
@@ -91,9 +91,9 @@ A wave item starts only when its listed blockers are merged into `dev`, in the c
 | --- | --- | --- | --- |
 | U-A (running, not this plan) | dewee | upstream requests (relay routes) | In flight with the routes agent |
 | C-0 | client | #111 (PR #144, merged); then #135 | #111: nothing. #135: an upstream request; web part ready (#108 has merged); desktop part takes the desktop shared files when ready |
-| U-B | dewee | upstream requests (text create); an upstream request (agent writes); an upstream request (TLS trust capability); parity upstream requests | an upstream request after an upstream request. An upstream request after an upstream request. An upstream request after an upstream request. Each parity issue after its domain's U-A route |
+| U-B | dewee | upstream requests (text create); an upstream request (agent writes); an upstream request (TLS trust capability); parity upstream requests | Text create, agent writes and the TLS trust capability each follow an earlier upstream request. Each parity issue after its domain's U-A route |
 | C-1 | client | #139; #112 (design note first); #114, #115, #116; #140 | #139 after #107 and, for the desktop shared files, #85. #112 after #139 and an upstream request. #114, #115 and #116 after #85; #114 also after #93. #140 after #111. Desktop shared files go by readiness (below) |
-| External | dewee | an upstream request (MCP conformance and Apps bridge) gates #118 and #121; an upstream request (attachments) gates the upload half of #128 (an upstream request) | Delivery owners: the G5a lane (client epic #7) delivers an upstream request and the G7 lane (client epic #10) delivers an upstream request, each under dewee's claim rule. Neither is claimed yet (open item below) |
+| External | dewee | an upstream request (MCP conformance and Apps bridge) gates #118 and #121; an upstream request (attachments) gates the upload half of #128 (an upstream request) | Delivery owners: the G5a lane (client epic #7) delivers the MCP conformance and Apps bridge request, and the G7 lane (client epic #10) delivers the attachments request, each under dewee's claim rule. Neither is claimed yet (open item below) |
 | U-C | dewee | upstream requests (review pipeline), then an upstream request, which depends on both; an upstream request (catalog listing); an upstream request (pins, widgets, retract window), then an upstream request (room link); an upstream request (acceptance revert), then an upstream request (metrics); an upstream request (run budget); upstream requests (Google connectors), then an upstream request (refund adapter); an upstream request (amend); an upstream request (cadence policy); upstream requests (pause, templates); upstream requests (spend dimensions); an upstream request (after an upstream request); an upstream request (after an upstream request); an upstream request (search); an upstream request (crash report intake) | Each under its own claim; no claim taken here |
 | C-2 | client | Everything else: #113, #117–#131 not listed above, #137, #138, #141, #147, #148 | #135 and #96 part 2 merged, plus each issue's own gate below |
 
@@ -212,7 +212,7 @@ Recorded under D23 in DECISIONS.md.
 ## Owner prerequisites and open items
 
 - **Prerequisite:** a registered Google Cloud OAuth app for Dewee's hosted service. Upstream has no Google connector for Calendar, Drive or Sheets today; tracked on an upstream request. A temporary staging app is approved, pending owner setup. Bring-your-own clients do not wait for it.
-- **Open:** Upstream requests have named delivery lanes (G5a for an upstream request, G7 for an upstream request) but no claim yet. #118, #121 and the upload half of #128 cannot finish until they are claimed and merged.
+- **Open:** The upstream MCP conformance and Apps bridge request and the upstream attachments request have named delivery lanes (G5a and G7) but no claim yet. #118, #121 and the upload half of #128 cannot finish until they are claimed and merged.
 
 ## Assumptions
 
