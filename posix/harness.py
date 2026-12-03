@@ -404,11 +404,17 @@ def session(n, decoy_on, results):
         results["decoy"] = {"focus_at_start": focus_probe(), "decoy_ids": sorted(str(x) for x in fixture_focus_ids([decoy]))}
 
     # Observe.
-    tree_ms, tree_ok, px_ms, px_ok, px_err = [], 0, [], 0, None
+    tree_ms, tree_ok, tree_counts, tree_err, px_ms, px_ok, px_err = [], 0, {}, None, [], 0, None
     for _ in range(n(100)):
         r = tally.wrap(d, {"op": "observe_tree"})
         tree_ms.append(dur(r))
-        tree_ok += 1 if r["ok"] and r["result"]["count"] > 3 else 0
+        # Success: the reply carries at least the fixture's three controls.
+        if r["ok"]:
+            c = r["result"]["count"]
+            tree_counts[c] = tree_counts.get(c, 0) + 1
+            tree_ok += 1 if c >= 3 else 0
+        else:
+            tree_err = f"{r.get('err')}: {r.get('msg')}"
         r = tally.wrap(d, {"op": "observe_pixels"})
         px_ms.append(dur(r))
         if r["ok"] and r["result"].get("non_uniform_rows", 0) > 0:
@@ -417,6 +423,7 @@ def session(n, decoy_on, results):
             px_err = f"{r.get('err')}: {r.get('msg')}"
     full = d.req({"op": "observe_tree", "full": True})
     results["observe"] = {"tree": {"success": rate_summary(tree_ok, len(tree_ms)), "latency": latency_summary(tree_ms),
+                                   "node_counts": {str(k): v for k, v in sorted(tree_counts.items())}, "error": tree_err,
                                    "sample": (full.get("result") or {}).get("nodes")},
                           "pixels": {"success": rate_summary(px_ok, len(px_ms)), "latency": latency_summary(px_ms), "error": px_err}}
 
@@ -461,12 +468,21 @@ def session(n, decoy_on, results):
     for i in range(total):
         text = f"item {i} {TEXTS[1]}"
         r1 = tally.wrap(d, {"op": "set_value", "target": "101", "text": text})
-        r2 = tally.wrap(d, {"op": "toggle", "target": "103", "want": True})
+        # As in the Windows harness: read the checkbox from the fixture and
+        # toggle only if it is clear, so no provider needs a "want" argument.
+        if a.state()["checked"]:
+            r2 = {"ok": True, "op": "toggle_skipped"}
+        else:
+            r2 = tally.wrap(d, {"op": "toggle", "target": "103"})
         a.p.q.queue.clear()
         r3 = tally.wrap(d, {"op": "invoke", "target": "102"})
         sub = a.p.wait_for(3, lambda v: v.get("ev") == "submit")
         if r1["ok"] and r2["ok"] and r3["ok"] and sub and sub.get("text") == text and sub.get("checked") is True:
             ok += 1
+        # Clear the box so every trial exercises the tick.
+        if a.state()["checked"]:
+            tally.wrap(d, {"op": "toggle", "target": "103"})
+            until(a, lambda s: not s["checked"])
     results["workflow"] = {"success": rate_summary(ok, total)}
 
     # Negatives.
