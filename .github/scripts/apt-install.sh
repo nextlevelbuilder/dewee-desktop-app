@@ -65,10 +65,14 @@ skip_preferred_mirror() {
   echo "Retrying without the mirror $(printf '%s\n' "$ordered" | head -n 1 | cut -f1)"
 }
 
-# One attempt: update, then install, under one deadline. Returns 124 when it runs out.
+# One attempt: update, then install, under one deadline. Returns 124 or 137 when a limit
+# runs out; `limit` then names that limit.
+limit=""
 attempt() {
   local started=$SECONDS left
+  limit="apt-get update ran out of its $((update_seconds / 60))-minute limit"
   sudo timeout --kill-after=30s "${update_seconds}s" apt-get "${options[@]}" update || return
+  limit="the attempt ran out of its ${minutes}-minute limit"
   left=$((attempt_seconds - (SECONDS - started)))
   if [ "$left" -le 0 ]; then
     return 124
@@ -88,7 +92,7 @@ for n in 1 2; do
     exit 0
   fi
   if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-    echo "::warning::apt attempt $n of 2 ran out of its ${minutes}-minute limit (slow package mirror)"
+    echo "::warning::apt attempt $n of 2: $limit (slow package mirror)"
   else
     echo "::warning::apt attempt $n of 2 failed with exit status $status"
   fi
