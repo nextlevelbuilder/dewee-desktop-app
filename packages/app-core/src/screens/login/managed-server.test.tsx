@@ -447,6 +447,99 @@ describe("signing out an account the organization excludes", () => {
     expect(said().textContent).toBe("");
   });
 
+  /** Lets the test script the stored list's next answers, after the defaults of `storing`. */
+  function scripted(fake: ReturnType<typeof storing>) {
+    const list = vi.fn(fake.adapter.listAccounts);
+    fake.adapter.listAccounts = list;
+    return list;
+  }
+  const failedToLoad = () => screen.findByText("Couldn't load the accounts on this device.");
+
+  it("does not reopen a confirmation by itself after a failed reload and Try again", async () => {
+    const out = deferred();
+    const fake = storing([OTHER, THIRD], async (id, drop) => {
+      if (id === OTHER.id) await out.promise;
+      drop(id);
+    });
+    const list = scripted(fake);
+    renderLogin(invalid({ excludedAccounts: [] }), fake.adapter);
+    await remove("Minh · Other");
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out and remove Hoa" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    // The removal's own check reads the list; the reload after it fails.
+    list
+      .mockImplementationOnce(async () => [THIRD])
+      .mockImplementationOnce(async () => {
+        throw new Error("store unavailable");
+      });
+    await act(async () => out.resolve());
+    await failedToLoad();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByLabelText("Switch to Hoa");
+    await settled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fake.signOut.mock.calls.filter(([id]) => id === THIRD.id)).toHaveLength(0);
+  });
+
+  it("keeps saying a removal failed through a failed reload", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fake = storing([OTHER, THIRD], async (id, drop) => {
+        if (id === THIRD.id) throw new SignInFailure("failed");
+        drop(id);
+      });
+      const list = scripted(fake);
+      renderLogin(invalid({ excludedAccounts: [] }), fake.adapter);
+      await remove("Hoa");
+      await screen.findByText("Couldn't remove Hoa. It's still on this device; try again.");
+      list
+        .mockImplementationOnce(async () => [THIRD])
+        .mockImplementationOnce(async () => {
+          throw new Error("store unavailable");
+        });
+      await remove("Minh · Other");
+      await failedToLoad();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByLabelText("Switch to Hoa");
+      await settled();
+      expect(screen.getByText("Couldn't remove Hoa. It's still on this device; try again.").getAttribute("role")).toBe("alert");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("shows a removed account again when a later list has it", async () => {
+    const fake = storing([TEST_ACCOUNT, OTHER]);
+    const list = scripted(fake);
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), fake.adapter);
+    await screen.findByLabelText("Switch to Minh · Other");
+    // Gone when the removal checks; back by the time the list reloads.
+    list.mockImplementationOnce(async () => [TEST_ACCOUNT]).mockImplementationOnce(async () => [TEST_ACCOUNT, OTHER]);
+    await remove("Minh · Other");
+    await waitFor(() => expect(said().textContent).toBe("Minh · Other is signed out and removed from this device."));
+    await settled();
+    expect(screen.getByLabelText("Switch to Minh · Other")).toBeTruthy();
+  });
+
+  it("shows the placeholder while Try again loads the list", async () => {
+    const fake = storing([OTHER], undefined, 20);
+    const loads = fake.adapter.listAccounts;
+    const list = scripted(fake);
+    // Every first load fails (StrictMode runs the load twice); Try again then succeeds.
+    list.mockImplementation(async () => {
+      throw new Error("store unavailable");
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), fake.adapter);
+    await failedToLoad();
+    list.mockImplementation(loads);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const card = screen.getByText(/^Accounts (on this computer|in this browser)$/).closest(".card");
+    expect(card?.querySelector('[aria-busy="true"]')).toBeTruthy();
+    expect(screen.queryByText("Couldn't load the accounts on this device.")).toBeNull();
+    await screen.findByLabelText("Switch to Minh · Other");
+  });
+
   it("asks first, and cancelling changes nothing", async () => {
     const { adapter, signOut } = storing([OTHER]);
     renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);

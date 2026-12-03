@@ -150,7 +150,13 @@ export function AccountsCard({ signIn }: { signIn: SignInApi }) {
   const lockedNoteId = useId();
   const heading = useRef<HTMLDivElement>(null);
   const { adapter } = useSignInAdapter();
-  const removals = useAccountRemovals({ adapter, accounts: signIn.accounts, reload: signIn.reloadAccounts, heading });
+  const removals = useAccountRemovals({
+    adapter,
+    accounts: signIn.accounts,
+    failed: signIn.accountsFailed,
+    reload: signIn.reloadAccounts,
+    heading,
+  });
   // A removed account leaves at once; the reload keeps the other rows until its list arrives.
   const listed = signIn.accounts?.filter((a) => removals.shown(a.id)) ?? null;
   return (

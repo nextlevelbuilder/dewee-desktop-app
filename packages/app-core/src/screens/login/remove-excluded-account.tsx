@@ -39,7 +39,7 @@ type Removal = { phase: "busy" | "failed"; label: string };
 
 export interface AccountRemovals {
   phaseOf(id: string): Removal["phase"] | null;
-  /** False once the account was removed, until a list without it arrives. */
+  /** False once the account was removed, until the next list arrives. */
   shown(id: string): boolean;
   /** The account whose confirmation is open, if any. */
   asking: string | null;
@@ -62,11 +62,14 @@ export interface AccountRemovals {
 export function useAccountRemovals({
   adapter,
   accounts,
+  failed,
   reload,
   heading,
 }: {
   adapter: SignInAdapter | null;
   accounts: readonly SignedInAccount[] | null;
+  /** The last list failed to load, so `accounts` names none. */
+  failed: boolean;
   reload(): void;
   heading: RefObject<HTMLElement | null>;
 }): AccountRemovals {
@@ -97,20 +100,25 @@ export function useAccountRemovals({
     target.focus();
   });
 
-  // A failure stays said while the account is still stored; once a loaded list no longer has
-  // it, there is nothing left to retry. A removed account stays hidden until such a list.
+  // Each list loaded after a removal is the truth. A failure stays said while the account is
+  // still stored; once a loaded list no longer has it, there is nothing left to retry. A
+  // removed account is hidden only until the next list, which shows it if it is back. A list
+  // that failed to load says nothing about the accounts, but its rows (and so any open
+  // confirmation) are gone, and a confirmation must never reopen by itself.
   useEffect(() => {
     if (!accounts) return;
+    if (failed) {
+      setAsking(null);
+      return;
+    }
     const listed = (id: string) => accounts.some((a) => a.id === id);
     setRemovals((now) => {
       const kept = [...now].filter(([id, r]) => r.phase === "busy" || listed(id));
       return kept.length === now.size ? now : new Map(kept);
     });
-    setGone((now) => {
-      const kept = [...now].filter(listed);
-      return kept.length === now.size ? now : new Set(kept);
-    });
-  }, [accounts]);
+    setGone((now) => (now.size ? new Set() : now));
+    setAsking((id) => (id && !listed(id) ? null : id));
+  }, [accounts, failed]);
 
   const set = (id: string, removal: Removal | null) =>
     setRemovals((now) => {
