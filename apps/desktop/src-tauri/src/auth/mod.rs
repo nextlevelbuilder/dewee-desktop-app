@@ -14,6 +14,7 @@ pub mod reads;
 pub mod secret;
 pub mod session;
 pub mod store;
+pub mod tls_pins;
 pub mod tombstones;
 
 #[cfg(test)]

@@ -65,6 +65,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Shutdown", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
+[features]
+# Applies certificate pins (auth/tls_pins.rs). Off until its security review passes: a
+# build without it applies no pin and logs that an organization's pin is not enforced.
+tls-pinning = []
+
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt-multi-thread"] }
 # Tauri's mock runtime, to build the app menu and drive Quit in tests.
