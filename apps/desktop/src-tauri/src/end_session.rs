@@ -1090,7 +1090,10 @@ mod linux {
             assert!(bus.connection.is_none(), "connected on the first call");
             bus.timeout = Duration::from_millis(300);
             let mut ours = Some(ours);
+            let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let used = opened.clone();
             bus.open = Box::new(move || {
+                used.store(true, std::sync::atomic::Ordering::SeqCst);
                 let ours = ours.take().ok_or(zbus::Error::Unsupported)?;
                 #[allow(deprecated)]
                 let builder = Builder::unix_stream(ours).p2p();
@@ -1107,7 +1110,16 @@ mod linux {
                 .recv_timeout(Duration::from_secs(10))
                 .expect("the call timed out instead of waiting for an answer forever");
             let error = error.expect("no answer, no hold");
-            assert!(matches!(error, HoldError::Lost(_)), "{error}");
+            // The call went to the stand-in, not to a session bus (none on CI, which would
+            // fail at once as a lost connection), and it ended by timing out.
+            assert!(
+                opened.load(std::sync::atomic::Ordering::SeqCst),
+                "the bus connected through its own `open`"
+            );
+            assert!(
+                matches!(&error, HoldError::Lost(message) if message.ends_with("I/O error: timed out")),
+                "a timeout, not another lost connection: {error}"
+            );
             assert!(dropped, "the connection is dropped");
             let desktop = desktop.join().expect("the peer thread").expect("the peer");
             drop(desktop);
