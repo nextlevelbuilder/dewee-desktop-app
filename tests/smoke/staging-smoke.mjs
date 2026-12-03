@@ -415,14 +415,59 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
   // headers, no JSON content type. abortAfterMs stops it from the client side. Logs the status,
   // the error code and the answer's key names only. The stored path and the file name are kept in
   // memory for the turn and never logged.
-  async function uploadFile({ name, type, bytes, abortAfterMs }) {
-    const form = new FormData();
-    form.append("file", new Blob([bytes], { type }), name);
+  // A paced multipart body: the same single `file` part, streamed in chunks with a delay before each,
+  // so an upload of PACED_TOTAL bytes takes about PACED_TOTAL / PACED_CHUNK * PACED_DELAY_MS. That
+  // makes a client-side abort at 150 ms land mid-upload, deterministically.
+  const PACED_TOTAL = 9 * 1024 * 1024;
+  const PACED_CHUNK = 1024 * 1024;
+  const PACED_DELAY_MS = 100;
+  function pacedMultipart(boundary, name, type) {
+    const enc = new TextEncoder();
+    let stage = "head";
+    let sent = 0;
+    return new ReadableStream({
+      async pull(controller) {
+        if (stage === "head") {
+          stage = "body";
+          controller.enqueue(
+            enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n`),
+          );
+          return;
+        }
+        if (stage === "body") {
+          if (sent < PACED_TOTAL) {
+            await new Promise((res) => setTimeout(res, PACED_DELAY_MS));
+            const n = Math.min(PACED_CHUNK, PACED_TOTAL - sent);
+            sent += n;
+            controller.enqueue(new Uint8Array(n).fill(97));
+            return;
+          }
+          stage = "tail";
+        }
+        controller.enqueue(enc.encode(`\r\n--${boundary}--\r\n`));
+        controller.close();
+      },
+    });
+  }
+
+  async function uploadFile({ name, type, bytes, paced = false, abortAfterMs }) {
+    let payload;
+    let headers;
+    if (paced) {
+      const boundary = `----smoke${crypto.randomUUID()}`;
+      payload = { body: pacedMultipart(boundary, name, type), duplex: "half" };
+      headers = { ...Hform(), "content-type": `multipart/form-data; boundary=${boundary}` };
+    } else {
+      const form = new FormData();
+      form.append("file", new Blob([bytes], { type }), name);
+      payload = { body: form };
+      headers = Hform();
+    }
     const ctl = new AbortController();
     const timer = abortAfterMs === undefined ? null : setTimeout(() => ctl.abort(), abortAfterMs);
     const t0 = Date.now();
     try {
-      const res = await req(`${wsPath}/chat/media`, { method: "POST", headers: Hform(), body: form, signal: ctl.signal });
+      const res = await req(`${wsPath}/chat/media`, { method: "POST", headers, ...payload, signal: ctl.signal });
       const b = await body(res);
       const ok = res.ok && typeof b?.path === "string" && typeof b?.filename === "string";
       const ref = ok
@@ -679,11 +724,10 @@ async function runSmoke({ APP, IDP, ALLOWED, EMAIL, PASSWORD, WORKSPACE, IDP_PAS
         results.attachSend = false;
         results.attachReuseRefused = false;
       }
-      const big = new Uint8Array(9 * 1024 * 1024).fill(97);
-      const cancelled = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", bytes: big, abortAfterMs: 150 });
+      const cancelled = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", paced: true, abortAfterMs: 150 });
       rec({ step: "5e.cancel", aborted: cancelled.aborted === true, exception: cancelled.exception ?? null, status: cancelled.status });
       results.attachCancel = cancelled.aborted === true;
-      const retried = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", bytes: big });
+      const retried = await uploadFile({ name: "smoke-cancel.bin", type: "application/octet-stream", paced: true });
       rec({ step: "5e.retry", status: retried.status, ok: retried.ok, ms: retried.ms });
       results.attachRetry = retried.ok;
       const over = await uploadFile({ name: "smoke-over.bin", type: "application/octet-stream", bytes: new Uint8Array(11 * 1024 * 1024) });
