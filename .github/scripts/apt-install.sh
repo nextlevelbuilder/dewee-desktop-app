@@ -61,8 +61,8 @@ skip_preferred_mirror() {
   if [ "$(printf '%s\n' "$ordered" | grep -c .)" -lt 2 ]; then
     return 0
   fi
-  echo "Retrying without the mirror $(printf '%s\n' "$ordered" | head -n 1 | cut -f1)"
   printf '%s\n' "$ordered" | tail -n +2 | sudo tee "$list" >/dev/null
+  echo "Retrying without the mirror $(printf '%s\n' "$ordered" | head -n 1 | cut -f1)"
 }
 
 # One attempt: update, then install, under one deadline. Returns 124 when it runs out.
