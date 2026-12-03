@@ -1,8 +1,8 @@
 name: macOS quit guard e2e
 
 # Drives the built desktop app on a real macOS runner through accessibility: Cmd+Q,
-# Cmd+W and the window's close button, with and without unsent work
-# (apps/desktop/e2e/macos-quit.sh). Screenshots, accessibility dumps and app logs are
+# Cmd+W, the window's close button and the Dock's Quit (a quit Apple event), with and
+# without unsent work (apps/desktop/e2e/macos-quit.sh). Screenshots, accessibility dumps and app logs are
 # uploaded as an artifact. It runs when the desktop app or the shared packages it is
 # built from change, on pull requests that are ready for review (drafts are skipped).
 # It is not a required check: macOS runner capacity and UI timing are less predictable

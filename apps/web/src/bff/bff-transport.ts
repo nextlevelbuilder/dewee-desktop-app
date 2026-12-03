@@ -48,7 +48,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
 
 /**
- * The client relay cannot start an empty conversation yet (nextlevelbuilder/dewee#3376):
+ * The client relay cannot start an empty conversation yet (an upstream request):
  * a send needs an existing conversation of this member.
  */
 const newConversationUnavailable = () =>

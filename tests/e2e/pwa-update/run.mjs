@@ -30,6 +30,9 @@
 // Usage:  node run.mjs [--browsers chromium,webkit] [--path /] [--port 5173] [--headed] [--out <dir>]
 //         From Git Bash on Windows, set MSYS_NO_PATHCONV=1, or `--path /inbox` is rewritten
 //         into a Windows path and the page load fails with "invalid URL".
+//         Folders (--out, --builds) are resolved by the script, as Git Bash maps them: a
+//         one-letter top folder is a drive (/d/Temp/x is D:\Temp\x). Any other absolute path
+//         without a drive, and an empty value, are refused.
 // CI:     .github/workflows/pwa-update-e2e.yml runs it on Linux with both browsers.
 // Everything runs on this machine: a local Worker on localhost serves the builds in turn;
 // nothing is deployed anywhere. WebKit gets the Worker over local https (see SCHEME).
@@ -44,7 +47,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, webkit } from "playwright-core";
-import { activationTimeoutMs, entryOf, here, VERSIONS } from "./shared.mjs";
+import { activationTimeoutMs, entryOf, here, localPath, VERSIONS } from "./shared.mjs";
 
 const { values: options } = parseArgs({
   options: {
@@ -68,6 +71,16 @@ const { values: options } = parseArgs({
  */
 const SCHEME = { chromium: "http", webkit: "https" };
 let ORIGIN = `http://localhost:${options.port}`;
+// Folders are resolved here, not by the shell, so a Git Bash path cannot land elsewhere.
+let BUILDS;
+let OUT;
+try {
+  BUILDS = localPath(options.builds);
+  OUT = localPath(options.out);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(2);
+}
 const WORKER = resolve(here, "../../../apps/web-worker");
 // Run with this Node rather than through the shell shim, so stopping it stops its whole tree.
 const WRANGLER = join(WORKER, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -103,7 +116,7 @@ for (const name of chosen) {
 }
 const entries = {};
 for (const version of VERSIONS) {
-  const dir = join(options.builds, version);
+  const dir = join(BUILDS, version);
   if (!existsSync(join(dir, "index.html"))) {
     console.error(`Missing build ${dir}. Run \`node build.mjs\` first.`);
     process.exit(2);
@@ -269,7 +282,7 @@ async function serveBuild(version) {
       WRANGLER,
       "dev",
       "--assets",
-      join(options.builds, version),
+      join(BUILDS, version),
       "--port",
       options.port,
       "--local-protocol",
@@ -582,9 +595,9 @@ async function runIn(name) {
       .catch(() => false);
     check("A is asked to update again when v4 is deployed", askedAgain && (await sameDocument(a)));
 
-    mkdirSync(options.out, { recursive: true });
-    await a.screenshot({ path: join(options.out, `${name}-tab-a.png`) });
-    await b.screenshot({ path: join(options.out, `${name}-tab-b.png`) });
+    mkdirSync(OUT, { recursive: true });
+    await a.screenshot({ path: join(OUT, `${name}-tab-a.png`) });
+    await b.screenshot({ path: join(OUT, `${name}-tab-b.png`) });
   } catch (error) {
     check("the run completes", false, error instanceof Error ? error.message : String(error));
   } finally {
@@ -610,8 +623,8 @@ try {
   // The results come first: a cleanup problem is logged, never in their place.
   const failed = results.filter((r) => !r.ok);
   try {
-    mkdirSync(options.out, { recursive: true });
-    writeFileSync(join(options.out, "results.json"), `${JSON.stringify({ entries, observations, results }, null, 2)}\n`);
+    mkdirSync(OUT, { recursive: true });
+    writeFileSync(join(OUT, "results.json"), `${JSON.stringify({ entries, observations, results }, null, 2)}\n`);
   } catch (error) {
     console.error(`could not write results.json: ${error instanceof Error ? error.message : error}`);
   }
