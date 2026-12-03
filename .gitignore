@@ -4,3 +4,4 @@ bin/
 obj/
 /out
 /results-vm
+__pycache__/
