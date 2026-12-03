@@ -96,6 +96,23 @@ describe("with a demo runtime", () => {
     expect(screen.getByRole("tab", { name: "Official" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("uses the shared segmented tabs: Home/End, focus with the selection, tied to the panel, no inline style", async () => {
+    renderAt("/apps", true);
+    const discover = await screen.findByRole("tab", { name: "Discover" });
+    discover.focus();
+    fireEvent.keyDown(discover, { key: "End" });
+    const installed = screen.getByRole("tab", { name: /^Installed \d+$/ });
+    expect(installed.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(installed);
+    expect(installed.id).toBe("app-store-tab-installed");
+    expect(installed.getAttribute("aria-controls")).toBe("app-store-panel");
+    expect(installed.classList.contains("seg-on")).toBe(true);
+    expect(installed.getAttribute("style")).toBeNull();
+    expect(installed.closest('[role="tablist"]')?.classList.contains("seg")).toBe(true);
+    fireEvent.keyDown(installed, { key: "Home" });
+    expect(screen.getByRole("tab", { name: "Discover" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("renders the install review read-only with Install dark and its reason announced", async () => {
     renderAt("/apps/agentwiki/install", true);
     expectOff(await screen.findByRole("button", { name: /Install for/ }), "Installing extensions is off in this build");
