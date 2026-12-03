@@ -265,6 +265,7 @@ describe("account changed in the real app", () => {
         });
       if (p.startsWith("/bff/api/workspaces?") || p === "/bff/api/workspaces")
         return named(Response.json({ workspaces: [{ id: "ws_1", name: "Acme Corp", status: "active" }] }));
+      if (p === "/bff/api/workspaces/ws_1/capabilities") return named(Response.json({ features: { chat: { state: "on" } } }));
       if (p === "/bff/api/workspaces/ws_1/agents")
         return named(Response.json({ agents: [{ key: "ledger", name: "Ledger Agent", status: "active" }] }));
       return named(Response.json({ sessions: [] }));

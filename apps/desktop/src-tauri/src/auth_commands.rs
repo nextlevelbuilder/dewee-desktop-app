@@ -287,6 +287,18 @@ pub async fn client_agents(
 }
 
 #[tauri::command]
+pub async fn client_capabilities(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .capabilities(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
 pub async fn client_sessions(
     session: State<'_, Session>,
     request: SessionsRequest,
