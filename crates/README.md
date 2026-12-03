@@ -12,7 +12,7 @@ The desktop action table (which actions exist and what their arguments are) is n
 
 ## Checks
 
-The repository CI compiles only `apps/desktop/src-tauri`, so these crates are checked locally until CI covers them:
+CI (`crates` and `crates-msrv` in `.github/workflows/ci.yml`) runs these on Linux, macOS and Windows with stable Rust whenever `crates/` or a workflow changes, and builds and tests the workspace with its declared `rust-version` (1.80). Locally:
 
 ```sh
 cd crates
