@@ -262,8 +262,17 @@ namespace CuP0
         }
     }
 
-    public class App : Application
+    // A WinUI app without App.xaml must provide the XAML type metadata of the
+    // controls library itself; without it XamlControlsResources cannot load and
+    // the process ends with a stowed exception (0xC000027B).
+    public class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataProvider
     {
+        readonly Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider meta = new();
+
+        public Microsoft.UI.Xaml.Markup.IXamlType GetXamlType(Type type) => meta.GetXamlType(type);
+        public Microsoft.UI.Xaml.Markup.IXamlType GetXamlType(string fullName) => meta.GetXamlType(fullName);
+        public Microsoft.UI.Xaml.Markup.XmlnsDefinition[] GetXmlnsDefinitions() => meta.GetXmlnsDefinitions();
+
         protected override void OnLaunched(LaunchActivatedEventArgs args)
         {
             Resources.MergedDictionaries.Add(new XamlControlsResources());

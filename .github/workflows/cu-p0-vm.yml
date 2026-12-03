@@ -101,6 +101,7 @@ jobs:
             fixtures/winui/packages.lock.json
 
   windows-cua:
+    if: ${{ !contains(github.event.head_commit.message, '[skip-cua]') }}
     runs-on: windows-2025
     timeout-minutes: 120
     continue-on-error: true
@@ -177,6 +178,7 @@ jobs:
           path: results-vm/
 
   linux-native:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -207,6 +209,7 @@ jobs:
           path: results-vm/
 
   macos-native:
+    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -244,6 +247,7 @@ jobs:
           path: results-vm/
 
   linux-cua:
+    if: ${{ !contains(github.event.head_commit.message, '[skip-cua]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     continue-on-error: true
@@ -289,6 +293,7 @@ jobs:
           path: results-vm/
 
   macos-cua:
+    if: ${{ !contains(github.event.head_commit.message, '[skip-cua]') }}
     runs-on: macos-15
     timeout-minutes: 120
     continue-on-error: true
