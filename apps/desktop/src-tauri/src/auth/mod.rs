@@ -9,6 +9,7 @@ pub mod issuer;
 pub mod loopback;
 pub mod managed;
 pub mod peer;
+pub mod pinning;
 pub mod reads;
 pub mod secret;
 pub mod session;
