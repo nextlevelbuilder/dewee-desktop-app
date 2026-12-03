@@ -1,0 +1,98 @@
+//! Shared helpers for the Computer Use P0 spike: a wall clock that is comparable
+//! across processes, JSON-line output, and summary statistics.
+//!
+//! The spike measures; it is not product code and never merges into the app.
+
+use std::io::Write;
+
+/// Microseconds since the Windows epoch from `GetSystemTimePreciseAsFileTime`.
+/// Unlike `Instant`, this clock is shared by every process on the machine, so a
+/// driver timestamp and a harness timestamp can be compared directly.
+#[cfg(windows)]
+pub fn now_us() -> u64 {
+    // SAFETY: the call has no preconditions and only returns a FILETIME.
+    let ft = unsafe { windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime() };
+    (((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64) / 10
+}
+
+/// Writes one JSON object per line to stdout and flushes, so the reader on the
+/// other end of the pipe sees each event immediately.
+pub fn emit(v: &serde_json::Value) {
+    let mut out = std::io::stdout().lock();
+    // A closed pipe means the supervisor is gone; the process's own watchdog
+    // handles that, so a failed write is deliberately not fatal here.
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+/// Nearest-rank percentile of an unsorted sample, in the sample's unit.
+pub fn percentile(samples: &[f64], p: f64) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut s = samples.to_vec();
+    s.sort_by(|a, b| a.total_cmp(b));
+    let rank = ((p / 100.0) * s.len() as f64).ceil().max(1.0) as usize;
+    Some(s[rank.min(s.len()) - 1])
+}
+
+/// Wilson score interval (95%) for `ok` successes out of `n` trials.
+pub fn wilson95(ok: usize, n: usize) -> (f64, f64) {
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let z = 1.959_963_984_540_054_f64;
+    let n_f = n as f64;
+    let p = ok as f64 / n_f;
+    let denom = 1.0 + z * z / n_f;
+    let centre = p + z * z / (2.0 * n_f);
+    let margin = z * ((p * (1.0 - p) / n_f) + z * z / (4.0 * n_f * n_f)).sqrt();
+    (((centre - margin) / denom).max(0.0), ((centre + margin) / denom).min(1.0))
+}
+
+/// Summary of latency samples in milliseconds.
+pub fn latency_summary(samples_ms: &[f64]) -> serde_json::Value {
+    serde_json::json!({
+        "n": samples_ms.len(),
+        "p50_ms": percentile(samples_ms, 50.0),
+        "p95_ms": percentile(samples_ms, 95.0),
+        "p99_ms": percentile(samples_ms, 99.0),
+        "max_ms": samples_ms.iter().cloned().fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x)))),
+    })
+}
+
+/// Summary of a success count with its 95% interval.
+pub fn rate_summary(ok: usize, n: usize) -> serde_json::Value {
+    let (lo, hi) = wilson95(ok, n);
+    serde_json::json!({
+        "ok": ok,
+        "n": n,
+        "rate": if n == 0 { None } else { Some(ok as f64 / n as f64) },
+        "wilson95_low": lo,
+        "wilson95_high": hi,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentile_nearest_rank() {
+        let s: Vec<f64> = (1..=100).map(f64::from).collect();
+        assert_eq!(percentile(&s, 95.0), Some(95.0));
+        assert_eq!(percentile(&s, 50.0), Some(50.0));
+        assert_eq!(percentile(&[7.0], 95.0), Some(7.0));
+        assert_eq!(percentile(&[], 95.0), None);
+    }
+
+    #[test]
+    fn wilson_zero_failures() {
+        // 300/300 gives a lower bound just under 99%; 60/60 just under 95%.
+        let (lo300, _) = wilson95(300, 300);
+        assert!(lo300 > 0.985 && lo300 < 0.99, "{lo300}");
+        let (lo60, _) = wilson95(60, 60);
+        assert!(lo60 > 0.93 && lo60 < 0.95, "{lo60}");
+        assert_eq!(wilson95(0, 0), (0.0, 0.0));
+    }
+}
