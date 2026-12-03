@@ -18,6 +18,8 @@ describe("service worker page navigations", () => {
   it("always reach the network: no navigation is answered from the precache while online", () => {
     // The built service worker is checked too, after the build (dev/check-service-worker.mjs).
     expect(navigationCaching.navigateFallback).toBeNull();
+    // The precache route is registered first; without this it answers `/` with index.html.
+    expect(navigationCaching.directoryIndex).toBeNull();
     const navigation = { request: { mode: "navigate" } as Request, url: new URL("https://chat.example/chat/ops?app=lich") };
     const routes = navigationCaching.runtimeCaching.filter((route) => route.urlPattern(navigation));
     expect(routes.map((route) => route.handler)).toEqual(["NetworkOnly"]);

@@ -6,6 +6,11 @@ import { readFileSync } from "node:fs";
 const sw = readFileSync(new URL("../dist/sw.js", import.meta.url), "utf8");
 const problems = [];
 if (/createHandlerBoundToURL|NavigationRoute/.test(sw)) problems.push("a navigation is answered from the precache");
+// The precache route is registered before the navigation route; by default it answers `/`
+// (its directory index) with the precached index.html, so it must have none.
+if (!/precacheAndRoute\(\[[\s\S]*?\],\s*\{[^}]*directoryIndex:\s*null/.test(sw)) {
+  problems.push("the precache answers / with index.html (directoryIndex is not null)");
+}
 const routes = sw.match(/registerRoute\(/g)?.length ?? 0;
 if (routes !== 1) problems.push(`expected one runtime route, found ${routes}`);
 for (const [part, why] of [
@@ -20,4 +25,4 @@ if (problems.length > 0) {
   console.error(`dist/sw.js: ${problems.join("; ")}`);
   process.exit(1);
 }
-console.log("dist/sw.js: navigations reach the network; the offline shell has frames off");
+console.log("dist/sw.js: navigations, including /, reach the network; the offline shell has frames off");

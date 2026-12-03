@@ -31,11 +31,15 @@ export async function offlineAppShell(): Promise<Response | undefined> {
 
 /**
  * The service worker's navigation handling, spread into the workbox options in
- * `vite.config.ts`: no navigation is answered from the precache, and the one runtime route
+ * `vite.config.ts`: no navigation is answered from the precache (not even `/`), and the one runtime route
  * sends every app navigation to the network, with the frames-off shell when that fails.
  */
 export const navigationCaching = {
   navigateFallback: null,
+  // The precache route runs before the navigation route and by default answers `/` with the
+  // precached `index.html`, so a reload at the app's root would keep the old version and
+  // its old content policy. With no directory index, `/` reaches the network like any page.
+  directoryIndex: null,
   runtimeCaching: [
     {
       urlPattern: isAppNavigation,
