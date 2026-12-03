@@ -30,7 +30,7 @@
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -46,15 +46,6 @@ const { values: options } = parseArgs({
 
 // packages/ui/src/tokens.css: the row padding token in each density.
 const ROW_Y = { comfortable: "8px", compact: "5px" };
-// The dark theme's paper colour, as packages/ui/src/tokens.css sets it under
-// [data-theme="dark"]: check 2 asserts the page is painted with the dark tokens.
-const DARK_PAPER = (() => {
-  const tokens = readFileSync(resolve(here, "../../../packages/ui/src/tokens.css"), "utf8");
-  const dark = tokens.slice(tokens.indexOf('[data-theme="dark"] {'));
-  const value = /--paper:\s*([^;]+);/.exec(dark)?.[1].trim();
-  if (!value) throw new Error("no dark --paper in packages/ui/src/tokens.css");
-  return value;
-})();
 // packages/app-core/src/screens/settings/messages.ts, in either language the runner may pick.
 const COMFORTABLE = ["Comfortable", "Thoải mái"];
 const COMPACT = ["Compact", "Thu gọn"];
@@ -319,18 +310,21 @@ async function main() {
   seen = await densityOf(page);
   const media = await page.run(`return {
     theme: document.documentElement.dataset.theme ?? "unset",
-    // The page's --paper and the dark theme's own value, each resolved as a colour by the
-    // engine (it serializes computed colours in a form of its own, not as written).
-    ...(() => {
-      const resolve = (value) => {
-        const probe = document.createElement("i");
-        probe.style.color = value;
-        document.body.append(probe);
-        const color = getComputedStyle(probe).color;
-        probe.remove();
-        return color;
-      };
-      return { paper: resolve("var(--paper)"), darkPaper: resolve(${JSON.stringify(DARK_PAPER)}) };
+    // How light the page's paper colour (--paper) is when painted, 0 to 1: the dark theme's
+    // is near black, the light theme's near white. Painted on a canvas, so it does not
+    // matter how the engine writes the colour (the shipped CSS stores it as lab()).
+    paper: getComputedStyle(document.documentElement).getPropertyValue("--paper").trim(),
+    paperLightness: (() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ff00ff";
+      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
+      // The colour could not be read: report it rather than paint magenta.
+      if (context.fillStyle === "#ff00ff") return null;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+      return Math.round(((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255) * 1000) / 1000;
     })(),
     reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
   };`);
@@ -341,7 +335,8 @@ async function main() {
       seen.density === "compact" &&
       seen.rowY === ROW_Y.compact &&
       media.theme === "dark" &&
-      media.paper === media.darkPaper &&
+      typeof media.paperLightness === "number" &&
+      media.paperLightness < 0.2 &&
       media.reducedMotion,
     `${JSON.stringify(seen)}, ${JSON.stringify(media)}; portal color-scheme ${colorScheme}`,
   );
