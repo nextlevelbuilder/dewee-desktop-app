@@ -913,6 +913,7 @@ describe("the account a state-changing request acts for", () => {
     "/bff/api/workspaces/ws_1/agents",
     "/bff/api/workspaces/ws_1/sessions",
     "/bff/api/workspaces/ws_1/capabilities",
+    "/bff/api/workspaces/ws_1/sessions/k/status",
   ];
   const read = (path: string, session: string, named?: string) =>
     req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
@@ -932,6 +933,7 @@ describe("the account a state-changing request acts for", () => {
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () => Response.json({ sessions: [] }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/capabilities", () => Response.json({ features: {} }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions/k/status", () => Response.json({ running: false, run_id: null }));
     for (const named of [B, undefined]) {
       const res = await handle(read(path, b.session, named), h.deps);
       expect(res.status).toBe(200);
