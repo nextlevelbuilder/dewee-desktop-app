@@ -308,14 +308,17 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Read the declared minimum Rust version
         id: msrv
-        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+        # Fails here, before any toolchain is installed, if the version is missing.
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test -n "$version" || { echo "crates/Cargo.toml declares no rust-version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - name: Build and test with the minimum version
         run: |
           rustc --version
-          test -n "${{ steps.msrv.outputs.version }}"
           cargo test --locked
 
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
