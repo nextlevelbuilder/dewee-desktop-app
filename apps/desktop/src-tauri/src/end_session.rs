@@ -741,7 +741,10 @@ mod linux {
             }
             let timeout = self.timeout;
             let connection = (self.open)()
-                .and_then(|builder| builder.method_timeout(timeout).build())
+                .and_then(|builder| {
+                    let _ = timeout;
+                    builder.build()
+                })
                 .map_err(|error| HoldError::Lost(format!("no session bus: {error}")))?;
             self.connection = Some(connection.clone());
             Ok(connection)
