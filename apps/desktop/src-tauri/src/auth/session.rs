@@ -1286,14 +1286,22 @@ impl SessionManager {
     /// here first, whatever the secure store does: the app stops using it, tells the
     /// WebView, deletes the stored copy (or marks it for deletion when the store
     /// refuses), then revokes the sign-in on the server with the token it held, within
-    /// a bounded wait. A stored account not in use needs the store to read its token.
-    pub async fn sign_out(&self, id: &str) -> Result<(), AuthFailure> {
+    /// a bounded wait. A stored account not in use needs the store to read its token;
+    /// when it cannot, nothing is signed out and this fails with `SecureStore`.
+    ///
+    /// Resolves with what is left on the device when the store refused the deletion:
+    /// `LocalCopyPending` (marked, never restored) or `LocalCopyKept` (not even marked,
+    /// so a restart may bring it back). The active account's session carries the same
+    /// notice. None when the copy was deleted.
+    pub async fn sign_out(&self, id: &str) -> Result<Option<SignedOutNotice>, AuthFailure> {
         let mut active = self.active.lock().await;
+        let notice;
         let held = if let Some(ended) = active.take_if(|a| a.record.id == id) {
             // Tell the WebView at once; the store call below can block.
             self.publish(&active, None);
-            if let Some(notice) = notice_for(self.remove_stored(&ended.record).await) {
-                self.publish(&active, Some(notice));
+            notice = notice_for(self.remove_stored(&ended.record).await);
+            if notice.is_some() {
+                self.publish(&active, notice);
             }
             Some((ended.issuer, ended.refresh))
         } else {
@@ -1305,15 +1313,9 @@ impl SessionManager {
                 .ok_or(AuthFailure::Failed)?;
             if self.is_marked(&record) {
                 // Already signed out; only the local deletion is waiting for the store.
-                return Ok(());
+                return Ok(Some(SignedOutNotice::LocalCopyPending));
             }
-            if self.remove_stored(&record).await != Removal::Deleted {
-                drop(active);
-                if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
-                    self.revoke(&issuer, &refresh).await;
-                }
-                return Err(AuthFailure::SecureStore);
-            }
+            notice = notice_for(self.remove_stored(&record).await);
             (self.host.resolve_issuer)("self-hosted", &record.issuer)
                 .ok()
                 .map(|issuer| (issuer, refresh))
@@ -1322,7 +1324,7 @@ impl SessionManager {
         if let Some((issuer, refresh)) = held {
             self.revoke(&issuer, &refresh).await;
         }
-        Ok(())
+        Ok(notice)
     }
 
     /// Rotate `account`'s tokens. Callers hold the session lock, so refreshes never overlap.

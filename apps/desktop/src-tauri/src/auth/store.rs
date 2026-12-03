@@ -292,11 +292,13 @@ pub mod memory {
     /// Test store. `broken` makes every call fail; `delay_ms` makes every call block
     /// the calling thread first, as an OS prompt or a slow store would. `script` decides
     /// the next calls one by one (`false` fails that call) before `broken` applies, for
-    /// a store that fails only briefly.
+    /// a store that fails only briefly. `refuse_delete` fails only deletions, as a store
+    /// that reads but will not delete does.
     #[derive(Clone, Default)]
     pub struct MemoryStore {
         pub values: Arc<Mutex<HashMap<String, String>>>,
         pub broken: Arc<AtomicBool>,
+        pub refuse_delete: Arc<AtomicBool>,
         pub delay_ms: Arc<AtomicU64>,
         pub script: Arc<Mutex<VecDeque<bool>>>,
     }
@@ -338,6 +340,9 @@ pub mod memory {
         }
         fn delete(&self, key: &str) -> Result<(), StoreError> {
             self.check()?;
+            if self.refuse_delete.load(Ordering::SeqCst) {
+                return Err(StoreError::Unavailable);
+            }
             self.values.lock().unwrap().remove(key);
             Ok(())
         }

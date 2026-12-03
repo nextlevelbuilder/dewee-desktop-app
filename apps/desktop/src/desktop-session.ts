@@ -357,7 +357,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     async signOut(accountId, signal) {
       if (signal.aborted) throw abortError();
       try {
-        await bridge.invoke("auth_sign_out", { accountId });
+        const notice = await bridge.invoke<unknown>("auth_sign_out", { accountId });
+        return notice === "local-copy-pending" || notice === "local-copy-kept" ? notice : undefined;
       } catch (error) {
         throw toSignInError(error);
       } finally {

@@ -160,7 +160,11 @@ describe("signing out an account the organization excludes", () => {
    * `signOut` drops it with `drop`. With `listMs`, the list answers after that long, like
    * a real IPC round-trip, so a reload shows the placeholder for a moment.
    */
-  function storing(accounts: SignedInAccount[], signOut?: (id: string, drop: (id: string) => void) => Promise<void>, listMs?: number) {
+  function storing(
+    accounts: SignedInAccount[],
+    signOut?: (id: string, drop: (id: string) => void) => ReturnType<SignInAdapter["signOut"]>,
+    listMs?: number,
+  ) {
     let stored = accounts;
     const drop = (id: string) => {
       stored = stored.filter((a) => a.id !== id);
@@ -216,8 +220,8 @@ describe("signing out an account the organization excludes", () => {
 
   /** The card's live region, which says how the last removal ended. */
   const said = () => {
-    const card = screen.getByText(/^Accounts (on this computer|in this browser)$/).closest(".card");
-    const region = card?.querySelector('[aria-live="polite"]');
+    // In any language: the accounts card's outcome line is its one atomic polite region.
+    const region = document.querySelector('.card [aria-live="polite"][aria-atomic="true"]');
     if (!region) throw new Error("the accounts card has no live region");
     return region;
   };
@@ -279,24 +283,42 @@ describe("signing out an account the organization excludes", () => {
     }
   });
 
-  it("says the saved sign-in is waiting for deletion when the secure store refused it", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      // As the host does: it withholds the account and deletes the copy later, then reports it.
-      const { adapter } = storing([OTHER], async (id, drop) => {
-        drop(id);
-        throw new SignInFailure("secure-store");
-      });
-      renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
-      await remove("Minh · Other");
-      await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
-      expect(said().textContent).toBe(
-        "Minh · Other is signed out, but Dewee couldn't delete its saved sign-in from this device's secure storage yet. If it's listed here again, remove it again once this device's secure storage is unlocked.",
-      );
-      expect(screen.queryByRole("alert")).toBeNull();
-    } finally {
-      warn.mockRestore();
-    }
+  it.each([
+    [
+      "local-copy-pending",
+      "Minh · Other is signed out. Dewee couldn't delete its saved sign-in from this device's secure storage yet. It won't sign this account back in, and deletes the copy the next time it can use this device's secure storage.",
+    ],
+    [
+      "local-copy-kept",
+      "Minh · Other is signed out here, but this device may still hold its sign-in: Dewee couldn't delete it from this device's secure storage or record that it should. It may be listed here again after Dewee restarts. If it is, sign out and remove it again once this device's secure storage is unlocked.",
+    ],
+  ] as const)("says what is left on the device when the secure store refused the deletion (%s)", async (notice, text) => {
+    // As the host does: it withholds the account and resolves with what is left.
+    const { adapter } = storing([OTHER], async (id, drop) => {
+      drop(id);
+      return notice;
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter);
+    await remove("Minh · Other");
+    await waitFor(() => expect(screen.queryByLabelText("Switch to Minh · Other")).toBeNull());
+    expect(said().textContent).toBe(text);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says what is left in Vietnamese, in the same words as a sign-out of the account in use", async () => {
+    const { adapter } = storing([OTHER], async (id, drop) => {
+      drop(id);
+      return "local-copy-kept";
+    });
+    renderLogin(locked({ excludedAccounts: [OTHER.id] }), adapter, { locale: "vi" });
+    const button = await screen.findByRole("button", { name: "Đăng xuất và xóa Minh · Other" });
+    button.focus();
+    fireEvent.click(button);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Đăng xuất" }));
+    await waitFor(() => expect(said().textContent).toContain("Đã đăng xuất Minh · Other ở đây"));
+    expect(said().textContent).toBe(
+      loginMessages.vi.noticeLocalCopyKeptFor.replace("{account}", "Minh · Other").replaceAll("{store}", "kho bảo mật của thiết bị"),
+    );
   });
 
   it("keeps each removal's state when another one reloads the list", async () => {
