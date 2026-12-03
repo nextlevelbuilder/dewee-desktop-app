@@ -12,7 +12,7 @@ const here = new URL(".", import.meta.url).pathname;
 const LEAVES_A_HELPER = `(trap '' TERM; sleep 30) & echo started`;
 
 test("a group is stopped with TERM when it obeys", async () => {
-  const child = startGroup("sh", ["-c", "sleep 30 & exec sleep 30"]);
+  const child = startGroup("sh", ["-c", "exec sleep 30"]);
   assert.equal(await stopGroup(child), "stopped");
   assert.equal(groupAlive(child), false);
   assert.equal(child.stdout.destroyed, true);
@@ -22,11 +22,19 @@ test("a helper that ignores TERM and outlives its leader is killed, and the pipe
   const child = startGroup("sh", ["-c", LEAVES_A_HELPER]);
   assert.equal(await endsWithin(child, 5000), true);
   assert.equal(groupAlive(child), true);
-  assert.equal(await stopGroup(child, { graceMs: 300 }), "killed after the grace period");
+  // The helper is its subshell, or the sleep that subshell has become by then.
+  assert.match(await stopGroup(child, { graceMs: 300 }), /^killed after the grace period; outlived it: (sh|sleep)\(\d+\)/);
   assert.equal(groupAlive(child), false);
   assert.equal(child.stdout.destroyed, true);
   assert.equal(child.stderr.destroyed, true);
   assert.match(child.output().toString(), /started/);
+});
+
+test("a helper that outlives its leader is named, and stopped with it", async () => {
+  const child = startGroup("sh", ["-c", "sleep 30 & exec sleep 30"]);
+  await new Promise((done) => setTimeout(done, 200));
+  assert.match(await stopGroup(child), /^stopped; outlived it: sleep\(\d+\)$/);
+  assert.equal(groupAlive(child), false);
 });
 
 test("stopping a group that is already gone says so", async () => {

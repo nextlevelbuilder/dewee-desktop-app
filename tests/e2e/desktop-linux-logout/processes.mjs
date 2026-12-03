@@ -6,7 +6,7 @@
 // start helpers of their own that inherit their stdout and stderr, so stopping the parent
 // alone could leave the test waiting on a pipe forever after the checks were done. Each
 // process here leads its own process group, and stopping it stops the whole group.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -53,16 +53,42 @@ function signalGroup(child, signal) {
   }
 }
 
+/** The processes left in `child`'s group, as "name(pid)". */
+export function groupMembers(child) {
+  try {
+    return execFileSync("pgrep", ["-l", "-g", String(child.pid)], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/))
+      .map(([pid, name]) => `${name}(${pid})`);
+  } catch {
+    // pgrep exits 1 when nothing matches.
+    return [];
+  }
+}
+
 /**
- * Stops `child` and everything left in its process group: TERM, then KILL for whatever is
- * still there after `graceMs`. Then closes the pipes, so nothing that escaped the group can
- * keep Node waiting on them. Returns how it went, for the log.
+ * Stops `child` and everything left in its process group. The leader gets TERM first; the
+ * processes that outlive it are named, since they are what could hold the test's pipes.
+ * Then the group gets TERM, and KILL for whatever is still there after `graceMs`. Last,
+ * the pipes are closed, so nothing that escaped the group can keep Node waiting on them.
+ * Returns how it went, for the log.
  */
 export async function stopGroup(child, { graceMs = 5000 } = {}) {
-  if (!signalGroup(child, "SIGTERM")) {
+  if (!groupAlive(child)) {
     close(child);
     return "already gone";
   }
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      process.kill(child.pid, "SIGTERM");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+    await endsWithin(child, graceMs);
+  }
+  const outlived = groupMembers(child);
+  signalGroup(child, "SIGTERM");
   const until = Date.now() + graceMs;
   while (groupAlive(child) && Date.now() < until) await sleep(100);
   let how = "stopped";
@@ -73,7 +99,7 @@ export async function stopGroup(child, { graceMs = 5000 } = {}) {
   }
   await endsWithin(child, 1000);
   close(child);
-  return how;
+  return outlived.length > 0 ? `${how}; outlived it: ${outlived.join(" ")}` : how;
 }
 
 function close(child) {
