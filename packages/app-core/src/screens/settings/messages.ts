@@ -54,6 +54,7 @@ export const settingsMessages = defineMessages({
     managedBy: "Set by your organization",
     managedLocked: "This computer only uses this server.",
     managedChangeable: "Preselected at sign-in. You can choose another server.",
+    managedPinNotEnforced: "Your organization's certificate pin for this server is not enforced by this version of Dewee.",
     managedInvalid: "Your organization's Dewee settings on this computer can't be used, so no server is allowed. Ask your IT admin.",
     devBuild: "(version not set)",
     appName: "Dewee {version}",
@@ -124,6 +125,7 @@ export const settingsMessages = defineMessages({
     managedBy: "Do tổ chức của bạn thiết lập",
     managedLocked: "Máy tính này chỉ dùng máy chủ này.",
     managedChangeable: "Được chọn sẵn khi đăng nhập. Bạn có thể chọn máy chủ khác.",
+    managedPinNotEnforced: "Phiên bản Dewee này chưa áp dụng mã ghim chứng chỉ mà tổ chức của bạn đặt cho máy chủ này.",
     managedInvalid:
       "Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên không máy chủ nào được phép. Hãy hỏi quản trị viên IT.",
     devBuild: "(chưa gắn phiên bản)",
