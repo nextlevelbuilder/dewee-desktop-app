@@ -340,7 +340,7 @@ This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the s
   - **Preset, not locked:** the sign-in screen selects the server (Dewee Cloud when the preset is this build's Dewee Cloud) and says "Set by your organization". The person can still choose another server.
   - **Locked:** the server choice and address field are gone, and the screen says the organization set the server. A refused sign-in or switch says which server the organization allows, not the general error. Stored accounts on other servers are marked and their Switch is off.
   - **Restore skipped:** when the start did not restore an account because of the policy, the sign-in screen names that account's server and the allowed one, until a session exists in that run.
-  - **Settings** names the preset server, whether it is locked, or that the policy cannot be used.
+  - **Settings** names the preset server, whether it is locked, or that the policy cannot be used. When the policy sets a certificate pin this build does not apply, Settings and the sign-in screen also say the pin is not enforced by this version (see Certificate pins).
   - **Web and PWA** have no preset: the site's deployment sets the server, and the sign-in screen says so.
 - **Removed.** When the policy is removed, the next start shows the normal server choice.
 - **Verified so far.** In CI, each runner has the policy written in four ways, and the real reader reads each one:
@@ -374,7 +374,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | Command | Purpose |
 |---|---|
 | `auth_session` | Current session snapshot |
-| `auth_managed_server` | The organization's server policy read at start, read-only: `state` (`absent`, `set` with `server` and `locked`, or `invalid` with `source` and `problems`), `restoreSkipped`, `excludedAccounts` and the `log` path. Never a pin |
+| `auth_managed_server` | The organization's server policy read at start, read-only: `state` (`absent`, `set` with `server` and `locked`, or `invalid` with `source` and `problems`), `restoreSkipped`, `excludedAccounts`, the `log` path, and `pinNotEnforced` (true when the policy sets a certificate pin this build does not apply). Never a pin |
 | `auth_discover` | Check a server (`origin`, `kind`) |
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
