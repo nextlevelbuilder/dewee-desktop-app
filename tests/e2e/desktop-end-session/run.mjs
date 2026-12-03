@@ -11,8 +11,9 @@
 //   2. With a draft, it holds the session open (answers 0), gives Windows a reason in the
 //      app's words, and shows the app's own close prompt.
 //   3. When the session end is cancelled, the app stays and Stay keeps the draft.
-//   4. Once the draft is gone, it lets the session end again.
-//   5. When the session ends, the process exits cleanly.
+//   4. Moving to another screen keeps the report, so the session is still held open.
+//   5. Once the draft is gone, it lets the session end again.
+//   6. When the session ends, the process exits cleanly.
 //
 // Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>]
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
@@ -181,23 +182,53 @@ async function main() {
     `reason after: ${afterCancel}; Stay ${stayed ? "pressed" : "not found"}; composer: ${JSON.stringify(kept)}`,
   );
 
-  // 4. The draft is gone.
+  // 4. Moving to another screen (a route change inside the page) keeps the report: the
+  // draft is still kept, so the session is still held open.
+  await page
+    .getByRole("link", { name: /^(Settings|Cài đặt)$/ })
+    .first()
+    .click({ timeout: 10_000 });
+  await sleep(SETTLE);
+  const route = await page.evaluate(() => location.hash);
+  answer = win32("query", hwnd);
+  await sleep(SETTLE);
+  const askedThere = await promptShows(page);
+  win32("end", hwnd, 0);
+  const stayedThere = await page
+    .getByRole("button", { name: STAY })
+    .click({ timeout: 10_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  check(
+    "4. after moving to Settings: the session is still held open, and the prompt shows",
+    answer === "sent=true result=0" && askedThere && stayedThere && app.exitCode === null,
+    `route ${route}; ${answer}; prompt ${askedThere ? "shown" : "not shown"}`,
+  );
+  await page
+    .getByRole("link", { name: /^(Chat|Trò chuyện)$/ })
+    .first()
+    .click({ timeout: 10_000 });
+  await composer.waitFor({ timeout: 30_000 });
+
+  // 5. The draft is gone.
   await composer.fill("");
   await sleep(SETTLE);
   answer = win32("query", hwnd);
   await sleep(SETTLE);
   check(
-    "4. the draft is gone: the session may end again, and nothing asks",
+    "5. the draft is gone: the session may end again, and nothing asks",
     answer === "sent=true result=1" && !(await promptShows(page)),
     answer,
   );
 
-  // 5. The session ends.
+  // 6. The session ends.
   await browser.close().catch(() => {});
   browser = undefined;
   const ended = win32("end-all", app.pid).replaceAll(/\s+/g, " ");
   const code = await Promise.race([exited, sleep(15_000).then(() => "still running")]);
-  check("5. the session ends: the process exits cleanly", code === 0, `${ended}; exit ${code}`);
+  check("6. the session ends: the process exits cleanly", code === 0, `${ended}; exit ${code}`);
 }
 
 let status = 0;

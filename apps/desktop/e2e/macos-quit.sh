@@ -35,6 +35,7 @@ TITLE="Close Dewee with unsent messages or drafts?"
 STAY="=Stay"
 DISCARD="=Discard and close"
 CHAT_LINK="=Chat"
+SETTINGS_LINK="=Settings"
 TEXT="unsent draft from the macos runner"
 # With nothing unsent, Cmd+Q must end the process within this many seconds.
 QUIT_LIMIT=1.5
@@ -438,6 +439,22 @@ if launch quit-event-clean && open_chat "" && composer_empty; then
   fi
 else
   record 9 FAIL "harness: could not open the chat with an empty composer"
+fi
+stop_app
+
+# ------------------------------------------- item 10: the Dock's Quit after moving to Settings
+# Moving between screens stays in the same page, so the unsent work is still reported.
+if launch quit-event-route && open_chat "$TEXT"; then
+  begin_item
+  r=$(ax press "$PID" AXLink "$SETTINGS_LINK")
+  sleep 1.5
+  DETAIL="Settings link ($r)"
+  if [ "$r" = pressed ]; then step true; else step false; fi
+  step prompt_shows quit-event
+  shot quit-event-route-prompt
+  end_item 10
+else
+  record 10 FAIL "harness: could not open the chat with unsent text"
 fi
 stop_app
 

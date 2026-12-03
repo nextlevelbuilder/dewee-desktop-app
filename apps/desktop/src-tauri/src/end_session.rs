@@ -448,7 +448,9 @@ mod tests {
     fn with_unsent_work_it_refuses_then_asks_the_window_to_close() {
         let (answer, seen) = end_session(true, Some("Dewee has 1 draft."));
         assert_eq!(answer.as_deref(), Some("Dewee has 1 draft."));
-        // The close request is queued: the OS gets its answer first.
+        // The answer comes first, then the close request. The mock runtime queues every
+        // window call, so this cannot tell a queued request from a direct one; the real
+        // runtimes are covered by the end-session e2es (Windows, macOS quit items).
         assert_eq!(seen, ["answered", "close requested"]);
     }
 
