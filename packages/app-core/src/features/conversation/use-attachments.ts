@@ -14,6 +14,7 @@ export const PARALLEL_UPLOADS = 2;
  * - type-refused: the server does not take this kind of file, or did not say why it refused it.
  * - type-mismatch: the file's contents do not match the type it claims.
  * - macro-content: the file holds macros, which the server does not take.
+ * - text-encoding: a text file that is not UTF-8 (a legacy encoding or UTF-16).
  * - rate-limited: too many uploads for now; Retry queues it until `retryAt`.
  * - certificate:  the server's certificate no longer matches the one pinned for it; nothing
  *                 was sent, and Retry cannot help.
@@ -27,6 +28,7 @@ export type AttachmentProblem =
   | "type-refused"
   | "type-mismatch"
   | "macro-content"
+  | "text-encoding"
   | "rate-limited"
   | "certificate"
   | "failed";
@@ -68,12 +70,29 @@ function field(err: unknown, key: string): unknown {
  * Keep in step with `MEDIA_REFUSAL_REASONS` in the web client (apps/web/src/bff/bff-client.ts)
  * and the desktop host (apps/desktop/src-tauri/src/auth/api.rs), which pass on only these codes.
  */
-const TYPE_REFUSALS: ReadonlyMap<string, AttachmentProblem> = new Map([
+const TYPE_REFUSALS: ReadonlyMap<string, TypeRefusal> = new Map<string, TypeRefusal>([
   ["type_not_allowed", "type-refused"],
   ["declared_type_mismatch", "type-mismatch"],
   ["content_mismatch", "type-mismatch"],
   ["macro_content", "macro-content"],
+  ["text_encoding_unsupported", "text-encoding"],
 ]);
+
+/** A file problem the server gives for a refused file type, by its reason code. */
+export type TypeRefusal = "type-refused" | "type-mismatch" | "macro-content" | "text-encoding";
+
+/**
+ * Why the server refused a file's type (`media_type_refused`), from an upload or from a chat
+ * turn that names files; undefined for any other failure. An unknown code, or none, is the
+ * plain "type-refused".
+ */
+export function typeRefusal(err: unknown): TypeRefusal | undefined {
+  const details = field(err, "details");
+  const relayCode = field(details, "relayCode") ?? field(details, "relay_code");
+  if (relayCode !== "media_type_refused") return undefined;
+  const reason = field(details, "reason");
+  return (typeof reason === "string" && TYPE_REFUSALS.get(reason)) || "type-refused";
+}
 
 /** What an upload's failure means for the person, and when to try again if the server said. */
 export function uploadProblem(err: unknown): { problem: AttachmentProblem; retryAt?: number } {
@@ -87,10 +106,8 @@ export function uploadProblem(err: unknown): { problem: AttachmentProblem; retry
   }
   if (code === "REQUEST_TOO_LARGE" || status === 413) return { problem: "too-large" };
   // A server without this code refuses the type as a plain refusal, explained as "refused".
-  if (relayCode === "media_type_refused") {
-    const reason = field(details, "reason");
-    return { problem: (typeof reason === "string" && TYPE_REFUSALS.get(reason)) || "type-refused" };
-  }
+  const refusal = typeRefusal(err);
+  if (refusal) return { problem: refusal };
   if (field(details, "certificate_changed") === true || field(details, "certificateChanged") === true) return { problem: "certificate" };
   if (relayCode === "client_unavailable" || relayCode === "client_api_unavailable" || (typeof code === "string" && OFF_CODES.has(code)))
     return { problem: "off" };

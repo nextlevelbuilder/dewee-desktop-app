@@ -121,6 +121,7 @@ const MEDIA_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   "declared_type_mismatch",
   "content_mismatch",
   "macro_content",
+  "text_encoding_unsupported",
 ]);
 
 const boundedWait = (ms: number) => Math.min(Math.max(ms, MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);

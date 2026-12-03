@@ -264,27 +264,31 @@ describe("chat media upload", () => {
     expect((await res.json()) as unknown).toMatchObject({ error: { code: "invalid_request" } });
   });
 
-  it("passes a refused file type through with its reason code", async () => {
-    const h = createHarness();
-    h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () =>
-      Response.json(
-        {
-          error: {
-            code: "media_type_refused",
-            message: "This file type is not allowed.",
-            details: { reason: "macro_content" },
+  // Every reason code is passed on as the server gave it; the page decides which ones it explains.
+  it.each(["macro_content", "text_encoding_unsupported", "archive_nested"])(
+    "passes a refused file type through with its reason code %s",
+    async (reason) => {
+      const h = createHarness();
+      h.upstream.routes.set(`POST ${UPSTREAM_MEDIA}`, () =>
+        Response.json(
+          {
+            error: {
+              code: "media_type_refused",
+              message: "This file type is not allowed.",
+              details: { reason },
+            },
           },
-        },
-        { status: 415 },
-      ),
-    );
-    const c = await signIn(h);
-    const res = await handle(upload(c, [["file", file("a"), "run.exe"]]), h.deps);
-    expect(res.status).toBe(415);
-    expect((await res.json()) as unknown).toMatchObject({
-      error: { code: "media_type_refused", details: { reason: "macro_content" } },
-    });
-  });
+          { status: 415 },
+        ),
+      );
+      const c = await signIn(h);
+      const res = await handle(upload(c, [["file", file("a"), "run.exe"]]), h.deps);
+      expect(res.status).toBe(415);
+      expect((await res.json()) as unknown).toMatchObject({
+        error: { code: "media_type_refused", details: { reason } },
+      });
+    },
+  );
 
   it("refuses a body that is not a form, or declares more than the cap, before reading it", async () => {
     const h = createHarness();
@@ -331,6 +335,28 @@ describe("the files of a chat turn", () => {
     const res = await handle(postJson(STREAM, turn(media), c), h.deps);
     expect(res.status).toBe(400);
     expect(h.upstream.callsTo(UPSTREAM_STREAM)).toHaveLength(0);
+  });
+
+  it("passes a turn refused for a file's type through with its reason code", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${UPSTREAM_STREAM}`, () =>
+      Response.json(
+        {
+          error: {
+            code: "media_type_refused",
+            message: "This file is not UTF-8 text.",
+            details: { reason: "text_encoding_unsupported" },
+          },
+        },
+        { status: 415 },
+      ),
+    );
+    const c = await signIn(h);
+    const res = await handle(postJson(STREAM, turn([STORED]), c), h.deps);
+    expect(res.status).toBe(415);
+    expect((await res.json()) as unknown).toMatchObject({
+      error: { code: "media_type_refused", details: { reason: "text_encoding_unsupported" } },
+    });
   });
 
   it("refuses files without words", async () => {

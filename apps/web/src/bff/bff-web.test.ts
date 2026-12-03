@@ -665,7 +665,7 @@ describe("transport", () => {
   });
 
   it("reads a refused file type as final, passing on only a known reason code", () => {
-    for (const reason of ["type_not_allowed", "declared_type_mismatch", "content_mismatch", "macro_content"]) {
+    for (const reason of ["type_not_allowed", "declared_type_mismatch", "content_mismatch", "macro_content", "text_encoding_unsupported"]) {
       const refused = toRpcError(415, { error: { code: "media_type_refused", message: "no", details: { reason, mime: "x" } } });
       expect(refused.code, reason).toBe("INVALID_REQUEST");
       // The explicit flag, not the coerced `retryable`, which is false for any error without one.

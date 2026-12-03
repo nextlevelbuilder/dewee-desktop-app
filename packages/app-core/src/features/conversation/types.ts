@@ -5,6 +5,7 @@
 
 import type { ClientReason, MediaRef } from "@dewee/core";
 import type { TurnRefusal } from "./errors";
+import type { TypeRefusal } from "./use-attachments";
 
 /** Delivery state of a message the user typed on this device. */
 export type DeliveryState =
@@ -43,10 +44,19 @@ export interface ChatMessage {
   /**
    * Why a "failed" send was refused, and whether sending again can help: the server's
    * `reason`, or a `clientReason` this client wrote, shown in the person's language.
+   * `fileRefusal`: the server refused the type of a file the turn names, explained by its
+   * reason code in the person's language, with the next step (a new message), never in the
+   * server's words.
    * `retryAt` (epoch ms) is when a rate limit allows sending it again; an "unknown" send
    * carries a failure only for that wait. Neither Retry nor "Check and retry" runs before then.
    */
-  failure?: { retryable: boolean; refused?: TurnRefusal; clientReason?: ClientReason; retryAt?: number };
+  failure?: {
+    retryable: boolean;
+    refused?: TurnRefusal;
+    clientReason?: ClientReason;
+    fileRefusal?: TypeRefusal;
+    retryAt?: number;
+  };
   /** An "unknown" send whose check against history could not be completed. */
   checkFailed?: boolean;
   /** Agent this message was addressed to when it differs from the conversation's own. */
