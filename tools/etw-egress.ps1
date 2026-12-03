@@ -40,7 +40,8 @@ if ($Action -eq 'start') {
 if (-not $Out) { throw '-Out is required for stop' }
 Invoke-Logman @('stop', $session, '-ets')
 
-$images = @{}      # pid -> image leaf name (pids can be reused; last start wins, which the result notes)
+$images = @{}      # pid -> image leaf name at the current point of the trace (events are read in time order)
+$starts = @{}      # image leaf name -> number of process starts seen
 $stats = @{}       # image -> counters
 function Get-Stat([string]$img) {
     if (-not $stats.ContainsKey($img)) {
@@ -60,7 +61,9 @@ foreach ($e in $events) {
     if ($prov -eq 'Microsoft-Windows-Kernel-Process' -and $e.Id -eq 1) {
         $x = [xml]$e.ToXml()
         $d = @{}; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = $n.'#text' }
-        $images[[int]$d['ProcessID']] = [System.IO.Path]::GetFileName($d['ImageName'])
+        $leaf = [System.IO.Path]::GetFileName($d['ImageName'])
+        $images[[int]$d['ProcessID']] = $leaf
+        $starts[$leaf] = 1 + [int]$starts[$leaf]
         $counts.process_starts++
     }
     elseif ($prov -eq 'Microsoft-Windows-Kernel-Network') {
@@ -100,7 +103,7 @@ $watched = 'cua-driver.exe', 'cua_adapter.exe', 'driver.exe', 'harness.exe', 'fi
 $verdict = [ordered]@{}
 foreach ($w in $watched) {
     $s = $stats[$w]
-    $started = @($images.Values | Where-Object { $_ -eq $w }).Count
+    $started = [int]$starts[$w]
     $verdict[$w] = [ordered]@{ processes_started = $started; offbox_events = if ($s) { $s.offbox_events } else { 0 }
         dns_queries = if ($s) { @($s.dns_queries) } else { @() }; loopback_events = if ($s) { $s.loopback_events } else { 0 } }
 }
@@ -110,7 +113,7 @@ $result = [ordered]@{
     counts = $counts
     spike_images = $verdict
     per_image = $per
-    caveats = @('pids are mapped to the image of the last process start seen with that pid',
+    caveats = @('events are read in time order and each pid is mapped to the image of the latest process start seen before the event, so a reused pid is attributed to its new image',
         'DNS resolved by the DNS Client service on behalf of a process is attributed to the caller only when the event carries the caller pid')
 }
 $result | ConvertTo-Json -Depth 6 | Set-Content -Path $Out -Encoding utf8NoBOM
