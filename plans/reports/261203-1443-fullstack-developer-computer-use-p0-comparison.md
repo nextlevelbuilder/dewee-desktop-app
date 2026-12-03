@@ -32,7 +32,7 @@ The independent security review is [261203-1530-code-reviewer-computer-use-p0-se
 
 | Class | Meaning in this report |
 | --- | --- |
-| **Measured, physical Windows** | Run on the lead's own Windows 11 machine (build 26300.9974, one 2560x1440 monitor, 28 logical CPUs), against fixture windows the spike launched itself. Raw JSON is on the unmerged `spike/computer-use-p0` branch: the main runs at `1ff4acb`, the security-gate runs and scripts at `f1ed540`. |
+| **Measured, physical Windows** | Run on the lead's own Windows 11 machine (build 26300.9974, one 3840x2160 monitor at 150% display scale, 28 logical CPUs; the main runs were not DPI-aware and record the logical 2560x1440, the DPI-aware gate runs record the physical 3840x2160), against fixture windows the spike launched itself. Raw JSON is on the unmerged `spike/computer-use-p0` branch: the main runs at `1ff4acb`, the security-gate runs and scripts at `f1ed540`, the residue check at `bc85d7d`. |
 | **Verified (desk)** | Read from a primary source at the pinned commit: source file, manifest, lockfile, licence, or vendor documentation. |
 | **Unverified** | Reported by a README, blog or secondary research, or inferred. Not relied on for a hard gate. |
 | **Not demonstrated** | A measurement was attempted but its method cannot support the claim. Treated like desk evidence. |
@@ -90,7 +90,7 @@ A candidate that fails a hard gate is not scored into a GO, whatever its weighte
 | Does not change another application's window state | Pass (measured: no style or enabled-state residue after hard kill) | **Open**: `fg_bypass` and `NoActivateGuard` change the target's top-level window during XAML/Chromium calls (verified in source). Not exercised by the classic fixture, so no residue measured | Not checked |
 | No private OS API | Pass on Windows; macOS native plan uses public AX and ScreenCaptureKit only (desk) | **Owner policy**: private SkyLight/CGS SPI and an Electron inspector signal on macOS (verified) | **Owner policy**: private SkyLight SPI on macOS (verified) |
 | Refuses out-of-scope and modal-blocked actions | Out-of-scope: **only because the spike's own guard does it** (measured). Modal: the guard refused 52/52, and **raw UI Automation with the guard bypassed also refused 40/40** (Invoke and SetValue, `0x80040200` UIA_E_ELEMENTNOTENABLED) (measured) | Out-of-scope: **not measured for Cua itself**; the adapter's pid guard refused before `cua-driver` was reached. Modal: **Cua accepted Invoke on a modal-blocked window 26/26 and the click landed** (measured), where raw UIA refuses | Not measured |
-| Observe output retention | Pass (measured by construction: pixels hashed and dropped in memory; nothing written) | **Conditional**: Cua writes each screenshot to a PNG file that the adapter deletes after reading; a kill between the two would leave it. No residue found after the runs (measured) | Not checked |
+| Observe output retention | Pass (verified in code: pixels hashed and dropped in memory; nothing written) | **Conditional**: Cua writes each screenshot to a PNG file that the adapter deletes after reading; a kill between the two would leave it. No `*.png` left in any of Cua's private homes after the runs (measured, `results/cua-residue.json`) | Not checked |
 | Observe limited to the granted process | **Gap (inference, untested)**: `observe_tree` returns every descendant's name without filtering by process, and `PrintWindow(PW_RENDERFULLCONTENT)` is expected to render child windows owned by other processes | Not checked | Not checked |
 | Dependency advisories | Pass (0 in 34 packages, OSV) | **Open**: 25 packages with advisories in the workspace lockfile (OSV) | Not scanned |
 
@@ -232,7 +232,7 @@ Foreground window, cursor position and clipboard sequence number were sampled ar
 
 **Superseded Cua run2.** It had 22 foreground changes, all inside Cua calls (9 pixel observes, 11 tree observes, 2 `run_loop`), before destination tracking existed. They are **unattributed**: an observe runs Cua's own code, so observes are not an inert control group for Cua.
 
-**Persistence.** After the Cua runs, there were no files outside its private home directory, no scheduled tasks, no named pipes and no leftover processes.
+**Persistence (measured, `results/cua-residue.json`, recorded after all Cua runs).** Each private home holds only `cua-stderr.log`. No entry named `cua` under `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%` or `%TEMP%`, and no scheduled task, named pipe or process named `cua`. The check is by name at those locations, not a full-disk scan.
 
 **Not measured.** Model tokens and cost (no model in the loop), multi-monitor, mixed DPI, protected surfaces, lock/unlock, and simultaneous independent agents.
 
