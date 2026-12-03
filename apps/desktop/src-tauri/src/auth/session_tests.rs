@@ -347,6 +347,18 @@ async fn get(port: u16, target: &str) -> String {
     page
 }
 
+/// A loopback port nothing answers on for as long as the returned socket is kept. The
+/// socket is bound but never listens, so a connection is refused, and a `bind` to port 0
+/// (a `FakeServer` here or in a test running alongside) is never given the port meanwhile.
+/// On Windows a bind to this exact port with `SO_REUSEADDR` could still share it; nothing in
+/// this crate binds that way.
+fn refusing_port() -> (tokio::net::TcpSocket, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
+}
+
 fn code(result: Result<Value, ClientError>) -> &'static str {
     result.expect_err("expected an error").code
 }
@@ -468,11 +480,7 @@ async fn discovery_tells_apart_available_switched_off_and_unreachable() {
         AuthFailure::NotOffered
     );
 
-    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let (_refusing, port) = refusing_port();
     let mut server = FakeServer::start().await;
     server.port = port;
     let gone = Harness::build(
@@ -2423,12 +2431,7 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() {
     let world = World::new();
-    // A port nothing listens on: bound, then released.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let (_refusing, port) = refusing_port();
     let api = world.api();
     let issuer = Issuer::parse(&format!("https://localhost:{port}")).unwrap();
     api.set_pins(&issuer, &[world.pin()]);
