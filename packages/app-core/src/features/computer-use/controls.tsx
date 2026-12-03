@@ -1,0 +1,121 @@
+import { Button, Chip, Icon } from "@dewee/ui";
+import { useCallback, useId } from "react";
+import { useAvailability, useRuntime, useT } from "../../runtime";
+import { stopKeys } from "../sharing/parts";
+import { useStopShortcut } from "../sharing/stop-bar";
+import { type ConsentAnswer, type ConsentRequest, type ControlLane, controlsEnabled, type LaneState, useLaneState } from "./control-lane";
+import { computerUseMessages } from "./messages";
+
+/**
+ * PROPOSAL, dark. Trusted consent and stop controls for Computer Use (#16).
+ *
+ * These are the contents of the native trusted window, which this build does not include;
+ * nothing mounts them, and they render nothing unless `controlsEnabled` holds, which no
+ * build reaches today. They never grant anything themselves: an answer goes to the host,
+ * and the Gateway and the broker decide. Existing read-only previews (`StopBar`, the
+ * control-modes screen) are unrelated and unchanged.
+ */
+function useEnabled(): boolean {
+  const { platform } = useRuntime();
+  return controlsEnabled(platform, useAvailability("computer-use"));
+}
+
+export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; onAnswer: (answer: ConsentAnswer) => void }) {
+  const t = useT(computerUseMessages);
+  const titleId = useId();
+  const enabled = useEnabled();
+  if (!enabled) return null;
+  const vars = { agent: request.agentName, resource: request.resourceLabel };
+  return (
+    <section className="card pad col" aria-labelledby={titleId} style={{ gap: 10 }}>
+      <div className="small sub">{t("consentLabel")}</div>
+      <b id={titleId} style={{ fontSize: 16 }}>
+        {t(request.access === "control" ? "consentControl" : "consentObserve", vars)}
+      </b>
+      {request.actionLabels.length > 0 && (
+        <div className="col" style={{ gap: 4 }}>
+          <span className="s13 sub">{t("consentActions")}</span>
+          <ul className="row wrap" style={{ listStyle: "none", margin: 0, padding: 0, gap: 6 }}>
+            {request.actionLabels.map((label) => (
+              <li key={label}>
+                <Chip tone="neutral">{label}</Chip>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="s13">{t(request.presence === "foreground" ? "consentForeground" : "consentBackground")}</div>
+      <div className="s13 sub">{t("consentDuration", { minutes: request.durationMinutes })}</div>
+      <div className="small muted">{t("consentCheck")}</div>
+      <div className="row">
+        <Button className="grow" style={{ justifyContent: "center" }} onClick={() => onAnswer("deny")}>
+          {t("deny")}
+        </Button>
+        <Button variant="primary" className="grow" style={{ justifyContent: "center" }} onClick={() => onAnswer("allow")}>
+          {t("allow")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+const STATE_KEY = { running: "stateRunning", paused: "statePaused", stopped: "stateStopped" } as const;
+const STATE_TONE = { running: "ok", paused: "warn", stopped: "neutral" } as const;
+
+/**
+ * Shows that an agent is active, with Pause/Resume and Stop. Stop and the shortcut call
+ * the lane directly: a local call that never waits on the network, so it works offline.
+ */
+export function ActiveIndicator({ lane, agentName, resourceLabel }: { lane: ControlLane; agentName: string; resourceLabel: string }) {
+  const enabled = useEnabled();
+  if (!enabled) return null;
+  return <ActiveIndicatorBody lane={lane} agentName={agentName} resourceLabel={resourceLabel} />;
+}
+
+function ActiveIndicatorBody({ lane, agentName, resourceLabel }: { lane: ControlLane; agentName: string; resourceLabel: string }) {
+  const t = useT(computerUseMessages);
+  const state: LaneState = useLaneState(lane);
+  const stop = useCallback(() => lane.stop(), [lane]);
+  useStopShortcut(stop);
+  const keys = stopKeys();
+  const detail = state === "running" ? t("running", { agent: agentName, resource: resourceLabel }) : t(state);
+  return (
+    <section className="cu-statusbar" aria-label={t("indicatorLabel")}>
+      <span className="col" style={{ gap: 2, flex: "1 1 220px", minWidth: 0 }}>
+        <span className="row" style={{ gap: 6 }}>
+          <Chip tone={STATE_TONE[state]}>{t(STATE_KEY[state])}</Chip>
+        </span>
+        <span className="s13" role="status">
+          {detail}
+        </span>
+      </span>
+      {state !== "stopped" && (
+        <span className="row">
+          {state === "running" ? (
+            <Button small onClick={() => lane.pause()}>
+              {t("pause")}
+            </Button>
+          ) : (
+            <Button small onClick={() => lane.resume()}>
+              {t("resume")}
+            </Button>
+          )}
+          <button
+            type="button"
+            className="cu-stop row"
+            style={{ gap: 6 }}
+            onClick={stop}
+            aria-keyshortcuts={keys === "⌘⇧." ? "Meta+Shift+." : "Control+Shift+."}
+          >
+            <Icon name="stop" size={14} />
+            {t("stop")}
+            <span className="mono small" aria-hidden="true">
+              {keys}
+            </span>
+            <span className="sr">{t("stopShortcut", { keys })}</span>
+          </button>
+        </span>
+      )}
+    </section>
+  );
+}
