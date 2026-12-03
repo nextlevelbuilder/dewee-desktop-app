@@ -1,0 +1,22 @@
+# Computer Use core crates (proposal)
+
+Status: **proposal, unmerged, pending owner decision.** See [Computer Use](../docs/COMPUTER-USE.md), [ADR 0007](../docs/adr/0007-device-broker.md) and phase 02 of the [Computer Use plan](../plans/261203-1410-computer-use/phase-02-p1-foundation.md) (#16).
+
+These crates hold the parts of the Device Broker design that do not depend on the P0 driver choice. They contain no driver, no provider and nothing that observes or controls a desktop, and the desktop host does not link them. Every type and name is a proposal: the upstream Dewee protocol, grant and lease contracts are not written yet, and these shapes change to match them once they are.
+
+| Crate | Holds |
+| --- | --- |
+| `protocol` (`dewee-device-protocol`) | Versioned command envelope, ACK / result / `outcome_unknown` messages, stable failure codes, and the receipt ledger that refuses to replay an uncertain command |
+
+The desktop action table (which actions exist and what their arguments are) is not here: it depends on which primitives P0 proves. Actions and resources are opaque validated names.
+
+## Checks
+
+The repository CI compiles only `apps/desktop/src-tauri`, so these crates are checked locally until CI covers them:
+
+```sh
+cd crates
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
