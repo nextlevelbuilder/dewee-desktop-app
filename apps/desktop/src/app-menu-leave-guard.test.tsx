@@ -64,7 +64,8 @@ describe("Settings… from the app menu", () => {
     const host = menuHost();
     await followAppMenu(host.listen, (path) => void router.navigate(path));
 
-    const box = await screen.findByRole("textbox", { name: "Message" });
+    // The first lookup waits for the whole app to load, which is slow on a cold CI runner.
+    const box = await screen.findByRole("textbox", { name: "Message" }, { timeout: 5000 });
     fireEvent.change(box, { target: { value: "chưa gửi" } });
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByText("chưa gửi")).toBeTruthy();

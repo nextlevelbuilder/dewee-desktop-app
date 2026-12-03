@@ -163,19 +163,70 @@ fn the_default_app_menu_and_its_terminating_quit_are_replaced() {
     );
 }
 
-/// The code of a Rust source, without whitespace or `//` comment lines, so a comment naming a
-/// constructor neither counts nor matches.
+/// The code of a Rust source without whitespace or comments (`//` to the end of the line,
+/// and `/* */` blocks, which nest), so a comment naming a constructor neither counts nor
+/// matches. Comment markers inside a string literal are code.
 fn code_of(source: &str) -> String {
-    source
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .flat_map(str::split_whitespace)
-        .collect()
+    let mut code = String::new();
+    let mut chars = source.chars().peekable();
+    let (mut in_string, mut escaped) = (false, false);
+    while let Some(c) = chars.next() {
+        if in_string {
+            code.push(c);
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('/', Some('/')) => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut depth = 1;
+                while depth > 0 {
+                    match (chars.next(), chars.peek()) {
+                        (Some('/'), Some('*')) => {
+                            chars.next();
+                            depth += 1;
+                        }
+                        (Some('*'), Some('/')) => {
+                            chars.next();
+                            depth -= 1;
+                        }
+                        (None, _) => break,
+                        _ => {}
+                    }
+                }
+            }
+            ('"', _) => {
+                in_string = true;
+                code.push(c);
+            }
+            _ => code.push(c),
+        }
+    }
+    code.split_whitespace().collect()
 }
 
 fn the_source_check_reads_code_not_comments() {
-    let source = "    // PredefinedMenuItem::hide(app, None)?,\n    /// PredefinedMenuItem::quit\nlet x = 1;\n";
-    assert_eq!(code_of(source), "letx=1;");
+    let source = concat!(
+        "    // PredefinedMenuItem::hide(app, None)?,\n",
+        "    /// PredefinedMenuItem::quit\n",
+        "let x = 1; // PredefinedMenuItem::show_all(app, None)?,\n",
+        "let y /* PredefinedMenuItem::about(app, None, None)?, /* nested */ still */ = 2;\n",
+        "/*\n  &PredefinedMenuItem::separator(app)?,\n*/\n",
+        "let z = \"a // b /* c */ \\\" d\"; // PredefinedMenuItem::quit\n",
+    );
+    assert_eq!(code_of(source), "letx=1;lety=2;letz=\"a//b/*c*/\\\"d\";");
 }
 
 /// Tauri exposes no predefined item's kind (what it does) at run time, and a label can be
