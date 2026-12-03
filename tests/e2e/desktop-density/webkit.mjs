@@ -1,0 +1,308 @@
+// Density test for Dewee Desktop in its real WebKitGTK WebView (Linux): the same five
+// checks as `run.mjs` (WebView2), driven over W3C WebDriver (tauri-driver, with
+// WebKitWebDriver underneath) instead of CDP.
+//
+//   1. A new device starts Comfortable: the control says so, and the spacing tokens are
+//      the Comfortable ones.
+//   2. The keyboard switches to Compact (arrow key on the radio group): the document and
+//      its spacing tokens follow, with reduced motion and with the dark theme too. WebDriver
+//      cannot emulate media, so the run sets them where WebKitGTK reads them, in the GTK
+//      settings (`gtk-application-prefer-dark-theme`, `gtk-enable-animations=false`), and
+//      the check asserts the page sees both.
+//   3. Compact is kept on the device across a relaunch of the app (same data folders).
+//   4. The kept density is on the document root before anything is painted. WebDriver
+//      cannot run a script before the page's own, so the probe replays the shipped
+//      document: it fetches the page's HTML, attaches its observers to the document, then
+//      writes the HTML into it. It records the root when the parser inserts <body>, in the
+//      first animation frame that has a body (frame callbacks run before that frame is
+//      painted, and a frame without a body paints nothing of the page), and at
+//      DOMContentLoaded. The start-up script from `early-preferences.ts` runs in <head>, so
+//      it must have set the density before all three.
+//   5. Back to Comfortable restores the Comfortable tokens.
+//
+// Usage: node webkit.mjs --app <path to dewee-desktop> [--out <dir>] [--driver tauri-driver]
+// Run with DISPLAY set to an X server, ideally under `dbus-run-session`. The app's data and
+// GTK settings go to fresh XDG folders under --out, so each run is a new device.
+// Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
+
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const { values: options } = parseArgs({
+  options: {
+    app: { type: "string", default: resolve(here, "../../../apps/desktop/src-tauri/target/debug/dewee-desktop") },
+    out: { type: "string", default: resolve(here, "out-webkit") },
+    driver: { type: "string", default: "tauri-driver" },
+  },
+});
+
+// packages/ui/src/tokens.css: the row padding token in each density.
+const ROW_Y = { comfortable: "8px", compact: "5px" };
+// packages/app-core/src/screens/settings/messages.ts, in either language the runner may pick.
+const COMFORTABLE = ["Comfortable", "Thoải mái"];
+const COMPACT = ["Compact", "Thu gọn"];
+const DRIVER = "http://127.0.0.1:4444";
+const ELEMENT = "element-6066-11e4-a52f-4a3c4b2c8fa1";
+const KEYS = { ArrowLeft: "", ArrowRight: "" };
+
+if (process.platform !== "linux") {
+  console.error("This density test drives WebKitGTK and runs on Linux only (run.mjs covers WebView2).");
+  process.exit(2);
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const results = [];
+function check(name, pass, detail = "") {
+  results.push({ name, pass: Boolean(pass), detail });
+  console.log(`${pass ? "PASS" : "FAIL"} ${name}${detail ? `: ${detail}` : ""}`);
+}
+
+// A new device: fresh data, config and cache folders, with the GTK settings for check 2.
+const device = join(options.out, "device");
+rmSync(device, { recursive: true, force: true });
+for (const name of ["data", "config", "cache"]) mkdirSync(join(device, name), { recursive: true });
+mkdirSync(join(device, "config", "gtk-3.0"), { recursive: true });
+writeFileSync(
+  join(device, "config", "gtk-3.0", "settings.ini"),
+  "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-enable-animations=false\n",
+);
+const env = {
+  ...process.env,
+  XDG_DATA_HOME: join(device, "data"),
+  XDG_CONFIG_HOME: join(device, "config"),
+  XDG_CACHE_HOME: join(device, "cache"),
+};
+
+async function wd(method, path, body) {
+  const response = await fetch(`${DRIVER}${path}`, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = await response.json();
+  if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json.value)}`);
+  return json.value;
+}
+
+function running() {
+  try {
+    execFileSync("pgrep", ["-f", options.app]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const label = (names) => names.map((name) => `normalize-space()='${name}'`).join(" or ");
+
+/** Starts the app through the driver and returns a small handle on its page. */
+async function launch(run) {
+  const { sessionId } = await wd("POST", "/session", {
+    capabilities: { alwaysMatch: { "tauri:options": { application: options.app } } },
+  });
+  const base = `/session/${sessionId}`;
+  const page = {
+    run: (script, args = []) => wd("POST", `${base}/execute/sync`, { script, args }),
+    runAsync: (script, args = []) => wd("POST", `${base}/execute/async`, { script, args }),
+    async find(xpath, ms = 60_000) {
+      const until = Date.now() + ms;
+      for (;;) {
+        try {
+          const found = await wd("POST", `${base}/element`, { using: "xpath", value: xpath });
+          // The W3C key, or the older one some drivers still send.
+          const id = found[ELEMENT] ?? found.ELEMENT ?? Object.values(found)[0];
+          if (typeof id === "string") return { [ELEMENT]: id, ELEMENT: id };
+          throw new Error(`no element id in ${JSON.stringify(found)}`);
+        } catch (error) {
+          if (Date.now() > until) {
+            await page.screenshot(`not-found-${run}`);
+            throw new Error(`${xpath} not found: ${error.message}`);
+          }
+          await sleep(500);
+        }
+      }
+    },
+    async press(key) {
+      await wd("POST", `${base}/actions`, {
+        actions: [
+          {
+            type: "key",
+            id: "keyboard",
+            actions: [
+              { type: "keyDown", value: key },
+              { type: "keyUp", value: key },
+            ],
+          },
+        ],
+      });
+      await wd("DELETE", `${base}/actions`).catch(() => {});
+    },
+    async screenshot(name) {
+      const png = await wd("GET", `${base}/screenshot`).catch(() => null);
+      if (png) writeFileSync(join(options.out, `${name}.png`), Buffer.from(png, "base64"));
+    },
+    /** Closes the window as its close button does, so WebKit writes its storage, and waits for the app to end. */
+    async quit() {
+      await wd("DELETE", `${base}/window`).catch(() => {});
+      for (let i = 0; i < 40 && running(); i += 1) await sleep(500);
+      const ended = !running();
+      await wd("DELETE", base).catch(() => {});
+      if (!ended) throw new Error("The app did not end when its window closed.");
+      await sleep(1000);
+    },
+  };
+  // The main page, once its app shell is up.
+  await page.find("//a[@href='#/settings']");
+  return page;
+}
+
+const radio = (names) => `//label[${label(names)}]/input[@type='radio']`;
+
+async function openSettings(page) {
+  await page.run("arguments[0].click()", [await page.find("//a[@href='#/settings']")]);
+  await page.find(radio(COMFORTABLE), 30_000);
+}
+
+const checked = async (page, names) => page.run("return arguments[0].checked", [await page.find(radio(names), 10_000)]);
+
+/** Focuses a radio (they are visually hidden, as a keyboard user reaches them) and presses a key. */
+async function arrow(page, names, key) {
+  await page.run("arguments[0].focus()", [await page.find(radio(names), 10_000)]);
+  await page.press(KEYS[key]);
+  await sleep(300);
+}
+
+const densityOf = (page) =>
+  page.run(`return {
+    density: document.documentElement.dataset.density ?? "unset",
+    rowY: getComputedStyle(document.documentElement).getPropertyValue("--space-row-y").trim(),
+  };`);
+
+// Replays the shipped document with observers attached first (see check 4 above).
+const PROBE = `
+  const done = arguments[arguments.length - 1];
+  const root = () => document.documentElement?.dataset.density ?? "unset";
+  const seen = {};
+  fetch(location.href.split("#")[0])
+    .then((response) => response.text())
+    .then((html) => {
+      document.open();
+      new MutationObserver((_, observer) => {
+        if (!document.body) return;
+        seen.body = root();
+        observer.disconnect();
+      }).observe(document, { childList: true, subtree: true });
+      const frame = () => {
+        if (document.body) seen.firstFrame = root();
+        else requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      document.addEventListener("DOMContentLoaded", () => {
+        seen.domContentLoaded = root();
+        setTimeout(() => done(seen), 500);
+      });
+      document.write(html);
+      document.close();
+    })
+    .catch((error) => done({ error: String(error) }));
+`;
+
+async function main() {
+  mkdirSync(options.out, { recursive: true });
+  if (running()) throw new Error("A Dewee app is already running and would take over this launch. Quit it first.");
+
+  // 1. A new device.
+  let page = await launch("first");
+  await openSettings(page);
+  let seen = await densityOf(page);
+  check(
+    "1. a new device starts Comfortable",
+    (await checked(page, COMFORTABLE)) &&
+      !(await checked(page, COMPACT)) &&
+      seen.density === "comfortable" &&
+      seen.rowY === ROW_Y.comfortable,
+    JSON.stringify(seen),
+  );
+
+  // 2. The keyboard switches to Compact, with reduced motion and in the dark theme.
+  await arrow(page, COMFORTABLE, "ArrowRight");
+  seen = await densityOf(page);
+  const media = await page.run(`return {
+    theme: document.documentElement.dataset.theme ?? "unset",
+    reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+  };`);
+  await page.screenshot("compact");
+  check(
+    "2. the arrow key switches to Compact, and the tokens follow (reduced motion, dark)",
+    (await checked(page, COMPACT)) &&
+      seen.density === "compact" &&
+      seen.rowY === ROW_Y.compact &&
+      media.theme === "dark" &&
+      media.reducedMotion,
+    `${JSON.stringify(seen)}, ${JSON.stringify(media)}`,
+  );
+  await page.quit();
+
+  // 3. A relaunch on the same device.
+  page = await launch("relaunch");
+  const atLaunch = await densityOf(page);
+  await openSettings(page);
+  check(
+    "3. Compact is kept across a relaunch",
+    atLaunch.density === "compact" && atLaunch.rowY === ROW_Y.compact && (await checked(page, COMPACT)),
+    JSON.stringify(atLaunch),
+  );
+
+  // 5. Back to Comfortable, with the keyboard again (before the probe replaces the page).
+  await arrow(page, COMPACT, "ArrowLeft");
+  seen = await densityOf(page);
+  check(
+    "5. Comfortable restores its tokens",
+    (await checked(page, COMFORTABLE)) && seen.density === "comfortable" && seen.rowY === ROW_Y.comfortable,
+    JSON.stringify(seen),
+  );
+  // Compact again, kept for the probe.
+  await arrow(page, COMFORTABLE, "ArrowRight");
+  const kept = (await densityOf(page)).density;
+
+  // 4. The shipped document, replayed with the probe.
+  const probe = await page.runAsync(PROBE);
+  check(
+    "4. the kept density is on the root at <body>, in the first frame and at DOMContentLoaded",
+    kept === "compact" && probe.body === "compact" && probe.firstFrame === "compact" && probe.domContentLoaded === "compact",
+    `kept ${kept}; ${JSON.stringify(probe)}`,
+  );
+  await page.quit();
+}
+
+let status = 0;
+const driverLog = [];
+const driver = spawn(options.driver, [], { stdio: ["ignore", "pipe", "pipe"], env });
+driver.stdout.on("data", (chunk) => driverLog.push(chunk));
+driver.stderr.on("data", (chunk) => driverLog.push(chunk));
+try {
+  for (let i = 0; i < 40; i += 1) {
+    if (
+      await fetch(`${DRIVER}/status`).then(
+        (r) => r.ok,
+        () => false,
+      )
+    )
+      break;
+    await sleep(500);
+  }
+  await main();
+  status = results.length === 5 && results.every((r) => r.pass) ? 0 : 1;
+} catch (error) {
+  console.error(`The density test could not run: ${error instanceof Error ? error.message : error}`);
+  status = 2;
+} finally {
+  driver.kill();
+  writeFileSync(join(options.out, "tauri-driver.log"), Buffer.concat(driverLog));
+  writeFileSync(join(options.out, "results.json"), JSON.stringify({ results, status }, null, 2));
+}
+process.exit(status);
