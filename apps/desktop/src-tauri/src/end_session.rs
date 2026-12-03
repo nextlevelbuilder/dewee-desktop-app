@@ -133,15 +133,37 @@ fn end_request<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
         EndReply::Allow => None,
         EndReply::AskFirst => {
             let window = window?;
-            // Refusing with no prompt to follow would leave the user nothing to answer:
-            // if the close request cannot be queued, the app ends.
-            if let Err(error) = app.run_on_main_thread(move || request_close(&window)) {
-                eprintln!("End session: could not ask the main window to close: {error}");
-                return None;
-            }
-            reason
+            refuse_if_queued(
+                reason,
+                app.run_on_main_thread(move || request_close(&window)),
+            )
         }
     }
+}
+
+/// Refusing with no prompt to follow would leave the user nothing to answer: if the close
+/// request could not be queued, the app ends.
+fn refuse_if_queued<E: std::fmt::Display>(
+    reason: Option<String>,
+    queued: Result<(), E>,
+) -> Option<String> {
+    match queued {
+        Ok(()) => reason,
+        Err(error) => {
+            eprintln!("End session: could not ask the main window to close: {error}");
+            None
+        }
+    }
+}
+
+/// Lets the app end if answering goes wrong: a panic must not cross into the OS, nor keep a
+/// logout from happening.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn fail_open(answer: impl FnOnce() -> Option<String>) -> Option<String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(answer)).unwrap_or_else(|_| {
+        eprintln!("End session: answering failed; letting the app end");
+        None
+    })
 }
 
 /// Starts answering the OS's requests to end the app, where the OS asks (macOS, Windows).
@@ -158,17 +180,11 @@ pub(crate) fn guard(app: &AppHandle) {
 #[cfg(any(target_os = "macos", windows))]
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
-/// Answers for the app, and lets it end if anything goes wrong: a panic must not cross into
-/// the OS, nor keep a logout from happening.
+/// Answers for the app; with no app to ask (not set up yet), or if answering fails, the app
+/// ends.
 #[cfg(any(target_os = "macos", windows))]
 fn answer_for_app() -> Option<String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        APP.get().and_then(end_request)
-    }))
-    .unwrap_or_else(|_| {
-        eprintln!("End session: answering failed; letting the app end");
-        None
-    })
+    fail_open(|| APP.get().and_then(end_request))
 }
 
 #[cfg(target_os = "macos")]
@@ -176,8 +192,8 @@ mod macos {
     use super::{answer_for_app, APP};
     use objc2::encode::Encode;
     use objc2::ffi::class_addMethod;
-    use objc2::runtime::{AnyClass, AnyObject, Imp, NSObjectProtocol, Sel};
-    use objc2::{sel, MainThreadMarker};
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{msg_send, sel, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
     use std::ffi::CString;
     use tauri::AppHandle;
@@ -197,6 +213,52 @@ mod macos {
         }
     }
 
+    /// What became of the delegate's `applicationShouldTerminate:`.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Hook {
+        /// This module's answer was added.
+        Added,
+        /// The delegate already answers (a later runtime, or this module before): its answer
+        /// is kept, so nothing is defined twice.
+        AlreadyAnswers,
+        /// The objc runtime refused the method.
+        Failed,
+    }
+
+    /// Adds `applicationShouldTerminate:` to the delegate's class, unless the delegate
+    /// already answers it.
+    pub(super) fn add_should_terminate(delegate: &AnyObject) -> Hook {
+        let selector = sel!(applicationShouldTerminate:);
+        // Safety: `respondsToSelector:` is an NSObject method every delegate has.
+        let answers: bool = unsafe { msg_send![delegate, respondsToSelector: selector] };
+        if answers {
+            return Hook::AlreadyAnswers;
+        }
+        let Ok(types) = CString::new(format!(
+            "{}{}{}{}",
+            NSApplicationTerminateReply::ENCODING,
+            <&AnyObject>::ENCODING,
+            Sel::ENCODING,
+            <*mut AnyObject>::ENCODING,
+        )) else {
+            return Hook::Failed;
+        };
+        let class: *const AnyClass = delegate.class();
+        // Safety: the class is the live delegate's, and the method is added before any
+        // `terminate:` can arrive. `should_terminate` takes the receiver, the selector and
+        // the sender, and returns an `NSUInteger`, as `types` says; the objc runtime calls
+        // an `Imp` with the signature its types give.
+        let added = unsafe {
+            let imp = std::mem::transmute::<ShouldTerminate, Imp>(should_terminate);
+            class_addMethod(class.cast_mut(), selector, imp, types.as_ptr())
+        };
+        if added.as_bool() {
+            Hook::Added
+        } else {
+            Hook::Failed
+        }
+    }
+
     /// Adds `applicationShouldTerminate:` to the runtime's application delegate, which does
     /// not answer it (tao 0.38). If a later runtime answers it, that answer is kept, and
     /// the app says so: the version check in the tests flags the upgrade for review.
@@ -210,43 +272,92 @@ mod macos {
             eprintln!("End session: the app has no delegate; the OS will not be asked");
             return;
         };
-        let selector = sel!(applicationShouldTerminate:);
-        if delegate.respondsToSelector(selector) {
-            eprintln!(
-                "End session: the runtime already answers applicationShouldTerminate:; \
-                 leaving its answer in place"
-            );
-            return;
-        }
-        let Ok(types) = CString::new(format!(
-            "{}{}{}{}",
-            NSApplicationTerminateReply::ENCODING,
-            <&AnyObject>::ENCODING,
-            Sel::ENCODING,
-            <*mut AnyObject>::ENCODING,
-        )) else {
-            return;
-        };
         if APP.set(app.clone()).is_err() {
             return;
         }
-        let class: *const AnyClass = AsRef::<AnyObject>::as_ref(&*delegate).class();
-        // Safety: the class is the live delegate's, and the method is added on the main
-        // thread before any `terminate:` can arrive. `should_terminate` takes the receiver,
-        // the selector and the sender, and returns an `NSUInteger`, as `types` says; the
-        // objc runtime calls an `Imp` with the signature its types give.
-        let added = unsafe {
-            let imp = std::mem::transmute::<ShouldTerminate, Imp>(should_terminate);
-            class_addMethod(class.cast_mut(), selector, imp, types.as_ptr())
-        };
-        if !added.as_bool() {
-            eprintln!("End session: could not add applicationShouldTerminate:");
-            return;
+        match add_should_terminate(AsRef::<AnyObject>::as_ref(&*delegate)) {
+            Hook::Added => {
+                // AppKit may note which methods its delegate has when the delegate is set,
+                // so it is set again. Tao keeps its own reference, and `delegate` holds one
+                // meanwhile.
+                ns_app.setDelegate(None);
+                ns_app.setDelegate(Some(&*delegate));
+            }
+            Hook::AlreadyAnswers => eprintln!(
+                "End session: the runtime already answers applicationShouldTerminate:; \
+                 leaving its answer in place"
+            ),
+            Hook::Failed => eprintln!("End session: could not add applicationShouldTerminate:"),
         }
-        // AppKit may note which methods its delegate has when the delegate is set, so it is
-        // set again. Tao keeps its own reference, and `delegate` holds one meanwhile.
-        ns_app.setDelegate(None);
-        ns_app.setDelegate(Some(&*delegate));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{add_should_terminate, Hook};
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyObject, NSObject};
+        use objc2::{define_class, msg_send, sel, ClassType};
+        use objc2_app_kit::NSApplicationTerminateReply;
+
+        define_class!(
+            /// A delegate that does not answer `applicationShouldTerminate:`, as tao 0.38's.
+            #[unsafe(super(NSObject))]
+            #[name = "DeweeEndSessionTestSilentDelegate"]
+            struct Silent;
+        );
+
+        define_class!(
+            /// A delegate that already answers, as a later runtime might.
+            #[unsafe(super(NSObject))]
+            #[name = "DeweeEndSessionTestAnsweringDelegate"]
+            struct Answering;
+
+            impl Answering {
+                #[unsafe(method(applicationShouldTerminate:))]
+                fn should_terminate(&self, _sender: *mut AnyObject) -> NSApplicationTerminateReply {
+                    NSApplicationTerminateReply::TerminateLater
+                }
+            }
+        );
+
+        fn answers(delegate: &AnyObject) -> bool {
+            // Safety: an NSObject method.
+            unsafe { msg_send![delegate, respondsToSelector: sel!(applicationShouldTerminate:)] }
+        }
+
+        fn ask(delegate: &AnyObject) -> NSApplicationTerminateReply {
+            // Safety: called only once the delegate answers this selector.
+            unsafe {
+                msg_send![delegate, applicationShouldTerminate: std::ptr::null_mut::<AnyObject>()]
+            }
+        }
+
+        #[test]
+        fn adds_the_answer_once_and_lets_the_app_end_with_no_app_to_ask() {
+            // Safety: `new` on an NSObject subclass.
+            let delegate: Retained<Silent> = unsafe { msg_send![Silent::class(), new] };
+            assert!(!answers(&delegate));
+            assert_eq!(add_should_terminate(&delegate), Hook::Added);
+            assert!(answers(&delegate));
+            // No app was set up (`install` never ran), so the answer fails open.
+            assert_eq!(
+                ask(&delegate).0,
+                NSApplicationTerminateReply::TerminateNow.0
+            );
+            // Never defined twice.
+            assert_eq!(add_should_terminate(&delegate), Hook::AlreadyAnswers);
+        }
+
+        #[test]
+        fn keeps_the_answer_a_delegate_already_gives() {
+            // Safety: `new` on an NSObject subclass.
+            let delegate: Retained<Answering> = unsafe { msg_send![Answering::class(), new] };
+            assert_eq!(add_should_terminate(&delegate), Hook::AlreadyAnswers);
+            assert_eq!(
+                ask(&delegate).0,
+                NSApplicationTerminateReply::TerminateLater.0
+            );
+        }
     }
 }
 
@@ -326,7 +437,10 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_reason, end_reply, end_request, EndReply, Unsent, MAX_REASON};
+    use super::{
+        checked_reason, end_reply, end_request, fail_open, refuse_if_queued, EndReply, Unsent,
+        MAX_REASON,
+    };
     use crate::{Started, MAIN_WINDOW};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -347,6 +461,28 @@ mod tests {
                 "window {window}, started {started}, unsent {unsent}"
             );
         }
+    }
+
+    #[test]
+    fn a_close_request_that_cannot_be_queued_lets_the_app_end() {
+        let reason = || Some("Dewee has 1 draft.".to_owned());
+        assert_eq!(
+            refuse_if_queued(reason(), Ok::<(), &str>(())).as_deref(),
+            Some("Dewee has 1 draft.")
+        );
+        assert_eq!(
+            refuse_if_queued(reason(), Err("the event loop is gone")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_failed_answer_lets_the_app_end() {
+        assert_eq!(
+            fail_open(|| Some("Dewee has 1 draft.".into())).as_deref(),
+            Some("Dewee has 1 draft.")
+        );
+        assert_eq!(fail_open(|| panic!("answering failed")), None);
     }
 
     #[test]
