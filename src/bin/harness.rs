@@ -931,6 +931,49 @@ mod win {
         }
     }
 
+    /// `--decoy` (CI virtual machines only): a spike-launched window that holds the
+    /// foreground for the whole session, so a foreground change to a fixture is a
+    /// provider effect and not a change the person made. Refused outside CI,
+    /// because taking the foreground on a person's machine is what the spike
+    /// must not do.
+    struct Decoy {
+        f: Fixture,
+        at_start: bool,
+    }
+
+    fn decoy_from_args(job: &Job, cx: i32) -> Res<Option<Decoy>> {
+        if !std::env::args().any(|a| a == "--decoy") {
+            return Ok(None);
+        }
+        if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+            return Err("--decoy takes the foreground and runs only on a CI virtual machine (GITHUB_ACTIONS=true)".into());
+        }
+        let f = Fixture::spawn("decoy", (cx / 2).max(40), 40, Some(job))?;
+        let at_start = force_foreground(f.hwnd);
+        Ok(Some(Decoy { f, at_start }))
+    }
+
+    fn force_foreground(hwnd: i64) -> bool {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU};
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+        let h = HWND(hwnd as isize as *mut _);
+        // SAFETY: CI only (checked by the caller). An Alt press lifts the
+        // foreground lock so this process may hand the foreground to its decoy.
+        unsafe {
+            keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            let _ = SetForegroundWindow(h);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            std::thread::sleep(Duration::from_millis(200));
+            GetForegroundWindow().0 as isize as i64 == hwnd
+        }
+    }
+
+    fn is_foreground(hwnd: i64) -> bool {
+        // SAFETY: read-only query.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize as i64 == hwnd }
+    }
+
     fn dur_ms(r: &Value) -> f64 {
         r["dur_us"].as_u64().map(ms).unwrap_or(f64::NAN)
     }
@@ -964,6 +1007,7 @@ mod win {
         let mut a = Fixture::spawn_kind(&fk, "A", cx - 470, cy - 430, Some(&job))?;
         let mut b = Fixture::spawn("B", cx - 470, cy - 240, Some(&job))?;
         let (mut d, cua_main) = prov.spawn(&job)?;
+        let mut decoy = decoy_from_args(&job, cx)?;
         let a_initial = a.state()?;
         let bind = |d: &mut Proc, pid: u32| d.req(json!({"op": "bind", "pid": pid}));
         bind(&mut d, a.pid)?;
@@ -1306,6 +1350,11 @@ mod win {
         let wall_ms = ms(now_us() - started);
         results["driver_resources"] = json!({"stats": st["result"], "session_wall_ms": wall_ms});
 
+        if let Some(dc) = decoy.as_mut() {
+            dc.f.p.drain();
+            results["decoy"] = json!({"foreground_at_start": dc.at_start, "foreground_at_end": is_foreground(dc.f.hwnd),
+                "decoy_activations": dc.f.p.activations.len()});
+        }
         a.p.drain();
         b.p.drain();
         let activation_events: Vec<Value> = a.p.activations.iter().chain(b.p.activations.iter()).map(|v| {
@@ -1330,6 +1379,9 @@ mod win {
         // Teardown: ask nicely, then close the job (kill-on-close).
         for p in [&mut a.p, &mut b.p] {
             let _ = p.line("quit");
+        }
+        if let Some(dc) = decoy.as_mut() {
+            let _ = dc.f.p.line("quit");
         }
         let _ = d.line(&json!({"op": "quit"}).to_string());
         let clean = a.p.wait_exit(Duration::from_secs(10))

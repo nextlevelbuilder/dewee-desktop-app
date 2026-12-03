@@ -1,0 +1,182 @@
+# Computer Use P0 spike on GitHub-hosted virtual machines. Every result here is
+# VM/CI evidence, never physical-machine evidence. Runs only on the unmerged
+# spike branch. No secrets are used; logs are public, so nothing prints the
+# environment.
+name: cu-p0-vm
+
+on:
+  push:
+    branches: [spike/computer-use-p0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cu-p0-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CUA_REPO: https://github.com/trycua/cua
+  CUA_PIN: cd0e16f3d16a3c7dfd43bdbb1f549439cd01c67e
+  ELECTRON_VERSION: 45.6.0
+
+jobs:
+  windows-native:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the spike
+        run: cargo build --release --locked
+      - name: Build the WPF and WinUI fixtures
+        run: |
+          dotnet --list-sdks
+          dotnet publish fixtures/wpf/WpfFixture.csproj -c Release -o out/wpf
+          dotnet publish fixtures/winui/WinUiFixture.csproj -c Release -o out/winui
+          Get-ChildItem out/wpf/fixture-wpf.exe, out/winui/fixture-winui.exe | Select-Object Name, Length
+      - name: Install the Electron runtime
+        run: |
+          New-Item -ItemType Directory -Force out/electron-rt | Out-Null
+          Push-Location out/electron-rt
+          npm init -y | Out-Null
+          npm install --no-audit --no-fund --save-exact "electron@$env:ELECTRON_VERSION"
+          Pop-Location
+          (Get-FileHash out/electron-rt/node_modules/electron/dist/electron.exe -Algorithm SHA256).Hash
+      - name: Machine
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution
+          [Environment]::ProcessorCount
+      - name: Start the egress trace and the positive control
+        run: |
+          New-Item -ItemType Directory -Force results-vm | Out-Null
+          ./tools/etw-egress.ps1 start -Etl "$env:RUNNER_TEMP/native.etl"
+          curl.exe -s -o NUL -w "control http %{http_code}`n" https://example.com
+      - name: Native, Win32 fixture, decoy foreground
+        run: target/release/harness.exe --decoy --scale 1.0 --out results-vm/native-win32.json
+      - name: Native, WPF fixture, decoy foreground
+        if: always()
+        run: target/release/harness.exe --decoy --scale 0.3 --fixture-kind wpf --wpf-exe out/wpf/fixture-wpf.exe --out results-vm/native-wpf.json
+      - name: Native, WinUI fixture, decoy foreground
+        if: always()
+        run: target/release/harness.exe --decoy --scale 0.3 --fixture-kind winui --winui-exe out/winui/fixture-winui.exe --out results-vm/native-winui.json
+      - name: Native, Electron fixture, decoy foreground
+        if: always()
+        run: target/release/harness.exe --decoy --scale 0.3 --fixture-kind electron --electron-exe out/electron-rt/node_modules/electron/dist/electron.exe --electron-app fixtures/electron --out results-vm/native-electron.json
+      - name: Native, security gates
+        if: always()
+        run: target/release/harness.exe --suite gates --scale 1.0 --out results-vm/native-gates.json
+      - name: Stop the egress trace
+        if: always()
+        run: ./tools/etw-egress.ps1 stop -Etl "$env:RUNNER_TEMP/native.etl" -Out results-vm/native-egress.json
+      - name: Summaries
+        if: always()
+        run: |
+          foreach ($f in Get-ChildItem results-vm/native-w*.json, results-vm/native-e*.json) { python tools/summarise.py $f.FullName 2>&1 | Select-Object -First 60 }
+          if (Test-Path results-vm/native-gates.json) { python tools/summarise_gates.py results-vm/native-gates.json }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-native
+          path: |
+            results-vm/
+            fixtures/wpf/packages.lock.json
+            fixtures/winui/packages.lock.json
+
+  windows-cua:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    continue-on-error: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Fetch Cua Driver at the pin (untrusted code, built only on this VM)
+        run: |
+          git init -q "$env:RUNNER_TEMP/cua"
+          git -C "$env:RUNNER_TEMP/cua" remote add origin $env:CUA_REPO
+          git -C "$env:RUNNER_TEMP/cua" fetch -q --depth 1 origin $env:CUA_PIN
+          git -C "$env:RUNNER_TEMP/cua" checkout -q FETCH_HEAD
+          git -C "$env:RUNNER_TEMP/cua" rev-parse HEAD
+      - name: Build Cua Driver (same single deviation as the physical run, rego off; pinned toolchain)
+        working-directory: ${{ runner.temp }}/cua/libs/cua-driver/rust
+        run: |
+          $f = 'crates/cua-driver-core/Cargo.toml'
+          $s = Get-Content $f -Raw
+          $n = $s.Replace('default = ["yaml", "rego", "script"]', 'default = ["yaml", "script"]')
+          if ($n -eq $s) { throw 'rego default line not found' }
+          Set-Content $f $n -NoNewline
+          rustup show active-toolchain
+          cargo build --release --locked -p cua-driver
+          (Get-FileHash target/release/cua-driver.exe -Algorithm SHA256).Hash
+      - name: Build the spike
+        run: cargo build --release --locked
+      - name: Build the WPF fixture
+        run: dotnet publish fixtures/wpf/WpfFixture.csproj -c Release -o out/wpf
+      - name: Install the Electron runtime
+        run: |
+          New-Item -ItemType Directory -Force out/electron-rt | Out-Null
+          Push-Location out/electron-rt
+          npm init -y | Out-Null
+          npm install --no-audit --no-fund --save-exact "electron@$env:ELECTRON_VERSION"
+          Pop-Location
+      - name: Start the egress trace and the positive control
+        run: |
+          New-Item -ItemType Directory -Force results-vm | Out-Null
+          ./tools/etw-egress.ps1 start -Etl "$env:RUNNER_TEMP/cua.etl"
+          curl.exe -s -o NUL -w "control http %{http_code}`n" https://example.com
+      - name: Cua, Win32 fixture, decoy foreground
+        run: target/release/harness.exe --decoy --scale 1.0 --provider cua --cua "$env:RUNNER_TEMP/cua/libs/cua-driver/rust/target/release/cua-driver.exe" --home "$env:RUNNER_TEMP/cua-home-1" --out results-vm/cua-win32.json
+      - name: Cua, WPF fixture, decoy foreground
+        if: always()
+        run: target/release/harness.exe --decoy --scale 0.3 --provider cua --cua "$env:RUNNER_TEMP/cua/libs/cua-driver/rust/target/release/cua-driver.exe" --home "$env:RUNNER_TEMP/cua-home-2" --fixture-kind wpf --wpf-exe out/wpf/fixture-wpf.exe --out results-vm/cua-wpf.json
+      - name: Cua, Electron fixture, decoy foreground
+        if: always()
+        run: target/release/harness.exe --decoy --scale 0.3 --provider cua --cua "$env:RUNNER_TEMP/cua/libs/cua-driver/rust/target/release/cua-driver.exe" --home "$env:RUNNER_TEMP/cua-home-3" --fixture-kind electron --electron-exe out/electron-rt/node_modules/electron/dist/electron.exe --electron-app fixtures/electron --out results-vm/cua-electron.json
+      - name: Cua, security gates
+        if: always()
+        run: target/release/harness.exe --suite gates --scale 1.0 --provider cua --cua "$env:RUNNER_TEMP/cua/libs/cua-driver/rust/target/release/cua-driver.exe" --home "$env:RUNNER_TEMP/cua-home-4" --out results-vm/cua-gates.json
+      - name: Stop the egress trace
+        if: always()
+        run: ./tools/etw-egress.ps1 stop -Etl "$env:RUNNER_TEMP/cua.etl" -Out results-vm/cua-egress.json
+      - name: Residue check
+        if: always()
+        run: python tools/residue_check.py --out results-vm/cua-residue.json "$env:RUNNER_TEMP/cua-home-1" "$env:RUNNER_TEMP/cua-home-2" "$env:RUNNER_TEMP/cua-home-3" "$env:RUNNER_TEMP/cua-home-4"
+      - name: Summaries
+        if: always()
+        run: |
+          foreach ($f in Get-ChildItem results-vm/cua-w*.json, results-vm/cua-el*.json) { python tools/summarise.py $f.FullName 2>&1 | Select-Object -First 60 }
+          if (Test-Path results-vm/cua-gates.json) { python tools/summarise_gates.py results-vm/cua-gates.json }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-cua
+          path: results-vm/
+
+  macos-probe:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: SIP and TCC state
+        run: |
+          sw_vers
+          csrutil status || true
+          osascript -l JavaScript -e 'ObjC.import("ApplicationServices"); "AXIsProcessTrusted=" + $.AXIsProcessTrusted()' || true
+          osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); "CGPreflightScreenCaptureAccess=" + $.CGPreflightScreenCaptureAccess()' || true
+          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            echo "== $db"
+            sudo sqlite3 "$db" "select service, client, auth_value from access where service in ('kTCCServiceAccessibility','kTCCServiceScreenCapture','kTCCServicePostEvent') order by service, client;" 2>&1 | head -60 || true
+          done
