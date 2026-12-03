@@ -406,6 +406,9 @@ async function runIn(name) {
     serviceWorkers: "allow",
     // Only the local Worker's self-signed certificate (WebKit runs on https).
     ignoreHTTPSErrors: SCHEME[name] === "https",
+    // This run's own handlers close the browser, stop the Worker and remove the folders.
+    handleSIGINT: false,
+    handleSIGTERM: false,
   });
   // Page loads that wait on the local Worker or a first install take longer on a busy machine.
   context.setDefaultNavigationTimeout(FIRST_INSTALL_TIMEOUT);

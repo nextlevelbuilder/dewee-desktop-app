@@ -92,6 +92,10 @@ jobs:
         run: |
           # Job control, so the background run gets SIGINT as from Ctrl+C rather than ignoring it.
           set -m
+          # The full runs above must have removed their own folders too.
+          before=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'dewee-pwa-*')
+          echo "folders before: ${before:-none}"
+          test -z "$before"
           node run.mjs --browsers chromium --out "$RUNNER_TEMP/pwa-update/interrupted" &
           run=$!
           for _ in $(seq 1 120); do
@@ -106,9 +110,9 @@ jobs:
           test "$code" -eq 130
           if (exec 3<>/dev/tcp/127.0.0.1/5173) 2>/dev/null; then echo "port 5173 is still in use"; exit 1; fi
           if pgrep -f workerd; then echo "workerd is still running"; exit 1; fi
-          leftovers=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'dewee-pwa-*' | wc -l)
-          echo "folders left: $leftovers"
-          test "$leftovers" -eq 0
+          leftovers=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'dewee-pwa-*')
+          echo "folders left: ${leftovers:-none}"
+          test -z "$leftovers"
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
