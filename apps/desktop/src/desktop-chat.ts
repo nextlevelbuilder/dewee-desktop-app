@@ -11,8 +11,10 @@ import {
   ClientError,
   type ClientMethod,
   chatErrorShape,
+  defineMessages,
   Emitter,
   type HistoryPage,
+  type Locale,
   mapAgents,
   mapSessionsPage,
   type RelayTurn,
@@ -23,6 +25,7 @@ import {
   relayPosition,
   SESSIONS_PAGE,
   takeFrame,
+  translate,
 } from "@dewee/core";
 import type { ClientRelay, StreamFrame } from "./desktop-session";
 
@@ -62,9 +65,17 @@ const noWorkspace = () =>
 
 const closedEarly = () => new ClientError("closed-early", { code: "UNAVAILABLE", message: "The server closed the answer early." });
 
+const messages = defineMessages({
+  en: {
+    notSent: "You switched accounts before this was sent, so Dewee didn't send it.",
+  },
+  vi: {
+    notSent: "Bạn đã chuyển tài khoản trước khi việc này được gửi, nên Dewee chưa gửi.",
+  },
+});
+
 /** The session changed while a send or stop waited for its workspace: nothing went out. */
-const accountChanged = () =>
-  new RpcError({ code: "ACCOUNT_CHANGED", message: "The account changed before this was sent. Nothing was sent." });
+const accountChanged = (locale: Locale) => new RpcError({ code: "ACCOUNT_CHANGED", message: translate(messages, locale, "notSent") });
 
 /**
  * Codes the host ends a turn with when its session changed. The turn says nothing more
@@ -118,9 +129,15 @@ export interface DesktopChat {
 
 /**
  * `session` is the session the WebView last saw; `refresh` asks the host for it again,
- * applying any change (and so cutting running turns) before it resolves.
+ * applying any change (and so cutting running turns) before it resolves. `locale` is the
+ * app's language, for the messages this module writes itself.
  */
-export function createDesktopChat(relay: ClientRelay, session: () => SignInSession, refresh: () => Promise<void>): DesktopChat {
+export function createDesktopChat(
+  relay: ClientRelay,
+  session: () => SignInSession,
+  refresh: () => Promise<void>,
+  locale: () => Locale = () => "en",
+): DesktopChat {
   const agentEvents = new Emitter<unknown>();
   const turns = new Set<{ cut: boolean }>();
   /** A workspace read for a session whose account has none, kept for that session. */
@@ -168,7 +185,7 @@ export function createDesktopChat(relay: ClientRelay, session: () => SignInSessi
   const sideEffectWorkspace = async (): Promise<string> => {
     const before = session();
     const id = await workspace();
-    if (session() !== before) throw accountChanged();
+    if (session() !== before) throw accountChanged(locale());
     return id;
   };
 

@@ -211,6 +211,19 @@ describe("history paging", () => {
     expect(classifyError(kept)).toMatchObject({ retryable: true, code: "UNAVAILABLE" });
   });
 
+  it("stops a kept-start read whose answer does not move forward", async () => {
+    const reads: string[] = [];
+    const read = async (cursor: string) => {
+      reads.push(cursor);
+      return cursor === HISTORY_PAST_END
+        ? { messages: [], next_cursor: "900" }
+        : { messages: [{ id: `m${cursor}`, role: "user", content: "x" }], next_cursor: cursor };
+    };
+    const page = await readHistory({ since: "10" }, read);
+    expect(reads).toEqual([HISTORY_PAST_END, "10"]);
+    expect(ids(page)).toEqual(["m10"]);
+  });
+
   it("refuses a position it never handed out, before any read", async () => {
     const log = followLog(500);
     for (const bad of ["abc", "-1", "1e3", "1.5", "", "1234567890"]) {

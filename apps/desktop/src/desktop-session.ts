@@ -409,7 +409,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     abort: (request) => relay("client_abort", { request }),
     stream: streamed,
   };
-  const conversation = createDesktopChat(clientRelay, () => current.session, sync);
+  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
   chat = conversation;
 
   const transport: Transport = {

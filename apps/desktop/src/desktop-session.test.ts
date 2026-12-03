@@ -734,13 +734,17 @@ describe("desktop chat over the relay", () => {
           answer = resolve;
         }),
     });
-    const { transport } = await createDesktopSession(host.bridge);
+    const { transport } = await createDesktopSession(host.bridge, () => "vi");
     const seen = agentEvents(transport);
     const pending = transport.request(method, args);
     await vi.waitFor(() => expect(host.calls.at(-1)?.command).toBe("client_workspaces"));
     host.emit(signedIn(2, { ...LAN, id: "dewee.acme.example|user_minh" }));
     answer({ workspaces: [{ id: "ws_acme", status: "ready" }] });
-    await expect(pending).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    // In the app's language, as the host's own account-change message is.
+    await expect(pending).rejects.toMatchObject({
+      code: "ACCOUNT_CHANGED",
+      message: "Bạn đã chuyển tài khoản trước khi việc này được gửi, nên Dewee chưa gửi.",
+    });
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session", "client_workspaces"]);
     expect(seen).toEqual([]);
   });
