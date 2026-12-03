@@ -1,0 +1,56 @@
+{
+  "desktop": "Default",
+  "env": {
+    "logical_cpus": 4,
+    "monitors": 1,
+    "os": "Microsoft Windows [Version 10.0.26100.33828]",
+    "primary_px": [
+      1024,
+      768
+    ]
+  },
+  "kill_path": {
+    "k1_terminate_job": {
+      "latency": {
+        "max_ms": 0.192,
+        "n": 20,
+        "p50_ms": 0.062,
+        "p95_ms": 0.099,
+        "p99_ms": 0.192
+      },
+      "max_processes_in_job": 2,
+      "survivors": 0,
+      "trials": 20
+    },
+    "k2_supervisor_death": {
+      "latency": {
+        "max_ms": 3.769,
+        "n": 40,
+        "p50_ms": 3.225,
+        "p95_ms": 3.622,
+        "p99_ms": 3.769
+      },
+      "max_processes_in_job": 3,
+      "provider_in_dying_job": true,
+      "survivors": 3,
+      "trials": 40,
+      "untracked_children_alive": 3
+    },
+    "k3_stdin_watchdog": {
+      "latency": {
+        "max_ms": 2.781,
+        "n": 10,
+        "p50_ms": 2.686,
+        "p95_ms": 2.781,
+        "p99_ms": 2.781
+      },
+      "max_processes_in_job": 1,
+      "survivors": 0,
+      "trials": 10
+    },
+    "passed": false,
+    "survivor_check": "every process id in the job (JobObjectBasicProcessIdList) after the kill; K2 also counts live children of those processes"
+  },
+  "provider": "native",
+  "started_us": 13440763554845454
+}

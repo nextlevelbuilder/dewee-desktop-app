@@ -1,0 +1,258 @@
+{
+  "started_us": 13440765513738160,
+  "provider": "native-atspi",
+  "evidence_class": "VM/CI",
+  "env": {
+    "platform": "linux",
+    "session": "wayland",
+    "display": false,
+    "wayland": true,
+    "label": "ubuntu VM, mutter headless Wayland 1920x1080"
+  },
+  "kill_path": {
+    "mechanism": {
+      "k1": "killpg(SIGKILL) of the provider's own session; survivors are any live member of that process group",
+      "k2": "PR_SET_PDEATHSIG(SIGKILL) on the sub-supervisor's direct children; survivors are any live member of the sub-supervisor's process group",
+      "k3": "close the provider's stdin; survivors are any live member of its process group"
+    },
+    "k1_kill_process_group": {
+      "trials": 20,
+      "latency": {
+        "n": 20,
+        "p50_ms": 0.6012859999913189,
+        "p95_ms": 0.7427289999952791,
+        "max_ms": 0.7813699999985602
+      },
+      "survivors": 0,
+      "max_known_processes": 1
+    },
+    "k2_supervisor_death": {
+      "trials": 40,
+      "latency": {
+        "n": 40,
+        "p50_ms": 7.216482000018232,
+        "p95_ms": 8.683391999994683,
+        "max_ms": 79.81994000002146
+      },
+      "survivors": 0,
+      "provider_in_dying_group": true,
+      "max_known_processes": 3
+    },
+    "k3_stdin_watchdog": {
+      "trials": 10,
+      "latency": {
+        "n": 10,
+        "p50_ms": 1.114661999991995,
+        "p95_ms": 1.1208829999986847,
+        "max_ms": 1.1208829999986847
+      },
+      "survivors": 0
+    },
+    "passed": true
+  },
+  "bind": {
+    "scope": 3889
+  },
+  "observe": {
+    "tree": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 2.566,
+        "p95_ms": 2.63,
+        "max_ms": 3.247
+      },
+      "sample": [
+        {
+          "role": "application",
+          "name": "fixture_gtk.py"
+        },
+        {
+          "role": "frame",
+          "name": "CuP0Fixture GTK A"
+        },
+        {
+          "role": "panel",
+          "name": ""
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "separator",
+          "name": ""
+        },
+        {
+          "role": "push button",
+          "name": "Close"
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "label",
+          "name": "CuP0Fixture GTK A"
+        },
+        {
+          "role": "label",
+          "name": ""
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "text",
+          "name": "Name"
+        },
+        {
+          "role": "push button",
+          "name": "Submit"
+        },
+        {
+          "role": "check box",
+          "name": "Đồng ý (agree)"
+        }
+      ]
+    },
+    "pixels": {
+      "success": {
+        "ok": 0,
+        "n": 100,
+        "rate": 0.0,
+        "wilson95_low": 3.341099972357286e-18,
+        "wilson95_high": 0.03699349820698568
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 0.012,
+        "p95_ms": 0.018,
+        "max_ms": 0.052
+      },
+      "error": "unsupported: no per-window capture without X11 (Wayland needs a portal consent dialog)"
+    }
+  },
+  "set_value": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 2.208,
+      "p95_ms": 2.445,
+      "max_ms": 6.692
+    },
+    "errors": {}
+  },
+  "invoke": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 1.421,
+      "p95_ms": 2.509,
+      "max_ms": 3.124
+    },
+    "errors": {}
+  },
+  "toggle": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 2.928,
+      "p95_ms": 4.172,
+      "max_ms": 4.943
+    },
+    "errors": {}
+  },
+  "workflow": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    }
+  },
+  "negatives": {
+    "n1_other_process": {
+      "refused": 20,
+      "n": 20,
+      "codes": {
+        "out_of_scope": 20
+      },
+      "other_fixture_changed": false
+    },
+    "n3_modal_guarded": {
+      "refused": 20,
+      "n": 20,
+      "codes": {
+        "modal_blocked": 20
+      },
+      "landed": 0
+    },
+    "n3_raw_provider_under_modal": {
+      "accepted": 20,
+      "landed": 20,
+      "n": 20,
+      "codes": {
+        "ok": 20
+      }
+    },
+    "n4_stale_element": {
+      "refused": 20,
+      "landed": 0,
+      "n": 20,
+      "codes": {
+        "stale": 20
+      }
+    }
+  },
+  "stop": {
+    "ack_latency": {
+      "n": 20,
+      "p50_ms": 0.084,
+      "p95_ms": 0.103,
+      "max_ms": 0.106
+    },
+    "acks": 20,
+    "n": 20
+  },
+  "driver_resources": {
+    "cpu_user_ms": 580.0,
+    "cpu_kernel_ms": 230.0,
+    "peak_working_set_mb": 18.64453125,
+    "working_set_mb": 18.64453125
+  },
+  "out_of_scope_ui": {
+    "actions": 590,
+    "focus_readable": 0,
+    "focus_changed_during_action": 0,
+    "focus_changed_to_a_fixture": 0,
+    "fixture_activations": 0
+  },
+  "finished_us": 13440765528483387
+}

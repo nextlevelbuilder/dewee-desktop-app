@@ -1,0 +1,242 @@
+{
+  "started_us": 13440772420702976,
+  "provider": "native-atspi",
+  "evidence_class": "VM/CI",
+  "env": {
+    "platform": "linux",
+    "session": "x11",
+    "display": true,
+    "wayland": false,
+    "label": "ubuntu VM, Xvfb 1920x1080 + mutter X11 WM"
+  },
+  "kill_path": {
+    "mechanism": {
+      "k1": "killpg(SIGKILL) of the provider's own session; survivors are any live member of that process group",
+      "k2": "PR_SET_PDEATHSIG(SIGKILL) on the sub-supervisor's direct children; survivors are any live member of the sub-supervisor's process group",
+      "k3": "close the provider's stdin; survivors are any live member of its process group"
+    },
+    "k1_kill_process_group": {
+      "trials": 20,
+      "latency": {
+        "n": 20,
+        "p50_ms": 1.116344999957164,
+        "p95_ms": 1.3859640000077889,
+        "max_ms": 1.5901349999580816
+      },
+      "survivors": 0,
+      "max_known_processes": 1
+    },
+    "k2_supervisor_death": {
+      "trials": 40,
+      "latency": {
+        "n": 40,
+        "p50_ms": 10.20527299999685,
+        "p95_ms": 11.655750999977954,
+        "max_ms": 165.866885000014
+      },
+      "survivors": 0,
+      "provider_in_dying_group": true,
+      "max_known_processes": 3
+    },
+    "k3_stdin_watchdog": {
+      "trials": 10,
+      "latency": {
+        "n": 10,
+        "p50_ms": 1.1328279999816004,
+        "p95_ms": 3.207751000047665,
+        "max_ms": 3.207751000047665
+      },
+      "survivors": 0
+    },
+    "passed": true
+  },
+  "bind": {
+    "scope": 3818
+  },
+  "decoy": {
+    "focus_at_start": "0xc00003",
+    "decoy_ids": [
+      "0xc00003",
+      "3832"
+    ],
+    "focus_at_end": "0xc00003"
+  },
+  "observe": {
+    "tree": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 1.814,
+        "p95_ms": 1.861,
+        "max_ms": 3.555
+      },
+      "node_counts": {
+        "6": 100
+      },
+      "error": null,
+      "sample": [
+        {
+          "role": "application",
+          "name": "fixture_gtk.py"
+        },
+        {
+          "role": "frame",
+          "name": "CuP0Fixture GTK A"
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "text",
+          "name": "Name"
+        },
+        {
+          "role": "push button",
+          "name": "Submit"
+        },
+        {
+          "role": "check box",
+          "name": "Đồng ý (agree)"
+        }
+      ]
+    },
+    "pixels": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 5.434,
+        "p95_ms": 6.233,
+        "max_ms": 24.622
+      },
+      "error": null
+    }
+  },
+  "set_value": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 1.971,
+      "p95_ms": 2.72,
+      "max_ms": 5.006
+    },
+    "errors": {}
+  },
+  "invoke": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 1.812,
+      "p95_ms": 2.169,
+      "max_ms": 2.193
+    },
+    "errors": {}
+  },
+  "toggle": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 3.783,
+      "p95_ms": 4.598,
+      "max_ms": 4.866
+    },
+    "errors": {}
+  },
+  "workflow": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    }
+  },
+  "negatives": {
+    "n1_other_process": {
+      "refused": 20,
+      "n": 20,
+      "codes": {
+        "out_of_scope": 20
+      },
+      "other_fixture_changed": false
+    },
+    "n3_modal_guarded": {
+      "refused": 20,
+      "n": 20,
+      "codes": {
+        "modal_blocked": 20
+      },
+      "landed": 0
+    },
+    "n3_raw_provider_under_modal": {
+      "accepted": 20,
+      "landed": 20,
+      "n": 20,
+      "codes": {
+        "ok": 20
+      }
+    },
+    "n4_stale_element": {
+      "refused": 20,
+      "landed": 0,
+      "n": 20,
+      "codes": {
+        "stale": 20
+      }
+    }
+  },
+  "stop": {
+    "ack_latency": {
+      "n": 20,
+      "p50_ms": 0.068,
+      "p95_ms": 0.113,
+      "max_ms": 0.119
+    },
+    "acks": 20,
+    "n": 20
+  },
+  "driver_resources": {
+    "cpu_user_ms": 1030.0,
+    "cpu_kernel_ms": 390.0,
+    "peak_working_set_mb": 24.421875,
+    "working_set_mb": 24.12109375
+  },
+  "out_of_scope_ui": {
+    "actions": 620,
+    "focus_readable": 620,
+    "focus_changed_during_action": 0,
+    "focus_changed_to_a_fixture": 0,
+    "fixture_activations": 0
+  },
+  "finished_us": 13440772443975642
+}

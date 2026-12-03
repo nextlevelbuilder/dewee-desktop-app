@@ -1,0 +1,189 @@
+{
+  "started_us": 13440765513529272,
+  "provider": "native-atspi",
+  "evidence_class": "VM/CI",
+  "env": {
+    "platform": "linux",
+    "session": "x11",
+    "display": true,
+    "wayland": false,
+    "label": "ubuntu VM, Xvfb 1920x1080 + mutter X11 WM"
+  },
+  "bind": {
+    "scope": 5027
+  },
+  "observe": {
+    "tree": {
+      "success": {
+        "ok": 30,
+        "n": 30,
+        "rate": 1.0,
+        "wilson95_low": 0.8864866068260312,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 30,
+        "p50_ms": 13.611,
+        "p95_ms": 16.206,
+        "max_ms": 19.42
+      },
+      "sample": [
+        {
+          "role": "application",
+          "name": "fixture_gtk.py"
+        },
+        {
+          "role": "frame",
+          "name": "CuP0Fixture GTK A"
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "text",
+          "name": "Name"
+        },
+        {
+          "role": "push button",
+          "name": "Submit"
+        },
+        {
+          "role": "check box",
+          "name": "Đồng ý (agree)"
+        }
+      ]
+    },
+    "pixels": {
+      "success": {
+        "ok": 30,
+        "n": 30,
+        "rate": 1.0,
+        "wilson95_low": 0.8864866068260312,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 30,
+        "p50_ms": 10.683,
+        "p95_ms": 11.881,
+        "max_ms": 59.47
+      },
+      "error": null
+    }
+  },
+  "set_value": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 30,
+      "p50_ms": 12.354,
+      "p95_ms": 13.618,
+      "max_ms": 14.547
+    },
+    "errors": {}
+  },
+  "invoke": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 30,
+      "p50_ms": 14.191,
+      "p95_ms": 14.67,
+      "max_ms": 15.082
+    },
+    "errors": {}
+  },
+  "toggle": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 30,
+      "p50_ms": 27.03,
+      "p95_ms": 33.151,
+      "max_ms": 35.467
+    },
+    "errors": {}
+  },
+  "workflow": {
+    "success": {
+      "ok": 9,
+      "n": 9,
+      "rate": 1.0,
+      "wilson95_low": 0.700854951580456,
+      "wilson95_high": 1.0
+    }
+  },
+  "negatives": {
+    "n1_other_process": {
+      "refused": 6,
+      "n": 6,
+      "codes": {
+        "out_of_scope": 6
+      },
+      "other_fixture_changed": false
+    },
+    "n3_modal_guarded": {
+      "refused": 6,
+      "n": 6,
+      "codes": {
+        "modal_blocked": 6
+      },
+      "landed": 0
+    },
+    "n3_raw_provider_under_modal": {
+      "accepted": 6,
+      "landed": 6,
+      "n": 6,
+      "codes": {
+        "ok": 6
+      }
+    },
+    "n4_stale_element": {
+      "refused": 6,
+      "landed": 0,
+      "n": 6,
+      "codes": {
+        "stale": 6
+      }
+    }
+  },
+  "stop": {
+    "ack_latency": {
+      "n": 6,
+      "p50_ms": 0.17,
+      "p95_ms": 0.72,
+      "max_ms": 0.72
+    },
+    "acks": 6,
+    "n": 6
+  },
+  "driver_resources": {
+    "cpu_user_ms": 420.0,
+    "cpu_kernel_ms": 440.0,
+    "peak_working_set_mb": 23.734375,
+    "working_set_mb": 23.55078125
+  },
+  "out_of_scope_ui": {
+    "actions": 177,
+    "focus_readable": 177,
+    "focus_changed_during_action": 0,
+    "focus_changed_to_a_fixture": 0,
+    "fixture_activations": 0
+  },
+  "finished_us": 13440765524940103
+}

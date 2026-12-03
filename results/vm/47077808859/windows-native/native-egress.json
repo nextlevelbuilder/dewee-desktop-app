@@ -1,0 +1,263 @@
+{
+  "method": "ETW kernel session: Kernel-Process (starts), Kernel-Network (TCP/UDP send/recv/connect/accept with owning pid), DNS-Client (queries with caller pid), for the whole run",
+  "positive_control": {
+    "image": "curl.exe",
+    "offbox_events": 8,
+    "dns_queries": "example.com",
+    "passed": true
+  },
+  "counts": {
+    "process_starts": 955,
+    "network_events": 689,
+    "dns_events": 52,
+    "unattributed_network_events": 681
+  },
+  "spike_images": {
+    "cua-driver.exe": {
+      "processes_started": 0,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "cua_adapter.exe": {
+      "processes_started": 0,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "driver.exe": {
+      "processes_started": 214,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "harness.exe": {
+      "processes_started": 126,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "fixture.exe": {
+      "processes_started": 184,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "cover.exe": {
+      "processes_started": 6,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "fixture-wpf.exe": {
+      "processes_started": 0,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "fixture-winui.exe": {
+      "processes_started": 0,
+      "offbox_events": 0,
+      "dns_queries": null,
+      "loopback_events": 0
+    },
+    "electron.exe": {
+      "processes_started": 3,
+      "offbox_events": 0,
+      "dns_queries": "wpad",
+      "loopback_events": 0
+    }
+  },
+  "per_image": {
+    "(started before trace) pid 2056": {
+      "pids": [
+        2056
+      ],
+      "loopback_events": 0,
+      "offbox_events": 18,
+      "offbox_endpoints": [
+        "1090519306:19943",
+        "1090519306:59593",
+        "276905896:13568"
+      ],
+      "dns_queries": [
+        "crls.ssl.com",
+        "example.com",
+        "hosted-compute-request-orchestrator-gccus02-02.githubapp.com",
+        "hosted-compute-watchdog-gccus02-02.githubapp.com",
+        "mobile.events.data.microsoft.com",
+        "wpad.ezxf0xg1watetemwlrb2yb54qc.cx.internal.cloudapp.net"
+      ]
+    },
+    "(started before trace) pid 2272": {
+      "pids": [
+        2272
+      ],
+      "loopback_events": 0,
+      "offbox_events": 35,
+      "offbox_endpoints": [
+        "393302668:47873",
+        "410014348:47873",
+        "410145420:47873"
+      ],
+      "dns_queries": [
+        "hosted-compute-request-orchestrator-gccus02-02.githubapp.com"
+      ]
+    },
+    "(started before trace) pid 2788": {
+      "pids": [
+        2788
+      ],
+      "loopback_events": 0,
+      "offbox_events": 14,
+      "offbox_endpoints": [
+        "2247006026:47873"
+      ],
+      "dns_queries": [
+        "mobile.events.data.microsoft.com"
+      ]
+    },
+    "(started before trace) pid 2796": {
+      "pids": [
+        2796
+      ],
+      "loopback_events": 0,
+      "offbox_events": 1,
+      "offbox_endpoints": [
+        "3994137140:47873"
+      ],
+      "dns_queries": []
+    },
+    "(started before trace) pid 3684": {
+      "pids": [
+        3684
+      ],
+      "loopback_events": 0,
+      "offbox_events": 105,
+      "offbox_endpoints": [
+        "1770149140:47873",
+        "2706085433:47873",
+        "359813772:47873",
+        "376590988:47873"
+      ],
+      "dns_queries": []
+    },
+    "(started before trace) pid 3776": {
+      "pids": [
+        3776
+      ],
+      "loopback_events": 0,
+      "offbox_events": 6,
+      "offbox_endpoints": [
+        "1090519306:31488",
+        "1255620008:31488"
+      ],
+      "dns_queries": []
+    },
+    "(started before trace) pid 4044": {
+      "pids": [
+        4044
+      ],
+      "loopback_events": 0,
+      "offbox_events": 432,
+      "offbox_endpoints": [
+        "276905896:20480",
+        "276905896:3711",
+        "4272553641:20480"
+      ],
+      "dns_queries": []
+    },
+    "(started before trace) pid 4784": {
+      "pids": [
+        4784
+      ],
+      "loopback_events": 0,
+      "offbox_events": 16,
+      "offbox_endpoints": [
+        "410145420:47873"
+      ],
+      "dns_queries": [
+        "hosted-compute-watchdog-gccus02-02.githubapp.com"
+      ]
+    },
+    "(started before trace) pid 6672": {
+      "pids": [
+        6672
+      ],
+      "loopback_events": 0,
+      "offbox_events": 11,
+      "offbox_endpoints": [
+        "1936567190:47873",
+        "2363087383:47873",
+        "2669742871:20480",
+        "43445268:47873"
+      ],
+      "dns_queries": []
+    },
+    "(started before trace) pid 7880": {
+      "pids": [
+        7880
+      ],
+      "loopback_events": 0,
+      "offbox_events": 12,
+      "offbox_endpoints": [
+        "1770149140:47873"
+      ],
+      "dns_queries": []
+    },
+    "(started before trace) pid 964": {
+      "pids": [
+        964
+      ],
+      "loopback_events": 0,
+      "offbox_events": 8,
+      "offbox_endpoints": [
+        "156019459:20480"
+      ],
+      "dns_queries": [
+        "crls.ssl.com"
+      ]
+    },
+    "(started before trace) pid 996": {
+      "pids": [
+        996
+      ],
+      "loopback_events": 0,
+      "offbox_events": 23,
+      "offbox_endpoints": [
+        "276905896:20480",
+        "276905896:3711",
+        "4272553641:20480"
+      ],
+      "dns_queries": []
+    },
+    "curl.exe": {
+      "pids": [
+        3096
+      ],
+      "loopback_events": 0,
+      "offbox_events": 8,
+      "offbox_endpoints": [
+        "2585203816:47873"
+      ],
+      "dns_queries": [
+        "example.com"
+      ]
+    },
+    "electron.exe": {
+      "pids": [
+        9012
+      ],
+      "loopback_events": 0,
+      "offbox_events": 0,
+      "offbox_endpoints": [],
+      "dns_queries": [
+        "wpad"
+      ]
+    }
+  },
+  "caveats": [
+    "pids are mapped to the image of the last process start seen with that pid",
+    "DNS resolved by the DNS Client service on behalf of a process is attributed to the caller only when the event carries the caller pid"
+  ]
+}

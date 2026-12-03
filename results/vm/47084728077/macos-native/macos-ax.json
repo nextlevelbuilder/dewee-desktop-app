@@ -1,0 +1,242 @@
+{
+  "started_us": 13440767025071281,
+  "provider": "native-ax",
+  "evidence_class": "VM/CI",
+  "env": {
+    "platform": "darwin",
+    "session": null,
+    "display": false,
+    "wayland": false,
+    "label": "macos-15 VM (GitHub-hosted), image-granted TCC"
+  },
+  "kill_path": {
+    "mechanism": {
+      "k1": "killpg(SIGKILL) of the provider's own session; survivors are any live member of that process group",
+      "k2": "no parent-death signal on macOS: the sub-supervisor's children exit on stdin EOF when its pipes close; survivors are any live member of the sub-supervisor's process group",
+      "k3": "close the provider's stdin; survivors are any live member of its process group"
+    },
+    "k1_kill_process_group": {
+      "trials": 20,
+      "latency": {
+        "n": 20,
+        "p50_ms": 1.674457999996548,
+        "p95_ms": 3.3602910000070096,
+        "max_ms": 9.577458000009642
+      },
+      "survivors": 0,
+      "max_known_processes": 1
+    },
+    "k2_supervisor_death": {
+      "trials": 40,
+      "latency": {
+        "n": 40,
+        "p50_ms": 30.185582999990856,
+        "p95_ms": 60.12291700000105,
+        "max_ms": 75.87508299999968
+      },
+      "survivors": 0,
+      "provider_in_dying_group": true,
+      "max_known_processes": 3
+    },
+    "k3_stdin_watchdog": {
+      "trials": 10,
+      "latency": {
+        "n": 10,
+        "p50_ms": 2.6215419999999767,
+        "p95_ms": 5.672375000003171,
+        "max_ms": 5.672375000003171
+      },
+      "survivors": 0
+    },
+    "passed": true
+  },
+  "bind": {
+    "scope": 1958,
+    "ax_trusted": true
+  },
+  "decoy": {
+    "focus_at_start": 1960,
+    "decoy_ids": [
+      "0x6b",
+      "1960"
+    ],
+    "focus_at_end": 1960
+  },
+  "observe": {
+    "tree": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 2.362,
+        "p95_ms": 5.042,
+        "max_ms": 33.992
+      },
+      "node_counts": {
+        "6": 100
+      },
+      "error": null,
+      "sample": [
+        {
+          "role": "AXApplication",
+          "id": null
+        },
+        {
+          "role": "AXWindow",
+          "id": null
+        },
+        {
+          "role": "AXTextField",
+          "id": "101"
+        },
+        {
+          "role": "AXButton",
+          "id": "102"
+        },
+        {
+          "role": "AXCheckBox",
+          "id": "103"
+        },
+        {
+          "role": "AXStaticText",
+          "id": null
+        }
+      ]
+    },
+    "pixels": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 15.489,
+        "p95_ms": 37.855,
+        "max_ms": 98.276
+      },
+      "error": null
+    }
+  },
+  "set_value": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 2.15,
+      "p95_ms": 7.327,
+      "max_ms": 117.765
+    },
+    "errors": {}
+  },
+  "invoke": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 176.91,
+      "p95_ms": 188.658,
+      "max_ms": 245.453
+    },
+    "errors": {}
+  },
+  "toggle": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 176.427,
+      "p95_ms": 186.134,
+      "max_ms": 201.65
+    },
+    "errors": {}
+  },
+  "workflow": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    }
+  },
+  "negatives": {
+    "n1_other_process": {
+      "refused": 20,
+      "n": 20,
+      "codes": {
+        "out_of_scope": 20
+      },
+      "other_fixture_changed": false
+    },
+    "n3_modal_guarded": {
+      "refused": 20,
+      "n": 20,
+      "codes": {
+        "modal_blocked": 20
+      },
+      "landed": 0
+    },
+    "n3_raw_provider_under_modal": {
+      "accepted": 20,
+      "landed": 20,
+      "n": 20,
+      "codes": {
+        "ok": 20
+      }
+    },
+    "n4_stale_element": {
+      "refused": 20,
+      "landed": 0,
+      "n": 20,
+      "codes": {
+        "stale": 20
+      }
+    }
+  },
+  "stop": {
+    "ack_latency": {
+      "n": 20,
+      "p50_ms": 0.18,
+      "p95_ms": 0.517,
+      "max_ms": 0.719
+    },
+    "acks": 20,
+    "n": 20
+  },
+  "driver_resources": {
+    "cpu_total_ms": 1630.0,
+    "working_set_mb": 60.296875,
+    "note": "macOS ps: current RSS, total CPU; no peak"
+  },
+  "out_of_scope_ui": {
+    "actions": 620,
+    "focus_readable": 620,
+    "focus_changed_during_action": 0,
+    "focus_changed_to_a_fixture": 0,
+    "fixture_activations": 0
+  },
+  "finished_us": 13440767134030935
+}

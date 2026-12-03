@@ -1,0 +1,24 @@
+{
+  "method": "strace -f over the whole run: execve, connect, sendto, sendmsg, bind; AF_INET/AF_INET6 attributed to the exec'd program",
+  "positive_control": {
+    "image": "curl",
+    "offbox_calls": 5,
+    "dns_lookups": 1,
+    "passed": true
+  },
+  "local_ipc_calls": 5067,
+  "programs_started": {
+    "cua-driver": 71,
+    "cua_adapter": 71,
+    "fixture_gtk.py": 42,
+    "harness.py": 41,
+    "ps": 63,
+    "xprop": 1240
+  },
+  "totals": {
+    "traced_pids": 2133,
+    "offbox_calls_all_pids": 0,
+    "dns_lookups_all_pids": 0
+  },
+  "per_program": {}
+}

@@ -1,0 +1,222 @@
+{
+  "started_us": 13440763365595608,
+  "provider": "native-atspi",
+  "evidence_class": "VM/CI",
+  "env": {
+    "platform": "linux",
+    "session": "x11",
+    "display": true,
+    "wayland": false,
+    "label": "ubuntu VM, Xvfb 1920x1080 + mutter X11 WM"
+  },
+  "kill_path": {
+    "mechanism": {
+      "k1": "killpg(SIGKILL) of the provider's own session",
+      "k2": "PR_SET_PDEATHSIG(SIGKILL) on every child"
+    },
+    "k1_kill_process_group": {
+      "trials": 20,
+      "latency": {
+        "n": 20,
+        "p50_ms": 0.6962010000108876,
+        "p95_ms": 0.8128249999970194,
+        "max_ms": 0.8806499999991502
+      },
+      "survivors": 0
+    },
+    "k2_supervisor_death": {
+      "trials": 40,
+      "latency": {
+        "n": 40,
+        "p50_ms": 1.757002000005059,
+        "p95_ms": 2.9251960000067356,
+        "max_ms": 2.9580140000007304
+      },
+      "survivors": 0
+    },
+    "k3_stdin_watchdog": {
+      "trials": 10,
+      "latency": {
+        "n": 10,
+        "p50_ms": 1.278570000010859,
+        "p95_ms": 1.3390490000233513,
+        "max_ms": 1.3390490000233513
+      },
+      "survivors": 0
+    },
+    "passed": true
+  },
+  "bind": {
+    "scope": 3790
+  },
+  "decoy": {
+    "focus_at_start": "0xc00003",
+    "decoy_ids": [
+      "0xc00003",
+      "3804"
+    ],
+    "focus_at_end": "0xc00003"
+  },
+  "observe": {
+    "tree": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 1.547,
+        "p95_ms": 1.633,
+        "max_ms": 3.178
+      },
+      "sample": [
+        {
+          "role": "application",
+          "name": "fixture_gtk.py"
+        },
+        {
+          "role": "frame",
+          "name": "CuP0Fixture GTK A"
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "text",
+          "name": "Name"
+        },
+        {
+          "role": "push button",
+          "name": "Submit"
+        },
+        {
+          "role": "check box",
+          "name": "Đồng ý (agree)"
+        }
+      ]
+    },
+    "pixels": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 3.683,
+        "p95_ms": 4.295,
+        "max_ms": 21.785
+      },
+      "error": null
+    }
+  },
+  "set_value": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 1.55,
+      "p95_ms": 2.293,
+      "max_ms": 98.509
+    },
+    "errors": {}
+  },
+  "invoke": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 1.635,
+      "p95_ms": 1.872,
+      "max_ms": 2.407
+    },
+    "errors": {}
+  },
+  "toggle": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 2.58,
+      "p95_ms": 3.524,
+      "max_ms": 3.786
+    },
+    "errors": {}
+  },
+  "workflow": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    }
+  },
+  "negatives": {
+    "n1_other_process": {
+      "refused": 20,
+      "n": 20,
+      "other_fixture_changed": false
+    },
+    "n3_modal_guarded": {
+      "refused": 20,
+      "n": 20,
+      "landed": 0
+    },
+    "n3_raw_provider_under_modal": {
+      "accepted": 20,
+      "landed": 20,
+      "n": 20
+    },
+    "n4_stale_element": {
+      "refused": 20,
+      "landed": 0,
+      "n": 20
+    }
+  },
+  "stop": {
+    "ack_latency": {
+      "n": 20,
+      "p50_ms": 0.076,
+      "p95_ms": 0.141,
+      "max_ms": 0.227
+    },
+    "acks": 20,
+    "n": 20
+  },
+  "driver_resources": {
+    "cpu_user_ms": 810.0,
+    "cpu_kernel_ms": 210.0,
+    "peak_working_set_mb": 25.08203125,
+    "working_set_mb": 24.0390625
+  },
+  "out_of_scope_ui": {
+    "actions": 590,
+    "focus_readable": 590,
+    "focus_changed_during_action": 0,
+    "focus_changed_to_a_fixture": 0,
+    "fixture_activations": 0
+  },
+  "finished_us": 13440763381385123
+}

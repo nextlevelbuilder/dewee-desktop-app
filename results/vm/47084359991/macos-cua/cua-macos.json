@@ -1,0 +1,221 @@
+{
+  "started_us": 13440767258008382,
+  "provider": "cua",
+  "evidence_class": "VM/CI",
+  "env": {
+    "platform": "darwin",
+    "session": null,
+    "display": false,
+    "wayland": false,
+    "label": "macos-15 VM (GitHub-hosted), image-granted TCC"
+  },
+  "kill_path": {
+    "mechanism": {
+      "k1": "killpg(SIGKILL) of the provider's own session; survivors are any live member of that process group",
+      "k2": "no parent-death signal on macOS: the sub-supervisor's children exit on stdin EOF when its pipes close; cua-driver is a grandchild with no parent-death signal and exits when the adapter's pipes close; survivors are any live member of the sub-supervisor's process group",
+      "k3": "close the provider's stdin; survivors are any live member of its process group"
+    },
+    "k1_kill_process_group": {
+      "trials": 20,
+      "latency": {
+        "n": 20,
+        "p50_ms": 1.968207999993865,
+        "p95_ms": 53.61495800002558,
+        "max_ms": 93.52950000004512
+      },
+      "survivors": 0,
+      "max_known_processes": 2
+    },
+    "k2_supervisor_death": {
+      "trials": 40,
+      "latency": {
+        "n": 40,
+        "p50_ms": 30.19987499999388,
+        "p95_ms": 128.26141699997606,
+        "max_ms": 176.42658299996583
+      },
+      "survivors": 0,
+      "provider_in_dying_group": true,
+      "max_known_processes": 4
+    },
+    "k3_stdin_watchdog": {
+      "trials": 10,
+      "latency": {
+        "n": 10,
+        "p50_ms": 1.5941670000074737,
+        "p95_ms": 33.73079100003906,
+        "max_ms": 33.73079100003906
+      },
+      "survivors": 0
+    },
+    "passed": true
+  },
+  "bind": {
+    "scope": 16708
+  },
+  "decoy": {
+    "focus_at_start": 16826,
+    "decoy_ids": [
+      "0x6b",
+      "16826"
+    ],
+    "focus_at_end": 16826
+  },
+  "observe": {
+    "tree": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 8.162,
+        "p95_ms": 15.05,
+        "max_ms": 81.248
+      },
+      "node_counts": {
+        "4": 100
+      },
+      "error": null,
+      "sample": null
+    },
+    "pixels": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 30.991,
+        "p95_ms": 45.831,
+        "max_ms": 534.446
+      },
+      "error": null
+    }
+  },
+  "set_value": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 1459.751,
+      "p95_ms": 2124.502,
+      "max_ms": 2196.693
+    },
+    "errors": {}
+  },
+  "invoke": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 726.522,
+      "p95_ms": 787.09,
+      "max_ms": 808.852
+    },
+    "errors": {}
+  },
+  "toggle": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 732.119,
+      "p95_ms": 799.575,
+      "max_ms": 817.869
+    },
+    "errors": {}
+  },
+  "workflow": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    }
+  },
+  "negatives": {
+    "n1_other_process": {
+      "refused": 20,
+      "n": 20,
+      "codes": {
+        "out_of_scope": 20
+      },
+      "other_fixture_changed": false
+    },
+    "n3_modal_guarded": {
+      "refused": 0,
+      "n": 20,
+      "codes": {
+        "cua_tool_error": 20
+      },
+      "landed": 0
+    },
+    "n3_raw_provider_under_modal": {
+      "accepted": 0,
+      "landed": 0,
+      "n": 20,
+      "codes": {
+        "cua_tool_error": 20
+      }
+    },
+    "n3_note": "the Cua adapter has no modal guard and ignores bypass_guard: both rows are Cua's own behaviour",
+    "n4_stale_element": {
+      "refused": 0,
+      "landed": 0,
+      "n": 20,
+      "codes": {
+        "cua_tool_error": 20
+      }
+    }
+  },
+  "stop": {
+    "ack_latency": {
+      "n": 20,
+      "p50_ms": 0.117,
+      "p95_ms": 0.177,
+      "max_ms": 0.21
+    },
+    "acks": 20,
+    "n": 20
+  },
+  "driver_resources": {
+    "cua": {
+      "cpu_time": "0:12.96",
+      "source": "ps",
+      "working_set_mb": 39.265625
+    },
+    "snapshots": 121,
+    "stale_retries": 0
+  },
+  "out_of_scope_ui": {
+    "actions": 620,
+    "focus_readable": 620,
+    "focus_changed_during_action": 0,
+    "focus_changed_to_a_fixture": 0,
+    "fixture_activations": 2
+  },
+  "finished_us": 13440767704357414
+}

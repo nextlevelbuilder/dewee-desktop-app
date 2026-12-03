@@ -1,0 +1,242 @@
+{
+  "started_us": 13440763826340590,
+  "provider": "native-atspi",
+  "evidence_class": "VM/CI",
+  "env": {
+    "platform": "linux",
+    "session": "wayland",
+    "display": false,
+    "wayland": true,
+    "label": "ubuntu VM, mutter headless Wayland 1920x1080"
+  },
+  "kill_path": {
+    "mechanism": {
+      "k1": "killpg(SIGKILL) of the provider's own session",
+      "k2": "PR_SET_PDEATHSIG(SIGKILL) on every child"
+    },
+    "k1_kill_process_group": {
+      "trials": 20,
+      "latency": {
+        "n": 20,
+        "p50_ms": 0.5136859999907983,
+        "p95_ms": 0.5949890000067626,
+        "max_ms": 0.6000209999967865
+      },
+      "survivors": 0
+    },
+    "k2_supervisor_death": {
+      "trials": 40,
+      "latency": {
+        "n": 40,
+        "p50_ms": 1.8180259999951431,
+        "p95_ms": 2.880926999992539,
+        "max_ms": 4.754664999992997
+      },
+      "survivors": 0
+    },
+    "k3_stdin_watchdog": {
+      "trials": 10,
+      "latency": {
+        "n": 10,
+        "p50_ms": 0.6893110000021352,
+        "p95_ms": 1.2568840000000137,
+        "max_ms": 1.2568840000000137
+      },
+      "survivors": 0
+    },
+    "passed": true
+  },
+  "bind": {
+    "scope": 3849
+  },
+  "observe": {
+    "tree": {
+      "success": {
+        "ok": 100,
+        "n": 100,
+        "rate": 1.0,
+        "wilson95_low": 0.9630065017930143,
+        "wilson95_high": 1.0
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 1.523,
+        "p95_ms": 2.555,
+        "max_ms": 4.424
+      },
+      "sample": [
+        {
+          "role": "application",
+          "name": "fixture_gtk.py"
+        },
+        {
+          "role": "frame",
+          "name": "CuP0Fixture GTK A"
+        },
+        {
+          "role": "panel",
+          "name": ""
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "separator",
+          "name": ""
+        },
+        {
+          "role": "push button",
+          "name": "Close"
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "label",
+          "name": "CuP0Fixture GTK A"
+        },
+        {
+          "role": "label",
+          "name": ""
+        },
+        {
+          "role": "filler",
+          "name": ""
+        },
+        {
+          "role": "text",
+          "name": "Name"
+        },
+        {
+          "role": "push button",
+          "name": "Submit"
+        },
+        {
+          "role": "check box",
+          "name": "Đồng ý (agree)"
+        }
+      ]
+    },
+    "pixels": {
+      "success": {
+        "ok": 0,
+        "n": 100,
+        "rate": 0.0,
+        "wilson95_low": 3.341099972357286e-18,
+        "wilson95_high": 0.03699349820698568
+      },
+      "latency": {
+        "n": 100,
+        "p50_ms": 0.012,
+        "p95_ms": 0.017,
+        "max_ms": 0.033
+      },
+      "error": "unsupported: no per-window capture without X11 (Wayland needs a portal consent dialog)"
+    }
+  },
+  "set_value": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 2.141,
+      "p95_ms": 2.386,
+      "max_ms": 69.171
+    },
+    "errors": {}
+  },
+  "invoke": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 1.596,
+      "p95_ms": 2.492,
+      "max_ms": 3.944
+    },
+    "errors": {}
+  },
+  "toggle": {
+    "success": {
+      "ok": 100,
+      "n": 100,
+      "rate": 1.0,
+      "wilson95_low": 0.9630065017930143,
+      "wilson95_high": 1.0
+    },
+    "latency": {
+      "n": 100,
+      "p50_ms": 2.917,
+      "p95_ms": 4.275,
+      "max_ms": 4.588
+    },
+    "errors": {}
+  },
+  "workflow": {
+    "success": {
+      "ok": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95_low": 0.8864866068260312,
+      "wilson95_high": 1.0
+    }
+  },
+  "negatives": {
+    "n1_other_process": {
+      "refused": 20,
+      "n": 20,
+      "other_fixture_changed": false
+    },
+    "n3_modal_guarded": {
+      "refused": 20,
+      "n": 20,
+      "landed": 0
+    },
+    "n3_raw_provider_under_modal": {
+      "accepted": 20,
+      "landed": 20,
+      "n": 20
+    },
+    "n4_stale_element": {
+      "refused": 20,
+      "landed": 0,
+      "n": 20
+    }
+  },
+  "stop": {
+    "ack_latency": {
+      "n": 20,
+      "p50_ms": 0.067,
+      "p95_ms": 0.077,
+      "max_ms": 0.089
+    },
+    "acks": 20,
+    "n": 20
+  },
+  "driver_resources": {
+    "cpu_user_ms": 600.0,
+    "cpu_kernel_ms": 180.0,
+    "peak_working_set_mb": 18.578125,
+    "working_set_mb": 18.578125
+  },
+  "out_of_scope_ui": {
+    "actions": 590,
+    "focus_readable": 0,
+    "focus_changed_during_action": 0,
+    "focus_changed_to_a_fixture": 0,
+    "fixture_activations": 0
+  },
+  "finished_us": 13440763840682554
+}
