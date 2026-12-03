@@ -198,12 +198,35 @@ pub struct ServerPreset {
 impl ServerPreset {
     fn new(origin: &str) -> Option<Self> {
         let issuer = Issuer::parse(origin).ok()?;
-        let host = issuer.as_str().strip_prefix("https://")?.to_string();
+        let host = display_host(issuer.as_str().strip_prefix("https://")?);
         Some(Self {
             origin: issuer.as_str().to_string(),
             host,
             cloud: issuer.is_cloud(),
         })
+    }
+}
+
+/// `host[:port]` as the person reads it: an internationalized name in Unicode rather than
+/// punycode. A name that does not convert, and an IP address, stay as they are.
+fn display_host(host_port: &str) -> String {
+    // A bracketed IPv6 address has colons of its own; only a name can be punycode.
+    if host_port.starts_with('[') {
+        return host_port.to_string();
+    }
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (host_port, None),
+    };
+    let (unicode, result) = idna::domain_to_unicode(host);
+    let host = if result.is_ok() {
+        unicode
+    } else {
+        host.to_string()
+    };
+    match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
     }
 }
 
@@ -881,6 +904,19 @@ mod tests {
     }
     fn issuer(origin: &str) -> Issuer {
         Issuer::parse(origin).unwrap()
+    }
+
+    #[test]
+    fn an_internationalized_preset_is_shown_in_unicode_and_stored_in_punycode() {
+        let preset = ServerPreset::new("https://Bücher.example:8443").unwrap();
+        assert_eq!(preset.origin, "https://xn--bcher-kva.example:8443");
+        assert_eq!(preset.host, "bücher.example:8443");
+        let preset = ServerPreset::new("https://xn--bcher-kva.example").unwrap();
+        assert_eq!(preset.host, "bücher.example");
+        // Plain names and addresses are unchanged.
+        assert_eq!(display_host("chat.example.com"), "chat.example.com");
+        assert_eq!(display_host("10.0.0.5:8443"), "10.0.0.5:8443");
+        assert_eq!(display_host("[::1]:8443"), "[::1]:8443");
     }
 
     #[test]

@@ -45,8 +45,9 @@ export function useNoticeText() {
 export function useErrorText() {
   const t = useT(loginMessages);
   const store = useStoreName();
+  const managed = useRuntime().managedServer;
   // The server the organization allows, not the one the person tried.
-  const allowed = lockedServer(useRuntime().managedServer);
+  const allowed = lockedServer(managed);
   return (error: SignInError, host: string | null, server?: ServerInfo | null): string => {
     switch (error) {
       case "invalid-address":
@@ -70,7 +71,9 @@ export function useErrorText() {
       case "local-check":
         return t("errLocalCheck");
       case "managed-server":
-        return allowed ? t("errManagedServer", { host: allowed.host }) : t("errManagedServerNone");
+        if (allowed) return t("errManagedServer", { host: allowed.host });
+        // Without the host's answer, say only that the server is not allowed.
+        return managed?.state === "invalid" ? t("errManagedServerNone") : t("errManagedServerUnknown");
       case "failed":
         return t("errFailed");
     }

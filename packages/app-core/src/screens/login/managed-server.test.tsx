@@ -133,10 +133,24 @@ describe("a locked preset", () => {
     expect(switchTo).not.toHaveBeenCalled();
   });
 
-  it("is shown in Vietnamese", () => {
-    renderLogin(locked(), undefined, { locale: "vi" });
+  it("is shown in Vietnamese", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { adapter } = createFakeAdapter({
+      begin: async () => {
+        throw new SignInFailure("managed-server");
+      },
+    });
+    renderLogin(locked({ restoreSkipped: "https://other.example" }), adapter, { locale: "vi" });
     expect(screen.getByText(loginMessages.vi.presetLabel)).toBeTruthy();
     expect(screen.getByText(loginMessages.vi.presetLocked)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Bạn đã đăng nhập vào other.example, máy chủ mà tổ chức của bạn không cho phép dùng trên máy tính này. Tài khoản đó vẫn được giữ lại, nhưng bạn cần đăng nhập vào chat.corp.example:8443.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText(loginMessages.vi.continue));
+    await settle();
+    expect(screen.getByText("Tổ chức của bạn chỉ cho phép dùng chat.corp.example:8443 trên máy tính này.")).toBeTruthy();
   });
 });
 
@@ -160,6 +174,23 @@ describe("a policy that cannot be used", () => {
     expect(screen.getByText(loginMessages.en.accountLockedNone)).toBeTruthy();
     fireEvent.click(blocked);
     expect(switchTo).not.toHaveBeenCalled();
+  });
+
+  it("tells the administrator why in Vietnamese", () => {
+    renderLogin(invalid({ restoreSkipped: "https://other.example" }), undefined, { locale: "vi" });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(loginMessages.vi.policyInvalidTitle);
+    expect(alert.textContent).toContain(loginMessages.vi.policyInvalidBody);
+    expect(alert.textContent).toContain(
+      'Dành cho quản trị viên IT: unknown setting "LockSever" (từ HKLM\\SOFTWARE\\Policies\\Dewee\\Desktop).',
+    );
+    expect(alert.textContent).toContain("Xem chi tiết trong C:\\Users\\me\\AppData\\Local\\sh.dewee.desktop\\logs\\desktop.log.");
+    expect(screen.queryByText(loginMessages.en.policyInvalidTitle)).toBeNull();
+    expect(
+      screen.getByText(
+        "Bạn đã đăng nhập vào other.example. Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên tài khoản đó vẫn được giữ lại nhưng chưa được mở.",
+      ),
+    ).toBeTruthy();
   });
 
   it("names no log when the host has none", () => {
@@ -197,6 +228,20 @@ describe("no policy", () => {
     expect(screen.getAllByRole("radio")).toHaveLength(2);
     expect(screen.queryByText("Set by your organization")).toBeNull();
     expect(screen.queryByText(loginMessages.en.webPresetExplain)).toBeNull();
+  });
+
+  it("says only that the server is not allowed when the host's policy answer was not read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { adapter } = createFakeAdapter({
+      begin: async () => {
+        throw new SignInFailure("managed-server");
+      },
+    });
+    renderLogin(undefined, adapter);
+    fireEvent.click(screen.getByText("Continue with Dewee"));
+    await settle();
+    expect(screen.getByText("Your organization doesn't allow this server on this computer.")).toBeTruthy();
+    expect(screen.queryByText(loginMessages.en.errManagedServerNone)).toBeNull();
   });
 
   it("explains on the web that the site sets the server", () => {

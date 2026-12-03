@@ -96,6 +96,7 @@ export const loginMessages = defineMessages({
     errManagedServer: "Your organization only allows {host} on this computer.",
     errManagedServerNone:
       "Your organization's Dewee settings on this computer can't be used, so Dewee can't sign in to any server. Ask your IT admin.",
+    errManagedServerUnknown: "Your organization doesn't allow this server on this computer.",
     accountLocked: "Set by your organization: this computer only uses {host}.",
     accountLockedNone: "Set by your organization: this computer can't use any server until your IT admin fixes its Dewee settings.",
     policyInvalidTitle: "Your organization's Dewee settings can't be used",
@@ -204,19 +205,20 @@ export const loginMessages = defineMessages({
     presetLocked: "Tổ chức của bạn đã chọn máy chủ này. Không thể đổi trên máy tính này.",
     errManagedServer: "Tổ chức của bạn chỉ cho phép dùng {host} trên máy tính này.",
     errManagedServerNone:
-      "Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên Dewee không thể đăng nhập máy chủ nào. Hãy hỏi quản trị viên IT.",
+      "Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên Dewee không thể đăng nhập vào máy chủ nào. Hãy hỏi quản trị viên IT.",
+    errManagedServerUnknown: "Tổ chức của bạn không cho phép dùng máy chủ này trên máy tính này.",
     accountLocked: "Do tổ chức của bạn thiết lập: máy tính này chỉ dùng {host}.",
     accountLockedNone:
       "Do tổ chức của bạn thiết lập: máy tính này không dùng được máy chủ nào cho đến khi quản trị viên IT sửa thiết lập Dewee.",
     policyInvalidTitle: "Không dùng được thiết lập Dewee của tổ chức bạn",
-    policyInvalidBody: "Dewee sẽ không kết nối máy chủ nào cho đến khi quản trị viên IT sửa lại. Không tài khoản nào bị đăng xuất.",
+    policyInvalidBody: "Dewee sẽ không kết nối tới máy chủ nào cho đến khi quản trị viên IT sửa lại. Không tài khoản nào bị đăng xuất.",
     policyInvalidAdmin: "Dành cho quản trị viên IT: {reason} (từ {source}).",
-    policyInvalidLog: "Chi tiết trong {log}.",
+    policyInvalidLog: "Xem chi tiết trong {log}.",
     restoredTitle: "Tài khoản chưa được mở",
     restoredElsewhere:
-      "Bạn đã đăng nhập {host}, máy chủ mà tổ chức của bạn không cho phép trên máy tính này. Tài khoản đó vẫn được giữ, nhưng bạn cần đăng nhập {allowed}.",
+      "Bạn đã đăng nhập vào {host}, máy chủ mà tổ chức của bạn không cho phép dùng trên máy tính này. Tài khoản đó vẫn được giữ lại, nhưng bạn cần đăng nhập vào {allowed}.",
     restoredElsewhereNone:
-      "Bạn đã đăng nhập {host}. Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên tài khoản đó được giữ nhưng không được mở.",
+      "Bạn đã đăng nhập vào {host}. Không dùng được thiết lập Dewee của tổ chức bạn trên máy tính này, nên tài khoản đó vẫn được giữ lại nhưng chưa được mở.",
     webPresetExplain:
       "Trên trình duyệt, Dewee dùng máy chủ của trang web này. Máy chủ do tổ chức thiết lập chỉ áp dụng cho ứng dụng máy tính.",
   },

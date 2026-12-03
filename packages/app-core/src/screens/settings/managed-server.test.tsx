@@ -40,6 +40,7 @@ describe("the organization's server in Settings", () => {
   it("shows nothing without a policy", () => {
     renderSettings();
     expect(screen.queryByText("Set by your organization")).toBeNull();
+    cleanup();
     renderSettings({ state: "absent", ...FACTS });
     expect(screen.queryByText("Set by your organization")).toBeNull();
   });

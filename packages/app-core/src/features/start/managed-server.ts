@@ -9,7 +9,7 @@
 export interface ManagedServerPreset {
   /** The origin, as accounts store it. */
   origin: string;
-  /** The host and any port, as the person reads it. */
+  /** The host and any port, as the person reads it: an internationalized name in Unicode. */
   host: string;
   /** This build's Dewee Cloud, so the screen selects Dewee Cloud. */
   cloud: boolean;
@@ -43,7 +43,9 @@ function preset(value: unknown): ManagedServerPreset | null | undefined {
   if (!isString(origin) || !isString(host) || typeof cloud !== "boolean") return undefined;
   try {
     const url = new URL(origin);
-    if (url.protocol !== "https:" || url.origin !== origin || url.host !== host) return undefined;
+    // The host may show an internationalized name in Unicode; it must still be the origin's.
+    if (url.protocol !== "https:" || url.origin !== origin) return undefined;
+    if (/[/?#@\\\s]/.test(host) || new URL(`https://${host}`).host !== url.host) return undefined;
   } catch {
     return undefined;
   }
