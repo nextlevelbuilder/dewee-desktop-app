@@ -127,6 +127,7 @@ impl Harness {
             tombstones: Tombstones::new(Some(tombstones.clone())),
             owner_lookups: vec![peer::fixed(same_user)],
             start_page,
+            secure_store_entry: "sh.dewee.desktop.test",
         };
         Self {
             server,
@@ -251,7 +252,11 @@ fn code(result: Result<Value, ClientError>) -> &'static str {
 #[tokio::test(flavor = "multi_thread")]
 async fn signs_in_through_the_loopback_and_restores_on_the_next_start() {
     let h = Harness::new(Browser::Approve).await;
+    // Messages name the app's own secure-store entries, before and after a sign-in.
+    let entry = Some("sh.dewee.desktop.test");
+    assert_eq!(h.manager.snapshot().secure_store_entry, entry);
     let account = h.sign_in().await;
+    assert_eq!(h.manager.snapshot().secure_store_entry, entry);
     assert_eq!(account.user.name, "lan");
     // The first workspace open now, not one still being set up.
     assert_eq!(
@@ -1570,6 +1575,7 @@ fn the_webview_sees_the_documented_shapes() {
             notice: Some(SignedOutNotice::LocalCopyPending),
         },
         secure_store: SECURE_STORE,
+        secure_store_entry: Some("sh.dewee.desktop"),
     };
     assert_eq!(
         serde_json::to_value(&pending).unwrap(),
@@ -1577,6 +1583,7 @@ fn the_webview_sees_the_documented_shapes() {
             "generation": 7,
             "session": { "status": "signed-out", "notice": "local-copy-pending" },
             "secureStore": SECURE_STORE,
+            "secureStoreEntry": "sh.dewee.desktop",
         })
     );
     assert_eq!(

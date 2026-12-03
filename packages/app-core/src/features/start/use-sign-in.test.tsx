@@ -294,6 +294,24 @@ describe("sign-in adapter seam", () => {
     expect(screen.getByRole("status").textContent).toContain(message);
   });
 
+  it("names the entries to delete only as the host names them", () => {
+    const named = createFakeAdapter(
+      { secureStore: "keychain", secureStoreEntry: "sh.dewee.desktop.beta" },
+      { status: "signed-out", notice: "local-copy-kept" },
+    );
+    const { unmount } = renderWithAdapter(named.adapter);
+    expect(screen.getByRole("status").textContent).toContain(
+      "You can also delete the entries named sh.dewee.desktop.beta in your Keychain.",
+    );
+    unmount();
+    const unnamed = createFakeAdapter({ secureStore: "keychain" }, { status: "signed-out", notice: "local-copy-kept" });
+    renderWithAdapter(unnamed.adapter);
+    const text = screen.getByRole("status").textContent ?? "";
+    expect(text).toContain("sign out again once your Keychain is unlocked.");
+    expect(text).not.toContain("delete the entries");
+    expect(loginMessages.vi.noticeDeleteEntries).toContain("{entry}");
+  });
+
   it("does not promise that signing in again repairs a damaged record", () => {
     const { adapter } = createFakeAdapter({ secureStore: "keychain" }, { status: "signed-out", notice: "record-unreadable" });
     renderWithAdapter(adapter);

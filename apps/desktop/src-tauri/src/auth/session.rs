@@ -104,6 +104,9 @@ pub struct SessionSnapshot {
     pub session: SessionView,
     /// Which secure store this platform uses, for messages that name it.
     pub secure_store: &'static str,
+    /// The name of this app's entries in that store (its identifier), when it keeps any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secure_store_entry: Option<&'static str>,
 }
 
 impl SessionSnapshot {
@@ -113,6 +116,7 @@ impl SessionSnapshot {
             generation: 0,
             session: SessionView::SIGNED_OUT,
             secure_store: SECURE_STORE,
+            secure_store_entry: None,
         }
     }
 }
@@ -375,6 +379,8 @@ pub struct Host {
     /// Open the browser at the listener's `/start`, which redirects to the authorization
     /// URL, instead of at that URL itself.
     pub start_page: bool,
+    /// The secure-store service the accounts are kept under, for messages that name it.
+    pub secure_store_entry: &'static str,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -465,10 +471,14 @@ fn lock<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
 
 impl SessionManager {
     pub fn new(host: Host) -> Self {
+        let view = SessionSnapshot {
+            secure_store_entry: Some(host.secure_store_entry),
+            ..SessionSnapshot::signed_out()
+        };
         Self {
             host,
             active: Mutex::new(None),
-            view: SyncMutex::new(SessionSnapshot::signed_out()),
+            view: SyncMutex::new(view),
             generation: AtomicU64::new(0),
             pending: SyncMutex::new(None),
             attempts: AtomicU64::new(0),
@@ -735,6 +745,7 @@ impl SessionManager {
             generation,
             session: view,
             secure_store: SECURE_STORE,
+            secure_store_entry: Some(self.host.secure_store_entry),
         };
         *lock(&self.view) = snapshot.clone();
         (self.host.notify)(&snapshot);

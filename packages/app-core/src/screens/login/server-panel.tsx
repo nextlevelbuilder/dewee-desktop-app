@@ -1,11 +1,14 @@
 import { Button, Chip } from "@dewee/ui";
 import { useId } from "react";
 import { OFF_STYLE } from "../../features/start/off-control";
-import type { ServerChoice } from "../../features/start/sign-in-flow";
+import { DEWEE_CLOUD_ORIGIN, type ServerChoice } from "../../features/start/sign-in-flow";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
 import { useErrorText } from "./sign-in-text";
+
+/** The Dewee Cloud this build signs in to, as the person reads it. */
+const CLOUD_HOST = new URL(DEWEE_CLOUD_ORIGIN).host;
 
 export function ServerPanel({
   kind,
@@ -57,7 +60,7 @@ export function ServerPanel({
             <span>
               <b>{k === "cloud" ? t("cloud") : t("selfHosted")}</b>
               <span className="small muted" style={{ display: "block" }}>
-                {k === "cloud" ? t("cloudHint") : t("selfHostedHint")}
+                {k === "cloud" ? t("cloudHint", { host: CLOUD_HOST }) : t("selfHostedHint")}
               </span>
             </span>
           </label>
@@ -103,7 +106,7 @@ export function ServerPanel({
         )}
         {kind === "cloud" && !server && (
           <div className="row wrap s13">
-            <span className="grow sub">{t("cloudHint")}</span>
+            <span className="grow sub">{t("cloudHint", { host: CLOUD_HOST })}</span>
             <button type="submit" className="btn" disabled={busy} aria-describedby={unavailableNote}>
               {signIn.status === "checking" ? t("checking") : t("check")}
             </button>

@@ -4,7 +4,21 @@
  * credentials: an adapter performs the handoff and returns only display identity.
  */
 
-export const DEWEE_CLOUD_ORIGIN = "https://dewee.sh";
+/** Dewee Cloud for a build that names no other target: stable builds. */
+export const PRODUCTION_CLOUD_ORIGIN = "https://dewee.sh";
+
+/**
+ * Dewee Cloud for a build's target, `VITE_DEWEE_CLOUD_ISSUER`: none, or empty, means
+ * production. A desktop beta build is compiled with the staging issuer, the same value the
+ * native host compiles in. The host decides where a sign-in goes and ignores the address
+ * the app sends for Dewee Cloud; this is what the app shows and checks against.
+ */
+export function cloudOriginFor(target: string | undefined): string {
+  return target ? target : PRODUCTION_CLOUD_ORIGIN;
+}
+
+/** Dewee Cloud in this build, fixed when it was built: nothing at run time changes it. */
+export const DEWEE_CLOUD_ORIGIN = cloudOriginFor(import.meta.env.VITE_DEWEE_CLOUD_ISSUER);
 
 export type ServerChoice = { kind: "cloud" } | { kind: "self-hosted"; address: string };
 

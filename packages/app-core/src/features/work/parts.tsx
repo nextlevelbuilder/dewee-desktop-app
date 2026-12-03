@@ -1,5 +1,5 @@
 import { Button, Chip, DemoBadge, StateNotice } from "@dewee/ui";
-import { type ComponentProps, type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type ComponentProps, type ReactNode, useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
@@ -191,61 +191,4 @@ export function CopyId({ value, label }: { value: string; label: string }) {
 export function WorkDemoBadge() {
   const t = useT(shellMessages);
   return <DemoBadge label={t("demo")} title={t("demoTitle")} />;
-}
-
-/** Segmented control for tabs and view toggles. */
-export function Segmented<V extends string>({
-  label,
-  value,
-  options,
-  onChange,
-  role = "group",
-}: {
-  label: string;
-  value: V;
-  options: { value: V; label: ReactNode }[];
-  onChange: (v: V) => void;
-  /** "tablist" uses roving arrow-key focus; "group" is a set of pressed/unpressed toggles. */
-  role?: "group" | "tablist";
-}) {
-  const tabs = role === "tablist";
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-    const i = options.findIndex((o) => o.value === value);
-    const next = options[(i + (e.key === "ArrowRight" ? 1 : options.length - 1)) % options.length];
-    if (!next) return;
-    e.preventDefault();
-    onChange(next.value);
-    const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>("button");
-    buttons[options.indexOf(next)]?.focus();
-  };
-  const items = options.map((o) => {
-    const on = o.value === value;
-    const common = {
-      type: "button" as const,
-      tabIndex: on ? 0 : -1,
-      className: on ? "btn btn-sm seg-on" : "btn-g btn-sm",
-      onClick: () => onChange(o.value),
-    };
-    return tabs ? (
-      <button key={o.value} role="tab" aria-selected={on} {...common}>
-        {o.label}
-      </button>
-    ) : (
-      <button key={o.value} aria-pressed={on} {...common} tabIndex={0}>
-        {o.label}
-      </button>
-    );
-  });
-  const style = { gap: 4, background: "var(--paper-2)", border: "1px solid var(--rule)", borderRadius: 12, padding: 4 };
-  return tabs ? (
-    <div role="tablist" aria-label={label} onKeyDown={onKey} className="row" style={style}>
-      {items}
-    </div>
-  ) : (
-    <fieldset className="row" style={{ ...style, margin: 0, minWidth: 0 }}>
-      <legend className="sr">{label}</legend>
-      {items}
-    </fieldset>
-  );
 }

@@ -14,6 +14,23 @@ afterEach(async () => {
   await restoreDemoSession();
 });
 
+describe("Dewee Cloud in this build", () => {
+  it("names the Dewee Cloud the build signs in to", async () => {
+    vi.stubEnv("VITE_DEWEE_CLOUD_ISSUER", "https://staging.example");
+    vi.resetModules();
+    try {
+      const utils = await import("../../features/start/test-runtime.test-utils");
+      const { default: Login } = await import("./index");
+      const { runtime } = utils.createTestRuntime({ demo: false });
+      utils.renderScreen(runtime, <Login />, "/login");
+      expect(screen.getAllByText("staging.example · managed by dewee").length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});
+
 describe("login without a sign-in implementation", () => {
   it("explains that sign-in is unavailable and never fakes a session", () => {
     const { runtime, opened } = createTestRuntime({ demo: false });

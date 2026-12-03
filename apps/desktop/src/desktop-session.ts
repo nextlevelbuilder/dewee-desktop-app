@@ -80,6 +80,7 @@ interface Snapshot {
   generation: number;
   session: SignInSession;
   secureStore?: unknown;
+  secureStoreEntry?: unknown;
 }
 
 /** One event of a chat turn, forwarded unchanged from the server. */
@@ -140,6 +141,8 @@ const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>([
   "ended-for-safety",
 ]);
 const STORES: ReadonlySet<string> = new Set<SecureStoreKind>(["keychain", "credential-manager", "secret-service"]);
+/** A secure-store entry name as the host reports it: the app identifier. */
+const STORE_ENTRY = /^[a-z0-9][a-z0-9.-]{0,99}$/;
 
 const messages = defineMessages({
   en: {
@@ -241,6 +244,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const states = new Emitter<ConnectionState>();
   let current: Snapshot = { generation: -1, session: SIGNED_OUT };
   let secureStore: SecureStoreKind | undefined;
+  let secureStoreEntry: string | undefined;
   const stateOf = (session: SignInSession): ConnectionState => (session.status === "signed-in" ? "connected" : "signed-out");
   /** Set once the relay exists; a session change before that has no turn to stop. */
   let chat: DesktopChat | null = null;
@@ -249,6 +253,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const apply = (next: unknown) => {
     if (!isSnapshot(next) || next.generation <= current.generation) return;
     if (typeof next.secureStore === "string" && STORES.has(next.secureStore)) secureStore = next.secureStore as SecureStoreKind;
+    if (typeof next.secureStoreEntry === "string" && STORE_ENTRY.test(next.secureStoreEntry)) secureStoreEntry = next.secureStoreEntry;
     const session = sessionOf(next.session);
     const changed = JSON.stringify(session) !== JSON.stringify(current.session);
     // Same content keeps the same object: it is a useSyncExternalStore snapshot.
@@ -275,6 +280,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const adapter: SignInAdapter = {
     get secureStore() {
       return secureStore;
+    },
+    get secureStoreEntry() {
+      return secureStoreEntry;
     },
     async discover(origin, kind, signal) {
       try {
