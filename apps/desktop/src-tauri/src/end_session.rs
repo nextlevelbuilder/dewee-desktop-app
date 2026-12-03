@@ -18,16 +18,18 @@
 //!   its "preventing shutdown" screen, where the user can still shut down anyway.
 //!
 //! The report is never trusted to stay true: a page load clears it, so a reloaded or hung
-//! page cannot hold a logout back. Reports are numbered from the page's start time, so a
-//! late report from an earlier page never replaces a newer page's. A report the host
+//! page cannot hold a logout back. Each page asks the host for an id first (`open_page`);
+//! ids only grow, and the host takes reports only from the page that holds the newest one,
+//! so a late report from an earlier page never counts. A report the host
 //! refuses still counts as unsent work, with a fixed sentence: a bad sentence must not let
 //! work be lost. If the WebView stops answering with work reported, the OS still offers a
 //! way out (Windows' "Shut down anyway", macOS's Force Quit).
 //!
 //! Linux asks the app nothing before a logout. There, while the same report holds unsent
-//! work, the app asks the desktop's session manager to hold logouts back with the report's
-//! sentence (`mod linux`), and releases the hold when the report clears. The desktop shows
-//! its own screen (GNOME lists the app and the sentence), not the WebView's prompt.
+//! work, the app asks the desktop to inhibit logouts with the report's sentence
+//! (`mod linux`), and releases the inhibit when the report clears. The desktop shows its
+//! own screen, not the WebView's prompt: GNOME lists the app and the sentence and counts
+//! down 60 seconds, then logs out anyway unless the user cancels.
 
 use crate::{request_close, Started, MAIN_WINDOW};
 use std::sync::{Mutex, OnceLock};
@@ -51,8 +53,14 @@ pub(crate) struct Unsent {
 
 #[derive(Default)]
 struct Report {
-    /// The newest report's number. The WebView numbers from its page's start time, so it
-    /// grows across page loads too; a lower or equal one arrived late and is ignored.
+    /// The page whose reports are taken (`open_page`); 0 while none is open, from the
+    /// moment a page starts loading until the new page opens.
+    page: u64,
+    /// The last page id given out; ids only grow, so a page that went away never gets its
+    /// id back.
+    last_page: u64,
+    /// The newest report's number within the open page; a lower or equal one arrived late
+    /// and is ignored.
     seq: u64,
     /// A sentence the OS may show, in the app's language; none means nothing unsent.
     reason: Option<String>,
@@ -66,26 +74,45 @@ impl Unsent {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Keeps the report if it is newer than the last one. A refused reason is kept as the
-    /// fixed one, and the refusal is returned.
-    fn record(&self, seq: u64, reason: Option<String>) -> Result<(), String> {
+    /// Gives the page that just started its id, newer than any before it, and takes its
+    /// reports from now on; it has nothing unsent yet.
+    fn open_page(&self) -> u64 {
+        let mut report = self.report();
+        report.last_page += 1;
+        let page = report.last_page;
+        report.page = page;
+        report.seq = 0;
+        report.reason = None;
+        drop(report);
+        self.notify();
+        page
+    }
+
+    /// Keeps the report if it comes from the open page and is newer than its last one: a
+    /// report from a page that has gone, or that arrived late, is ignored. A refused reason
+    /// is kept as the fixed one, and the refusal is returned.
+    fn record(&self, page: u64, seq: u64, reason: Option<String>) -> Result<(), String> {
         let (reason, refused) = match checked_reason(reason) {
             Ok(reason) => (reason, None),
             Err(error) => (Some(FALLBACK_REASON.to_owned()), Some(error)),
         };
         let mut report = self.report();
-        if seq > report.seq {
-            *report = Report { seq, reason };
+        if page != 0 && page == report.page && seq > report.seq {
+            report.seq = seq;
+            report.reason = reason;
         }
         drop(report);
         self.notify();
         refused.map_or(Ok(()), Err)
     }
 
-    /// A new page has no unsent work yet. Its number is kept, so a late report from the
-    /// earlier page, numbered lower than any of the new page's, stays ignored.
+    /// A page starts loading: the last page's unsent work is gone with it, and its reports
+    /// are no longer taken, even late ones, until the new page opens.
     pub(crate) fn clear(&self) {
-        self.report().reason = None;
+        let mut report = self.report();
+        report.page = 0;
+        report.reason = None;
+        drop(report);
         self.notify();
     }
 
@@ -125,16 +152,24 @@ fn checked_reason(reason: Option<String>) -> Result<Option<String>, String> {
     Ok(Some(reason.to_owned()))
 }
 
+/// A page in the main window starts reporting: it gets an id that only grows across page
+/// loads, and sends it with each report (`apps/desktop/src/window-close.ts`).
+#[tauri::command]
+pub(crate) fn open_page(unsent: tauri::State<'_, Unsent>) -> u64 {
+    unsent.open_page()
+}
+
 /// The WebView reports whether ending the app now would lose unsent work: `reason` is a
-/// short sentence in the app's language, or null when nothing would be lost. `seq` grows
-/// with each report, and across page loads (`apps/desktop/src/window-close.ts`).
+/// short sentence in the app's language, or null when nothing would be lost. `page` is the
+/// id `open_page` gave it, and `seq` grows with each of its reports.
 #[tauri::command]
 pub(crate) fn report_unsent(
     unsent: tauri::State<'_, Unsent>,
+    page: u64,
     seq: u64,
     reason: Option<String>,
 ) -> Result<(), String> {
-    unsent.record(seq, reason)
+    unsent.record(page, seq, reason)
 }
 
 /// How to answer the OS's request to end the app.
@@ -238,14 +273,37 @@ fn held_reason<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     }
 }
 
+/// Why a hold could not be taken or released.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug)]
+enum HoldError {
+    /// Asked and refused; the connection, and every hold on it, is still there.
+    Refused(String),
+    /// The connection to the desktop is gone, and every hold on it with it.
+    Lost(String),
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl std::fmt::Display for HoldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(error) => write!(f, "refused: {error}"),
+            Self::Lost(error) => write!(f, "connection lost: {error}"),
+        }
+    }
+}
+
 /// Something on the desktop that can hold a logout back for the app (Linux).
 #[cfg(any(target_os = "linux", test))]
 trait LogoutHold {
     /// What releases a hold.
-    type Cookie;
-    /// Holds logouts back, showing `reason`; none means the hold was refused.
-    fn inhibit(&mut self, reason: &str) -> Result<Option<Self::Cookie>, String>;
-    fn uninhibit(&mut self, cookie: Self::Cookie) -> Result<(), String>;
+    type Cookie: Clone;
+    /// Holds logouts back, showing `reason`.
+    fn inhibit(&mut self, reason: &str) -> Result<Self::Cookie, HoldError>;
+    fn uninhibit(&mut self, cookie: Self::Cookie) -> Result<(), HoldError>;
+    /// Drops the connection to the desktop, which ends every hold on it; the next call
+    /// connects again.
+    fn reset(&mut self);
 }
 
 /// A logout hold that was granted.
@@ -258,7 +316,9 @@ struct Held<C> {
 
 /// Brings the logout hold in line with `wanted`. A new sentence is held before the old
 /// hold is released, so a logout never slips through between them; if the new one is
-/// refused, the old one stays, since work is still unsent.
+/// refused, the old one stays, since work is still unsent. A hold that cannot be released
+/// is never left behind: the release is tried again, and if it still fails the connection
+/// is dropped, which ends every hold on it, and the wanted one is taken again.
 #[cfg(any(target_os = "linux", test))]
 fn reconcile<H: LogoutHold>(
     held: &mut Option<Held<H::Cookie>>,
@@ -271,25 +331,61 @@ fn reconcile<H: LogoutHold>(
     let taken = match wanted {
         None => None,
         Some(reason) => match holder.inhibit(reason) {
-            Ok(Some(cookie)) => Some(Held {
+            Ok(cookie) => Some(Held {
                 cookie,
                 reason: reason.to_owned(),
             }),
-            Ok(None) => {
-                eprintln!("End session: the session manager would not hold a logout back");
+            Err(HoldError::Refused(error)) => {
+                eprintln!("End session: could not hold a logout back: {error}");
                 return;
             }
-            Err(error) => {
-                eprintln!("End session: could not hold a logout back: {error}");
+            Err(HoldError::Lost(error)) => {
+                // The old hold went with the connection; take the wanted one on a new one.
+                eprintln!(
+                    "End session: the desktop connection was lost ({error}); connecting again"
+                );
+                *held = take(holder, reason);
                 return;
             }
         },
     };
-    if let Some(old) = std::mem::replace(held, taken) {
-        if let Err(error) = holder.uninhibit(old.cookie) {
-            eprintln!("End session: could not release the logout hold: {error}");
+    let Some(old) = std::mem::replace(held, taken) else {
+        return;
+    };
+    let released = holder
+        .uninhibit(old.cookie.clone())
+        .or_else(|_| holder.uninhibit(old.cookie));
+    if let Err(error) = released {
+        eprintln!(
+            "End session: could not release the logout hold ({error}); dropping the connection"
+        );
+        holder.reset();
+        *held = wanted.and_then(|reason| take(holder, reason));
+    }
+}
+
+/// Takes a hold, or logs why not; the next change tries again.
+#[cfg(any(target_os = "linux", test))]
+fn take<H: LogoutHold>(holder: &mut H, reason: &str) -> Option<Held<H::Cookie>> {
+    match holder.inhibit(reason) {
+        Ok(cookie) => Some(Held {
+            cookie,
+            reason: reason.to_owned(),
+        }),
+        Err(error) => {
+            eprintln!("End session: could not hold a logout back: {error}");
+            None
         }
     }
+}
+
+/// The desktop file id the app is installed under: the Linux bundle installs
+/// `usr/share/applications/{productName}.desktop` (tauri-bundler 2.13,
+/// `bundle/linux/freedesktop`). GNOME finds the app, and lists it on its log-out screen,
+/// by this id.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_id(package: &tauri::PackageInfo) -> String {
+    package.name.clone()
 }
 
 /// The app the native callbacks answer for; they get no context of their own.
@@ -560,13 +656,15 @@ mod windows {
 /// Linux asks the app nothing before a logout, so the app tells the desktop instead, over
 /// D-Bus. Like a GTK application's logout inhibit (`gtk_application_inhibit`), it asks
 /// GNOME's session manager, else Xfce's; then the desktop portal's Inhibit, which KDE and
-/// other portal desktops answer. GNOME lists the app and its sentence on its "Log Out"
-/// screen, where the user can still log out anyway. A hold ends with the app's bus
+/// other portal desktops answer. GNOME finds the app by its installed desktop file
+/// (`desktop_id`) and lists it with its sentence on its "Log Out" screen, which logs out
+/// anyway when its 60-second countdown runs out or the user goes ahead. A hold ends with
+/// the app's bus
 /// connection, so a crash cannot keep it. The calls are made from a thread of their own,
 /// never the main thread.
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{fail_open, held_reason, reconcile, LogoutHold, Unsent};
+    use super::{desktop_id, fail_open, held_reason, reconcile, HoldError, LogoutHold, Unsent};
     use std::collections::HashMap;
     use std::sync::mpsc;
     use tauri::{AppHandle, Manager};
@@ -587,10 +685,13 @@ mod linux {
         ),
     ];
 
+    const PORTAL: &str = "org.freedesktop.portal.Desktop";
+
     /// `GTK_APPLICATION_INHIBIT_LOGOUT`, which the portal shares.
     const INHIBIT_LOGOUT: u32 = 1;
 
     /// A granted hold: a session manager's cookie, or the portal's request object.
+    #[derive(Clone)]
     pub(super) enum Cookie {
         Manager { index: usize, cookie: u32 },
         Portal(OwnedObjectPath),
@@ -602,21 +703,35 @@ mod linux {
     }
 
     impl Bus {
-        fn connection(&mut self) -> Result<Connection, String> {
+        fn connection(&mut self) -> Result<Connection, HoldError> {
             if let Some(connection) = &self.connection {
                 return Ok(connection.clone());
             }
-            let connection =
-                Connection::session().map_err(|error| format!("no session bus: {error}"))?;
+            let connection = Connection::session()
+                .map_err(|error| HoldError::Lost(format!("no session bus: {error}")))?;
             self.connection = Some(connection.clone());
             Ok(connection)
+        }
+
+        /// A call's error: the far side answered with an error (refused), or the connection
+        /// failed, in which case it is dropped and the next call connects again.
+        fn failed(&mut self, name: &str, error: zbus::Error) -> HoldError {
+            match error {
+                zbus::Error::MethodError(..) | zbus::Error::FDO(_) => {
+                    HoldError::Refused(format!("{name}: {error}"))
+                }
+                _ => {
+                    self.reset();
+                    HoldError::Lost(format!("{name}: {error}"))
+                }
+            }
         }
     }
 
     impl LogoutHold for Bus {
         type Cookie = Cookie;
 
-        fn inhibit(&mut self, reason: &str) -> Result<Option<Cookie>, String> {
+        fn inhibit(&mut self, reason: &str) -> Result<Cookie, HoldError> {
             let connection = self.connection()?;
             let mut refused = Vec::new();
             for (index, (name, path, interface)) in MANAGERS.into_iter().enumerate() {
@@ -624,57 +739,79 @@ mod linux {
                 let body = (self.app_id.as_str(), 0u32, reason, INHIBIT_LOGOUT);
                 match connection.call_method(Some(name), path, Some(interface), "Inhibit", &body) {
                     Ok(reply) => {
-                        let cookie: u32 = reply
-                            .body()
-                            .deserialize()
-                            .map_err(|error| format!("{name} answered oddly: {error}"))?;
-                        return Ok((cookie != 0).then_some(Cookie::Manager { index, cookie }));
+                        let cookie: u32 = reply.body().deserialize().map_err(|error| {
+                            HoldError::Refused(format!("{name} answered oddly: {error}"))
+                        })?;
+                        if cookie == 0 {
+                            return Err(HoldError::Refused(format!("{name} refused the hold")));
+                        }
+                        return Ok(Cookie::Manager { index, cookie });
                     }
-                    Err(error) => refused.push(format!("{name}: {error}")),
+                    Err(error) => match self.failed(name, error) {
+                        HoldError::Refused(error) => refused.push(error),
+                        lost => return Err(lost),
+                    },
                 }
             }
             let options = HashMap::from([("reason", Value::from(reason))]);
             match connection.call_method(
-                Some("org.freedesktop.portal.Desktop"),
+                Some(PORTAL),
                 "/org/freedesktop/portal/desktop",
                 Some("org.freedesktop.portal.Inhibit"),
                 "Inhibit",
                 &("", INHIBIT_LOGOUT, options),
             ) {
                 Ok(reply) => {
-                    let request: OwnedObjectPath = reply
-                        .body()
-                        .deserialize()
-                        .map_err(|error| format!("the portal answered oddly: {error}"))?;
-                    Ok(Some(Cookie::Portal(request)))
+                    let request: OwnedObjectPath = reply.body().deserialize().map_err(|error| {
+                        HoldError::Refused(format!("the portal answered oddly: {error}"))
+                    })?;
+                    Ok(Cookie::Portal(request))
                 }
-                Err(error) => {
-                    refused.push(format!("org.freedesktop.portal.Desktop: {error}"));
-                    Err(refused.join("; "))
-                }
+                Err(error) => match self.failed(PORTAL, error) {
+                    HoldError::Refused(error) => {
+                        refused.push(error);
+                        Err(HoldError::Refused(refused.join("; ")))
+                    }
+                    lost => Err(lost),
+                },
             }
         }
 
-        fn uninhibit(&mut self, cookie: Cookie) -> Result<(), String> {
+        fn uninhibit(&mut self, cookie: Cookie) -> Result<(), HoldError> {
             let connection = self.connection()?;
-            match cookie {
+            let (name, sent) = match cookie {
                 Cookie::Manager { index, cookie } => {
                     let (name, path, interface) = MANAGERS[index];
-                    connection
-                        .call_method(Some(name), path, Some(interface), "Uninhibit", &(cookie,))
-                        .map(drop)
-                        .map_err(|error| format!("{name}: {error}"))
+                    (
+                        name,
+                        connection.call_method(
+                            Some(name),
+                            path,
+                            Some(interface),
+                            "Uninhibit",
+                            &(cookie,),
+                        ),
+                    )
                 }
-                Cookie::Portal(request) => connection
-                    .call_method(
-                        Some("org.freedesktop.portal.Desktop"),
+                Cookie::Portal(request) => (
+                    PORTAL,
+                    connection.call_method(
+                        Some(PORTAL),
                         request.as_str(),
                         Some("org.freedesktop.portal.Request"),
                         "Close",
                         &(),
-                    )
-                    .map(drop)
-                    .map_err(|error| format!("the portal: {error}")),
+                    ),
+                ),
+            };
+            sent.map(drop).map_err(|error| self.failed(name, error))
+        }
+
+        fn reset(&mut self) {
+            if let Some(connection) = self.connection.take() {
+                if let Err(error) = connection.close() {
+                    eprintln!("End session: closing the desktop connection failed: {error}");
+                }
             }
         }
     }
@@ -686,7 +823,7 @@ mod linux {
         let (wake, woken) = mpsc::channel::<()>();
         let watched = app.clone();
         let mut bus = Bus {
-            app_id: app.config().identifier.clone(),
+            app_id: desktop_id(app.package_info()),
             connection: None,
         };
         let spawned = std::thread::Builder::new()
@@ -712,9 +849,9 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::{
-        checked_reason, end_reply, end_request, fail_open, held_reason, page_started, reconcile,
-        refuse_if_asked, report_unsent, EndReply, Held, LogoutHold, Unsent, FALLBACK_REASON,
-        MAX_REASON,
+        checked_reason, desktop_id, end_reply, end_request, fail_open, held_reason, open_page,
+        page_started, reconcile, refuse_if_asked, report_unsent, EndReply, Held, HoldError,
+        LogoutHold, Unsent, FALLBACK_REASON, MAX_REASON,
     };
     use crate::{Started, MAIN_WINDOW};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -763,53 +900,66 @@ mod tests {
     #[test]
     fn keeps_the_newest_report_and_ignores_one_that_arrives_late() {
         let unsent = Unsent::default();
+        let page = unsent.open_page();
         assert_eq!(unsent.reason(), None, "no report means nothing unsent");
-        unsent.record(2, Some("Dewee has 1 draft.".into())).unwrap();
-        unsent.record(1, None).unwrap();
+        unsent
+            .record(page, 2, Some("Dewee has 1 draft.".into()))
+            .unwrap();
+        unsent.record(page, 1, None).unwrap();
         assert_eq!(unsent.reason().as_deref(), Some("Dewee has 1 draft."));
-        unsent.record(2, None).unwrap();
+        unsent.record(page, 2, None).unwrap();
         assert_eq!(unsent.reason().as_deref(), Some("Dewee has 1 draft."));
-        unsent.record(3, None).unwrap();
+        unsent.record(page, 3, None).unwrap();
         assert_eq!(unsent.reason(), None);
     }
 
     #[test]
     fn a_new_page_starts_with_nothing_unsent_and_a_late_report_from_the_last_one_is_ignored() {
-        // Numbers as the WebView sends them: the page's start time in microseconds, plus one
-        // per report.
-        let (old_page, new_page) = (1_780_000_000_000_000, 1_780_000_005_000_000);
         let unsent = Unsent::default();
-        unsent.record(old_page + 2, None).unwrap();
+        let old = unsent.open_page();
+        unsent
+            .record(old, 1, Some("Dewee has 1 draft that would be lost.".into()))
+            .unwrap();
+        // The next page starts loading.
         unsent.clear();
         assert_eq!(unsent.reason(), None);
-        // A report the old page sent before it went away arrives after the new page started,
-        // before the new page has reported anything.
+        // A report the old page sent before it went away arrives now, before the new page
+        // has opened, numbered higher than any the old page sent before.
         unsent
             .record(
-                old_page + 1,
-                Some("Dewee has 1 draft that would be lost.".into()),
+                old,
+                7,
+                Some("Dewee has 2 drafts that would be lost.".into()),
             )
             .unwrap();
         assert_eq!(unsent.reason(), None);
+        let new = unsent.open_page();
+        assert!(new > old, "page ids only grow");
         unsent
-            .record(new_page + 1, Some("Dewee còn 1 bản nháp.".into()))
+            .record(new, 1, Some("Dewee còn 1 bản nháp.".into()))
             .unwrap();
         // Another late one from the old page, after the new page reported.
-        unsent.record(old_page + 1, None).unwrap();
+        unsent.record(old, 8, None).unwrap();
+        assert_eq!(unsent.reason().as_deref(), Some("Dewee còn 1 bản nháp."));
+        // A page that never opened is not taken either.
+        unsent.record(0, 9, None).unwrap();
         assert_eq!(unsent.reason().as_deref(), Some("Dewee còn 1 bản nháp."));
     }
 
     #[test]
     fn a_refused_report_still_counts_as_unsent_work() {
         let unsent = Unsent::default();
-        unsent.record(1, None).unwrap();
-        assert!(unsent.record(2, Some("  ".into())).is_err());
+        let page = unsent.open_page();
+        unsent.record(page, 1, None).unwrap();
+        assert!(unsent.record(page, 2, Some("  ".into())).is_err());
         assert_eq!(unsent.reason().as_deref(), Some(FALLBACK_REASON));
-        assert!(unsent.record(3, Some("x".repeat(MAX_REASON + 1))).is_err());
+        assert!(unsent
+            .record(page, 3, Some("x".repeat(MAX_REASON + 1)))
+            .is_err());
         assert_eq!(unsent.reason().as_deref(), Some(FALLBACK_REASON));
         // Late and refused: still ignored.
-        unsent.record(5, None).unwrap();
-        assert!(unsent.record(4, Some("\n".into())).is_err());
+        unsent.record(page, 5, None).unwrap();
+        assert!(unsent.record(page, 4, Some("\n".into())).is_err());
         assert_eq!(unsent.reason(), None);
     }
 
@@ -837,7 +987,8 @@ mod tests {
         let app = tauri::test::mock_app();
         app.manage(Started(started));
         let unsent = Unsent::default();
-        unsent.record(1, reason.map(str::to_owned)).unwrap();
+        let page = unsent.open_page();
+        unsent.record(page, 1, reason.map(str::to_owned)).unwrap();
         app.manage(unsent);
         WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
             .build()
@@ -899,22 +1050,22 @@ mod tests {
         assert_eq!(seen, ["answered"]);
     }
 
-    /// The WebView's command, called as the WebView calls it (`apps/desktop/src/window-close.ts`).
+    /// The WebView's commands, called as the WebView calls them (`apps/desktop/src/window-close.ts`).
     #[test]
-    fn the_command_takes_the_webviews_reports() {
+    fn the_commands_take_the_webviews_reports() {
         let app = tauri::test::mock_builder()
-            .invoke_handler(tauri::generate_handler![report_unsent])
+            .invoke_handler(tauri::generate_handler![open_page, report_unsent])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         app.manage(Unsent::default());
         let webview = WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
             .build()
             .unwrap();
-        let report = |body: serde_json::Value| {
+        let call = |cmd: &str, body: serde_json::Value| {
             tauri::test::get_ipc_response(
                 &webview,
                 tauri::webview::InvokeRequest {
-                    cmd: "report_unsent".into(),
+                    cmd: cmd.into(),
                     callback: tauri::ipc::CallbackFn(0),
                     error: tauri::ipc::CallbackFn(1),
                     // The app's own origin, which differs by platform.
@@ -925,45 +1076,96 @@ mod tests {
                 },
             )
         };
+        let open = || {
+            call("open_page", serde_json::json!({}))
+                .unwrap()
+                .deserialize::<u64>()
+                .unwrap()
+        };
         let reason = || app.state::<Unsent>().reason();
-        let sent = report(serde_json::json!({ "seq": 1, "reason": "Dewee has 1 draft." }));
+        let page = open();
+        let sent = call(
+            "report_unsent",
+            serde_json::json!({ "page": page, "seq": 1, "reason": "Dewee has 1 draft." }),
+        );
         assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(reason().as_deref(), Some("Dewee has 1 draft."));
-        let sent = report(serde_json::json!({ "seq": 2, "reason": null }));
+        let sent = call(
+            "report_unsent",
+            serde_json::json!({ "page": page, "seq": 2, "reason": null }),
+        );
         assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(reason(), None);
-        assert!(report(serde_json::json!({ "seq": 3, "reason": "" })).is_err());
+        assert!(call(
+            "report_unsent",
+            serde_json::json!({ "page": page, "seq": 3, "reason": "" })
+        )
+        .is_err());
         assert_eq!(reason().as_deref(), Some(FALLBACK_REASON));
+        // The next page gets a newer id, and the last page's reports stop counting.
+        let next = open();
+        assert!(next > page);
+        assert_eq!(reason(), None);
+        let sent = call(
+            "report_unsent",
+            serde_json::json!({ "page": page, "seq": 4, "reason": "Dewee has 1 draft." }),
+        );
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(reason(), None);
     }
 
-    /// A session manager that records each call, and can refuse or fail.
+    /// A desktop that keeps the holds of its one connection, and can refuse, fail a release
+    /// or lose the connection.
     #[derive(Default)]
     struct Desktop {
         calls: Vec<String>,
         next: u32,
-        answer: Option<Result<Option<u32>, String>>,
-        release_fails: bool,
+        /// The holds on the current connection: (cookie, sentence).
+        holds: Vec<(u32, String)>,
+        refuse_next: bool,
+        lose_next: bool,
+        failing_releases: usize,
+    }
+
+    impl Desktop {
+        fn sentences(&self) -> Vec<&str> {
+            self.holds
+                .iter()
+                .map(|(_, reason)| reason.as_str())
+                .collect()
+        }
     }
 
     impl LogoutHold for Desktop {
         type Cookie = u32;
 
-        fn inhibit(&mut self, reason: &str) -> Result<Option<u32>, String> {
+        fn inhibit(&mut self, reason: &str) -> Result<u32, HoldError> {
             self.calls.push(format!("inhibit {reason}"));
-            if let Some(answer) = self.answer.take() {
-                return answer;
+            if std::mem::take(&mut self.refuse_next) {
+                return Err(HoldError::Refused("no session manager".into()));
+            }
+            if std::mem::take(&mut self.lose_next) {
+                self.reset();
+                return Err(HoldError::Lost("the bus went away".into()));
             }
             self.next += 1;
-            Ok(Some(self.next))
+            self.holds.push((self.next, reason.to_owned()));
+            Ok(self.next)
         }
 
-        fn uninhibit(&mut self, cookie: u32) -> Result<(), String> {
+        fn uninhibit(&mut self, cookie: u32) -> Result<(), HoldError> {
             self.calls.push(format!("uninhibit {cookie}"));
-            if self.release_fails {
-                Err("gone".into())
-            } else {
-                Ok(())
+            if self.failing_releases > 0 {
+                self.failing_releases -= 1;
+                return Err(HoldError::Refused("no such hold".into()));
             }
+            self.holds.retain(|(held, _)| *held != cookie);
+            Ok(())
+        }
+
+        fn reset(&mut self) {
+            self.calls.push("reset".into());
+            self.holds.clear();
         }
     }
 
@@ -983,8 +1185,10 @@ mod tests {
         );
         // A new sentence is held before the old hold goes.
         reconcile(&mut held, Some("Dewee has 2 drafts."), &mut desktop);
+        assert_eq!(desktop.sentences(), ["Dewee has 2 drafts."]);
         reconcile(&mut held, None, &mut desktop);
         assert_eq!(held, None);
+        assert!(desktop.holds.is_empty());
         assert_eq!(
             desktop.calls,
             [
@@ -997,10 +1201,10 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_or_failed_hold_keeps_the_last_one_and_is_tried_again() {
+    fn a_refused_hold_keeps_the_last_one_and_is_tried_again() {
         let mut desktop = Desktop::default();
         let mut held = None;
-        desktop.answer = Some(Ok(None));
+        desktop.refuse_next = true;
         reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
         assert_eq!(held, None, "a refused hold is not counted as held");
         reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
@@ -1009,27 +1213,147 @@ mod tests {
             Some(1),
             "tried again"
         );
-        desktop.answer = Some(Err("no session manager".into()));
+        desktop.refuse_next = true;
         reconcile(&mut held, Some("Dewee has 2 drafts."), &mut desktop);
-        assert_eq!(
-            held.as_ref().map(|held| held.reason.as_str()),
-            Some("Dewee has 1 draft.")
-        );
-        desktop.answer = Some(Ok(None));
-        reconcile(&mut held, Some("Dewee has 3 drafts."), &mut desktop);
         assert_eq!(
             held.as_ref().map(|held| held.cookie),
             Some(1),
             "a refused new sentence keeps the last hold"
         );
-        assert!(!desktop
-            .calls
-            .iter()
-            .any(|call| call.starts_with("uninhibit")));
-        // A release that fails still forgets the hold: its connection ends with the app.
-        desktop.release_fails = true;
+        assert_eq!(desktop.sentences(), ["Dewee has 1 draft."]);
+    }
+
+    #[test]
+    fn a_release_that_fails_is_tried_again_then_the_connection_is_dropped() {
+        // It fails once, then succeeds: no stray hold, and the connection is kept.
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
+        desktop.failing_releases = 1;
         reconcile(&mut held, None, &mut desktop);
         assert_eq!(held, None);
+        assert!(desktop.holds.is_empty(), "{:?}", desktop.holds);
+        assert!(!desktop.calls.contains(&"reset".to_owned()));
+
+        // It keeps failing with nothing unsent: the connection goes, and every hold with it.
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
+        desktop.failing_releases = 2;
+        reconcile(&mut held, None, &mut desktop);
+        assert_eq!(held, None);
+        assert!(
+            desktop.holds.is_empty(),
+            "no stray hold: {:?}",
+            desktop.holds
+        );
+
+        // It keeps failing on a new sentence: after the reset, the new sentence is held again.
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
+        desktop.failing_releases = 2;
+        reconcile(&mut held, Some("Dewee has 2 drafts."), &mut desktop);
+        assert_eq!(desktop.sentences(), ["Dewee has 2 drafts."]);
+        assert_eq!(
+            held.as_ref().map(|held| held.reason.as_str()),
+            Some("Dewee has 2 drafts.")
+        );
+    }
+
+    #[test]
+    fn a_lost_connection_is_made_again_on_the_next_change() {
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
+        // The bus goes away while the sentence changes; the hold is taken on a new connection.
+        desktop.lose_next = true;
+        reconcile(&mut held, Some("Dewee has 2 drafts."), &mut desktop);
+        assert_eq!(desktop.sentences(), ["Dewee has 2 drafts."]);
+        assert_eq!(
+            held.as_ref().map(|held| held.reason.as_str()),
+            Some("Dewee has 2 drafts.")
+        );
+        // Lost before the first hold: it is taken on a new connection too.
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        desktop.lose_next = true;
+        reconcile(&mut held, Some("Dewee has 1 draft."), &mut desktop);
+        assert_eq!(
+            held.as_ref().map(|held| held.reason.as_str()),
+            Some("Dewee has 1 draft.")
+        );
+        assert_eq!(desktop.sentences(), ["Dewee has 1 draft."]);
+    }
+
+    #[test]
+    fn a_page_reload_releases_the_hold_its_page_took() {
+        let app = tauri::test::mock_app();
+        app.manage(Started(true));
+        app.manage(Unsent::default());
+        let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
+            .build()
+            .unwrap();
+        let unsent = app.state::<Unsent>();
+        let (mut desktop, mut held) = (Desktop::default(), None);
+        let page = unsent.open_page();
+        unsent
+            .record(page, 1, Some("Dewee has 1 draft.".into()))
+            .unwrap();
+        reconcile(
+            &mut held,
+            held_reason(app.handle()).as_deref(),
+            &mut desktop,
+        );
+        assert_eq!(desktop.sentences(), ["Dewee has 1 draft."]);
+        // The page reloads: as the host's worker does on the change it is told of.
+        page_started(main.as_ref());
+        reconcile(
+            &mut held,
+            held_reason(app.handle()).as_deref(),
+            &mut desktop,
+        );
+        assert!(desktop.holds.is_empty(), "{:?}", desktop.holds);
+        // A late report from the reloaded page does not take it back.
+        unsent
+            .record(page, 2, Some("Dewee has 1 draft.".into()))
+            .unwrap();
+        reconcile(
+            &mut held,
+            held_reason(app.handle()).as_deref(),
+            &mut desktop,
+        );
+        assert!(desktop.holds.is_empty(), "{:?}", desktop.holds);
+    }
+
+    /// GNOME lists the app on its log-out screen only if the hold's app id names its
+    /// installed desktop file, which the bundle names after the product name.
+    #[test]
+    fn the_hold_names_the_installed_desktop_file() {
+        let product = |config: &str| {
+            let text = std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(config),
+            )
+            .unwrap();
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            json["productName"].as_str().unwrap().to_owned()
+        };
+        let package = |name: String| tauri::PackageInfo {
+            name,
+            version: "0.0.0".parse().unwrap(),
+            authors: "",
+            description: "",
+            crate_name: "dewee-desktop",
+        };
+        assert_eq!(desktop_id(&package(product("tauri.conf.json"))), "Dewee");
+        assert_eq!(
+            desktop_id(&package(product("tauri.beta.conf.json"))),
+            "Dewee Beta"
+        );
+        // The bundler that names the desktop file this way; a CLI upgrade forces a review.
+        let lock = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../pnpm-lock.yaml"),
+        )
+        .unwrap();
+        assert!(
+            lock.contains("'@tauri-apps/cli@2.13.0':"),
+            "@tauri-apps/cli changed: check how its bundler names the Linux desktop file"
+        );
     }
 
     #[test]
@@ -1038,7 +1362,8 @@ mod tests {
             let app = tauri::test::mock_app();
             app.manage(Started(started));
             let unsent = Unsent::default();
-            unsent.record(1, reason.map(str::to_owned)).unwrap();
+            let page = unsent.open_page();
+            unsent.record(page, 1, reason.map(str::to_owned)).unwrap();
             app.manage(unsent);
             if window {
                 WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
@@ -1064,17 +1389,24 @@ mod tests {
         unsent.on_change(move || {
             count.fetch_add(1, Ordering::SeqCst);
         });
-        unsent.record(1, Some("Dewee has 1 draft.".into())).unwrap();
-        assert!(unsent.record(2, Some("".into())).is_err());
+        let page = unsent.open_page();
+        unsent
+            .record(page, 1, Some("Dewee has 1 draft.".into()))
+            .unwrap();
+        assert!(unsent.record(page, 2, Some("".into())).is_err());
         unsent.clear();
-        assert_eq!(told.load(Ordering::SeqCst), 3);
+        unsent.open_page();
+        assert_eq!(told.load(Ordering::SeqCst), 5);
     }
 
     #[test]
     fn a_page_load_in_the_main_window_forgets_its_unsent_work() {
         let app = tauri::test::mock_app();
         let unsent = Unsent::default();
-        unsent.record(1, Some("Dewee has 1 draft.".into())).unwrap();
+        let page = unsent.open_page();
+        unsent
+            .record(page, 1, Some("Dewee has 1 draft.".into()))
+            .unwrap();
         app.manage(unsent);
         let other = WebviewWindowBuilder::new(&app, "other", WebviewUrl::default())
             .build()
@@ -1107,7 +1439,7 @@ mod tests {
             "app.manage(end_session::Unsent::default());let(session,refused)=",
             "end_session::guard(app.handle());Ok(())",
             "ifpayload.event()==PageLoadEvent::Started{end_session::page_started(webview);}",
-            "end_session::report_unsent,",
+            "end_session::open_page,end_session::report_unsent,",
         ] {
             assert_eq!(code.matches(wiring).count(), 1, "{wiring}");
         }

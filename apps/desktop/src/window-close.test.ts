@@ -84,37 +84,35 @@ describe("desktop window close", () => {
 });
 
 describe("unsent work reported to the native host", () => {
-  it("numbers each report from the page's start, so numbers grow across page loads", async () => {
-    const invoke = vi.fn(async () => undefined);
-    // A page that started at this time (ms since the epoch, as performance.timeOrigin).
-    const report = createUnsentReporter(invoke, 1_780_000_000_000.25);
+  it("opens the page with the host, then numbers each report under its id", async () => {
+    const invoke = vi.fn(async (command: string) => (command === "open_page" ? 7 : undefined));
+    const report = createUnsentReporter(invoke);
     report("Dewee has 1 draft that would be lost.");
     report(null);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
     expect(invoke.mock.calls).toEqual([
-      ["report_unsent", { seq: 1_780_000_000_000_251, reason: "Dewee has 1 draft that would be lost." }],
-      ["report_unsent", { seq: 1_780_000_000_000_252, reason: null }],
+      ["open_page", {}],
+      ["report_unsent", { page: 7, seq: 1, reason: "Dewee has 1 draft that would be lost." }],
+      ["report_unsent", { page: 7, seq: 2, reason: null }],
     ]);
-    // The next page starts later, so its first report outnumbers every report of this one.
-    const next = vi.fn(async () => undefined);
-    createUnsentReporter(next, 1_780_000_000_001)(null);
-    expect(next).toHaveBeenCalledWith("report_unsent", { seq: 1_780_000_000_001_001, reason: null });
-    expect(Number.isSafeInteger(1_780_000_000_001_001)).toBe(true);
   });
 
-  it("numbers from this page's start by default", () => {
-    const invoke = vi.fn(async () => undefined);
-    createUnsentReporter(invoke)(null);
-    expect(invoke).toHaveBeenCalledWith("report_unsent", { seq: Math.floor(performance.timeOrigin * 1000) + 1, reason: null });
+  it("reports nothing when the page cannot open, and says why", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const invoke = vi.fn(async (command: string) => (command === "open_page" ? "seven" : undefined));
+    createUnsentReporter(invoke)("Dewee has 1 draft that would be lost.");
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Could not open this page with the host", expect.any(Error)));
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("logs a report the host refused, and keeps numbering", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const invoke = vi.fn().mockRejectedValueOnce("denied").mockResolvedValue(undefined);
-    const report = createUnsentReporter(invoke, 1000);
+    const invoke = vi.fn().mockResolvedValueOnce(3).mockRejectedValueOnce("denied").mockResolvedValue(undefined);
+    const report = createUnsentReporter(invoke);
     report(null);
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Could not tell the host about unsent work", "denied"));
     report(null);
-    expect(invoke).toHaveBeenLastCalledWith("report_unsent", { seq: 1_000_002, reason: null });
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith("report_unsent", { page: 3, seq: 2, reason: null }));
   });
 
   it("is the desktop runtime's reportUnsent", () => {
