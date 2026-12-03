@@ -238,6 +238,12 @@ class Tally:
         return r
 
 
+def note_err(errs, r):
+    """Counts a failed reply by error code and keeps the first message as a sample."""
+    e = errs.setdefault(r.get("err"), {"n": 0, "sample": (r.get("msg") or "")[:300]})
+    e["n"] += 1
+
+
 def dur(r):
     return r["dur_us"] / 1000.0
 
@@ -300,6 +306,12 @@ def kill_path(n):
         pids = [d.pid] + start_provider(d)
         t0 = time.perf_counter()
         d.p.stdin.close()
+        # The provider is this process's child: reap it, or it stays a zombie that
+        # kill(pid, 0) still reports (macOS has no /proc to tell a zombie apart).
+        try:
+            d.p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         left = wait_gone(pids, 5)
         k3.append((time.perf_counter() - t0) * 1000)
         surv3 += len(left)
@@ -362,7 +374,7 @@ def session(n, decoy_on, results):
         if r["ok"] and until(a, lambda s, t=t: s.get("text") == t):
             ok += 1
         elif not r["ok"]:
-            errs[r.get("err")] = errs.get(r.get("err"), 0) + 1
+            note_err(errs, r)
     results["set_value"] = {"success": rate_summary(ok, len(ms)), "latency": latency_summary(ms), "errors": errs}
 
     # invoke.
@@ -374,7 +386,7 @@ def session(n, decoy_on, results):
         if r["ok"] and until(a, lambda s, b0=before: s["submits"] == b0 + 1):
             ok += 1
         elif not r["ok"]:
-            errs[r.get("err")] = errs.get(r.get("err"), 0) + 1
+            note_err(errs, r)
     results["invoke"] = {"success": rate_summary(ok, len(ms)), "latency": latency_summary(ms), "errors": errs}
 
     # toggle.
@@ -386,7 +398,7 @@ def session(n, decoy_on, results):
         if r["ok"] and until(a, lambda s, w=was: s["checked"] != w):
             ok += 1
         elif not r["ok"]:
-            errs[r.get("err")] = errs.get(r.get("err"), 0) + 1
+            note_err(errs, r)
     results["toggle"] = {"success": rate_summary(ok, len(ms)), "latency": latency_summary(ms), "errors": errs}
 
     # Workflow: fill, tick, submit; the submit event must carry both.

@@ -248,10 +248,14 @@ mod win {
                         e["element_index"].as_u64().filter(|_| !snap.is_empty()).map(|i| format!("{snap}:{i}"))
                     });
                     let role = e["role"].as_str().unwrap_or("").to_ascii_lowercase();
-                    let label = format!("{} {}", e["label"].as_str().unwrap_or(""), e["title"].as_str().unwrap_or("")).to_ascii_lowercase();
-                    if role.contains("edit") || role.contains("textfield") {
+                    let label = format!("{} {} {}", e["label"].as_str().unwrap_or(""), e["title"].as_str().unwrap_or(""),
+                        e["name"].as_str().unwrap_or("")).to_ascii_lowercase();
+                    // Role names differ per platform: UIA "Edit"/"CheckBox", AX "AXTextField"/
+                    // "AXCheckBox", AT-SPI "entry" or "text"/"check box"/"push button".
+                    let edit = role.contains("edit") || role.contains("textfield") || role.contains("entry") || (cfg!(not(windows)) && role == "text");
+                    if edit {
                         t.edit = t.edit.or(token);
-                    } else if role.contains("checkbox") {
+                    } else if role.contains("checkbox") || role.contains("check box") {
                         t.check = t.check.or(token);
                     } else if role.contains("button") && label.contains("submit") {
                         t.submit = t.submit.or(token);

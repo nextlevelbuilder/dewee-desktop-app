@@ -1,7 +1,7 @@
 # Computer Use P0 spike on GitHub-hosted virtual machines. Every result here is
 # VM/CI evidence, never physical-machine evidence. Runs only on the unmerged
 # spike branch. No secrets are used; logs are public, so nothing prints the
-# environment.
+# environment. A commit message containing [only:<job>] runs just that job.
 name: cu-p0-vm
 
 on:
@@ -20,6 +20,7 @@ env:
 
 jobs:
   windows-native:
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:windows-native]') }}
     runs-on: windows-2025
     timeout-minutes: 90
     defaults:
@@ -101,7 +102,7 @@ jobs:
             fixtures/winui/packages.lock.json
 
   windows-cua:
-    if: ${{ !contains(github.event.head_commit.message, '[skip-cua]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:windows-cua]') }}
     runs-on: windows-2025
     timeout-minutes: 120
     continue-on-error: true
@@ -178,7 +179,7 @@ jobs:
           path: results-vm/
 
   linux-native:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:linux-native]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -209,7 +210,7 @@ jobs:
           path: results-vm/
 
   macos-native:
-    if: ${{ !contains(github.event.head_commit.message, '[windows-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:macos-native]') }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -247,7 +248,7 @@ jobs:
           path: results-vm/
 
   linux-cua:
-    if: ${{ !contains(github.event.head_commit.message, '[skip-cua]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:linux-cua]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     continue-on-error: true
@@ -293,7 +294,7 @@ jobs:
           path: results-vm/
 
   macos-cua:
-    if: ${{ !contains(github.event.head_commit.message, '[skip-cua]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[only:') || contains(github.event.head_commit.message, '[only:macos-cua]') }}
     runs-on: macos-15
     timeout-minutes: 120
     continue-on-error: true
