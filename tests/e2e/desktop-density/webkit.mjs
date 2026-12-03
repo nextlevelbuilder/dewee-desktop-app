@@ -24,12 +24,13 @@
 //   5. Back to Comfortable restores the Comfortable tokens.
 //
 // Usage: node webkit.mjs --app <path to dewee-desktop> [--out <dir>] [--driver tauri-driver]
-// Run with DISPLAY set to an X server, ideally under `dbus-run-session`. The app's data and
-// GTK settings go to fresh XDG folders under --out, so each run is a new device.
+// Run with DISPLAY set to an X server, under its own session bus (`dbus-run-session`), with
+// DEWEE_E2E_OWN_SESSION=1 outside CI. The app's data, GTK settings and desktop settings go to
+// fresh XDG folders under --out, so each run is a new device.
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -45,12 +46,22 @@ const { values: options } = parseArgs({
 
 // packages/ui/src/tokens.css: the row padding token in each density.
 const ROW_Y = { comfortable: "8px", compact: "5px" };
+// The dark theme's paper colour, as packages/ui/src/tokens.css sets it under
+// [data-theme="dark"]: check 2 asserts the page is painted with the dark tokens.
+const DARK_PAPER = (() => {
+  const tokens = readFileSync(resolve(here, "../../../packages/ui/src/tokens.css"), "utf8");
+  const dark = tokens.slice(tokens.indexOf('[data-theme="dark"] {'));
+  const value = /--paper:\s*([^;]+);/.exec(dark)?.[1].trim();
+  if (!value) throw new Error("no dark --paper in packages/ui/src/tokens.css");
+  return value;
+})();
 // packages/app-core/src/screens/settings/messages.ts, in either language the runner may pick.
 const COMFORTABLE = ["Comfortable", "Thoải mái"];
 const COMPACT = ["Compact", "Thu gọn"];
 const DRIVER = "http://127.0.0.1:4444";
 const ELEMENT = "element-6066-11e4-a52f-4a3c4b2c8fa1";
-const KEYS = { ArrowLeft: "", ArrowRight: "" };
+// W3C WebDriver key codes ("Keyboard actions"), written as escapes so they stay visible.
+const KEYS = { ArrowLeft: "\uE012", ArrowRight: "\uE014" };
 
 if (process.platform !== "linux") {
   console.error("This density test drives WebKitGTK and runs on Linux only (run.mjs covers WebView2).");
@@ -97,7 +108,11 @@ async function wd(method, path, body) {
  * evidence. Runs with the session's own folders, where the bus's settings service keeps them.
  */
 function preferDark() {
-  execFileSync("gsettings", ["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"]);
+  // The bus starts its settings service (dconf) and the portal on demand, with its own
+  // environment: point that at the device's folders first, so the setting is written under
+  // --out, never to the user's own settings.
+  execFileSync("dbus-update-activation-environment", [`XDG_CONFIG_HOME=${env.XDG_CONFIG_HOME}`]);
+  execFileSync("gsettings", ["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"], { env });
   try {
     return execFileSync(
       "gdbus",
@@ -113,7 +128,7 @@ function preferDark() {
         "org.freedesktop.appearance",
         "color-scheme",
       ],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env },
     ).trim();
   } catch (error) {
     return `no portal answer: ${String(error.stderr ?? error.message).trim()}`;
@@ -219,9 +234,13 @@ const checked = async (page, names) => page.on(radio(names), "el.checked");
 
 /** Focuses a radio (they are visually hidden, as a keyboard user reaches them) and presses a key. */
 async function arrow(page, names, key) {
+  const before = (await densityOf(page)).density;
   await page.on(radio(names), "el.focus()");
   await page.press(KEYS[key]);
-  await sleep(300);
+  // Until the density changes, at most 5 s; the checks then say what was seen.
+  for (let waited = 0; waited < 5000 && (await densityOf(page)).density === before; waited += 100) {
+    await sleep(100);
+  }
 }
 
 const densityOf = (page) =>
@@ -238,20 +257,28 @@ const PROBE = `
   fetch(location.href.split("#")[0])
     .then((response) => response.text())
     .then((html) => {
+      // Answers once all three readings are in, or after 10 s with what is there.
+      const finish = () => {
+        if ("body" in seen && "firstFrame" in seen && "domContentLoaded" in seen) done(seen);
+      };
+      setTimeout(() => done(seen), 10_000);
       document.open();
       new MutationObserver((_, observer) => {
         if (!document.body) return;
         seen.body = root();
         observer.disconnect();
+        finish();
       }).observe(document, { childList: true, subtree: true });
       const frame = () => {
-        if (document.body) seen.firstFrame = root();
-        else requestAnimationFrame(frame);
+        if (document.body) {
+          seen.firstFrame = root();
+          finish();
+        } else requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
       document.addEventListener("DOMContentLoaded", () => {
         seen.domContentLoaded = root();
-        setTimeout(() => done(seen), 500);
+        finish();
       });
       document.write(html);
       document.close();
@@ -260,6 +287,15 @@ const PROBE = `
 `;
 
 async function main() {
+  // The run changes desktop settings on its session bus. On CI that bus is the run's own;
+  // elsewhere it could be the user's, so the run only goes ahead when asked to.
+  if (!process.env.CI && process.env.DEWEE_E2E_OWN_SESSION !== "1") {
+    console.error(
+      "This test changes desktop settings on its session bus. Run it under its own bus " +
+        "(dbus-run-session) and set DEWEE_E2E_OWN_SESSION=1, as CI does.",
+    );
+    process.exit(2);
+  }
   mkdirSync(options.out, { recursive: true });
   if (running()) throw new Error("A Dewee app is already running and would take over this launch. Quit it first.");
   const colorScheme = preferDark();
@@ -283,6 +319,7 @@ async function main() {
   seen = await densityOf(page);
   const media = await page.run(`return {
     theme: document.documentElement.dataset.theme ?? "unset",
+    paper: getComputedStyle(document.documentElement).getPropertyValue("--paper").trim(),
     reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
   };`);
   await page.screenshot("compact");
@@ -292,6 +329,7 @@ async function main() {
       seen.density === "compact" &&
       seen.rowY === ROW_Y.compact &&
       media.theme === "dark" &&
+      media.paper === DARK_PAPER &&
       media.reducedMotion,
     `${JSON.stringify(seen)}, ${JSON.stringify(media)}; portal color-scheme ${colorScheme}`,
   );
