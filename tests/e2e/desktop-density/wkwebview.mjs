@@ -56,7 +56,7 @@ const AX = resolve(here, "../../../apps/desktop/e2e/ax.applescript");
 // hosted runner; a call still running after this long is killed and reads as missing.
 const AX_TIMEOUT = 60_000;
 // The whole run ends here, below the workflow step's 20 minutes, with its evidence written.
-const WATCHDOG = 15 * 60_000;
+const WATCHDOG = 2 * 60_000; // mutant: fires in the middle of the run
 // On a machine of its own, what the run changes is put back afterwards; on CI it is not needed.
 const OWN_MACHINE = !process.env.CI;
 
