@@ -116,7 +116,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 - The agent edits a composition by patching nodes by id rather than regenerating it. The host validates each patch and returns structured errors so the agent can correct it. Each edit is a revision that can be undone.
 - A saved mini-app is its composition, the schema of its data model and its catalog pins, and it can be pinned to the Dock. A template is the same with empty data.
 
-**A closed set of effect kinds (proposal):** `tool.call`, `data.set`, `agent.message`, `nav.open`, `media.play`. (Gate (a) on an upstream request fixed them as the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay`; this text changes in a later docs change; gate 4 below.)
+**A closed set of effect kinds (proposal):** `tool.call`, `data.set`, `agent.message`, `nav.open`, `media.play`. (Gate (a) on the upstream Gateway contract fixed them as the catalog functions `toolCall`, `dataSet`, `navOpen` and `mediaPlay`; this text changes in a later docs change; gate 4 below.)
 - An effect runs only on a user gesture; the agent cannot fire one by itself.
 - Bindings are compiled and checked on the server.
 - Each action is checked against the acting user's permissions, intersected with the agent delegation where an agent is involved, the resource ACL, workspace policy and the mini-app's granted tools, as defined for effective authority in [extensions](EXTENSIONS.md). It is rechecked at the side effect and never gains authority.
@@ -134,7 +134,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 **The contract is owned by the Gateway**, not only by the client UI package, because agents run on the Gateway and Dewee has several clients and chat channels.
 - The Gateway owns the catalog and composition schemas, with versioned catalog ids that a composition pins.
 - Each client reports what it can render. A client or channel that cannot render a composition receives its `textFallback`, which every composition must carry, plus a link to open it in Dewee. Unknown widget versions also show the text.
-- The message shape follows A2UI for lane 3 and MCP Apps for lane 4. Field names are **not fixed** until the A2UI 1.0 and latest ext-apps specifications are read (gate 1 below). Gate (a) on an upstream request recorded the final names on 2026-12-02; this text is updated in a later docs change (gate 4 below).
+- The message shape follows A2UI for lane 3 and MCP Apps for lane 4. Field names are **not fixed** until the A2UI 1.0 and latest ext-apps specifications are read (gate 1 below). Gate (a) on the upstream Gateway contract recorded the final names on 2026-12-02; this text is updated in a later docs change (gate 4 below).
 
 **Lane-3 trust rules.** Lane 3 has no sandbox, so:
 - strings from an agent or a tool are data: no HTML is rendered, and no remote media or link loads by itself;
@@ -166,7 +166,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
 - A **published** composition is a package type listed in the same reviewed catalog that D23 describes, reviewed under the existing reviewer roles (D23 answer 3). It is signed with a composition-purpose key, never the catalog key (signing keys below). Review focuses on effects, tool permissions, declared egress and data paths. Complaints go through issues, and there is no review SLA in beta.
 - A composition used only inside a room or workspace, and never published, needs no review: it has no code, and every effect passes policy and the user's own checks.
 - The community gallery (#117) lists published compositions alongside packages. This puts the R29 catalog on the beta path for option A.
-- **Signing keys** (U2 on an upstream request; decided 2026-12-02 under the owner's authorization, reversible by the owner):
+- **Signing keys** (U2 on the upstream Gateway contract; decided 2026-12-02 under the owner's authorization, reversible by the owner):
   - the core catalog is verified with Dewee's catalog key;
   - a self-hosted Gateway signs the compositions it publishes with its own deployment key; that signature never verifies on another deployment, and a deployment key can never sign catalog content;
   - on Dewee's hosted deployment, community compositions are signed with a separate Dewee composition-publishing key;
@@ -197,7 +197,7 @@ Lanes 2 and 3 build on R43 (MCP forms), R44 (MCP Apps), R45 (MCP Tasks), inbox c
    - preconnect and DNS prefetch;
    - navigations the content policy blocks;
    - DNS lookups for hostname targets.
-3. The two upstream facts on an upstream request are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
+3. The two upstream facts on the upstream Gateway contract are verified and recorded there: whether mention routing applies to messages that do not come from a user, and who sees the agent's tool-call events.
 4. Independent security QA of lane 3. **Closed for personal-DM beta** (six rounds of independent QA, design merged in #165); shared rooms need a separate independent re-QA.
 5. An independent QA re-read of the host bridge design (`plans/reports/261202-0950-design-mini-app-host-bridge.md`). **Closed on 2026-12-02**: revision `b71cd7c` was approved with no blockers, and the note with its follow-ups is merged into dev as `29dd3d9` (#169). The bridge stays on hold until the other gates close.
 

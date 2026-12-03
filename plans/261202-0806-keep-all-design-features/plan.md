@@ -161,7 +161,7 @@ No two parallel lanes edit the same file. Each shared file below has exactly one
 | A certificate trust bug lowers TLS for other hosts (#112) | Medium × high | CA or SPKI pin per origin, never the leaf; trusted native confirmation; a test that other origins are unchanged; security review |
 | The browser sign-in leg cannot be pinned (#112) | High × medium | Require an OS or MDM-installed CA (#139) and say so; never ask the person to click through |
 | An isolated app escapes its frame (#113–#116) | Medium × high | Reuse the #85 and #93 escape probes per OS; Security QA before each platform is enabled |
-| A refund is decided by app content, the wrong person, or twice (#119) | Low × high | Host-rendered controls; enabled only with an upstream request; idempotency; recheck at the side effect |
+| A refund is decided by app content, the wrong person, or twice (#119) | Low × high | Host-rendered controls; enabled only once the upstream refund adapter lands; idempotency; recheck at the side effect |
 | A workspace-reviewed package is shown as official (#113, #117) | Medium × medium | Review record with reviewer role (an upstream request, served by an upstream request); a test per surface |
 | A Google connection activates for the wrong person (#118, #128) | Low × high | `pending_confirmation` and a same-user authenticated confirm with a TTL (an upstream request); the client shows "Connect <google email>?" and tests expiry, a different user, and a confirm after sign-out or a workspace switch |
 | An undo window has a client-side race (#124, #137) | Medium × medium | The server owns the window; there is no client delay |
@@ -212,7 +212,7 @@ Recorded under D23 in DECISIONS.md.
 ## Owner prerequisites and open items
 
 - **Prerequisite:** a registered Google Cloud OAuth app for Dewee's hosted service. Upstream has no Google connector for Calendar, Drive or Sheets today; tracked on an upstream request. A temporary staging app is approved, pending owner setup. Bring-your-own clients do not wait for it.
-- **Open:** The upstream MCP conformance and Apps bridge request and the upstream attachments request have named delivery lanes (G5a and G7) but no claim yet. #118, #121 and the upload half of #128 cannot finish until they are claimed and merged.
+- **Open:** The upstream MCP conformance and Apps bridge request and the upstream attachments request have named delivery lanes (G5a and G7 respectively) but no claim yet. #118, #121 and the upload half of #128 cannot finish until they are claimed and merged.
 
 ## Assumptions
 

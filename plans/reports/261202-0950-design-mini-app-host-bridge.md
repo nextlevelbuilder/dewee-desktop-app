@@ -767,7 +767,7 @@ Each blocker names where it is enforced, the check, and when it is rechecked.
 
 These follow-ups land in this note before any implementation issue opens. They do not reopen gate 5.
 - **R3-S1 (what a marker proves):** done in §8.
-  - A marker is registered only by code that enforces the read limit, and only while that enforcement is unconditionally on. A timeline read-scope issue resolved by verification alone still adds a marker next to a test that asserts the scope.
+  - A marker is registered only by code that enforces the read limit, and only while that enforcement is unconditionally on. If the upstream timeline read-scope issue is resolved by verification alone, it still adds a marker next to a test that asserts the scope.
   - Each marker has a CI test on PostgreSQL and SQLite that fails if the limit is removed while the marker stays.
   - The switch is enabled only once every serving node has both markers. Once it has been on, rolling back past the markers is forbidden.
   - "Off after a rollback" protects only new calls, not stored records.

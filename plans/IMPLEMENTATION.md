@@ -2,7 +2,7 @@
 
 Version 0.9 | 2026-12-01 | Proposed, not started. Universal client and Computer Use roadmap amendments; existing domain work packages retained. Read [decision brief](../DECISIONS.md), [PRD](../docs/PRD.md), [onboarding](../docs/ONBOARDING.md), [federation](../docs/FEDERATION.md) and [Dewee integration](../docs/DEWEE-INTEGRATION.md).
 
-**Initial execution order:** [MVP roadmap](MVP.md) is authoritative for staged pilot delivery; [gap audit](../docs/MVP-GAP-AUDIT.md), [evidence ledger](EVIDENCE.md), [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and an upstream request track gates. This full-scope plan remains the later product backlog and its estimates are not MVP estimates.
+**Initial execution order:** [MVP roadmap](MVP.md) is authoritative for staged pilot delivery; [gap audit](../docs/MVP-GAP-AUDIT.md), [evidence ledger](EVIDENCE.md), [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and the upstream coordination epic track gates. This full-scope plan remains the later product backlog and its estimates are not MVP estimates.
 
 ## Universal client amendment (owner decision)
 
@@ -157,7 +157,7 @@ Additional P2a packages:
 
 | Package | Owner | Depends | Agent slices | Work breakdown and DoD |
 | --- | --- | --- | --- | --- |
-| W01 | D/O/S | F04,A01 | 4–6 | DevBox access scopes, session authority, dedicated worker controller, placement/aggregate CPU-RAM admission, generation fencing, async lifecycle ops, typed capabilities. Guest/host separation and no mixed personal credentials; coordinate an upstream request and related issues. |
+| W01 | D/O/S | F04,A01 | 4–6 | DevBox access scopes, session authority, dedicated worker controller, placement/aggregate CPU-RAM admission, generation fencing, async lifecycle ops, typed capabilities. Guest/host separation and no mixed personal credentials; coordinate the upstream DevBox epic and related issues. |
 | W02 | D/O | W01 | 4–6 | Guest PTY/tmux if verified, binary stream relay, credits, resize, signals, bounded replay, exclusive control lease and terminate; negative cross-tenant/stale ticket tests. |
 | W03 | E | A06,W02 contract | 3–5 | Official Workbench right sidebar, box/runtime/session picker, xterm.js, tabs, resize/maximize/pop-out, detach/reconnect, lifecycle/error states; task deep link with reauth. |
 | W04 | D/E | W01,W03,B02 | 4–6 | Structured agent adapter contract (ACP/SDK/RPC), one reference runtime first, DSH packaging/ACP verification, safe tool bridge in guest, typed updates, approvals, cancel/resume capabilities. Expand runtime matrix only after tests. |

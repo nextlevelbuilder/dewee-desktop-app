@@ -1,6 +1,6 @@
 # MVP roadmap: verify value one vertical slice at a time
 
-Version 0.9 | 2026-12-01 | Planning only. Parent [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1), an upstream request. This roadmap supersedes initial release ordering in [IMPLEMENTATION.md](IMPLEMENTATION.md), not its target scope, requirements or ADRs. See [gap audit](../docs/MVP-GAP-AUDIT.md) and [evidence ledger](EVIDENCE.md).
+Version 0.9 | 2026-12-01 | Planning only. Parent [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1), the upstream coordination epic. This roadmap supersedes initial release ordering in [IMPLEMENTATION.md](IMPLEMENTATION.md), not its target scope, requirements or ADRs. See [gap audit](../docs/MVP-GAP-AUDIT.md) and [evidence ledger](EVIDENCE.md).
 
 ## MVP definition and milestones
 

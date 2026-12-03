@@ -21,7 +21,7 @@ Dewee client calls Dewee's supported contracts. This document is a public-facing
 
 ## Cross-repo work packages
 
-Client delivery uses one shared web/PWA and desktop product. Existing Dewee CCP and Website Chat integrations retain their roles; first-party web BFF and native auth use separate credentials and canonical typed Gateway contracts. An upstream request owns shared feature parity.
+Client delivery uses one shared web/PWA and desktop product. Existing Dewee CCP and Website Chat integrations retain their roles; first-party web BFF and native auth use separate credentials and canonical typed Gateway contracts. The upstream coordination epic owns shared feature parity.
 
 - D-A: first-party SSO, separate native session, version bootstrap/permission scopes, idempotent workspace create/join and Setup Concierge parity; tests for revoked membership, token reuse and cell switch.
 - D-B: native collaboration data model, REST, durable outbox and sync/realtime; adapter into Team Room and ACL; shared contracts fixture.
@@ -43,7 +43,7 @@ For each operable feature: authoritative Gateway route and policy; documented CL
 
 ## MVP upstream coordination
 
-An upstream coordination issue tracks the new native contracts; [MVP roadmap](../plans/MVP.md) maps each consumer and [gap audit](MVP-GAP-AUDIT.md) records the current evidence. Reuse the existing upstream MCP Tasks, Agent Store and DevBox work and safety prerequisites, rather than duplicate them. Verify upstream media/isolation security prerequisites (tracked privately) before enabling affected paths.
+The upstream coordination epic tracks the new native contracts; [MVP roadmap](../plans/MVP.md) maps each consumer and [gap audit](MVP-GAP-AUDIT.md) records the current evidence. Reuse the existing upstream MCP Tasks, Agent Store and DevBox work and safety prerequisites, rather than duplicate them. Verify upstream media/isolation security prerequisites (tracked privately) before enabling affected paths.
 
 ## Mobile coordination
 
