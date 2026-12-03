@@ -110,6 +110,20 @@ async function launch(run) {
   const page = {
     run: (script, args = []) => wd("POST", `${base}/execute/sync`, { script, args }),
     runAsync: (script, args = []) => wd("POST", `${base}/execute/async`, { script, args }),
+    /**
+     * Waits for an element, then evaluates `expression` on it as `el`. WebKitWebDriver does
+     * not turn element references passed as script arguments back into elements, so the
+     * script finds the element itself, by the same XPath.
+     */
+    async on(xpath, expression, ms = 10_000) {
+      await page.find(xpath, ms);
+      return page.run(
+        `const el = document.evaluate(arguments[0], document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+        if (!el) throw new Error("no element at " + arguments[0]);
+        return ${expression};`,
+        [xpath],
+      );
+    },
     async find(xpath, ms = 60_000) {
       const until = Date.now() + ms;
       for (;;) {
@@ -165,15 +179,15 @@ async function launch(run) {
 const radio = (names) => `//label[${label(names)}]/input[@type='radio']`;
 
 async function openSettings(page) {
-  await page.run("arguments[0].click()", [await page.find("//a[@href='#/settings']")]);
+  await page.on("//a[@href='#/settings']", "el.click()");
   await page.find(radio(COMFORTABLE), 30_000);
 }
 
-const checked = async (page, names) => page.run("return arguments[0].checked", [await page.find(radio(names), 10_000)]);
+const checked = async (page, names) => page.on(radio(names), "el.checked");
 
 /** Focuses a radio (they are visually hidden, as a keyboard user reaches them) and presses a key. */
 async function arrow(page, names, key) {
-  await page.run("arguments[0].focus()", [await page.find(radio(names), 10_000)]);
+  await page.on(radio(names), "el.focus()");
   await page.press(KEYS[key]);
   await sleep(300);
 }
