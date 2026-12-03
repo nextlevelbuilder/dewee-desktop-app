@@ -80,6 +80,25 @@ test("Node exits right after stopping a group even when a helper left the group 
   assert.ok(seconds < 5, `took ${seconds} s`);
 });
 
+test("Node exits right after stopping a live leader whose helper left the group with the pipe", () => {
+  // The leader is still running when stopGroup starts, so this goes through the full stop,
+  // ending in its own close of the pipes.
+  const seconds = secondsToExit(`
+    const child = startGroup("sh", ["-c", "setsid sh -c 'sleep 10' & exec sleep 30"]);
+    await new Promise((done) => setTimeout(done, 300));
+    await stopGroup(child, { graceMs: 300 });
+  `);
+  assert.ok(seconds < 5, `took ${seconds} s`);
+});
+
+test("both stdout and stderr are kept", async () => {
+  const child = startGroup("sh", ["-c", "echo to-stdout; echo to-stderr >&2"]);
+  await new Promise((done) => child.on("close", done));
+  const output = child.output().toString();
+  assert.match(output, /to-stdout/);
+  assert.match(output, /to-stderr/);
+});
+
 test("waiting on a process that ends early leaves no timer behind", () => {
   const seconds = secondsToExit(`
     const child = startGroup("sh", ["-c", "exit 0"]);

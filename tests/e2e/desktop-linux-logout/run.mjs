@@ -56,8 +56,9 @@ const SM = ["org.gnome.SessionManager", "/org/gnome/SessionManager"];
 // gnome-session's AUTOMATIC_ACTION_TIMEOUT; the shell's dialog counts it down.
 const GNOME_COUNTDOWN_MS = 60_000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-// Stopping everything normally takes under 30 s (the app's WebDriver session ends slowly once
-// its GNOME session is gone); past this limit the teardown is reported and the test exits.
+// Every teardown step is bounded (ending the WebDriver session at 30 s, each process group
+// at about 8 s), and in CI the whole teardown takes well under a second. Past this limit
+// something unbounded is stuck: the teardown is reported and the test fails.
 const TEARDOWN_LIMIT_MS = 3 * 60_000;
 
 mkdirSync(options.out, { recursive: true });
@@ -289,9 +290,17 @@ async function launch() {
       const png = await wd("GET", `${base}/screenshot`).catch(() => null);
       if (png) writeFileSync(join(options.out, `${name}.png`), Buffer.from(png, "base64"));
     },
+    /**
+     * Ends the WebDriver session and says how that went. It is not a check: by now the app's
+     * GNOME session may have ended, and the driver may answer at once, fail, or not answer.
+     */
     async quit() {
-      // Once the app's GNOME session has ended this takes about 20 s; it is not a check.
-      await wd("DELETE", base, undefined, 30_000).catch(() => {});
+      try {
+        await wd("DELETE", base, undefined, 30_000);
+        return "ok";
+      } catch (error) {
+        return error.name === "TimeoutError" ? "no answer within 30 s" : `failed: ${error.message}`;
+      }
     },
   };
   return app;
@@ -320,6 +329,8 @@ async function main() {
   // desktop file is there.
   // tauri-driver starts WebKitWebDriver, which starts the app: one group to stop.
   const driver = startGroup(options.driver, [], { env: { ...process.env, XDG_DATA_HOME: data } });
+  // The app's current WebDriver session; the teardown ends it first.
+  let app;
   try {
     // The shell is in `groups`; the teardown stops it last.
     await startShell();
@@ -334,7 +345,7 @@ async function main() {
 
     // Session A: checks 1 to 5.
     let session = await startSession("held");
-    let app = await launch();
+    app = await launch();
     await app.openChat();
     await sleep(2000);
     check("1. nothing unsent: the app holds nothing back", ours().length === 0 && !inhibited(), JSON.stringify(inhibitors()));
@@ -385,7 +396,7 @@ async function main() {
       listed && countdown && waitedA && keptDraft && endedA,
       `logout ${logout}; shell shows ${JSON.stringify(labels)}; waited ${waitedA}; draft kept ${keptDraft}; ended after the countdown ${endedA}`,
     );
-    await app.quit();
+    console.log(`session A: end the app's WebDriver session: ${await app.quit()}`);
     await stop(session);
 
     // Session B: check 6.
@@ -401,19 +412,18 @@ async function main() {
       endedB && before.length === 0,
       `logout ${logoutB}; inhibitors before ${JSON.stringify(before)}; session ${endedB ? "ended" : "running"}`,
     );
-    await step("end the app's WebDriver session", () => app.quit());
-    await step("stop the second gnome-session", () => stop(session));
   } finally {
     // The results first: nothing after this can lose them.
     writeFileSync(join(options.out, "results.json"), JSON.stringify(results, null, 2));
     const watchdog = setTimeout(() => {
-      console.log(`::warning::the teardown stalled at "${current}"; open: ${JSON.stringify(process.getActiveResourcesInfo())}`);
-      process.exit(verdict());
+      console.log(`::error::the teardown stalled at "${current}"; open: ${JSON.stringify(openBeyondStdio())}`);
+      process.exit(1);
     }, TEARDOWN_LIMIT_MS);
     watchdog.unref();
+    if (app) await step("end the app's WebDriver session", () => app.quit());
     await step("stop tauri-driver, WebKitWebDriver and the app", () => stopGroup(driver));
     writeFileSync(join(options.out, "tauri-driver.log"), driver.output());
-    // Any session a failed check left running, then the shell.
+    // The sessions (the second one, and any a failed check left running), then the shell.
     for (const child of groups.reverse()) await step(`stop ${child.spawnargs[0]} (pid ${child.pid})`, () => stop(child));
     clearTimeout(watchdog);
   }
@@ -428,14 +438,25 @@ async function step(name, run) {
   console.log(`teardown: ${name}: ${((Date.now() - started) / 1000).toFixed(1)} s${typeof how === "string" ? `, ${how}` : ""}`);
 }
 
-/** 0 when all six checks ran and passed. A slow teardown does not change it. */
+/** 0 when all six checks ran and passed. (A teardown past its limit exits 1 instead.) */
 const verdict = () => (results.length === 6 && results.every((r) => r.ok) ? 0 : 1);
+
+/** What is still open, less this process's own stdout and stderr (never a reason to wait). */
+function openBeyondStdio() {
+  const open = process.getActiveResourcesInfo();
+  for (const stream of [process.stdout, process.stderr]) {
+    const kind = stream._handle?.constructor?.name;
+    const at = kind ? open.indexOf(`${kind}Wrap`) : -1;
+    if (at >= 0) open.splice(at, 1);
+  }
+  return open;
+}
 
 // The exit is explicit: nothing still open (a pipe, a socket, a timer) may keep the job
 // waiting once the checks are done. Anything left is named first.
 main().then(
   () => {
-    const open = process.getActiveResourcesInfo();
+    const open = openBeyondStdio();
     if (open.length > 0) console.log(`teardown: still open at exit: ${open.join(", ")}`);
     process.exit(verdict());
   },

@@ -99,6 +99,7 @@ jobs:
       - name: Install tauri-driver
         run: cargo install tauri-driver --version 2.2.0 --locked
       - name: Test the harness's process helpers
+        timeout-minutes: 5
         working-directory: tests/e2e/desktop-linux-logout
         run: node --test processes.test.mjs
       # The test takes about 3 minutes. The limit makes a stall fail the step rather than
