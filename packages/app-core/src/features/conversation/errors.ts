@@ -1,8 +1,8 @@
-import { type ClientReason, type ConnectionState, clientReasonOf, type ErrorKind, isNoAnswer, RpcError } from "@dewee/core";
+import { type ClientReason, type ConnectionState, clientReasonOf, type ErrorKind, RpcError } from "@dewee/core";
 import { useT } from "../../runtime";
 import { classifyEffect } from "../../shared/effect-failure";
-import { UnreadableReplyError } from "../../shared/read-failure";
-import { clientReasonMessages } from "./messages";
+import { type ReadFailure, UnreadableReplyError } from "../../shared/read-failure";
+import { clientReasonMessages, convMessages } from "./messages";
 
 /**
  * A response whose envelope this client cannot read (a contract change, not "no data").
@@ -15,26 +15,34 @@ export class WireShapeError extends UnreadableReplyError {
   }
 }
 
-/**
- * Server-provided reason for a refusal, shown as plain text. Undefined for a failure with
- * no server answer (`isNoAnswer`) and for one this client wrote itself (`clientReasonOf`):
- * their messages are this client's English, so a screen explains them in the person's
- * language instead (`useFailureReason`).
- */
-export function failureReason(error: unknown): string | undefined {
-  if (isNoAnswer(error) || clientReasonOf(error)) return undefined;
-  return error instanceof RpcError && error.message ? error.message : undefined;
+/** The web BFF refused a page older than itself (CLIENT_OUTDATED): reloading is the fix. */
+function isOutdated(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "CLIENT_OUTDATED";
 }
 
+/** A read failure's reason for each kind a screen does not explain on its own. */
+const READ_REASON = {
+  "not-found": "readNotFound",
+  unsupported: "readUnsupported",
+  invalid: "readInvalid",
+  "rate-limited": "readRateLimited",
+} as const satisfies Partial<Record<ReadFailure["kind"], keyof typeof convMessages.en>>;
+
 /**
- * The words a screen shows for a failure's reason: this client's own reasons in the
- * person's language, otherwise the server's words (`failureReason`).
+ * The words a screen adds for why a read failed, always the app's own and in the person's
+ * language: this client's own reason (`clientReasonOf`), "reload" for an outdated page, or a
+ * line for the failure's kind. Undefined when there is nothing to add beyond the screen's own
+ * line. The server's message is never shown: it is usually English and may name internals.
  */
-export function useFailureReason(): (error: unknown) => string | undefined {
-  const t = useT(clientReasonMessages);
-  return (error) => {
+export function useReadReason(): (error: unknown, failure: ReadFailure) => string | undefined {
+  const tc = useT(clientReasonMessages);
+  const t = useT(convMessages);
+  return (error, failure) => {
     const own = clientReasonOf(error);
-    return own ? t(own) : failureReason(error);
+    if (own) return tc(own);
+    if (isOutdated(error)) return t("readOutdated");
+    const key = READ_REASON[failure.kind as keyof typeof READ_REASON];
+    return key ? t(key) : undefined;
   };
 }
 

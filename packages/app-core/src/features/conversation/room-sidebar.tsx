@@ -6,7 +6,7 @@ import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
 import { panelHref, safeAppId } from "../apps/panel/panel-link";
-import { useFailureReason } from "./errors";
+import { useReadReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
 import { useConversationSamples } from "./samples";
@@ -115,7 +115,7 @@ export function ListFailure({ error, generic, onRetry, busy }: { error: unknown;
   const t = useT(roomMessages);
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
-  const reasonOf = useFailureReason();
+  const reasonOf = useReadReason();
   const text =
     failure.kind === "signed-out"
       ? tl("signedOutBody")
@@ -125,7 +125,7 @@ export function ListFailure({ error, generic, onRetry, busy }: { error: unknown;
           ? tl("notMemberBody")
           : failure.kind === "unreadable"
             ? t("listUnreadable")
-            : [generic, failure.noAnswer ? t("noAnswer") : reasonOf(error)].filter(Boolean).join(" ");
+            : [generic, failure.noAnswer ? t("noAnswer") : reasonOf(error, failure)].filter(Boolean).join(" ");
   return (
     <div className="small row wrap" role="alert" style={{ padding: "0 10px", gap: 8 }}>
       <span className="grow">{text}</span>

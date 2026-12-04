@@ -1,4 +1,4 @@
-import { type AgentEvent, ClientError, NoAnswerError, RpcError } from "@dewee/core";
+import { type AgentEvent, ClientError, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import {
   type ChatAction,
@@ -10,7 +10,7 @@ import {
   ownCount,
   visibleMessages,
 } from "./chat-reducer";
-import { failureReason, sendFailure } from "./errors";
+import { sendFailure } from "./errors";
 import type { ChatMessage } from "./types";
 
 const KEY = "room:a";
@@ -257,20 +257,6 @@ describe("reconciling without clocks", () => {
     expect(hasLanded([{ id: "p", author: { kind: "person", name: "Mai" }, text: "ok" }], m)).toBe(false);
     expect(hasLanded([{ id: "p", author: { kind: "person", name: "" }, text: "ok" }], m)).toBe(true);
     expect(ownCount([mine("ok"), mine("other")], "ok")).toBe(1);
-  });
-});
-
-describe("failureReason", () => {
-  it("quotes a server's reason but never a message this client wrote for a missing answer", () => {
-    expect(failureReason(new RpcError({ code: "PERMISSION_DENIED", message: "Not allowed here" }))).toBe("Not allowed here");
-    expect(failureReason(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee didn't answer in time." }))).toBeUndefined();
-    expect(failureReason(new Error("socket closed"))).toBeUndefined();
-  });
-
-  it("never quotes a reason this client wrote itself, even from a copy of the error", () => {
-    const noWorkspace = new ClientError("no-workspace", { code: "NOT_FOUND", message: "No workspace is open.", retryable: true });
-    expect(failureReason(noWorkspace)).toBeUndefined();
-    expect(failureReason({ ...noWorkspace })).toBeUndefined();
   });
 });
 
