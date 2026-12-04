@@ -4,8 +4,9 @@
 // macOS has no WebDriver for an app's WKWebView, so the app is driven the way the quit-guard
 // test drives it: through accessibility (System Events, `apps/desktop/e2e/ax.applescript`),
 // with real clicks and key presses. The page is read from the test's own build, which loads a
-// read-only probe first in <head> (`density-probe.js`, prepared by `wkwebview-build.mjs`); the
-// probe reports the root's density, tokens and media through the accessibility tree.
+// probe meant only to read the page first in <head> (`density-probe.js`, prepared by
+// `wkwebview-build.mjs`, which runs the static guard in `probe-guard.mjs` on it); the probe
+// reports the root's density, tokens and media through the accessibility tree.
 //
 //   1. A new device starts Comfortable: the control says so (its accessibility value), and
 //      the spacing tokens are the Comfortable ones.
@@ -20,10 +21,12 @@
 //
 // Usage: node wkwebview.mjs --app <path to Dewee.app> [--out <dir>]
 // It turns on macOS's dark mode and reduce motion and starts the app with no data (bundle id
-// sh.dewee.desktop, the same as an installed Dewee), so it runs only on CI or with
-// DEWEE_E2E_OWN_MACHINE=1. On CI the app's data folders are deleted. With
-// DEWEE_E2E_OWN_MACHINE=1 the two settings are saved and the data folders moved aside first,
-// and both are put back when the run ends. The shell must be allowed to use accessibility.
+// sh.dewee.desktop, the same as an installed Dewee), so it runs only on a GitHub Actions runner
+// or with DEWEE_E2E_OWN_MACHINE=1 (run-mode.mjs). On the runner the app's data folders are
+// deleted. With DEWEE_E2E_OWN_MACHINE=1, even where CI is set, the two settings are saved and
+// the data folders moved aside first, and both are put back when the run ends, after the app
+// and every process still using its data have exited. The shell must be allowed to use
+// accessibility.
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start or does not
 // finish within its time (results.json and the accessibility dump are written either way).
 
@@ -33,6 +36,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { runMode } from "./run-mode.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
@@ -57,8 +61,13 @@ const AX = resolve(here, "../../../apps/desktop/e2e/ax.applescript");
 const AX_TIMEOUT = 60_000;
 // The whole run ends here, below the workflow step's 20 minutes, with its evidence written.
 const WATCHDOG = 15 * 60_000;
-// On a machine of its own, what the run changes is put back afterwards; on CI it is not needed.
-const OWN_MACHINE = !process.env.CI;
+// On a machine of its own, what the run changes is put back afterwards; on the runner it is not
+// needed.
+const MODE = runMode(process.env);
+const OWN_MACHINE = MODE === "own-machine";
+// How long the end of the run waits for the app and WebKit's helpers to exit, and then for each
+// saved folder to go back.
+const SETTLE = 20_000;
 const stopAt = Date.now() + WATCHDOG;
 let finished = false;
 
@@ -68,7 +77,7 @@ if (process.platform !== "darwin") {
 }
 // The run changes this Mac's settings and deletes the app's data, so it only goes ahead
 // where that is expected. Refused here, before anything is changed.
-if (!process.env.CI && process.env.DEWEE_E2E_OWN_MACHINE !== "1") {
+if (MODE === null) {
   console.error(
     "This test turns on macOS's dark mode and reduce motion and clears Dewee's data while it runs. " +
       "Set DEWEE_E2E_OWN_MACHINE=1 to run it here: it puts both settings and the data back afterwards.",
@@ -81,6 +90,8 @@ const plist = (key) =>
     encoding: "utf8",
   }).trim();
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// The end of the run is synchronous (it also runs from the watchdog), so it waits this way.
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const results = [];
 const writeResults = (status, reason) =>
   writeFileSync(join(options.out, "results.json"), JSON.stringify({ results, status, ...(reason ? { reason } : {}) }, null, 2));
@@ -222,6 +233,8 @@ async function arrow(from, key) {
 
 // What the run changed on this Mac, to put back on a machine of its own.
 const restore = { darkMode: undefined, reduceMotion: undefined, data: [] };
+// The app's data folders, once known.
+let dataFolders = [];
 const DARK_MODE = 'tell application "System Events" to tell appearance preferences to';
 const readReduceMotion = () => {
   try {
@@ -261,6 +274,7 @@ function newDevice(bundleId) {
   const data = ["WebKit", "Application Support", "Caches", "HTTPStorages", "Saved Application State"].map((folder) =>
     join(library, folder, folder === "Saved Application State" ? `${bundleId}.savedState` : bundleId),
   );
+  dataFolders = data;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   for (const folder of data) {
     if (!existsSync(folder)) continue;
@@ -275,6 +289,62 @@ function newDevice(bundleId) {
   const remaining = data.filter((folder) => existsSync(folder));
   if (remaining.length > 0) throw new Error(`could not clear the app's data: ${remaining.join(", ")}`);
   if (OWN_MACHINE) restore.created = data;
+}
+
+// The processes that could still write the app's data: this build's own executable, and any
+// process with a file open in the data folders (WebKit's helpers, which macOS starts outside
+// the app's process tree).
+function dataWriters() {
+  const pids = new Set();
+  const list = (command, args) => {
+    try {
+      return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000, killSignal: "SIGKILL" });
+    } catch (error) {
+      // pgrep and lsof exit 1 when nothing matches; what they printed is still the answer.
+      return String(error.stdout ?? "");
+    }
+  };
+  if (exe) for (const pid of list("pgrep", ["-f", exe]).split(/\s+/)) pids.add(pid);
+  for (const folder of dataFolders.filter((path) => existsSync(path))) {
+    for (const pid of list("lsof", ["-t", "+D", folder]).split(/\s+/)) pids.add(pid);
+  }
+  return [...pids].map(Number).filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid);
+}
+
+// Stops the app and every process still using its data, and waits (up to SETTLE) for them to
+// exit. Returns the ones still running.
+function stopApp() {
+  if (app) app.kill("SIGKILL");
+  const deadline = Date.now() + SETTLE;
+  let left = dataWriters();
+  while (left.length > 0 && Date.now() < deadline) {
+    for (const pid of left) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+    pause(500);
+    left = dataWriters();
+  }
+  if (left.length > 0) console.error(`Still running after ${SETTLE / 1000} s, using the app's data: ${left.join(", ")}`);
+  else log("the app and every process using its data have exited");
+  return left;
+}
+
+// Tries a step until it works or SETTLE passes: a helper that was just stopped can still be
+// closing a file in the folder.
+function retry(step) {
+  const deadline = Date.now() + SETTLE;
+  for (;;) {
+    try {
+      return step();
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      pause(500);
+    }
+  }
 }
 
 // Puts back what the run changed (a machine of its own only). Each step on its own, so one
@@ -297,8 +367,18 @@ function putBack() {
     );
   }
   // The run's own data goes; the saved data comes back where it was.
-  for (const folder of restore.created ?? []) attempt(`remove ${folder}`, () => rmSync(folder, { recursive: true, force: true }));
-  for (const { folder, backup } of restore.data) attempt(`restore ${folder}`, () => renameSync(backup, folder));
+  // A saved folder that cannot go back stays where it is, and its path is printed.
+  for (const folder of restore.created ?? []) {
+    attempt(`remove ${folder}`, () =>
+      retry(() => {
+        rmSync(folder, { recursive: true, force: true });
+        if (existsSync(folder)) throw new Error("it is still there");
+      }),
+    );
+  }
+  for (const { folder, backup } of restore.data) {
+    attempt(`restore ${folder} (the saved data is kept at ${backup})`, () => retry(() => renameSync(backup, folder)));
+  }
   if (failed.length > 0) console.error(`Could not put everything back: ${failed.join("; ")}`);
   else if (OWN_MACHINE) log("put back this Mac's appearance, reduce-motion setting and Dewee data");
 }
@@ -382,7 +462,14 @@ function finish(status, reason) {
   if (app) {
     shot("end");
     dump("end");
-    app.kill("SIGKILL");
+  }
+  // Nothing may still be writing the app's data when it is put back.
+  const left = stopApp();
+  if (left.length > 0 && OWN_MACHINE) {
+    console.error("Dewee's saved data is left where it was moved, as processes still use the app's data folders.");
+    for (const { backup } of restore.data) console.error(`  kept: ${backup}`);
+    restore.data = [];
+    restore.created = [];
   }
   putBack();
   writeResults(status, reason);

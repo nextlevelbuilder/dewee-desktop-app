@@ -4,10 +4,11 @@ name: macOS density e2e
 # the WebView2 and WebKitGTK runs' five checks), on the macOS runner the quit-guard e2e uses.
 # macOS has no WebDriver for an app's WKWebView, so the app is driven through accessibility,
 # as the quit-guard e2e does. The test reads the page from its own build: the built frontend
-# plus a read-only probe loaded first in <head> (wkwebview-build.mjs, which checks that the
-# copy differs from the build by the probe alone). Screenshots, accessibility dumps, the
-# probe check and results are kept as an artifact. It runs when the desktop app, the shared
-# packages or the density test change: on pull requests that are ready for review (drafts
+# plus a probe meant only to read the page, loaded first in <head> (wkwebview-build.mjs, which
+# runs a static guard against common page writes on the probe, probe-guard.mjs, and checks that
+# the copy differs from the build by the probe alone; the probe is still reviewed as source).
+# Screenshots, accessibility dumps, the probe check and results are kept as an artifact. It
+# runs when the desktop app, the shared packages or the density test change: on pull requests that are ready for review (drafts
 # are skipped), on every push to dev, and through workflow_dispatch once this file is on the
 # default branch. It is not a required check: the macOS job is slow (about 12 minutes), and
 # it already checks every dev commit.
@@ -87,6 +88,8 @@ jobs:
         env:
           VITE_DEWEE_DEMO: "1"
         run: pnpm build
+      - name: Test the probe guard and the run mode
+        run: node --test tests/e2e/desktop-density/wkwebview-guards.test.mjs
       - name: Prepare the test build (the frontend plus the probe)
         run: |
           overlay=$(node tests/e2e/desktop-density/wkwebview-build.mjs "$RUNNER_TEMP/density-build")

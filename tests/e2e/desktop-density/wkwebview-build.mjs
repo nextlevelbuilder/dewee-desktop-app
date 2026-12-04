@@ -6,9 +6,11 @@
 // Refused before anything is written:
 //   - an output folder outside the temporary folder (os.tmpdir() or the runner's RUNNER_TEMP),
 //     or inside this repository, so the app's own dist is never replaced;
-//   - a probe that could change the page: it may not use storage (localStorage,
-//     sessionStorage, indexedDB, cookies), and may only read the document root, through
-//     `const root = document.documentElement` and the reads allowed in PROBE_ROOT_READS.
+//   - a probe that the static guard in probe-guard.mjs refuses: storage, style sheets and
+//     <style>, writes to attributes, dataset, classes or style on anything but the probe's own
+//     nodes, DOM insertions other than its own, navigation from `document`, global objects and
+//     computed member access. The guard catches the common ways to write to the page; it is
+//     not a proof, and the probe is still reviewed like any other source.
 //
 // The copy is checked to differ from dist by the probe alone, and the check is kept as
 // evidence (probe-build.json):
@@ -26,6 +28,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { probeProblems } from "./probe-guard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
@@ -33,22 +36,6 @@ const desktop = join(repo, "apps", "desktop");
 const PROBE = "density-probe.js";
 const PROBE_TAG = `<script src="/${PROBE}"></script>`;
 const START_UP_TAG = /<script src="\/assets\/early-preferences-[0-9a-f]{8}\.js"><\/script>/g;
-// The only things the probe may do with the document root: read these.
-const PROBE_ROOT_READS = ["root.dataset.density ??", "root.dataset.theme ??", "getComputedStyle(root)"];
-// Ways to change the page's state or reach the root other than through `root`.
-const PROBE_FORBIDDEN = [
-  /\blocalStorage\b/,
-  /\bsessionStorage\b/,
-  /\bindexedDB\b/,
-  /\bcookie\b/,
-  /\bcookieStore\b/,
-  /\bcaches\b/,
-  /\bquerySelector(All)?\b/,
-  /\bgetElements?By\w+/,
-  /\b(parentNode|parentElement|ownerDocument|firstElementChild|lastElementChild|childNodes|children)\b/,
-  /\bclosest\s*\(/,
-  /\bdocument\s*\.\s*(write|writeln|open|all)\b/,
-];
 
 function fail(message) {
   console.error(`The density test build cannot be prepared: ${message}`);
@@ -74,21 +61,9 @@ if (!temporary.some((folder) => inside(out, folder) && out !== folder)) {
   fail(`the output folder ${out} is not under a temporary folder (${temporary.join(", ")})`);
 }
 
-// The probe may only read the page.
-const probeSource = readFileSync(join(here, PROBE), "utf8")
-  .replace(/\/\*[\s\S]*?\*\//g, "")
-  .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
-const forbidden = PROBE_FORBIDDEN.filter((pattern) => pattern.test(probeSource)).map(String);
-if (forbidden.length > 0) fail(`${PROBE} uses ${forbidden.join(", ")}`);
-const rootAliases = probeSource.match(/\bdocumentElement\b/g) ?? [];
-if (rootAliases.length !== 1 || !probeSource.includes("const root = document.documentElement;")) {
-  fail(`${PROBE} must reach the document root once, as \`const root = document.documentElement;\``);
-}
-const rootUses = (probeSource.match(/\broot\b/g) ?? []).length;
-const allowedUses = PROBE_ROOT_READS.reduce((sum, read) => sum + probeSource.split(read).length - 1, 0);
-if (rootUses !== allowedUses + 1) {
-  fail(`${PROBE} uses the document root other than by reading ${PROBE_ROOT_READS.join(", ")}`);
-}
+// The probe passes the static guard.
+const problems = probeProblems(readFileSync(join(here, PROBE), "utf8"));
+if (problems.length > 0) fail(`${PROBE} does not pass the static guard (probe-guard.mjs): ${problems.join("; ")}`);
 
 // The overlay replaces these two; anything else there needs this script updated first.
 const config = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -139,7 +114,8 @@ const evidence = {
   probeFirstScriptInHead: head(probed).search(/<script\b/i) === head(probed).indexOf(PROBE_TAG) && head(probed).includes(PROBE_TAG),
   probeBeforeStartUp: probed.indexOf(PROBE_TAG) < probed.search(START_UP_TAG),
   indexOtherwiseSame: restored === html,
-  probeReadOnly: true,
+  // A static guard against the common ways to write to the page; review is the real control.
+  probeStaticGuard: "passed",
   probeSha256: sha256(join(copy, PROBE)),
 };
 writeFileSync(join(out, "probe-build.json"), `${JSON.stringify(evidence, null, 2)}\n`);
