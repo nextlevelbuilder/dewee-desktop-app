@@ -19,6 +19,9 @@ use x11rb::CURRENT_TIME;
 
 /// `Shift_L`.
 const SHIFT_L: u32 = 0xffe1;
+/// `Alt_L` and `Super_L`.
+const ALT_L: u32 = 0xffe9;
+const SUPER_L: u32 = 0xffeb;
 /// `Num_Lock`.
 const NUM_LOCK: u32 = 0xff7f;
 /// `NoSymbol`.
@@ -82,15 +85,8 @@ impl Conn {
     }
 
     /// The modifier bits the keys of `syms` set, read from the modifier map.
-    fn modifier_bits(&self, map: &Keymap, syms: &[u32]) -> u16 {
-        let Some(mods) = self
-            .conn
-            .get_modifier_mapping()
-            .ok()
-            .and_then(|c| c.reply().ok())
-        else {
-            return 0;
-        };
+    fn modifier_bits(&self, map: &Keymap, syms: &[u32]) -> Option<u16> {
+        let mods = self.conn.get_modifier_mapping().ok()?.reply().ok()?;
         let per = usize::from(mods.keycodes_per_modifier());
         let mut bits = 0u16;
         for ks in syms {
@@ -103,7 +99,7 @@ impl Conn {
                 }
             }
         }
-        bits
+        Some(bits)
     }
 
     /// The pointer's modifier and group state.
@@ -115,18 +111,23 @@ impl Conn {
     /// True when another client grabbed `key` on the root window with exactly the state it
     /// would be pressed with: the modifiers `held`, plus Caps Lock and Num Lock as they are
     /// now. X11 refuses a second grab of the same key and state with `BadAccess`, so a
-    /// grab tried and dropped at once tells.
+    /// grab tried and dropped at once tells. Fails closed: any error, or a key map that
+    /// cannot be read, counts as grabbed. A key on no key code is typed on a spare one,
+    /// which no shortcut names.
     pub fn key_grabbed_elsewhere(&self, key: Keysym, held: &[Keysym]) -> bool {
-        let Some(map) = self.keymap() else {
-            return false;
-        };
+        self.key_free(key, held) != Some(true)
+    }
+
+    /// `Some(true)` when no other client grabbed `key` with `held`; `None` on any error.
+    fn key_free(&self, key: Keysym, held: &[Keysym]) -> Option<bool> {
+        let map = self.keymap()?;
         let Some((code, _)) = map.find(key.0, |_| true) else {
-            return false;
+            return Some(true);
         };
         let held: Vec<u32> = held.iter().map(|k| k.0).collect();
-        let locks = self.state().unwrap_or(0)
-            & (u16::from(KeyButMask::LOCK) | self.modifier_bits(&map, &[NUM_LOCK]));
-        let state = ModMask::from(self.modifier_bits(&map, &held) | locks);
+        let locks = self.state()?
+            & (u16::from(KeyButMask::LOCK) | self.modifier_bits(&map, &[NUM_LOCK])?);
+        let state = ModMask::from(self.modifier_bits(&map, &held)? | locks);
         let grab = self
             .conn
             .grab_key(
@@ -137,16 +138,16 @@ impl Conn {
                 GrabMode::ASYNC,
                 GrabMode::ASYNC,
             )
-            .ok()
-            .map(|c| c.check());
+            .ok()?
+            .check();
         match grab {
-            Some(Ok(())) => {
-                let _ = self.conn.ungrab_key(code, self.root, state);
-                let _ = self.conn.flush();
-                false
+            Ok(()) => {
+                self.conn.ungrab_key(code, self.root, state).ok()?;
+                self.conn.flush().ok()?;
+                Some(true)
             }
-            Some(Err(ReplyError::X11Error(e))) => e.error_kind == ErrorKind::Access,
-            _ => false,
+            Err(ReplyError::X11Error(e)) if e.error_kind == ErrorKind::Access => Some(false),
+            Err(_) => None,
         }
     }
 
@@ -189,6 +190,13 @@ impl Conn {
         let ks = char_keysym(c).ok_or(ProviderError::UnsupportedAction)?.0;
         let map = self.keymap().ok_or(ProviderError::TargetGone)?;
         let state = self.state().ok_or(ProviderError::TargetGone)?;
+        // With Control, Alt or Super down, a character would be a shortcut instead.
+        let alt_super = self
+            .modifier_bits(&map, &[ALT_L, SUPER_L])
+            .ok_or(ProviderError::TargetGone)?;
+        if shortcut_held(state, alt_super) {
+            return Err(ProviderError::TargetGone);
+        }
         let group = (state >> 13) & 3;
         let caps = state & u16::from(KeyButMask::LOCK) != 0;
         let direct = if group == 0 {
@@ -235,6 +243,12 @@ impl Conn {
         };
         Ok((c(at.x)?, c(at.y)?))
     }
+}
+
+/// True when the server's modifier `state` has Control, or a modifier in `alt_super` (the
+/// bits Alt and Super are on), down.
+fn shortcut_held(state: u16, alt_super: u16) -> bool {
+    state & (u16::from(KeyButMask::CONTROL) | alt_super) != 0
 }
 
 fn button(b: MouseButton) -> u8 {
@@ -353,6 +367,18 @@ mod tests {
             syms: vec![0x61],
         };
         assert_eq!(full.spare(), None);
+    }
+
+    #[test]
+    fn a_character_is_not_typed_while_a_shortcut_modifier_is_down() {
+        let control = u16::from(KeyButMask::CONTROL);
+        let (mod1, mod4) = (u16::from(KeyButMask::MOD1), u16::from(KeyButMask::MOD4));
+        let shift_caps = u16::from(KeyButMask::SHIFT) | u16::from(KeyButMask::LOCK);
+        assert!(shortcut_held(control, mod1 | mod4));
+        assert!(shortcut_held(mod4 | shift_caps, mod1 | mod4));
+        assert!(!shortcut_held(shift_caps, mod1 | mod4));
+        // Num Lock (usually Mod2) is no shortcut modifier.
+        assert!(!shortcut_held(u16::from(KeyButMask::MOD2), mod1 | mod4));
     }
 
     #[test]

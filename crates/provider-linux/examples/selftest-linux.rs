@@ -6,8 +6,8 @@
 //! Run it in an X11 session, or under Xvfb, where it needs no window manager:
 //!
 //! ```text
-//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-linux --example selftest
-//! DEWEE_SELFTEST=1 xvfb-run -a cargo run -p dewee-provider-linux --example selftest
+//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-linux --example selftest-linux
+//! DEWEE_SELFTEST=1 xvfb-run -a cargo run -p dewee-provider-linux --example selftest-linux
 //! ```
 //!
 //! It presses the stop hotkey itself through XTest, so it needs no one at the keyboard.
@@ -45,7 +45,8 @@ mod linux {
     use dewee_provider_linux::x11::{X11System, STOP_HOTKEY};
     use dewee_provider_linux::{window_id, Backend, LinuxProvider, SessionKind};
     use serde_json::{json, Value};
-    use std::process::ExitCode;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use x11rb::connection::Connection;
@@ -75,6 +76,12 @@ mod linux {
         "keyboard.key",
         "observe.wait",
     ];
+
+    const INPUT_GRANT: &str = "selftest-grant";
+    const CLIPBOARD_GRANT: &str = "selftest-clipboard";
+    const CLIPBOARD_ACTIONS: &[&str] = &["clipboard.read", "clipboard.write"];
+    /// Set in the child run that opens another process's window.
+    const CHILD_ROLE: &str = "DEWEE_SELFTEST_CHILD";
 
     enum Outcome {
         Pass(String),
@@ -273,6 +280,67 @@ mod linux {
         }
     }
 
+    /// A popup of another process: this example run again as a child, which opens it and,
+    /// for a menu, takes the pointer and keyboard.
+    struct OtherProcess {
+        child: Child,
+        out: BufReader<ChildStdout>,
+    }
+
+    impl OtherProcess {
+        fn open(grab: bool) -> Result<Self, String> {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut child = Command::new(exe)
+                .env(CHILD_ROLE, if grab { "menu" } else { "popup" })
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let mut out = BufReader::new(child.stdout.take().ok_or("no child output")?);
+            let mut line = String::new();
+            out.read_line(&mut line).map_err(|e| e.to_string())?;
+            if line.trim() != "ready" {
+                let _ = child.kill();
+                return Err(format!("the other process said {line:?}"));
+            }
+            Ok(Self { child, out })
+        }
+
+        /// Closes the other window; how many keys and buttons it received.
+        fn finish(mut self) -> Result<usize, String> {
+            drop(self.child.stdin.take());
+            let mut line = String::new();
+            self.out.read_line(&mut line).map_err(|e| e.to_string())?;
+            let _ = self.child.wait();
+            line.trim()
+                .parse()
+                .map_err(|_| format!("the other process said {line:?}"))
+        }
+    }
+
+    /// The child run: opens the popup, says `ready`, waits for its input to close, then
+    /// prints how many keys and buttons the popup received.
+    fn child(role: &str) -> ExitCode {
+        let popup = match Fixture::open(150, 150, true, true) {
+            Ok(p) => p,
+            Err(e) => {
+                println!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if role == "menu" {
+            if let Err(e) = popup.grab() {
+                println!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        println!("ready");
+        let _ = std::io::stdout().flush();
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        println!("{}", popup.take().len());
+        ExitCode::SUCCESS
+    }
+
     /// Presses and releases the stop hotkey through XTest, as a person would.
     fn press_hotkey() -> Result<(), String> {
         let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
@@ -342,9 +410,15 @@ mod linux {
 
     /// Mints a consent through the store's consent window and accepts the grant with it,
     /// as the host does after the person approves in the native UI.
-    fn grant(store: &mut GrantStore, resource: &ResourceRef, now: u64) -> Result<(), String> {
+    fn grant(
+        store: &mut GrantStore,
+        id: &str,
+        actions: &[&str],
+        resource: &ResourceRef,
+        now: u64,
+    ) -> Result<(), String> {
         let grant = Grant {
-            grant_id: GrantId::new("selftest-grant").expect("grant id"),
+            grant_id: GrantId::new(id).expect("grant id"),
             tenant_id: TenantId::new("selftest").expect("tenant id"),
             principal_id: PrincipalId::new("selftest-user").expect("principal id"),
             device_id: DeviceId::new("this-machine").expect("device id"),
@@ -352,7 +426,7 @@ mod linux {
             session_id: SessionId::new("selftest-session").expect("session id"),
             mode: control(),
             resource: resource.clone(),
-            actions: ACTIONS
+            actions: actions
                 .iter()
                 .map(|a| ActionName::new(*a).expect("action name"))
                 .collect(),
@@ -385,6 +459,8 @@ mod linux {
         clock: Clock,
         resource: ResourceRef,
         target: String,
+        /// The grant commands run under.
+        grant: &'static str,
         sent: u32,
     }
 
@@ -403,7 +479,7 @@ mod linux {
                 principal_id: PrincipalId::new("selftest-user").expect("principal id"),
                 device_id: DeviceId::new("this-machine").expect("device id"),
                 target_id: TargetId::new(self.target.as_str()).expect("target id"),
-                grant_id: GrantId::new("selftest-grant").expect("grant id"),
+                grant_id: GrantId::new(self.grant).expect("grant id"),
                 agent_id: AgentId::new("selftest-agent").expect("agent id"),
                 session_id: SessionId::new("selftest-session").expect("session id"),
                 mode: control(),
@@ -502,9 +578,12 @@ mod linux {
 
         let clock = Clock::system();
         let resource = ResourceRef::new(format!("app:{app}")).expect("app resource");
-        if let Err(e) = grant(&mut store, &resource, clock.now_ms()) {
-            out.push(("grant", Outcome::Fail(e)));
-            return out;
+        // Clipboard actions are never granted with others: they get a grant of their own.
+        for (id, actions) in [(INPUT_GRANT, ACTIONS), (CLIPBOARD_GRANT, CLIPBOARD_ACTIONS)] {
+            if let Err(e) = grant(&mut store, id, actions, &resource, clock.now_ms()) {
+                out.push(("grant", Outcome::Fail(e)));
+                return out;
+            }
         }
         let provider = LinuxProvider::new(system).interrupt_on(Arc::clone(&lane));
         let mut r = Runner {
@@ -514,6 +593,7 @@ mod linux {
             clock,
             resource,
             target: format!("window:{window}"),
+            grant: INPUT_GRANT,
             sent: 0,
         };
 
@@ -590,31 +670,33 @@ mod linux {
                 },
             ));
 
-            // A window of unknown owner over the fixture: the click is refused, and nothing
-            // reaches either window.
-            match Fixture::open(200, 150, false, true) {
-                Ok(cover) => {
+            // A window of another process over the fixture: the click is refused, and
+            // nothing reaches either window.
+            let step = "click under another process's window";
+            match OtherProcess::open(false) {
+                Ok(other) => {
                     let click = r.run(
                         "pointer.click",
                         json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
                                 "button": "left", "count": 1 }),
                     );
                     std::thread::sleep(Duration::from_millis(200));
-                    let reached = !fixture.take().is_empty() || !cover.take().is_empty();
+                    let theirs = other.finish();
+                    let reached = !fixture.take().is_empty() || theirs != Ok(0);
                     out.push((
-                        "click under a window of unknown owner",
+                        step,
                         match click {
                             Err(RunError::Refused(FailureCode::TargetUnavailable)) if !reached => {
                                 Outcome::Pass("refused as target_unavailable, nothing sent".into())
                             }
                             other => Outcome::Fail(format!(
-                                "{:?}, an event reached a window: {reached}",
+                                "{:?}, the other window got {theirs:?}",
                                 other.map_err(describe)
                             )),
                         },
                     ));
                 }
-                Err(e) => out.push(("click under a window of unknown owner", Outcome::Fail(e))),
+                Err(e) => out.push((step, Outcome::Fail(e))),
             }
 
             // The fixture's own menu holds the pointer and keyboard: input under the
@@ -651,11 +733,11 @@ mod linux {
             }
             fixture.take();
 
-            // A popup of unknown owner holds the grab: refused, nothing sent.
-            let step = "grab by a popup of unknown owner";
-            match Fixture::open(150, 150, false, true).and_then(|m| m.grab().map(|()| m)) {
-                Ok(popup) => {
-                    std::thread::sleep(Duration::from_millis(100));
+            // Another process's menu holds the grab: refused under the window's
+            // constraint, nothing sent.
+            let step = "grab by another process's menu";
+            match OtherProcess::open(true) {
+                Ok(other) => {
                     let click = r.run(
                         "pointer.click",
                         json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
@@ -663,19 +745,20 @@ mod linux {
                     );
                     let typed = r.run("keyboard.type", json!({ "text": "no" }));
                     std::thread::sleep(Duration::from_millis(200));
-                    let reached = !popup.take().is_empty() || !fixture.take().is_empty();
+                    let theirs = other.finish();
+                    let reached = !fixture.take().is_empty() || theirs != Ok(0);
                     out.push((
                         step,
                         match (click, typed) {
                             (
                                 Err(RunError::Refused(FailureCode::TargetUnavailable)),
-                                Err(RunError::Refused(FailureCode::SecureInput)),
+                                Err(RunError::Refused(FailureCode::TargetUnavailable)),
                             ) if !reached => Outcome::Pass(
-                                "click target_unavailable, typing secure_input, nothing sent"
+                                "click and typing refused as target_unavailable, nothing sent"
                                     .into(),
                             ),
                             (c, t) => Outcome::Fail(format!(
-                                "click {:?}, type {:?}, an event reached a window: {reached}",
+                                "click {:?}, type {:?}, the other window got {theirs:?}",
                                 c.map_err(describe),
                                 t.map_err(describe)
                             )),
@@ -720,24 +803,30 @@ mod linux {
             },
         ));
 
+        // The clipboard, under its own grant.
+        let text = "dewee selftest clipboard";
+        r.grant = CLIPBOARD_GRANT;
+        let wrote = r.run("clipboard.write", json!({ "text": text }));
+        std::thread::sleep(Duration::from_millis(100));
+        let read = r.run("clipboard.read", json!({}));
+        r.grant = INPUT_GRANT;
+        out.push((
+            "clipboard",
+            match (wrote, read) {
+                (Ok(_), Ok(ActionOutput::Text(t))) if t == text => {
+                    Outcome::Pass("written and read back under its own grant".into())
+                }
+                (w, rd) => Outcome::Fail(format!(
+                    "write {:?}, read {:?}",
+                    w.map_err(describe),
+                    rd.map_err(describe)
+                )),
+            },
+        ));
+
         // A second backend cannot take the hotkey, so it refuses input.
         match X11System::connect(|| {}) {
-            Ok(mut second) => {
-                // The clipboard, which a grant never mixes with other actions, through the
-                // backend directly.
-                let text = "dewee selftest clipboard";
-                let wrote = second.set_clipboard_text(text);
-                std::thread::sleep(Duration::from_millis(100));
-                let read = second.clipboard_text();
-                out.push((
-                    "clipboard",
-                    match (wrote, read) {
-                        (Ok(()), Ok(Some(t))) if t == text => {
-                            Outcome::Pass("written and read back".into())
-                        }
-                        other => Outcome::Fail(format!("{other:?}")),
-                    },
-                ));
+            Ok(second) => {
                 let mut p = LinuxProvider::new(second);
                 let typing = DesktopAction::TypeText { text: "x".into() };
                 out.push((
@@ -790,6 +879,9 @@ mod linux {
     }
 
     pub fn main() -> ExitCode {
+        if let Ok(role) = std::env::var(CHILD_ROLE) {
+            return child(&role);
+        }
         if std::env::var("DEWEE_SELFTEST").as_deref() != Ok("1") {
             println!(
                 "selftest: skipped: set DEWEE_SELFTEST=1 to drive this display (only windows \

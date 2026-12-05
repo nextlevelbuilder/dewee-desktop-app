@@ -20,6 +20,12 @@ pub fn modifier(m: Modifier) -> Option<Keysym> {
     }))
 }
 
+/// True for Control, Alt or Super (either side), which turn a typed character into a
+/// shortcut.
+pub fn is_shortcut_modifier(k: Keysym) -> bool {
+    matches!(k.0, 0xffe3 | 0xffe4 | 0xffe9 | 0xffea | 0xffeb | 0xffec)
+}
+
 /// The keysym of a key, or `None` when Linux has none.
 pub fn key(k: Key) -> Option<Keysym> {
     match k {

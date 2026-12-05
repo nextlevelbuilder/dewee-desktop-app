@@ -268,6 +268,14 @@ impl<B: Backend> LinuxProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
+        // With Control, Alt or Super held, typed characters would be shortcuts.
+        if self
+            .held_keys
+            .iter()
+            .any(|k| keys::is_shortcut_modifier(*k))
+        {
+            return Err(self.abort(&progress));
+        }
         for c in text.chars() {
             let key = match c {
                 '\n' | '\r' => Some(keys::RETURN),

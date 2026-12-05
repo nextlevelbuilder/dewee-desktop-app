@@ -80,8 +80,20 @@ impl Conn {
         Ok(out)
     }
 
-    /// Captures and encodes `request`.
+    /// Captures and encodes `request`. The server is grabbed from working out what covers
+    /// a window until its pixels are read, so no window can move over it in between; the
+    /// grab is always released, also on failure.
     pub fn capture(&self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        let image = {
+            let _grab = ServerGrab::new(self)?;
+            self.read_pixels(request)?
+        };
+        image
+            .scaled(request.width, request.height)
+            .encode(request.format, request.quality)
+    }
+
+    fn read_pixels(&self, request: &CaptureRequest) -> Result<Rgb, ProviderError> {
         let r = request.rect;
         let (origin, covering) = match &request.source {
             CaptureSource::Screen(_) => ((0, 0), Vec::new()),
@@ -112,8 +124,25 @@ impl Conn {
         for c in covering {
             image.blank(c.x - area.x, c.y - area.y, c.width, c.height);
         }
-        image
-            .scaled(request.width, request.height)
-            .encode(request.format, request.quality)
+        Ok(image)
+    }
+}
+
+/// The server held by this connection alone while it lives.
+struct ServerGrab<'a>(&'a Conn);
+
+impl<'a> ServerGrab<'a> {
+    fn new(conn: &'a Conn) -> Result<Self, ProviderError> {
+        conn.conn
+            .grab_server()
+            .map_err(|_| ProviderError::TargetGone)?;
+        Ok(Self(conn))
+    }
+}
+
+impl Drop for ServerGrab<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.conn.ungrab_server();
+        let _ = self.0.conn.flush();
     }
 }

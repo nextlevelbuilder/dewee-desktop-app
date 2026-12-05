@@ -3,7 +3,7 @@
 
 use super::Conn;
 use crate::backend::{GrabOwner, Hit, KeyboardFocus, StackedWindow};
-use crate::ids::{linux_app_id, process_start_secs, same_host, window_id, window_xid};
+use crate::ids::{linux_app_id, process_start_ticks, same_host, window_id, window_xid};
 use dewee_desktop_control::{
     AppId, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, WindowId, WindowInfo,
 };
@@ -25,7 +25,7 @@ const POINTER_ROOT: Window = 1;
 pub struct Owner {
     /// Its process id.
     pub pid: i32,
-    /// When the process started, in Unix seconds.
+    /// When the process started, in clock ticks since boot.
     pub start: u64,
     /// The app it runs.
     pub app: AppId,
@@ -107,31 +107,24 @@ impl Conn {
         top
     }
 
-    /// The process owning `window`, when it can be identified: `_NET_WM_PID` set, on this
-    /// machine (`WM_CLIENT_MACHINE`), and, when the server has the X-Resource extension, the
-    /// pid the server itself knows for the window's connection. Without X-Resource, a
-    /// window that does not name its machine is not identified either.
+    /// The process owning `window`, when it can be identified. When the server has the
+    /// X-Resource extension, the pid it knows for the window's local connection, whatever
+    /// the window claims (a Flatpak app's `_NET_WM_PID` is its pid inside the sandbox);
+    /// a remote connection has none. Without X-Resource, `_NET_WM_PID`, with a
+    /// `WM_CLIENT_MACHINE` naming this machine.
     pub fn owner(&self, window: Window) -> Option<Owner> {
-        let pid = *self.property32(window, self.atoms._NET_WM_PID)?.first()?;
-        let pid = i32::try_from(pid).ok().filter(|p| *p > 0)?;
-        let machine = self.property(window, u32::from(AtomEnum::WM_CLIENT_MACHINE));
-        if let Some((_, machine)) = &machine {
-            let claimed = String::from_utf8_lossy(machine);
+        let pid = if self.has_res {
+            self.server_pid(window)?
+        } else {
+            let pid = *self.property32(window, self.atoms._NET_WM_PID)?.first()?;
+            let (_, machine) = self.property(window, u32::from(AtomEnum::WM_CLIENT_MACHINE))?;
+            let claimed = String::from_utf8_lossy(&machine);
             if !same_host(&self.hostname, claimed.trim_end_matches('\0')) {
                 return None;
             }
-        }
-        if self.has_res {
-            if self.server_pid(window)? != pid {
-                return None;
-            }
-        } else if machine.is_none() {
-            return None;
-        }
-        let start = process_start_secs(
-            &read(format!("/proc/{pid}/stat"))?,
-            &read("/proc/stat".into())?,
-        )?;
+            i32::try_from(pid).ok().filter(|p| *p > 0)?
+        };
+        let start = process_start_ticks(&read(format!("/proc/{pid}/stat"))?)?;
         let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
         let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
             .ok()
@@ -243,16 +236,6 @@ impl Conn {
         }
         tops.reverse();
         Some(tops)
-    }
-
-    fn input_shape_empty(&self, w: Window) -> Option<bool> {
-        let reply = self
-            .conn
-            .shape_get_rectangles(w, shape::SK::INPUT)
-            .ok()?
-            .reply()
-            .ok()?;
-        Some(reply.rectangles.is_empty())
     }
 
     /// True when `top` takes pointer input at `at`: inside its input shape, which a
@@ -514,9 +497,44 @@ impl Conn {
         out
     }
 
+    /// The compositing manager's overlay window, when one runs: the only window above
+    /// every other that a capture does not treat as covering, as it shows the composited
+    /// screen itself. Asked only while a compositing manager owns `_NET_WM_CM_S<screen>`,
+    /// which holds the overlay mapped, so asking does not map it.
+    fn compositor_overlay(&self) -> Option<Window> {
+        use x11rb::protocol::composite::ConnectionExt as _;
+        let name = format!("_NET_WM_CM_S{}", self.screen);
+        let atom = self
+            .conn
+            .intern_atom(false, name.as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let owner = self
+            .conn
+            .get_selection_owner(atom)
+            .ok()?
+            .reply()
+            .ok()?
+            .owner;
+        if owner == NONE {
+            return None;
+        }
+        let overlay = self
+            .conn
+            .composite_get_overlay_window(self.root)
+            .ok()?
+            .reply()
+            .ok()?
+            .overlay_win;
+        let _ = self.conn.composite_release_overlay_window(self.root);
+        Some(overlay)
+    }
+
     /// The mapped root children above `client`'s root child that show something, as
-    /// rectangles: what covers it. Input-only windows show nothing, and neither does a
-    /// compositor's overlay, which spans the whole screen and takes no input.
+    /// rectangles: what covers it. Input-only windows show nothing; the compositor's
+    /// overlay shows the screen itself. Every other window counts, click-through or not.
     pub fn covering(&self, client: Window) -> Option<Vec<Bounds>> {
         let mut top = client;
         loop {
@@ -528,24 +546,14 @@ impl Conn {
         }
         let tops = self.top_windows()?;
         let below = tops.iter().position(|t| t.id == top)?;
-        let screen = &self.conn.setup().roots[self.screen];
-        let whole = |b: Bounds| {
-            b.x <= 0
-                && b.y <= 0
-                && b.x + i64::from(b.width) >= i64::from(screen.width_in_pixels)
-                && b.y + i64::from(b.height) >= i64::from(screen.height_in_pixels)
-        };
-        let mut out = Vec::new();
-        for t in &tops[..below] {
-            if t.input_only {
-                continue;
-            }
-            if whole(t.bounds) && self.has_shape && self.input_shape_empty(t.id)? {
-                continue;
-            }
-            out.push(t.bounds);
-        }
-        Some(out)
+        let overlay = self.compositor_overlay();
+        Some(
+            tops[..below]
+                .iter()
+                .filter(|t| !t.input_only && Some(t.id) != overlay)
+                .map(|t| t.bounds)
+                .collect(),
+        )
     }
 }
 

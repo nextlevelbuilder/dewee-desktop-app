@@ -1006,3 +1006,17 @@ fn a_grab_with_no_popup_or_an_unknown_owner_refuses_as_before() {
     let r = p.perform(&type_text("ab"), &[], &on_app(FIXTURE));
     assert_eq!(r, Err(ProviderError::TargetGone));
 }
+
+#[test]
+fn text_is_not_typed_while_a_shortcut_modifier_is_held_and_it_is_released() {
+    let mut p = provider();
+    p.held_keys.insert(CONTROL);
+    let r = p.perform(&type_text("c"), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert_eq!(p.backend.posted, [up(CONTROL)]);
+    assert!(held_nothing(&p));
+    // Shift is no shortcut modifier.
+    let mut p = provider();
+    p.held_keys.insert(SHIFT);
+    p.perform(&type_text("c"), &[], &on_app(FIXTURE)).unwrap();
+}

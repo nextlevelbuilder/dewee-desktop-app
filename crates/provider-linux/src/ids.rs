@@ -8,11 +8,11 @@ use dewee_provider_shared::app_id;
 /// ids, so the id also names the process owning the window, with its start time: a window
 /// that reuses the id of another app's window gets another id, and inherits no grant or
 /// constraint made for the first.
-pub fn window_id(xid: u32, owner_pid: i32, owner_start_secs: u64) -> Option<WindowId> {
+pub fn window_id(xid: u32, owner_pid: i32, owner_start: u64) -> Option<WindowId> {
     if owner_pid <= 0 {
         return None;
     }
-    WindowId::new(format!("{xid}.{owner_pid}.{owner_start_secs}")).ok()
+    WindowId::new(format!("{xid}.{owner_pid}.{owner_start}")).ok()
 }
 
 /// The X window id inside a [`window_id`], or `None` when `id` is not one.
@@ -41,12 +41,13 @@ pub fn window_owner(id: &WindowId) -> Option<(i32, u64)> {
 /// 3. its executable's name, unless it is an interpreter or runtime, which names every app
 ///    it runs;
 /// 4. otherwise, or when the name is not a valid app id or starts with `pid.`, the
-///    generated `pid.<pid>.<start>`, valid only while that process lives.
+///    generated `pid.<pid>.<start>`, valid only while that process lives (`start` from
+///    [`process_start_ticks`]).
 pub fn linux_app_id(
     environ: &[u8],
     exe: Option<&str>,
     pid: i32,
-    started_at_secs: impl FnOnce() -> Option<u64>,
+    start: impl FnOnce() -> Option<u64>,
 ) -> Option<AppId> {
     let var = |name: &str| {
         environ.split(|b| *b == 0).find_map(|entry| {
@@ -64,7 +65,7 @@ pub fn linux_app_id(
     let name = var("FLATPAK_ID")
         .or_else(launched)
         .or_else(|| exe.filter(|e| !is_runtime(e)));
-    app_id(name, pid, started_at_secs)
+    app_id(name, pid, start)
 }
 
 /// True for an executable that runs other programs, so its name does not name one app.
@@ -89,21 +90,14 @@ pub fn same_host(local: &str, claimed: &str) -> bool {
         || (local.contains('.') != claimed.contains('.') && short(local) == short(claimed))
 }
 
-/// A process's start time in Unix seconds, from `/proc/<pid>/stat` and the boot time
-/// (`btime`) in `/proc/stat`. The start time is counted in `USER_HZ` ticks, which the
-/// kernel fixes at 100 for user space.
-pub fn process_start_secs(pid_stat: &str, proc_stat: &str) -> Option<u64> {
-    let btime: u64 = proc_stat
-        .lines()
-        .find_map(|l| l.strip_prefix("btime "))?
-        .trim()
-        .parse()
-        .ok()?;
+/// A process's start time as the kernel records it, in clock ticks since boot: field 22
+/// (`starttime`) of `/proc/<pid>/stat`, unconverted, so two processes that reuse a pid
+/// differ even within one second.
+pub fn process_start_ticks(pid_stat: &str) -> Option<u64> {
     // The command name, in parentheses, may hold spaces and parentheses: fields resume
     // after the last `)`. `starttime` is field 22, the 20th after it.
     let rest = &pid_stat[pid_stat.rfind(')')? + 1..];
-    let ticks: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
-    btime.checked_add(ticks / 100)
+    rest.split_whitespace().nth(19)?.parse().ok()
 }
 
 #[cfg(test)]
@@ -191,13 +185,12 @@ mod tests {
 
     #[test]
     fn a_process_start_time_survives_spaces_and_parentheses_in_its_name() {
-        let proc_stat = "cpu  1 2 3\nbtime 1765000000\nprocesses 9\n";
         let fields: Vec<String> = (3..=22).map(|n| n.to_string()).collect();
         let mut stat = format!("77 (a ) b (c) {}", fields.join(" "));
-        // Field 22, starttime, is 1234 seconds of ticks after boot.
-        stat = stat.replacen(" 22", " 123400", 1);
-        assert_eq!(process_start_secs(&stat, proc_stat), Some(1_765_001_234));
-        assert_eq!(process_start_secs("77 (x) S", proc_stat), None);
-        assert_eq!(process_start_secs(&stat, "cpu 1\n"), None);
+        // Field 22, starttime, in ticks since boot.
+        stat = stat.replacen(" 22", " 123401", 1);
+        assert_eq!(process_start_ticks(&stat), Some(123_401));
+        assert_eq!(process_start_ticks("77 (x) S"), None);
+        assert_eq!(process_start_ticks("77 (x"), None);
     }
 }
