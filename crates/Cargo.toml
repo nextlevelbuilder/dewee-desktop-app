@@ -1,6 +1,6 @@
 # Shared Computer Use core crates for #16 (ADR 0007). Nothing here is linked from the
-# desktop host. Only provider-macos observes or controls a desktop, and only through the
-# control session; the other crates depend on no provider. The wire types follow the
+# desktop host. Only provider-macos and provider-linux observe or control a desktop, and
+# only through the control session; the other crates depend on no provider. The wire types follow the
 # upstream Computer Use device contract, version 1.
 [workspace]
 resolver = "2"
