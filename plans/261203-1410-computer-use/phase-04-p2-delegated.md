@@ -2,7 +2,7 @@
 phase: 4
 title: "P2 delegated attended foreground control and human takeover"
 issue: 18
-status: in-progress
+status: pending
 ---
 
 # Phase 04: P2 delegated (#18)
@@ -18,7 +18,7 @@ Dark merges: the parity list on fixture windows and virtual displays per provide
 ## Dependencies
 
 - Phase 02 broker foundation merged (#218, #220, #221, #223). Phase 03 is no longer a prerequisite; it refines this phase later.
-- Upstream: a fresh-grant rule for foreground sessions with a defined freshness window, mode carried on every command so a lower-mode grant cannot drive a foreground session, and the exclusive-input lease from phase 03. None exists upstream as of 2026-12-03. The device relay, install identity and command contract are owned upstream; until they land, the owner's MacBook run uses a dark self-test panel on fixture windows.
+- Upstream: a fresh-grant rule for foreground sessions with a defined freshness window, mode carried on every command so a lower-mode grant cannot drive a foreground session, and the store-backed exclusive-input lease with a fencing token (also listed for phase 03). None exists upstream as of 2026-12-03. The device relay, install identity and command contract are owned upstream; until they land, the owner's MacBook run uses a dark self-test panel on fixture windows the app opens itself, with actions the person picks; it is never the model loop ([follow-up decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434972413)).
 - Physical hardware before any release claim: the owner's MacBook for macOS; physical Linux GNOME and KDE Wayland is an open release gate.
 
 ## Acceptance criteria
@@ -26,13 +26,14 @@ Dark merges: the parity list on fixture windows and virtual displays per provide
 - [ ] Separate delegated grant: selected desktop or session, time-limited, explicit attended consent at the target device.
 - [ ] Global mouse, keyboard and clipboard arbitration; no background job competes for global input during a delegated session.
 - [ ] Human pause, takeover, stop and revoke release all held keys and buttons; resume re-observes and needs fresh authority.
-- [ ] Secure desktops, permission prompts, elevation, lock screen and unsupported compositors are denied.
+- [ ] Secure desktops, permission prompts, elevation, lock screen and unsupported compositors are denied. A locked screen, the login window and secure input are refused with an explained code (`screen_locked`, `secure_input`), never driven ([screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211)).
+- [ ] "Keep awake while an agent is working": opt-in, per session, off by default. While a grant is active it prevents idle display sleep and auto-lock (macOS `IOPMAssertion`; Linux and Windows equivalents) within a time limit; the indicator stays visible; a manual lock or the person's input still stops or pauses the agent; the UI states plainly that the computer stays unlocked.
 - [ ] Offline stop p95 <=250 ms, measured independently.
 - [ ] Web/PWA may request a session through the Gateway; consent, takeover and stop stay trusted at the device.
 
 ## What can start now
 
-The provider-neutral action table, provider trait and fake provider, then the macOS provider, then the Linux provider, each dark, reachable only through the broker's policy path, and usable only with a staging-only `computer_use` server switch plus on-device consent.
+The provider-neutral action table, provider trait and fake provider, then the macOS provider, then the Linux provider, each dark, reachable only through the broker's policy path, and usable only with a staging-only `computer_use` server switch plus on-device consent. Keep-awake is part of the provider work. After the macOS and Linux providers, #19 gets a headless virtual session on the same Linux machine (phase 05).
 
 ## Risks
 

@@ -197,7 +197,7 @@ Checklist:
 - [ ] Add enforced disk quota and idle policy for DevBox; test active sessions prevent sleep.
 - [ ] Independent security review before enabling desktop.control.
 
-Exit: R24–R27 gated; First Computer Use release targets three OS families with verified capability matrix and owner decision for unsupported cases; sequence B -> A -> C since 2026-12-05 (ADR 0007), independently gated; parity is the tested list, never assumed. Broad DevBox access requires actual quota/isolation/recovery evidence.
+Exit: R24–R27 gated; First Computer Use release targets macOS and Linux first, Windows after and re-scoped (ADR 0007), with verified capability matrix and owner decision for unsupported cases; sequence B -> A -> C since 2026-12-05 (ADR 0007), independently gated; parity is the tested list, never assumed. Broad DevBox access requires actual quota/isolation/recovery evidence.
 
 ## 7. P4 — Enterprise GA and MCP conformance (16–27 slices)
 

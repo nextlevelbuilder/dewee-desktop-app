@@ -9,7 +9,7 @@ status: pending
 
 ## Context
 
-[#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17) is mode A: scoped background control of an app or window while the person keeps working, on macOS, Windows and Linux, with capability discovery and adaptive concurrency. Since the [2026-12-05 decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361) it is a later refinement of mode B (#18), which is the main line. Only providers proven in P0 are used. Design: [Computer Use, adaptive concurrency](../../docs/COMPUTER-USE.md#adaptive-concurrency).
+[#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17) is mode A: scoped background control of an app or window while the person keeps working, on macOS, Windows and Linux, with capability discovery and adaptive concurrency. Since the [2026-12-05 decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361) it is a later refinement of mode B (#18), which is the main line. Only providers merged under the ADR 0007 gates are used. Design: [Computer Use, adaptive concurrency](../../docs/COMPUTER-USE.md#adaptive-concurrency).
 
 ## Exit gate
 
@@ -33,7 +33,7 @@ On named physical macOS, Windows and Linux configurations: a minimal useful coll
 - [ ] Per-agent, per-session, per-resource and global stop; revoke and stop under load p95 <=250 ms.
 - [ ] Conflict, unsupported, permission and degraded states explained in web/PWA and desktop; background execution stays with the native broker.
 
-## What can start before owner P0 acceptance
+## What can start now
 
 Nothing in code. Test-plan drafts and the capability-matrix template may be written as documents.
 

@@ -20,6 +20,7 @@ Two gates in order. First, the owner accepts infrastructure and budget before an
 - Phase 03 and phase 04 evidence.
 - Upstream isolated-desktop feasibility, an open design gate as of 2026-12-03. A gVisor coding sandbox is not automatically a desktop VM; reuse of DevBox concepts follows feasibility, not assumption.
 - Owner infrastructure and budget decision.
+- Order ([screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211)): after the macOS and Linux providers (#18), first a headless virtual session on the same Linux machine (Xvfb or a headless compositor, its own display, its own grant), then a cloud VM, coordinated upstream. On macOS this means the VM path. Unattended work while the person's screen is locked comes here, never to their locked session.
 
 ## Acceptance criteria
 
@@ -29,7 +30,7 @@ Two gates in order. First, the owner accepts infrastructure and budget before an
 - [ ] Persistence, network, storage, scheduling and retention are explicit policy; nothing is always-on by default.
 - [ ] Cross-tenant and host negative tests; termination and cleanup; uncertain outcomes reconciled.
 
-## What can start before owner P0 acceptance
+## What can start now
 
 Nothing in code. Feasibility input to the upstream design gate is welcome, as documents.
 

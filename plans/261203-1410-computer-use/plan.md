@@ -29,9 +29,9 @@ A bare `#N` is an issue or PR in this repository. Upstream Dewee dependencies ar
 | Phase | Issue | Exit gate | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | [01 P0 technology validation](phase-01-p0-technology-validation.md) | #15 | Owner accepts or rejects the go/no-go in D11 / ADR 0007 after independent security review | Owner prioritisation (met 2026-12-03) | Done: accepted by the coordinator under the owner's delegation (2026-12-05) |
-| [02 P1 foundation](phase-02-p1-foundation.md) | #16 | Scoped browser and chosen-folder demo plus negative suite on reference environments; independent review | 01 accepted; native sign-in; upstream protocol, grant and relay contracts | Not started |
+| [02 P1 foundation](phase-02-p1-foundation.md) | #16 | Scoped browser and chosen-folder demo plus negative suite on reference environments; independent review | 01 accepted; native sign-in; upstream protocol, grant and relay contracts | In progress (#218, #220, #221, #223, draft) |
 | [03 P1 collaborative](phase-03-p1-collaborative.md) | #17 | Collaborative background workflow on each supported OS, concurrency and stop evidence, owner release decision for partial support | 04 shipped dark on macOS and Linux (later refinement) | Blocked |
-| [04 P2 delegated](phase-04-p2-delegated.md) | #18 | Parity list per OS on fixtures and virtual displays, offline stop p95 <=250 ms, independent security review per provider; physical evidence before release | 02 foundation merged | In progress (main line) |
+| [04 P2 delegated](phase-04-p2-delegated.md) | #18 | Parity list per OS on fixtures and virtual displays, offline stop p95 <=250 ms, independent security review per provider; physical evidence before release | 02 foundation merged | Next (main line), after 02 merges |
 | [05 P3 autonomous](phase-05-p3-autonomous.md) | #19 | Owner infrastructure and budget acceptance, then isolated desktop end-to-end with host isolation evidence | 04 and 03 evidence; upstream isolated-desktop feasibility; owner budget | Blocked |
 
 ```mermaid
@@ -47,17 +47,17 @@ flowchart LR
 
 ## What may start now
 
-| Work | Before acceptance? | Why |
+| Work | Allowed now? | Why |
 | --- | --- | --- |
 | P0 research, spike outside the app workspace, report, Proposed ADR | Yes | That is P0 itself |
 | Threat model, protocol proposal and fixture drafts as docs | Yes | Documents, no desktop control |
-| Driver-independent #16 code in `dev` (broker lifecycle, identity, files, browser scope) | **Yes, dark** (decided 2026-12-05) | After a code check that no release build can switch it on, a merge with current `dev`, and fresh independent QA |
+| Driver-independent #16 code in `dev`: the broker foundation (#218, #220, #221, #223) and the other driver-independent #16 items | **Yes, dark** (decided 2026-12-05) | After a code check that no release build can switch it on, a merge with current `dev`, and fresh independent QA (conditions carried over from item 5 of the [earlier decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)) |
 | macOS and Linux providers in `dev` | **Yes, dark** (decided 2026-12-05) | After the foundation; staging-only server switch plus on-device consent; independent security review per provider; tests on fixture windows or virtual displays only |
 | #18 delegated foreground on macOS and Linux | **Yes** (main line since 2026-12-05) | #17 background-first becomes a later refinement; #19 stays after both |
 
 ## Acceptance for this plan
 
-- Each phase file states its exit gate, dependencies (including upstream contracts), acceptance criteria and what can and cannot start before owner P0 acceptance.
+- Each phase file states its exit gate, dependencies (including upstream contracts), acceptance criteria and what can and cannot start now.
 - Every #16 item records whether it is independent of the P0 driver choice and whether its upstream contract exists, checked read-only on 2026-12-03.
 - Proposed names, targets and contracts are labelled as proposals; nothing here claims an implemented or verified capability.
 
@@ -65,7 +65,7 @@ flowchart LR
 
 Questions 1 and 2 were answered on 2026-12-05 by the coordinator under the owner's delegation ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361)), which supersedes the same-day least-enabling answers.
 
-1. ~~May driver-independent #16 work merge to `dev`, dark and default-off, before P0 acceptance?~~ Yes, dark, after the code check, a merge with current `dev` and fresh independent QA.
+1. ~~May driver-independent #16 work merge to `dev`, dark and default-off, before P0 acceptance?~~ Yes, dark, after the code check, a merge with current `dev` and fresh independent QA (conditions carried over from item 5 of the [earlier decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)).
 2. ~~Decide per OS now, or hold?~~ macOS and Linux first on public, consented APIs; Windows after, re-scoped. The owner's MacBook run is the physical macOS evidence; physical Linux GNOME and KDE Wayland stays an open release gate.
 
 Still the owner's call: any release or production enablement, and the kept limits listed in ADR 0007.
