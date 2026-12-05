@@ -1,9 +1,11 @@
 //! The independent local stop lane.
 
 use crate::grants::{AuthorityContext, Grant, GrantStore, TargetState};
+use crate::journal::{JournalLink, JournalRecord, LaneScope, PersistedLane};
 use crate::policy::PolicyPass;
 use dewee_device_protocol::{params_digest, CommandEnvelope, FailureCode, TargetId};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Source of lane ids, unique within the process.
 static NEXT_LANE_ID: AtomicU64 = AtomicU64::new(1);
@@ -16,6 +18,12 @@ static STOP_CLOCK: AtomicU64 = AtomicU64::new(0);
 /// The latest stop mark. A consent minted now records it.
 pub(crate) fn stop_clock() -> u64 {
     STOP_CLOCK.load(Ordering::SeqCst)
+}
+
+/// Moves the stop clock to at least `mark`, a mark saved before a restart, so every stop
+/// and consent from now on is later than it.
+pub(crate) fn restore_stop_clock(mark: u64) {
+    STOP_CLOCK.fetch_max(mark, Ordering::SeqCst);
 }
 
 /// Where a stop lane stands.
@@ -89,6 +97,9 @@ pub struct StopLane {
     /// ticket from before it is reported as stopped rather than paused, also once the lane
     /// is reopened.
     stopped_epoch: AtomicU64,
+    /// Where a store with a journal records this lane's changes. A failed write poisons
+    /// the journal, and the store then refuses every command.
+    journal: Option<(Arc<JournalLink>, LaneScope)>,
 }
 
 impl Default for StopLane {
@@ -98,6 +109,7 @@ impl Default for StopLane {
             word: AtomicU64::new(pack(RUNNING, 0)),
             stopped_at: AtomicU64::new(0),
             stopped_epoch: AtomicU64::new(0),
+            journal: None,
         }
     }
 }
@@ -106,6 +118,64 @@ impl StopLane {
     /// A running lane with its own id.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A lane of a store with a journal, in `state` with its latest stop at `mark`. Its
+    /// changes are recorded under `scope`.
+    pub(crate) fn journaled(
+        link: Arc<JournalLink>,
+        scope: LaneScope,
+        state: LaneState,
+        mark: u64,
+    ) -> Self {
+        let state = match state {
+            LaneState::Running => RUNNING,
+            LaneState::Paused => PAUSED,
+            LaneState::Stopped => STOPPED,
+        };
+        restore_stop_clock(mark);
+        Self {
+            word: AtomicU64::new(pack(state, 0)),
+            stopped_at: AtomicU64::new(mark),
+            journal: Some((link, scope)),
+            ..Self::default()
+        }
+    }
+
+    /// The mark of the latest stop; 0 if it never stopped.
+    pub(crate) fn stop_mark(&self) -> u64 {
+        self.stopped_at.load(Ordering::SeqCst)
+    }
+
+    /// True when the lane is stopped and its latest stop came no later than `clock`.
+    pub(crate) fn stopped_by(&self, clock: u64) -> bool {
+        let mark = self.stop_mark();
+        self.state() == LaneState::Stopped && mark != 0 && mark <= clock
+    }
+
+    /// Records the lane's state in the store's journal, if it has one. The change already
+    /// holds in memory; a write that fails poisons the journal. The state is read under the
+    /// journal's write lock, so the last record of the lane is its latest state.
+    fn record(&self) {
+        if let Some((link, scope)) = &self.journal {
+            // A failure is kept in the link, which refuses every later command.
+            let _ = link.append_with(|| self.persisted(scope.clone(), None));
+        }
+    }
+
+    /// The record of this lane's current state under `scope`.
+    pub(crate) fn persisted(&self, scope: LaneScope, keep_until_ms: Option<u64>) -> JournalRecord {
+        let state = match self.state() {
+            LaneState::Running => PersistedLane::Running,
+            LaneState::Paused => PersistedLane::Paused,
+            LaneState::Stopped => PersistedLane::Stopped,
+        };
+        JournalRecord::Lane {
+            lane: scope,
+            state,
+            mark: self.stop_mark(),
+            keep_until_ms,
+        }
     }
 
     /// The current state.
@@ -133,10 +203,12 @@ impl StopLane {
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             ) {
-                Ok(_) => return,
+                Ok(_) => break,
                 Err(current) => word = current,
             }
         }
+        // Dispatch is already refused; the record only makes the stop outlive a restart.
+        self.record();
     }
 
     /// Reopens the lane, at a new epoch, when it is stopped and its latest stop came no
@@ -160,7 +232,10 @@ impl StopLane {
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             ) {
-                Ok(_) => return true,
+                Ok(_) => {
+                    self.record();
+                    return true;
+                }
                 Err(current) => word = current,
             }
         }
@@ -168,13 +243,21 @@ impl StopLane {
 
     /// Pauses a running lane. Returns whether it changed.
     pub fn pause(&self) -> bool {
-        self.transition(|state| (state == LaneState::Running).then_some(PAUSED))
+        let changed = self.transition(|state| (state == LaneState::Running).then_some(PAUSED));
+        if changed {
+            self.record();
+        }
+        changed
     }
 
     /// Resumes a paused lane. Returns whether it changed; a stopped lane never resumes.
     /// Trusted local UI only.
     pub fn resume(&self) -> bool {
-        self.transition(|state| (state == LaneState::Paused).then_some(RUNNING))
+        let changed = self.transition(|state| (state == LaneState::Paused).then_some(RUNNING));
+        if changed {
+            self.record();
+        }
+        changed
     }
 
     /// Admits a command now. Fails with [`FailureCode::Stopped`] or
@@ -248,7 +331,7 @@ pub trait ResolveTarget {
 ///
 /// It records the epoch of each lane at admission, so a stop, or a pause and resume, after
 /// it refuses the command. It is not tied to one command: the guarded path checks the
-/// lanes of the command it runs against these tickets. [`crate::decide`] puts it in the
+/// lanes of the command it runs against these tickets. [`GrantStore::decide`] puts it in the
 /// [`PolicyPass`], so the effect runs under the admission policy decided for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admission {
@@ -350,7 +433,6 @@ mod tests {
     };
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
-    use std::sync::Arc;
 
     /// A desktop whose answer the test can change.
     struct Desktop(RefCell<TargetState>);

@@ -1,8 +1,15 @@
 //! Grants and the local authority check at the side effect.
 
 use crate::in_flight::ControlSlot;
+use crate::journal::{
+    JournalError, JournalLink, JournalRecord, LaneScope, LoadError, LoadOutcome, PersistedLane,
+    StoreJournal,
+};
 use crate::lease::LeaseTable;
-use crate::stop::{stop_clock, Admission, StopLane};
+use crate::policy::{
+    decide, Approval, Policy, PolicyPass, PolicyRequest, UsedApprovals, MAX_APPROVAL_LIFETIME_MS,
+};
+use crate::stop::{restore_stop_clock, stop_clock, Admission, LaneState, StopLane};
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
     PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
@@ -10,7 +17,7 @@ use dewee_device_protocol::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The shortest lifetime a grant may have, 60 seconds (contract v1).
 pub const MIN_GRANT_DURATION_MS: u64 = 60 * 1000;
@@ -350,14 +357,24 @@ impl std::error::Error for GrantError {}
 /// grant immediately before calling it. That is the only public effect path: the grant-only
 /// path is private to this crate, so no caller can skip the lanes.
 ///
-/// The store keeps revocations, lease generations and stopped lanes in memory only. A
-/// new store forgets them, so the broker must keep one store for its life and persist
-/// that state before any provider can act.
+/// A store from [`GrantStore::new`] keeps everything in memory and forgets it with the
+/// process. The broker opens its store with [`GrantStore::open`] instead, which keeps the
+/// state that must outlive a restart in a [`StoreJournal`]: revocations, lease generations,
+/// stopped and paused lanes, the stop clock and the approvals used. Grants are not kept;
+/// the Gateway sends them again. Pending consents are not kept either.
+///
+/// A change that lets an effect run (an approval used, a lane reopened) is recorded before
+/// it counts, or is refused with `broker_state_unavailable`. A change that blocks (a
+/// revocation, a fence, a stop) holds in memory at once; if its record cannot be written
+/// the journal is poisoned, and the store refuses every command with
+/// `broker_state_unavailable` until [`GrantStore::compact`] rewrites the journal.
 #[derive(Debug)]
 pub struct GrantStore {
     id: u64,
     grants: HashMap<GrantId, Grant>,
-    revoked: HashSet<GrantId>,
+    /// Revoked grant ids, each with the broker time it may be forgotten: when a grant with
+    /// that id has expired anyway. [`UNRESOLVED`] until the store next sees the time.
+    revoked: HashMap<GrantId, u64>,
     leases: LeaseTable,
     device_lane: Arc<StopLane>,
     session_lanes: HashMap<SessionId, Arc<StopLane>>,
@@ -369,6 +386,34 @@ pub struct GrantStore {
     /// a clock that steps back cannot bring one back.
     consent_clock_ms: u64,
     consent_window_issued: bool,
+    /// Where durable state is recorded; `None` for a store kept in memory only.
+    journal: Option<Arc<JournalLink>>,
+    /// The approvals used, behind a lock so [`GrantStore::decide`] needs only a shared
+    /// borrow.
+    approvals: Mutex<UsedApprovals>,
+    /// The newest broker time the store has seen.
+    latest_ms: u64,
+    /// Until this broker time only grants consented in this process are accepted, after an
+    /// unclean load.
+    consent_only_until_ms: u64,
+    /// For each stopped session, agent and resource lane: the mark of the stop the store
+    /// saw, and the broker time after which the lane may be forgotten, once no grant is held
+    /// on it.
+    stopped_keep: HashMap<LaneScope, (u64, u64)>,
+}
+
+/// A time not known yet: resolved to [`MAX_GRANT_DURATION_MS`] after the next time the
+/// store sees. Every grant accepted before then expires by then.
+const UNRESOLVED: u64 = u64::MAX;
+
+/// True when `grant` is held on the lane of `scope`.
+fn held_on(grant: &Grant, scope: &LaneScope) -> bool {
+    match scope {
+        LaneScope::Device => true,
+        LaneScope::Session(s) => grant.session_id == *s,
+        LaneScope::Agent(a) => grant.agent_id == *a,
+        LaneScope::Resource(r) => grant.resource == *r,
+    }
 }
 
 impl Default for GrantStore {
@@ -376,7 +421,7 @@ impl Default for GrantStore {
         Self {
             id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
             grants: HashMap::new(),
-            revoked: HashSet::new(),
+            revoked: HashMap::new(),
             leases: LeaseTable::default(),
             device_lane: Arc::default(),
             session_lanes: HashMap::new(),
@@ -386,6 +431,11 @@ impl Default for GrantStore {
             consents: HashMap::new(),
             consent_clock_ms: 0,
             consent_window_issued: false,
+            journal: None,
+            approvals: Mutex::default(),
+            latest_ms: 0,
+            consent_only_until_ms: 0,
+            stopped_keep: HashMap::new(),
         }
     }
 }
@@ -394,6 +444,377 @@ impl GrantStore {
     /// An empty store with a running device lane.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Opens the broker's store on `journal`, at broker time `now_ms`, and reports how the
+    /// state saved by the previous run was loaded. The host logs anything but
+    /// [`LoadOutcome::Clean`].
+    ///
+    /// After an unclean load (no journal, a corrupt one, a run that did not shut down
+    /// cleanly, or a device stop), a stop the previous run made may be missing, and so may
+    /// the record of an approval it used. Until every grant issued before now has expired,
+    /// [`GrantStore::insert`] refuses grants with `grant_revoked` and only
+    /// [`GrantStore::insert_consented`] accepts them; every approval that could have been
+    /// used before now is refused. A corrupt journal is not read at all.
+    ///
+    /// The journal is then rewritten from the loaded state, marked as running, so a crash
+    /// before [`GrantStore::shutdown`] makes the next load unclean. Fails if that write
+    /// fails: the broker must not run without its journal.
+    pub fn open(
+        journal: Arc<dyn StoreJournal>,
+        now_ms: u64,
+    ) -> Result<(Self, LoadOutcome), JournalError> {
+        let link = Arc::new(JournalLink::new(journal));
+        let (records, mut outcome) = match link.load() {
+            Ok(records) => (records, LoadOutcome::Clean),
+            Err(LoadError::Missing) => (Vec::new(), LoadOutcome::Missing),
+            Err(e) => (Vec::new(), LoadOutcome::Corrupt(e)),
+        };
+        let mut store = Self {
+            device_lane: Arc::new(StopLane::journaled(
+                Arc::clone(&link),
+                LaneScope::Device,
+                LaneState::Running,
+                0,
+            )),
+            journal: Some(Arc::clone(&link)),
+            ..Self::default()
+        };
+        // Only a run whose last record says it shut down cleanly loaded cleanly.
+        let clean = matches!(records.last(), Some(JournalRecord::CleanShutdown));
+        let mut lanes: HashMap<LaneScope, (PersistedLane, u64, u64)> = HashMap::new();
+        let approvals = store.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        approvals.journal = Some(Arc::clone(&link));
+        for record in records {
+            match record {
+                JournalRecord::Running | JournalRecord::CleanShutdown => {}
+                JournalRecord::StopClock { mark } => restore_stop_clock(mark),
+                JournalRecord::ConsentOnlyUntil { until_ms } => {
+                    store.consent_only_until_ms = store.consent_only_until_ms.max(until_ms);
+                }
+                JournalRecord::ApprovalsRefusedUntil { at_or_before_ms } => {
+                    approvals.refused_until_ms = approvals.refused_until_ms.max(at_or_before_ms);
+                }
+                JournalRecord::Revoked {
+                    grant_id,
+                    keep_until_ms,
+                } => {
+                    let keep = store.revoked.entry(grant_id).or_insert(keep_until_ms);
+                    *keep = (*keep).max(keep_until_ms);
+                }
+                JournalRecord::Fenced {
+                    resource,
+                    generation,
+                } => store.leases.restore(resource, generation),
+                JournalRecord::Lane {
+                    lane,
+                    state,
+                    mark,
+                    keep_until_ms,
+                } => {
+                    let entry = lanes.entry(lane).or_insert((state, mark, UNRESOLVED));
+                    // A record from a lane handle carries no time: a new stop is kept from
+                    // the time the store next sees, a record of the same stop keeps its time.
+                    let same_stop = entry.1 == mark && entry.2 != UNRESOLVED;
+                    let keep = match keep_until_ms {
+                        Some(k) if same_stop => entry.2.max(k),
+                        Some(k) => k,
+                        None if same_stop => entry.2,
+                        None => UNRESOLVED,
+                    };
+                    *entry = (state, mark, keep);
+                }
+                JournalRecord::ApprovalUsed {
+                    command_id,
+                    expires_at_ms,
+                } => {
+                    approvals.used.insert(command_id, expires_at_ms);
+                }
+                JournalRecord::ApprovalClock { latest_ms } => {
+                    approvals.latest_ms = approvals.latest_ms.max(latest_ms);
+                }
+            }
+        }
+        store.latest_ms = approvals.latest_ms;
+        let mut device_stopped = false;
+        for (scope, (state, mark, keep)) in lanes {
+            restore_stop_clock(mark);
+            let state = match state {
+                // A running lane is the default; nothing to restore.
+                PersistedLane::Running => continue,
+                PersistedLane::Paused => LaneState::Paused,
+                PersistedLane::Stopped => LaneState::Stopped,
+            };
+            let lane = Arc::new(StopLane::journaled(
+                Arc::clone(&link),
+                scope.clone(),
+                state,
+                mark,
+            ));
+            if state == LaneState::Stopped && scope != LaneScope::Device {
+                store.stopped_keep.insert(scope.clone(), (mark, keep));
+            }
+            match scope {
+                // A device stop is kept as what it did: its revocations and fences. The
+                // device lane runs again, and the load counts as unclean.
+                LaneScope::Device if state == LaneState::Stopped => device_stopped = true,
+                LaneScope::Device => store.device_lane = lane,
+                LaneScope::Session(id) => {
+                    store.session_lanes.insert(id, lane);
+                }
+                LaneScope::Agent(id) => {
+                    store.agent_lanes.insert(id, lane);
+                }
+                LaneScope::Resource(id) => {
+                    store.resource_lanes.insert(id, lane);
+                }
+            }
+        }
+        if outcome == LoadOutcome::Clean && !clean {
+            outcome = LoadOutcome::NotShutDownCleanly;
+        }
+        if outcome == LoadOutcome::Clean && device_stopped {
+            outcome = LoadOutcome::DeviceStopped;
+        }
+        store.observe(now_ms);
+        if outcome.is_unclean() {
+            let now = store.latest_ms;
+            store.consent_only_until_ms = store
+                .consent_only_until_ms
+                .max(now.saturating_add(MAX_GRANT_DURATION_MS));
+            let approvals = store.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+            approvals.refused_until_ms = approvals
+                .refused_until_ms
+                .max(now.saturating_add(MAX_APPROVAL_LIFETIME_MS));
+        }
+        store.compact(now_ms)?;
+        Ok((store, outcome))
+    }
+
+    /// Prunes what has expired by `now_ms` and rewrites the journal from the store's state,
+    /// in one step. A journal poisoned by a failed write is whole again once this succeeds.
+    /// The host calls it periodically, so the journal stays small. A store kept in memory
+    /// only is pruned and nothing is written.
+    ///
+    /// Pruned: grants that expired, revoked ids whose grant has expired anyway, used
+    /// approvals that expired, and stopped session, agent and resource lanes that no grant
+    /// is held on, whose handle nobody else holds, and whose stop came at least
+    /// [`MAX_GRANT_DURATION_MS`] ago, so every grant from before it has expired.
+    pub fn compact(&mut self, now_ms: u64) -> Result<(), JournalError> {
+        self.observe(now_ms);
+        self.prune();
+        let Some(link) = self.journal.clone() else {
+            return Ok(());
+        };
+        let approvals = self.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        let used: Vec<JournalRecord> = approvals
+            .used
+            .iter()
+            .map(|(command_id, expires_at_ms)| JournalRecord::ApprovalUsed {
+                command_id: command_id.clone(),
+                expires_at_ms: *expires_at_ms,
+            })
+            .collect();
+        let refused_until_ms = approvals.refused_until_ms;
+        // Built under the journal's write lock, so a lane change racing with it is either
+        // in the snapshot or recorded after it.
+        link.replace_with(|| {
+            let mut records = self.snapshot(refused_until_ms);
+            records.extend(used);
+            records
+        })
+    }
+
+    /// Compacts, then records that this run shut down cleanly, so the next
+    /// [`GrantStore::open`] loads cleanly. Call it last: any change recorded after it makes
+    /// the next load unclean again. A store kept in memory only does nothing.
+    pub fn shutdown(&mut self, now_ms: u64) -> Result<(), JournalError> {
+        self.compact(now_ms)?;
+        match &self.journal {
+            Some(link) => link.append(&JournalRecord::CleanShutdown),
+            None => Ok(()),
+        }
+    }
+
+    /// The durable state as records, starting with the running marker. The approvals used
+    /// are added by the caller.
+    fn snapshot(&self, refused_until_ms: u64) -> Vec<JournalRecord> {
+        let now = self.latest_ms;
+        let mut records = vec![
+            JournalRecord::Running,
+            JournalRecord::StopClock { mark: stop_clock() },
+            JournalRecord::ApprovalClock { latest_ms: now },
+        ];
+        if self.consent_only_until_ms > now {
+            records.push(JournalRecord::ConsentOnlyUntil {
+                until_ms: self.consent_only_until_ms,
+            });
+        }
+        if refused_until_ms > now {
+            records.push(JournalRecord::ApprovalsRefusedUntil {
+                at_or_before_ms: refused_until_ms,
+            });
+        }
+        records.extend(
+            self.revoked
+                .iter()
+                .map(|(grant_id, keep)| JournalRecord::Revoked {
+                    grant_id: grant_id.clone(),
+                    keep_until_ms: *keep,
+                }),
+        );
+        records.extend(
+            self.leases
+                .fenced()
+                .map(|(resource, generation)| JournalRecord::Fenced {
+                    resource: resource.clone(),
+                    generation,
+                }),
+        );
+        if self.device_lane.state() != LaneState::Running {
+            records.push(self.device_lane.persisted(LaneScope::Device, None));
+        }
+        for (scope, lane) in self.scoped_lanes_all() {
+            if lane.state() == LaneState::Running {
+                continue;
+            }
+            // The time kept only belongs to the stop it was taken for.
+            let keep = self
+                .stopped_keep
+                .get(&scope)
+                .filter(|(mark, _)| *mark == lane.stop_mark())
+                .map(|(_, keep)| *keep);
+            records.push(lane.persisted(scope, keep));
+        }
+        records
+    }
+
+    /// Every session, agent and resource lane, with its scope.
+    fn scoped_lanes_all(&self) -> impl Iterator<Item = (LaneScope, &Arc<StopLane>)> {
+        let sessions = self
+            .session_lanes
+            .iter()
+            .map(|(id, lane)| (LaneScope::Session(id.clone()), lane));
+        let agents = self
+            .agent_lanes
+            .iter()
+            .map(|(id, lane)| (LaneScope::Agent(id.clone()), lane));
+        let resources = self
+            .resource_lanes
+            .iter()
+            .map(|(id, lane)| (LaneScope::Resource(id.clone()), lane));
+        sessions.chain(agents).chain(resources)
+    }
+
+    /// Takes in broker time `now_ms`: the newest time seen only moves forward, and the
+    /// times kept for revocations and stops seen for the first time start from it.
+    fn observe(&mut self, now_ms: u64) {
+        self.latest_ms = self.latest_ms.max(now_ms);
+        let fresh = self.latest_ms.saturating_add(MAX_GRANT_DURATION_MS);
+        for keep in self.revoked.values_mut() {
+            if *keep == UNRESOLVED {
+                *keep = fresh;
+            }
+        }
+        let stopped: Vec<(LaneScope, u64)> = self
+            .scoped_lanes_all()
+            .filter(|(_, lane)| lane.state() == LaneState::Stopped)
+            .map(|(scope, lane)| (scope, lane.stop_mark()))
+            .collect();
+        for (scope, mark) in stopped {
+            let entry = self.stopped_keep.entry(scope).or_insert((mark, UNRESOLVED));
+            if entry.0 != mark || entry.1 == UNRESOLVED {
+                entry.1 = if entry.1 == UNRESOLVED {
+                    fresh
+                } else {
+                    entry.1.max(fresh)
+                };
+                entry.0 = mark;
+            }
+        }
+        let latest = self.latest_ms;
+        let approvals = self.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        approvals.latest_ms = approvals.latest_ms.max(latest);
+        self.latest_ms = approvals.latest_ms;
+    }
+
+    /// Forgets what can no longer matter at the newest time seen (see
+    /// [`GrantStore::compact`]).
+    fn prune(&mut self) {
+        let now = self.latest_ms;
+        self.grants.retain(|_, g| g.expires_at_ms > now);
+        self.revoked.retain(|_, keep| *keep > now);
+        let approvals = self.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        approvals.used.retain(|_, expires| *expires > now);
+        let grants = &self.grants;
+        let keep = &self.stopped_keep;
+        let prunable = |scope: LaneScope, lane: &Arc<StopLane>| {
+            lane.state() == LaneState::Stopped
+                && Arc::strong_count(lane) == 1
+                && keep
+                    .get(&scope)
+                    .is_some_and(|(mark, until)| *mark == lane.stop_mark() && *until <= now)
+                && !grants.values().any(|g| held_on(g, &scope))
+        };
+        self.session_lanes
+            .retain(|id, lane| !prunable(LaneScope::Session(id.clone()), lane));
+        self.agent_lanes
+            .retain(|id, lane| !prunable(LaneScope::Agent(id.clone()), lane));
+        self.resource_lanes
+            .retain(|id, lane| !prunable(LaneScope::Resource(id.clone()), lane));
+        let still_stopped: HashSet<LaneScope> = self
+            .scoped_lanes_all()
+            .filter(|(_, lane)| lane.state() == LaneState::Stopped)
+            .map(|(scope, _)| scope)
+            .collect();
+        self.stopped_keep
+            .retain(|scope, _| still_stopped.contains(scope));
+    }
+
+    /// Records `record` in the journal, if the store has one. A failure poisons it.
+    fn record(&self, record: JournalRecord) {
+        if let Some(link) = &self.journal {
+            // Kept in the link, which refuses every later command.
+            let _ = link.append(&record);
+        }
+    }
+
+    /// `broker_state_unavailable` when a journal write failed and no compaction has
+    /// rewritten the journal since.
+    fn state_available(&self) -> Result<(), FailureCode> {
+        match &self.journal {
+            Some(link) if link.poisoned() => Err(FailureCode::BrokerStateUnavailable),
+            _ => Ok(()),
+        }
+    }
+
+    /// A new running lane for `scope`, recording its changes when the store has a journal.
+    fn new_lane(&self, scope: LaneScope) -> Arc<StopLane> {
+        Arc::new(match &self.journal {
+            Some(link) => StopLane::journaled(Arc::clone(link), scope, LaneState::Running, 0),
+            None => StopLane::new(),
+        })
+    }
+
+    /// Decides whether `req`, admitted as `admission`, may proceed now: allowed by policy,
+    /// or needing approval and carrying a valid one that this store has not used. A valid
+    /// approval is used up here, and its use is recorded before it counts: a use that
+    /// cannot be recorded is refused with `broker_state_unavailable`, and so is every
+    /// request while the journal is poisoned. Deny is final whatever the approval. Admit
+    /// the command first ([`GrantStore::admit`]); the pass carries that admission to the
+    /// effect.
+    pub fn decide(
+        &self,
+        policy: &Policy,
+        req: &PolicyRequest,
+        admission: &Admission,
+        approval: Option<&Approval>,
+        now_ms: u64,
+    ) -> Result<PolicyPass, FailureCode> {
+        self.state_available()?;
+        // A panic while the set was locked leaves it whole: a use is inserted last.
+        let mut used = self.approvals.lock().unwrap_or_else(|e| e.into_inner());
+        decide(policy, req, admission, approval, &mut used, now_ms)
     }
 
     /// The capability to mint consents on this store, once: the host takes it at startup
@@ -450,6 +871,7 @@ impl GrantStore {
     /// Admits `cmd` on the device lane and on its session, agent and resource lanes, all of
     /// which must be running. The caller cannot leave a lane out.
     pub fn admit(&self, cmd: &CommandEnvelope) -> Result<Admission, FailureCode> {
+        self.state_available()?;
         // The device lane first, so a device stop is reported as such even for a command
         // whose grant never arrived.
         let device = self.device_lane.admit()?;
@@ -470,6 +892,7 @@ impl GrantStore {
         cmd: &CommandEnvelope,
         admission: &Admission,
     ) -> Result<(), FailureCode> {
+        self.state_available()?;
         self.device_lane.check(admission.device)?;
         let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::Stopped)?;
         session.check(admission.session)?;
@@ -477,18 +900,20 @@ impl GrantStore {
         resource.check(admission.resource)
     }
 
-    /// The local device stop: stops the device lane, then advances the lease generation of
-    /// every resource a grant was held for, so those grants and any command issued under
-    /// them are stale. The lane stop itself needs no lock: a stop control holding a clone
-    /// of [`GrantStore::device_lane`] stops dispatch first, and this follows when the store
-    /// is available. A store built later starts its own generations, so a host must load
-    /// the current ones into it before it accepts grants.
+    /// The local device stop: stops the device lane, revokes every grant held, and advances
+    /// the lease generation of every resource a grant was held for, so any command issued
+    /// under those grants is stale. The lane stop itself needs no lock: a stop control
+    /// holding a clone of [`GrantStore::device_lane`] stops dispatch first, and this follows
+    /// when the store is available. The revocations and fences are what a journal keeps of
+    /// a device stop: the next [`GrantStore::open`] starts the device lane running again,
+    /// and accepts only grants the person consents to again.
     pub fn stop_device(&mut self) {
         self.device_lane.stop();
         let resources: HashSet<ResourceRef> =
             self.grants.values().map(|g| g.resource.clone()).collect();
+        self.revoke_all();
         for r in resources {
-            self.leases.fence(&r);
+            self.fence(&r);
         }
     }
 
@@ -501,7 +926,19 @@ impl GrantStore {
     /// accepted but can never be admitted. The broker cannot tell from its own lease
     /// counter that a grant was issued after the stop; only a consent the person gave on
     /// this device can say so (see [`GrantStore::insert_consented`]).
+    ///
+    /// After an unclean [`GrantStore::open`], a grant not already held is refused with
+    /// `grant_revoked` until every grant issued before the load has expired: a stop the
+    /// previous run made may be missing, so only a consented grant is accepted. While the
+    /// journal is poisoned every grant is refused with `broker_state_unavailable`.
     pub fn insert(&mut self, grant: Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
+        self.observe(ctx.now_ms);
+        self.state_available().map_err(GrantError::Refused)?;
+        if self.latest_ms < self.consent_only_until_ms
+            && self.grants.get(&grant.grant_id) != Some(&grant)
+        {
+            return Err(GrantError::Refused(FailureCode::GrantRevoked));
+        }
         self.accept(&grant, ctx)?;
         self.hold(grant);
         Ok(())
@@ -575,6 +1012,8 @@ impl GrantStore {
         consent_id: &str,
         ctx: &AuthorityContext,
     ) -> Result<(), GrantError> {
+        self.observe(ctx.now_ms);
+        self.state_available().map_err(GrantError::Refused)?;
         self.prune_consents(ctx.now_ms);
         let key = ConsentId(consent_id.to_string());
         let consent = self
@@ -605,19 +1044,29 @@ impl GrantStore {
         }
         let minted_at = consent.minted_at;
         self.accept(&grant, ctx)?;
-        let reopened =
-            |lane: Option<&Arc<StopLane>>| lane.is_some_and(|l| l.reopen_if_stopped_by(minted_at));
-        if reopened(self.session_lanes.get(&grant.session_id)) {
-            let session = grant.session_id.clone();
-            self.revoke_where(|g| g.session_id == session && g.grant_id != grant.grant_id);
-        }
-        if reopened(self.agent_lanes.get(&grant.agent_id)) {
-            let agent = grant.agent_id.clone();
-            self.revoke_where(|g| g.agent_id == agent && g.grant_id != grant.grant_id);
-        }
-        if reopened(self.resource_lanes.get(&grant.resource)) {
-            let resource = grant.resource.clone();
-            self.revoke_where(|g| g.resource == resource && g.grant_id != grant.grant_id);
+        let lanes = [
+            (
+                LaneScope::Session(grant.session_id.clone()),
+                self.session_lanes.get(&grant.session_id).cloned(),
+            ),
+            (
+                LaneScope::Agent(grant.agent_id.clone()),
+                self.agent_lanes.get(&grant.agent_id).cloned(),
+            ),
+            (
+                LaneScope::Resource(grant.resource.clone()),
+                self.resource_lanes.get(&grant.resource).cloned(),
+            ),
+        ];
+        for (scope, lane) in lanes {
+            let Some(lane) = lane.filter(|l| l.stopped_by(minted_at)) else {
+                continue;
+            };
+            // The grants from before the stop are revoked, and their revocations recorded,
+            // before the lane runs again: a restart in between never brings them back.
+            self.revoke_where(|g| held_on(g, &scope) && g.grant_id != grant.grant_id);
+            self.state_available().map_err(GrantError::Refused)?;
+            lane.reopen_if_stopped_by(minted_at);
         }
         if let Some(c) = self.consents.get_mut(&key) {
             c.used_by = Some(grant.grant_id.clone());
@@ -626,22 +1075,61 @@ impl GrantStore {
         Ok(())
     }
 
-    /// Opens the grant's lanes where none exist yet and holds it.
+    /// Opens the grant's lanes where none exist yet and holds it. A stopped lane the grant
+    /// is held on is kept at least until the grant expires, and that is recorded, so a
+    /// restart cannot forget the stop while the grant could still be sent again.
     fn hold(&mut self, grant: Grant) {
-        self.session_lanes
-            .entry(grant.session_id.clone())
-            .or_default();
-        self.agent_lanes.entry(grant.agent_id.clone()).or_default();
-        self.resource_lanes
-            .entry(grant.resource.clone())
-            .or_default();
+        let scopes = [
+            LaneScope::Session(grant.session_id.clone()),
+            LaneScope::Agent(grant.agent_id.clone()),
+            LaneScope::Resource(grant.resource.clone()),
+        ];
+        for scope in scopes {
+            let lane = match &scope {
+                LaneScope::Session(id) => self.session_lanes.get(id),
+                LaneScope::Agent(id) => self.agent_lanes.get(id),
+                LaneScope::Resource(id) => self.resource_lanes.get(id),
+                LaneScope::Device => None,
+            }
+            .cloned();
+            let Some(lane) = lane else {
+                let lane = self.new_lane(scope.clone());
+                match scope {
+                    LaneScope::Session(id) => self.session_lanes.insert(id, lane),
+                    LaneScope::Agent(id) => self.agent_lanes.insert(id, lane),
+                    LaneScope::Resource(id) => self.resource_lanes.insert(id, lane),
+                    LaneScope::Device => None,
+                };
+                continue;
+            };
+            if lane.state() != LaneState::Stopped {
+                continue;
+            }
+            let mark = lane.stop_mark();
+            let fresh = self.latest_ms.saturating_add(MAX_GRANT_DURATION_MS);
+            let entry = self
+                .stopped_keep
+                .entry(scope.clone())
+                .or_insert((mark, fresh));
+            if entry.0 != mark {
+                *entry = (mark, entry.1.max(fresh));
+            }
+            if grant.expires_at_ms > entry.1 {
+                entry.1 = grant.expires_at_ms;
+                let keep = entry.1;
+                if let Some(link) = &self.journal {
+                    // A failure is kept in the link, which refuses every later command.
+                    let _ = link.append_with(|| lane.persisted(scope, Some(keep)));
+                }
+            }
+        }
         self.grants.insert(grant.grant_id.clone(), grant);
     }
 
     /// Every check a grant must pass before the store holds it.
     fn accept(&self, grant: &Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
         grant.validate(ctx.now_ms)?;
-        if self.revoked.contains(&grant.grant_id) {
+        if self.revoked.contains_key(&grant.grant_id) {
             return Err(GrantError::Refused(FailureCode::GrantRevoked));
         }
         if self
@@ -682,9 +1170,18 @@ impl GrantStore {
     }
 
     /// Revokes a grant. The id stays revoked even if it was not held, so a grant that
-    /// arrives after its revocation is refused. Returns whether it was held.
+    /// arrives after its revocation is refused, until a grant with that id has expired
+    /// anyway. Returns whether it was held. The revocation holds at once; with a journal it
+    /// is recorded, and a failed write refuses every command until a compaction.
     pub fn revoke(&mut self, id: &GrantId) -> bool {
-        self.revoked.insert(id.clone());
+        if !self.revoked.contains_key(id) {
+            let keep = self.grants.get(id).map_or(UNRESOLVED, |g| g.expires_at_ms);
+            self.revoked.insert(id.clone(), keep);
+            self.record(JournalRecord::Revoked {
+                grant_id: id.clone(),
+                keep_until_ms: keep,
+            });
+        }
         self.grants.remove(id).is_some()
     }
 
@@ -719,7 +1216,12 @@ impl GrantStore {
     /// Advances the lease generation of `resource`, fencing every grant and queued command
     /// issued under an earlier one. Returns the new generation.
     pub fn fence(&mut self, resource: &ResourceRef) -> u64 {
-        self.leases.fence(resource)
+        let generation = self.leases.fence(resource);
+        self.record(JournalRecord::Fenced {
+            resource: resource.clone(),
+            generation,
+        });
+        generation
     }
 
     /// The current lease generation of `resource`.
@@ -748,7 +1250,7 @@ impl GrantStore {
         }
         // A command built in code never passed the parser, so its window is checked here.
         cmd.check().map_err(|e| e.code)?;
-        if self.revoked.contains(&cmd.grant_id) {
+        if self.revoked.contains_key(&cmd.grant_id) {
             return Err(F::GrantRevoked);
         }
         let grant = self.grants.get(&cmd.grant_id).ok_or(F::GrantUnknown)?;

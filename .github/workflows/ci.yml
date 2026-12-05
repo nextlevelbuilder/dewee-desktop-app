@@ -318,8 +318,10 @@ jobs:
           key: crates-${{ matrix.os }}
       - if: runner.os == 'Linux'
         run: cargo fmt --check
+      # With and without the optional features, such as the broker's file journal.
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-features
 
   crates-msrv:
     needs: changes
@@ -345,7 +347,7 @@ jobs:
       - name: Build and test with the minimum version
         run: |
           rustc --version
-          cargo test --locked
+          cargo test --locked --all-features
 
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
   # exercises changes. A known gap, open or closed, is a warning here, not a failure.

@@ -1,11 +1,13 @@
 //! Governance: strict, session and adaptive modes, layered rules and trusted approvals.
 
+use crate::journal::{JournalLink, JournalRecord};
 use crate::stop::Admission;
 use dewee_device_protocol::{
     ActionName, AgentId, CommandId, DeviceId, FailureCode, PrincipalId, ResourceRef, TenantId,
 };
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 /// PROPOSAL: how much trusted approval a workspace asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -309,6 +311,11 @@ pub enum ApprovalError {
     AlreadyUsed,
     /// More than [`MAX_APPROVAL_LIFETIME_MS`] of validity remains when it is used.
     LifetimeTooLong,
+    /// It could have been used before an unclean restart, which lost the record of the
+    /// approvals used.
+    UsedBeforeRestart,
+    /// Its use could not be recorded durably, so it was not used.
+    NotRecorded,
 }
 
 impl fmt::Display for ApprovalError {
@@ -322,6 +329,8 @@ impl fmt::Display for ApprovalError {
             Self::StepUpRequired => "step-up required",
             Self::AlreadyUsed => "approval already used",
             Self::LifetimeTooLong => "approval valid for too long",
+            Self::UsedBeforeRestart => "approval may have been used before a restart",
+            Self::NotRecorded => "approval use could not be recorded",
         })
     }
 }
@@ -372,28 +381,33 @@ pub fn validate_approval(
 /// issued; that is the Gateway's rule.
 pub const MAX_APPROVAL_LIFETIME_MS: u64 = 60 * 60 * 1000;
 
-/// The approvals this broker has used, by `command_id`, so none is used twice. Single
-/// use holds only within one store: the broker must keep one for its whole life and
-/// pass the same one to every [`decide`], and a restart forgets it. Persisting it, or
-/// refusing a repeated `command_id` on the effect path, is required before any
-/// provider. An entry is kept until its approval expires; an expired approval is refused
-/// anyway.
+/// The approvals a store has used, by `command_id`, so none is used twice. The
+/// [`crate::GrantStore`] holds the one set and records every use in its journal before the
+/// approval counts as used ([`crate::GrantStore::decide`]). An entry is kept until its
+/// approval expires; an expired approval is refused anyway.
 #[derive(Debug, Default)]
-pub struct UsedApprovals {
-    used: HashMap<CommandId, u64>,
+pub(crate) struct UsedApprovals {
+    pub(crate) used: HashMap<CommandId, u64>,
     /// The newest time seen. Entries are pruned against it, and an approval that expired
     /// by it is refused, so a clock that steps back cannot bring a used approval back.
-    latest_ms: u64,
+    pub(crate) latest_ms: u64,
+    /// After an unclean restart, every approval expiring at or before this time is
+    /// refused: any of them could have been used before the restart.
+    pub(crate) refused_until_ms: u64,
+    /// Where each use is recorded before it counts.
+    pub(crate) journal: Option<Arc<JournalLink>>,
 }
 
 impl UsedApprovals {
-    /// None used yet.
-    pub fn new() -> Self {
+    /// None used yet, with no journal.
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// Records `approval` as used at `now_ms`. Fails when it was used before, or when it
-    /// expired by the newest time this store has seen.
+    /// Records `approval` as used at `now_ms`. Fails when it was used before, when it
+    /// expired by the newest time this store has seen, when it could have been used
+    /// before an unclean restart, or when its use could not be recorded.
     fn consume(&mut self, approval: &Approval, now_ms: u64) -> Result<(), ApprovalError> {
         self.latest_ms = self.latest_ms.max(now_ms);
         let latest = self.latest_ms;
@@ -401,8 +415,20 @@ impl UsedApprovals {
         if approval.expires_at_ms <= latest {
             return Err(ApprovalError::Expired);
         }
+        if approval.expires_at_ms <= self.refused_until_ms {
+            return Err(ApprovalError::UsedBeforeRestart);
+        }
         if self.used.contains_key(&approval.command_id) {
             return Err(ApprovalError::AlreadyUsed);
+        }
+        // Durable first: a use that is not recorded never counts, so a restart cannot
+        // forget it.
+        if let Some(link) = &self.journal {
+            link.append(&JournalRecord::ApprovalUsed {
+                command_id: approval.command_id.clone(),
+                expires_at_ms: approval.expires_at_ms,
+            })
+            .map_err(|_| ApprovalError::NotRecorded)?;
         }
         self.used
             .insert(approval.command_id.clone(), approval.expires_at_ms);
@@ -410,7 +436,7 @@ impl UsedApprovals {
     }
 }
 
-/// Proof that policy allowed one exact request, made only by [`decide`]. It names the
+/// Proof that policy allowed one exact request, made only by [`crate::GrantStore::decide`]. It names the
 /// command, workspace, agent, device, resource, action, parameters digest and policy
 /// epoch it was decided for, and carries the [`Admission`] the decision was made under.
 /// The side-effect path takes it by value, checks it against the command it runs and
@@ -483,8 +509,9 @@ impl PolicyPass {
 /// Decides whether `req`, admitted as `admission`, may proceed now: allowed by policy, or
 /// needing approval and carrying a valid one that has not been used. A valid approval is
 /// used up here. Deny is final whatever the approval. Admit the command first
-/// ([`crate::GrantStore::admit`]); the pass carries that admission to the effect.
-pub fn decide(
+/// ([`crate::GrantStore::admit`]); the pass carries that admission to the effect. An
+/// approval whose use could not be recorded is refused with `broker_state_unavailable`.
+pub(crate) fn decide(
     policy: &Policy,
     req: &PolicyRequest,
     admission: &Admission,
@@ -499,7 +526,10 @@ pub fn decide(
             let a = approval.ok_or(FailureCode::ApprovalRequired)?;
             validate_approval(a, req, verdict, policy.epoch, now_ms)
                 .and_then(|()| used.consume(a, now_ms))
-                .map_err(|_| FailureCode::ApprovalRequired)?;
+                .map_err(|e| match e {
+                    ApprovalError::NotRecorded => FailureCode::BrokerStateUnavailable,
+                    _ => FailureCode::ApprovalRequired,
+                })?;
         }
     }
     Ok(PolicyPass {

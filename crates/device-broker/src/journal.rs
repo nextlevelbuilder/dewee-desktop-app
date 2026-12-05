@@ -1,0 +1,403 @@
+//! The store's write-ahead journal: the records that let a [`crate::GrantStore`] survive a
+//! restart, and the trait a host implements to keep them durably.
+//!
+//! This module performs no I/O. With the `file-journal` feature, `FileJournal` keeps the
+//! records in a local file.
+
+use dewee_device_protocol::{AgentId, CommandId, GrantId, ResourceRef, SessionId};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The scope of one stop lane.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneScope {
+    /// The whole device.
+    Device,
+    /// One agent session.
+    Session(SessionId),
+    /// One agent.
+    Agent(AgentId),
+    /// One resource.
+    Resource(ResourceRef),
+}
+
+/// Where a persisted lane stands. A running lane is recorded only to undo an earlier
+/// pause, stop or reopen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistedLane {
+    /// Running again, after a resume or a consented reopen.
+    Running,
+    /// Paused until a trusted local resume.
+    Paused,
+    /// Stopped.
+    Stopped,
+}
+
+/// One journal record. Replaying the records in order rebuilds the store's durable state.
+///
+/// Encoded externally tagged (`"running"`, `{"revoked": {...}}`), which serde reads
+/// without buffering, so an unknown field is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum JournalRecord {
+    /// A run opened the journal. Without a later [`JournalRecord::CleanShutdown`], the
+    /// run ended without shutting down cleanly, and the next load is unclean.
+    Running,
+    /// The run shut down cleanly; everything it changed is recorded above.
+    CleanShutdown,
+    /// The newest stop mark of the process, so marks after a restart are later.
+    StopClock {
+        /// The newest stop mark.
+        mark: u64,
+    },
+    /// Until `until_ms` only grants consented in the running process are accepted, after
+    /// an unclean load.
+    ConsentOnlyUntil {
+        /// Broker time it lapses.
+        until_ms: u64,
+    },
+    /// Every approval expiring at or before `at_or_before_ms` is refused, after an unclean
+    /// load lost the record of which approvals were used.
+    ApprovalsRefusedUntil {
+        /// Approvals expiring at or before this broker time are refused.
+        at_or_before_ms: u64,
+    },
+    /// A grant id was revoked. It stays revoked until `keep_until_ms`, after which a grant
+    /// with that id has expired anyway.
+    Revoked {
+        /// The grant id.
+        grant_id: GrantId,
+        /// Broker time it may be forgotten. `u64::MAX` when the grant was not held, so its
+        /// expiry is unknown: the store then keeps it for the longest grant lifetime from
+        /// the next time it sees.
+        keep_until_ms: u64,
+    },
+    /// A resource's lease generation.
+    Fenced {
+        /// The resource.
+        resource: ResourceRef,
+        /// Its current generation.
+        generation: u64,
+    },
+    /// A lane changed state.
+    Lane {
+        /// Which lane.
+        lane: LaneScope,
+        /// Its new state.
+        state: PersistedLane,
+        /// The mark of its latest stop; 0 if it never stopped.
+        mark: u64,
+        /// Broker time it may be forgotten once no grant is held on it. Absent when the
+        /// change came through a lane handle, which has no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_until_ms: Option<u64>,
+    },
+    /// An approval was used for a command.
+    ApprovalUsed {
+        /// The command it answered.
+        command_id: CommandId,
+        /// When the approval expires.
+        expires_at_ms: u64,
+    },
+    /// The newest broker time the approval checks have seen, so a clock that steps back
+    /// after a restart cannot bring an approval back.
+    ApprovalClock {
+        /// The newest time seen.
+        latest_ms: u64,
+    },
+}
+
+/// Why a journal could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadError {
+    /// There is no journal: the first run, or it was deleted.
+    Missing,
+    /// A record before the last one could not be read: line `line`, counting from 1.
+    Corrupt {
+        /// The first unreadable line.
+        line: usize,
+    },
+    /// The journal could not be read.
+    Io(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("no journal"),
+            Self::Corrupt { line } => write!(f, "journal corrupt at line {line}"),
+            Self::Io(e) => write!(f, "journal unreadable: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// A journal write that did not become durable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalError(pub String);
+
+impl fmt::Display for JournalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "journal write failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for JournalError {}
+
+/// Durable storage for the store's records. Every method returns only once its change is
+/// durable (for a file, fsynced), or fails.
+pub trait StoreJournal: Send + Sync + fmt::Debug {
+    /// Every record, in order. A last record cut off by a crash mid-write is dropped, and
+    /// the next append writes after the last whole record.
+    fn load(&self) -> Result<Vec<JournalRecord>, LoadError>;
+    /// Appends one record.
+    fn append(&self, record: &JournalRecord) -> Result<(), JournalError>;
+    /// Replaces every record with `records` in one step: after a crash, either the old
+    /// records or the new ones are there, never a mix.
+    fn replace(&self, records: &[JournalRecord]) -> Result<(), JournalError>;
+}
+
+/// How the store's durable state was loaded. The host logs anything but `Clean`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadOutcome {
+    /// The previous run shut down cleanly and its journal was read whole.
+    Clean,
+    /// There was no journal. Treated as unclean.
+    Missing,
+    /// The journal was corrupt. Treated as unclean.
+    Corrupt(LoadError),
+    /// The previous run did not shut down cleanly; a stop it made may be missing.
+    NotShutDownCleanly,
+    /// The device was stopped. The device lane runs again in the new store, but, as after
+    /// an unclean restart, only grants the person consents to again are accepted. Treated
+    /// as unclean.
+    DeviceStopped,
+}
+
+impl LoadOutcome {
+    /// True unless the load was clean. After an unclean load the store accepts only grants
+    /// consented in this process until every grant issued before it has expired, and
+    /// refuses every approval that could have been used before it.
+    pub fn is_unclean(&self) -> bool {
+        *self != Self::Clean
+    }
+}
+
+/// The journal as the store and its lanes share it. A write that fails poisons it: the
+/// store then refuses every command with `broker_state_unavailable` until a compaction
+/// succeeds.
+///
+/// Every write runs under one lock, and a record that describes live state is built under
+/// it too, so the order of records in the journal is the order of the changes they
+/// describe: a record read before a change is never written after that change's record,
+/// and a compaction cannot erase a record written while it ran.
+#[derive(Debug)]
+pub(crate) struct JournalLink {
+    journal: Arc<dyn StoreJournal>,
+    poisoned: AtomicBool,
+    writing: Mutex<()>,
+}
+
+impl JournalLink {
+    pub(crate) fn new(journal: Arc<dyn StoreJournal>) -> Self {
+        Self {
+            journal,
+            poisoned: AtomicBool::new(false),
+            writing: Mutex::new(()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        // The lock guards no data; a panic while holding it leaves nothing half written.
+        self.writing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Appends the record `build` returns, built under the write lock, and poisons the
+    /// link if it does not become durable.
+    pub(crate) fn append_with(
+        &self,
+        build: impl FnOnce() -> JournalRecord,
+    ) -> Result<(), JournalError> {
+        let _writing = self.lock();
+        let result = self.journal.append(&build());
+        if result.is_err() {
+            self.poisoned.store(true, Ordering::SeqCst);
+        }
+        result
+    }
+
+    /// Appends `record`, poisoning the link if it does not become durable.
+    pub(crate) fn append(&self, record: &JournalRecord) -> Result<(), JournalError> {
+        self.append_with(|| record.clone())
+    }
+
+    /// Replaces every record with the ones `build` returns, built under the write lock.
+    /// Success clears the poison; failure sets it.
+    pub(crate) fn replace_with(
+        &self,
+        build: impl FnOnce() -> Vec<JournalRecord>,
+    ) -> Result<(), JournalError> {
+        let _writing = self.lock();
+        let result = self.journal.replace(&build());
+        self.poisoned.store(result.is_err(), Ordering::SeqCst);
+        result
+    }
+
+    pub(crate) fn load(&self) -> Result<Vec<JournalRecord>, LoadError> {
+        self.journal.load()
+    }
+
+    pub(crate) fn poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::SeqCst)
+    }
+}
+
+/// A journal in memory, for tests and for a host's own tests. It can be told to fail
+/// writes, and to drop the records written after a point to model a crash.
+#[derive(Debug, Default)]
+pub struct MemoryJournal {
+    state: Mutex<MemoryState>,
+}
+
+#[derive(Debug, Default)]
+struct MemoryState {
+    records: Option<Vec<JournalRecord>>,
+    fail_writes: bool,
+    corrupt_at: Option<usize>,
+}
+
+impl MemoryJournal {
+    /// An empty journal: loading it reports [`LoadError::Missing`] until a write.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes every later write fail (`true`) or succeed again (`false`).
+    pub fn fail_writes(&self, fail: bool) {
+        self.lock().fail_writes = fail;
+    }
+
+    /// Makes the next loads report line `line` corrupt.
+    pub fn corrupt_at(&self, line: usize) {
+        self.lock().corrupt_at = Some(line);
+    }
+
+    /// The records written so far.
+    pub fn records(&self) -> Vec<JournalRecord> {
+        self.lock().records.clone().unwrap_or_default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MemoryState> {
+        // A test that panicked while holding the lock leaves valid data behind.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl StoreJournal for MemoryJournal {
+    fn load(&self) -> Result<Vec<JournalRecord>, LoadError> {
+        let s = self.lock();
+        if let Some(line) = s.corrupt_at {
+            return Err(LoadError::Corrupt { line });
+        }
+        s.records.clone().ok_or(LoadError::Missing)
+    }
+
+    fn append(&self, record: &JournalRecord) -> Result<(), JournalError> {
+        let mut s = self.lock();
+        if s.fail_writes {
+            return Err(JournalError("injected failure".into()));
+        }
+        s.records.get_or_insert_with(Vec::new).push(record.clone());
+        Ok(())
+    }
+
+    fn replace(&self, records: &[JournalRecord]) -> Result<(), JournalError> {
+        let mut s = self.lock();
+        if s.fail_writes {
+            return Err(JournalError("injected failure".into()));
+        }
+        s.records = Some(records.to_vec());
+        s.corrupt_at = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_round_trip_as_tagged_json() {
+        let records = [
+            JournalRecord::Running,
+            JournalRecord::Revoked {
+                grant_id: GrantId::new("grant-1").unwrap(),
+                keep_until_ms: 9,
+            },
+            JournalRecord::Lane {
+                lane: LaneScope::Session(SessionId::new("sess-1").unwrap()),
+                state: PersistedLane::Stopped,
+                mark: 3,
+                keep_until_ms: None,
+            },
+            JournalRecord::Lane {
+                lane: LaneScope::Device,
+                state: PersistedLane::Paused,
+                mark: 0,
+                keep_until_ms: Some(5),
+            },
+            JournalRecord::ApprovalUsed {
+                command_id: CommandId::new("cmd-1").unwrap(),
+                expires_at_ms: 7,
+            },
+        ];
+        for r in records {
+            let line = serde_json::to_string(&r).unwrap();
+            assert!(!line.contains('\n'), "{line}");
+            assert_eq!(serde_json::from_str::<JournalRecord>(&line).unwrap(), r);
+        }
+        let revoked = serde_json::to_string(&JournalRecord::Revoked {
+            grant_id: GrantId::new("grant-1").unwrap(),
+            keep_until_ms: 9,
+        })
+        .unwrap();
+        assert_eq!(
+            revoked,
+            r#"{"revoked":{"grant_id":"grant-1","keep_until_ms":9}}"#
+        );
+    }
+
+    #[test]
+    fn a_record_with_an_invalid_id_or_an_unknown_field_is_unreadable() {
+        for bad in [
+            r#"{"revoked":{"grant_id":"bad id","keep_until_ms":9}}"#,
+            r#"{"revoked":{"grant_id":"grant-1","keep_until_ms":9,"extra":1}}"#,
+            r#"{"running":1}"#,
+            r#""unknown""#,
+            r#"{"lane":{"lane":{"session":"sess-1"},"state":"stopped","mark":[3]}}"#,
+        ] {
+            assert!(serde_json::from_str::<JournalRecord>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_failed_write_poisons_the_link_until_a_replace_succeeds() {
+        let journal = Arc::new(MemoryJournal::new());
+        let link = JournalLink::new(journal.clone());
+        assert!(link.append(&JournalRecord::Running).is_ok());
+        journal.fail_writes(true);
+        assert!(link.append(&JournalRecord::Running).is_err());
+        assert!(link.poisoned());
+        assert!(link.replace_with(Vec::new).is_err());
+        assert!(link.poisoned());
+        journal.fail_writes(false);
+        assert!(link.replace_with(|| vec![JournalRecord::Running]).is_ok());
+        assert!(!link.poisoned());
+        assert_eq!(journal.records(), [JournalRecord::Running]);
+    }
+}

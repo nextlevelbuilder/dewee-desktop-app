@@ -5,8 +5,8 @@ use crate::capture::CaptureRegistry;
 use crate::command::check_command;
 use crate::provider::{ActionOutput, DesktopProvider, Frame, ProviderError};
 use dewee_device_broker::{
-    decide, execute_guarded, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
-    ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
+    execute_guarded, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest, ResolveTarget,
+    Resolved, Risk, TargetState,
 };
 use dewee_device_protocol::{
     params_digest, Access, CommandEnvelope, FailureCode, TargetId, MAX_CAPTURE_IMAGE_BYTES,
@@ -115,8 +115,6 @@ pub struct Request<'a> {
     /// A trusted human approval for this exact command, if any. It binds to the digest of
     /// the command's own `args`, which the session computes.
     pub approval: Option<&'a Approval>,
-    /// The approvals already used on this device; a valid approval is used up here.
-    pub used: &'a mut UsedApprovals,
     /// The Gateway's verified risk classification for this request.
     pub gateway_risk: Risk,
     /// True when an approved session grant covers this exact resource and action.
@@ -241,7 +239,6 @@ impl<P: DesktopProvider> ControlSession<P> {
             store,
             policy,
             approval,
-            used,
             gateway_risk,
             within_session_grant,
         } = req;
@@ -278,7 +275,7 @@ impl<P: DesktopProvider> ControlSession<P> {
                 .map_err(|e| RunError::Refused(e.code()))?,
             None => Vec::new(),
         };
-        let pass = decide(
+        let pass = store.decide(
             policy,
             &PolicyRequest {
                 command_id: cmd.command_id.clone(),
@@ -293,7 +290,6 @@ impl<P: DesktopProvider> ControlSession<P> {
             },
             &admission,
             approval,
-            used,
             now,
         )?;
 
