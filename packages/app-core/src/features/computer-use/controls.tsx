@@ -1,7 +1,7 @@
 import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, matchesShortcut, spokenShortcut } from "@dewee/ui";
 import { useCallback, useEffect, useId } from "react";
 import { useAvailability, useRuntime, useT } from "../../runtime";
-import { STOP_SHORTCUT } from "../../shell/device-control";
+import { STOP_SHORTCUT, useDeviceControl } from "../../shell/device-control";
 import { type ConsentAnswer, type ConsentRequest, type ControlLane, controlsEnabled, type LaneState, useLaneState } from "./control-lane";
 import { computerUseMessages } from "./messages";
 
@@ -59,16 +59,17 @@ export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; 
 }
 
 /**
- * The app-wide stop shortcut stops this lane first. The listener runs in the capture phase
- * and marks the key handled, so the shell's device stop lane, which skips a handled key,
- * does not also announce that nothing was running.
+ * The app-wide stop shortcut stops this lane first, in the capture phase. Stop is never
+ * suppressed: while the shell's device stop lane has a session, the key is left for it too.
+ * Only with no shell session is the key marked handled, so the shell does not also announce
+ * that nothing was running.
  */
 function useLaneStopShortcut(onStop: () => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !matchesShortcut(e, STOP_SHORTCUT)) return;
-      e.preventDefault();
       onStop();
+      if (!useDeviceControl.getState().session) e.preventDefault();
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });

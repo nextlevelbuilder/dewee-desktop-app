@@ -16,6 +16,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
+import { controlEnded, controlStarted } from "../../shell/device-control";
 import { type ConsentRequest, type ControlLane, controlsEnabled, type LaneState } from "./control-lane";
 import { ActiveIndicator, ConsentPrompt } from "./controls";
 
@@ -180,6 +181,27 @@ describe("ActiveIndicator", () => {
     }
     expect(lane.stop).toHaveBeenCalledTimes(1);
     expect(handled).toBe(true);
+  });
+
+  it("leaves the shortcut to the shell's device stop lane too while it has a session", () => {
+    const lane = new TestLane();
+    indicator(lane);
+    controlStarted({ id: "s1", agent: "Billing Bot", device: "This Mac", stop: async () => {} });
+    let handled: boolean | undefined;
+    const shell = (e: KeyboardEvent) => {
+      handled = e.defaultPrevented;
+    };
+    window.addEventListener("keydown", shell);
+    try {
+      act(() => {
+        fireEvent.keyDown(document.body, { code: "Period", ctrlKey: true, shiftKey: true });
+      });
+    } finally {
+      window.removeEventListener("keydown", shell);
+      controlEnded("s1");
+    }
+    expect(lane.stop).toHaveBeenCalledTimes(1);
+    expect(handled).toBe(false);
   });
 
   it("pauses and resumes from the trusted UI", () => {
