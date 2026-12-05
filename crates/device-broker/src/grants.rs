@@ -2,19 +2,39 @@
 
 use crate::lease::LeaseTable;
 use dewee_device_protocol::{
-    ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, PrincipalId,
-    ResourceRef, SessionId, TenantId,
+    Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
+    PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-/// PROPOSAL: the longest lifetime a grant may have, 8 hours. Unmeasured; a placeholder
-/// for the limit the upstream grant contract sets.
+/// The shortest lifetime a grant may have, 60 seconds (contract v1).
+pub const MIN_GRANT_DURATION_MS: u64 = 60 * 1000;
+
+/// The longest lifetime a grant may have, 8 hours (contract v1).
 pub const MAX_GRANT_DURATION_MS: u64 = 8 * 60 * 60 * 1000;
 
-/// PROPOSAL: a grant as issued by the Gateway after policy and consent. It binds every
-/// field below; a command matches it only when each one is equal. Enrollment of a device
-/// creates no grant.
+/// The longest lifetime of a foreground control grant, 1 hour (contract v1).
+pub const MAX_FOREGROUND_CONTROL_MS: u64 = 60 * 60 * 1000;
+
+/// True for the clipboard actions, which a grant may only list on their own.
+fn is_clipboard_action(name: &ActionName) -> bool {
+    matches!(name.as_str(), "clipboard.read" | "clipboard.write")
+}
+
+/// True when a grant of mode `grant` covers a command of mode `cmd`. Presence must match.
+/// A control grant also covers the observe actions it lists by name; an observe grant never
+/// covers control.
+pub fn mode_covers(grant: Mode, cmd: Mode) -> bool {
+    grant.presence == cmd.presence
+        && (grant.access == cmd.access
+            || (grant.access == Access::Control && cmd.access == Access::Observe))
+}
+
+/// A grant (contract v1). The device creates it only after the person consents in the
+/// native dialog; the Gateway records it. A command matches it only when every bound field
+/// below is equal, except that the mode follows [`mode_covers`]. `target_id` is not bound:
+/// the check resolves it inside `resource` instead. Enrollment of a device creates no grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
     /// Grant id.
@@ -33,7 +53,8 @@ pub struct Grant {
     pub mode: Mode,
     /// Exact resource.
     pub resource: ResourceRef,
-    /// Permitted actions. Never empty.
+    /// Permitted action names from the action table. Never empty. A grant that lists a
+    /// clipboard action lists only clipboard actions.
     pub actions: BTreeSet<ActionName>,
     /// Issue time, Unix milliseconds.
     pub issued_at_ms: u64,
@@ -46,17 +67,97 @@ pub struct Grant {
 }
 
 impl Grant {
-    fn validate(&self) -> Result<(), GrantError> {
+    /// The longest lifetime this grant's mode allows.
+    fn max_lifetime_ms(&self) -> u64 {
+        if self.mode.access == Access::Control && self.mode.presence == Presence::Foreground {
+            MAX_FOREGROUND_CONTROL_MS
+        } else {
+            MAX_GRANT_DURATION_MS
+        }
+    }
+
+    /// Checks the grant's own shape, and its lifetime against the broker's clock: the
+    /// remaining lifetime is capped from `now_ms`, so a grant stamped with a future issue
+    /// time cannot stretch past the cap.
+    fn validate(&self, now_ms: u64) -> Result<(), GrantError> {
         if self.actions.is_empty() {
             return Err(GrantError::Invalid("no actions"));
+        }
+        let clipboard = self
+            .actions
+            .iter()
+            .filter(|a| is_clipboard_action(a))
+            .count();
+        if clipboard > 0 && clipboard < self.actions.len() {
+            return Err(GrantError::Invalid("clipboard actions mixed with others"));
         }
         if self.expires_at_ms <= self.issued_at_ms {
             return Err(GrantError::Invalid("expiry not after issue time"));
         }
-        if self.expires_at_ms - self.issued_at_ms > MAX_GRANT_DURATION_MS {
+        let lifetime = self.expires_at_ms - self.issued_at_ms;
+        if lifetime < MIN_GRANT_DURATION_MS {
+            return Err(GrantError::Invalid("lifetime too short"));
+        }
+        let max = self.max_lifetime_ms();
+        if lifetime > max || self.expires_at_ms.saturating_sub(now_ms) > max {
             return Err(GrantError::Invalid("lifetime too long"));
         }
         Ok(())
+    }
+}
+
+/// What the broker's own view of the desktop says a command's `target_id` is right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolved {
+    /// The whole screen (`screen`).
+    Screen,
+    /// A display that exists (`display:<id>`).
+    Display,
+    /// A window that exists (`window:<id>`) and the app that owns it.
+    Window {
+        /// The owning app's id, as used in an `app:<id>` resource.
+        app_id: String,
+    },
+    /// The target does not exist, or the broker could not resolve it.
+    Missing,
+}
+
+/// The resolution of one target, made by the broker from the desktop at the moment of a
+/// check. A resolution for a different `target_id` than the command's never matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetState {
+    /// The target that was resolved.
+    pub target_id: TargetId,
+    /// What it resolved to.
+    pub resolved: Resolved,
+}
+
+impl TargetState {
+    /// True when `target_id` names what was resolved and lies inside `resource` on
+    /// `device`: any existing target for `desktop:<device>`, and only a window of the app
+    /// for `app:<id>`. Every other resource kind is refused.
+    fn inside(&self, target_id: &TargetId, resource: &ResourceRef, device: &DeviceId) -> bool {
+        if self.target_id != *target_id {
+            return false;
+        }
+        let id = target_id.as_str();
+        let shape_ok = match &self.resolved {
+            Resolved::Screen => id == "screen",
+            Resolved::Display => id.strip_prefix("display:").is_some_and(|d| !d.is_empty()),
+            Resolved::Window { .. } => id.strip_prefix("window:").is_some_and(|w| !w.is_empty()),
+            Resolved::Missing => false,
+        };
+        if !shape_ok {
+            return false;
+        }
+        let r = resource.as_str();
+        if let Some(d) = r.strip_prefix("desktop:") {
+            return d == device.as_str();
+        }
+        if let Some(app) = r.strip_prefix("app:") {
+            return matches!(&self.resolved, Resolved::Window { app_id } if app_id == app);
+        }
+        false
     }
 }
 
@@ -76,6 +177,12 @@ pub struct AuthorityContext {
     pub policy_epoch: u64,
     /// Now, Unix milliseconds.
     pub now_ms: u64,
+    /// When this broker received the command, on its own clock. The command's deadline is
+    /// this plus the command's window; the Gateway's absolute times are never compared with
+    /// the device clock.
+    pub received_at_ms: u64,
+    /// The command's `target_id` as resolved from the desktop at the moment of the check.
+    pub target: TargetState,
     /// The Computer Use capability as currently negotiated. False when the flag is off,
     /// the kill switch is on, or the tenant narrowed it away.
     pub capability_enabled: bool,
@@ -128,7 +235,7 @@ impl GrantStore {
     /// connection, unexpired, on the current policy epoch and on the current lease
     /// generation of its resource. Inserting the same grant twice is a no-op.
     pub fn insert(&mut self, grant: Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
-        grant.validate()?;
+        grant.validate(ctx.now_ms)?;
         if self.revoked.contains(&grant.grant_id) {
             return Err(GrantError::Refused(FailureCode::GrantRevoked));
         }
@@ -212,9 +319,10 @@ impl GrantStore {
     }
 
     /// Checks that `cmd` is authorised right now: the capability is on, its grant is held,
-    /// unrevoked and unexpired, every bound field matches exactly, the policy epoch and the
-    /// lease generation are the current ones, and the deadline has not passed. The first
-    /// failing check gives the code.
+    /// unrevoked and unexpired, every bound field matches exactly, the grant's mode covers
+    /// the command's (see [`mode_covers`]), the target resolves inside the granted resource,
+    /// the policy epoch and the lease generation are the current ones, and the local
+    /// deadline has not passed. The first failing check gives the code.
     pub fn check(
         &self,
         cmd: &CommandEnvelope,
@@ -246,8 +354,13 @@ impl GrantStore {
             ),
             (cmd.agent_id == grant.agent_id, F::WrongAgent),
             (cmd.session_id == grant.session_id, F::WrongSession),
-            (cmd.mode == grant.mode, F::WrongMode),
+            (mode_covers(grant.mode, cmd.mode), F::WrongMode),
             (cmd.resource == grant.resource, F::WrongResource),
+            (
+                ctx.target
+                    .inside(&cmd.target_id, &grant.resource, &ctx.device_id),
+                F::WrongResource,
+            ),
             (grant.actions.contains(&cmd.action), F::ActionNotGranted),
             (
                 grant.policy_epoch == ctx.policy_epoch && cmd.policy_epoch == grant.policy_epoch,
@@ -258,7 +371,10 @@ impl GrantStore {
                     && cmd.lease_generation == grant.lease_generation,
                 F::StaleGeneration,
             ),
-            (ctx.now_ms <= cmd.deadline_ms, F::DeadlineExceeded),
+            (
+                ctx.now_ms <= cmd.local_deadline_ms(ctx.received_at_ms),
+                F::DeadlineExceeded,
+            ),
         ];
         match checks.into_iter().find(|(ok, _)| !ok) {
             Some((_, code)) => Err(code),
@@ -287,7 +403,6 @@ impl GrantStore {
 mod tests {
     use super::*;
     use crate::fixtures::{command, context, grant, NOW};
-    use dewee_device_protocol::{Access, Presence};
     use std::cell::Cell;
 
     fn store() -> GrantStore {
@@ -361,19 +476,19 @@ mod tests {
             ),
             (
                 FailureCode::WrongMode,
-                Box::new(|c, _| c.mode.presence = Presence::Foreground),
-            ),
-            (
-                FailureCode::WrongMode,
-                Box::new(|c, _| c.mode.access = Access::Observe),
+                Box::new(|c, _| c.mode.presence = Presence::Background),
             ),
             (
                 FailureCode::WrongResource,
-                Box::new(|c, _| c.resource = ResourceRef::new("folder:other").unwrap()),
+                Box::new(|c, _| c.resource = ResourceRef::new("desktop:dev-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongResource,
+                Box::new(|c, _| c.target_id = TargetId::new("window:w-2").unwrap()),
             ),
             (
                 FailureCode::ActionNotGranted,
-                Box::new(|c, _| c.action = ActionName::new("files.delete").unwrap()),
+                Box::new(|c, _| c.action = ActionName::new("keyboard.type").unwrap()),
             ),
             (
                 FailureCode::GrantUnknown,
@@ -385,7 +500,7 @@ mod tests {
             ),
             (
                 FailureCode::DeadlineExceeded,
-                Box::new(|c, x| x.now_ms = c.deadline_ms + 1),
+                Box::new(|c, x| x.now_ms = c.local_deadline_ms(x.received_at_ms) + 1),
             ),
         ];
         for (code, mutate) in cases {
@@ -426,7 +541,8 @@ mod tests {
         let mut ctx = context();
         ctx.now_ms = grant().expires_at_ms;
         let mut cmd = command();
-        cmd.deadline_ms = u64::MAX;
+        cmd.deadline_ms = cmd.issued_at_ms + 120_000;
+        ctx.received_at_ms = ctx.now_ms;
         assert_eq!(run(&s, &cmd, &ctx), (Err(FailureCode::GrantExpired), false));
         ctx.now_ms -= 1;
         assert_eq!(run(&s, &cmd, &ctx), (Ok(()), true));
@@ -546,8 +662,33 @@ mod tests {
                 Box::new(|g, _| g.expires_at_ms = g.issued_at_ms),
             ),
             (
+                GrantError::Invalid("lifetime too short"),
+                Box::new(|g, _| g.expires_at_ms = g.issued_at_ms + MIN_GRANT_DURATION_MS - 1),
+            ),
+            (
                 GrantError::Invalid("lifetime too long"),
-                Box::new(|g, _| g.expires_at_ms = g.issued_at_ms + MAX_GRANT_DURATION_MS + 1),
+                Box::new(|g, _| g.expires_at_ms = g.issued_at_ms + MAX_FOREGROUND_CONTROL_MS + 1),
+            ),
+            (
+                GrantError::Invalid("lifetime too long"),
+                Box::new(|g, _| {
+                    g.mode.access = Access::Observe;
+                    g.expires_at_ms = g.issued_at_ms + MAX_GRANT_DURATION_MS + 1
+                }),
+            ),
+            (
+                GrantError::Invalid("lifetime too long"),
+                Box::new(|g, x| {
+                    // Stamped in the future: the span looks fine, the time left does not.
+                    g.issued_at_ms = x.now_ms + MAX_FOREGROUND_CONTROL_MS;
+                    g.expires_at_ms = g.issued_at_ms + MIN_GRANT_DURATION_MS;
+                }),
+            ),
+            (
+                GrantError::Invalid("clipboard actions mixed with others"),
+                Box::new(|g, _| {
+                    g.actions.insert(ActionName::new("clipboard.read").unwrap());
+                }),
             ),
             (
                 GrantError::Refused(FailureCode::CapabilityOff),
@@ -590,7 +731,7 @@ mod tests {
         let mut s = store();
         assert_eq!(s.insert(grant(), &context()), Ok(()));
         let mut changed = grant();
-        changed.expires_at_ms = NOW + 1;
+        changed.expires_at_ms = NOW + 120_000;
         assert_eq!(s.insert(changed, &context()), Err(GrantError::IdReused));
     }
 
@@ -605,5 +746,142 @@ mod tests {
         let mut current = grant();
         current.lease_generation = s.generation(&current.resource);
         assert_eq!(s.insert(current, &context()), Ok(()));
+    }
+
+    #[test]
+    fn a_control_grant_covers_the_observe_actions_it_lists_and_not_the_reverse() {
+        let s = store();
+        let mut observe = command();
+        observe.mode.access = Access::Observe;
+        observe.action = ActionName::new("screen.capture").unwrap();
+        assert_eq!(run(&s, &observe, &context()), (Ok(()), true));
+
+        let mut s = GrantStore::new();
+        let mut watch = grant();
+        watch.mode.access = Access::Observe;
+        s.insert(watch, &context()).unwrap();
+        assert_eq!(
+            run(&s, &command(), &context()),
+            (Err(FailureCode::WrongMode), false)
+        );
+        assert!(!mode_covers(
+            Mode {
+                access: Access::Control,
+                presence: Presence::Foreground
+            },
+            Mode {
+                access: Access::Observe,
+                presence: Presence::Background
+            }
+        ));
+    }
+
+    #[test]
+    fn a_clipboard_only_grant_is_held_next_to_a_control_grant() {
+        let mut s = store();
+        let mut clip = grant();
+        clip.grant_id = GrantId::new("grant-clip").unwrap();
+        clip.actions = BTreeSet::from([
+            ActionName::new("clipboard.read").unwrap(),
+            ActionName::new("clipboard.write").unwrap(),
+        ]);
+        s.insert(clip, &context()).unwrap();
+        let mut read = command();
+        read.grant_id = GrantId::new("grant-clip").unwrap();
+        read.action = ActionName::new("clipboard.read").unwrap();
+        assert_eq!(run(&s, &read, &context()), (Ok(()), true));
+        // Each command needs a grant that lists its action.
+        let mut via_control = read.clone();
+        via_control.grant_id = grant().grant_id;
+        assert_eq!(
+            run(&s, &via_control, &context()),
+            (Err(FailureCode::ActionNotGranted), false)
+        );
+    }
+
+    #[test]
+    fn the_target_must_resolve_inside_the_granted_resource() {
+        let mut s = GrantStore::new();
+        let mut app = grant();
+        app.resource = ResourceRef::new("app:com.example.editor").unwrap();
+        s.insert(app.clone(), &context()).unwrap();
+        let mut cmd = command();
+        cmd.resource = app.resource.clone();
+        cmd.target_id = TargetId::new("window:w-1").unwrap();
+        let at = |resolved: Resolved| {
+            let mut ctx = context();
+            ctx.target = TargetState {
+                target_id: TargetId::new("window:w-1").unwrap(),
+                resolved,
+            };
+            ctx
+        };
+        let editor = Resolved::Window {
+            app_id: "com.example.editor".into(),
+        };
+        assert_eq!(run(&s, &cmd, &at(editor.clone())), (Ok(()), true));
+        for outside in [
+            Resolved::Window {
+                app_id: "com.example.browser".into(),
+            },
+            Resolved::Missing,
+            Resolved::Screen,
+            Resolved::Display,
+        ] {
+            assert_eq!(
+                run(&s, &cmd, &at(outside.clone())),
+                (Err(FailureCode::WrongResource), false),
+                "{outside:?}"
+            );
+        }
+        // A resolution made for another target never stands in for this one.
+        let mut other = at(editor);
+        other.target.target_id = TargetId::new("window:w-2").unwrap();
+        assert_eq!(
+            run(&s, &cmd, &other),
+            (Err(FailureCode::WrongResource), false)
+        );
+        // The whole desktop covers any existing target on this device only.
+        let s = store();
+        for (id, resolved) in [
+            ("screen", Resolved::Screen),
+            ("display:1", Resolved::Display),
+            (
+                "window:w-9",
+                Resolved::Window {
+                    app_id: "any".into(),
+                },
+            ),
+        ] {
+            let mut cmd = command();
+            cmd.target_id = TargetId::new(id).unwrap();
+            let mut ctx = context();
+            ctx.target = TargetState {
+                target_id: cmd.target_id.clone(),
+                resolved,
+            };
+            assert_eq!(run(&s, &cmd, &ctx), (Ok(()), true), "{id}");
+        }
+        let mut cmd = command();
+        cmd.target_id = TargetId::new("display:").unwrap();
+        let mut ctx = context();
+        ctx.target = TargetState {
+            target_id: cmd.target_id.clone(),
+            resolved: Resolved::Display,
+        };
+        assert_eq!(run(&s, &cmd, &ctx).0, Err(FailureCode::WrongResource));
+    }
+
+    #[test]
+    fn the_deadline_is_local_receive_time_plus_the_window() {
+        let s = store();
+        let mut cmd = command();
+        // A Gateway clock far ahead of the device's changes nothing.
+        cmd.issued_at_ms += 10_000_000;
+        cmd.deadline_ms += 10_000_000;
+        let mut ctx = context();
+        assert_eq!(run(&s, &cmd, &ctx), (Ok(()), true));
+        ctx.now_ms = cmd.local_deadline_ms(ctx.received_at_ms) + 1;
+        assert_eq!(run(&s, &cmd, &ctx).0, Err(FailureCode::DeadlineExceeded));
     }
 }
