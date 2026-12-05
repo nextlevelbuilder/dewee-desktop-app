@@ -59,7 +59,7 @@ pub use provider::{
     ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, Frame, Permission, ProviderError,
     ProviderInfo, TakeoverSupport, WindowInfo,
 };
-pub use session::{ControlSession, Enablement, Request, RunError};
+pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 
 #[cfg(test)]
 mod session_tests;

@@ -13,8 +13,9 @@ use std::fmt;
 
 /// Longest text one `keyboard.type` may carry, in characters.
 pub const MAX_TYPE_CHARS: usize = 10_000;
-/// Longest text one `clipboard.write` may carry, in characters.
-pub const MAX_CLIPBOARD_CHARS: usize = 100_000;
+/// Longest text one `clipboard.write` may carry, in characters (Unicode code points). It
+/// fits in one message under the 64 KiB cap.
+pub const MAX_CLIPBOARD_CHARS: usize = 16_384;
 /// Most key names in one `keyboard.key` combination.
 pub const MAX_KEYS: usize = 6;
 /// Longest `observe.wait`, in milliseconds.
