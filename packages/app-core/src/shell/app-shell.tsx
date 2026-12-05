@@ -1,5 +1,5 @@
 import type { FeatureId, GateReason } from "@dewee/core";
-import { DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNotice } from "@dewee/ui";
+import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNotice } from "@dewee/ui";
 import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import { useHostSignIn } from "../features/start/sign-in-adapter";
@@ -95,7 +95,13 @@ function Topbar({ onOpenPalette, onShowShortcuts, onInstall }: { onOpenPalette()
         <WorkspaceMenu />
       </div>
       {demo && <DemoBadge label={t("demo")} title={t("demoTitle")} />}
-      <button type="button" className="searchbox" onClick={onOpenPalette} style={{ cursor: "text" }}>
+      <button
+        type="button"
+        className="searchbox"
+        onClick={onOpenPalette}
+        aria-keyshortcuts={ariaKeyShortcut("Mod+K")}
+        style={{ cursor: "text" }}
+      >
         <Icon name="search" size={14} strokeWidth={2} />
         <span className="grow" style={{ textAlign: "left" }}>
           {t("search")}

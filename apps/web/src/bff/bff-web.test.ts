@@ -178,6 +178,8 @@ describe("capability gating", () => {
     await vi.waitFor(() => expect(parts.parts.capabilities.get("chat")).toBe("live"));
     expect(parts.parts.capabilities.get("approvals")).toBe("gated");
     for (const id of KEPT_FEATURE_IDS) expect(parts.parts.capabilities.get(id), id).toBe("gated");
+    // The run status read needs its own entry; the chat group alone leaves it off.
+    expect(parts.parts.capabilities.get("run-status")).toBe("gated");
     expect(openWorkspaces({ workspaces: [{ id: "x", status: "suspended" }] })).toEqual([]);
   });
 });
@@ -574,6 +576,48 @@ describe("transport", () => {
     expect(sessions.sessions[0]).toMatchObject({ key: "agent:super-agent:app:direct:u_1-1", agentId: "super-agent", title: "Plan" });
   });
 
+  it("reads a conversation's run status under its encoded key once the server reports the entry", async () => {
+    const key = "agent:super-agent:app:direct:u_1-1";
+    const path = `/bff/api/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`;
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on", children: { run_status: { state: "on" } } } } }),
+      [`GET ${path}`]: () => Response.json({ running: true, run_id: "r1" }),
+      "GET /bff/api/workspaces/ws_1/sessions/gone/status": () =>
+        Response.json({ error: { code: "not_found", message: "No." } }, { status: 404 }),
+      "GET /bff/api/workspaces/ws_1/sessions/old/status": () =>
+        Response.json({ error: { code: "unsupported", message: "No." } }, { status: 404 }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("run-status")).toBe("live"));
+    const t = parts.parts.transport;
+    const reads = new AbortController();
+    expect(await t.request("chat.session.status", { agentId: "super-agent", sessionKey: key }, { signal: reads.signal })).toEqual({
+      running: true,
+      run_id: "r1",
+    });
+    const sent = bff.calls.filter((c) => c.path === path);
+    expect(sent.map((c) => c.method)).toEqual(["GET"]);
+    // The caller's signal reaches the request, so leaving the conversation cancels it.
+    expect(sent[0]?.signal).toBeDefined();
+    reads.abort();
+    expect(sent[0]?.signal?.aborted).toBe(true);
+    for (const [sessionKey, relayCode] of [
+      ["gone", "not_found"],
+      ["old", "unsupported"],
+    ]) {
+      const refused = await t.request("chat.session.status", { sessionKey }).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(RpcError);
+      expect((refused as RpcError).details).toMatchObject({ relayCode });
+    }
+    // A key that could name another path is refused before any request.
+    const before = bff.calls.length;
+    for (const sessionKey of ["a/b", "..", "", undefined]) {
+      const refused = await t.request("chat.session.status", { sessionKey }).catch((e: unknown) => e);
+      expect(clientReasonOf(refused)).toBe("incomplete-request");
+    }
+    expect(bff.calls.length).toBe(before);
+  });
+
   it("reads the newest history page and drops server-written turns", async () => {
     const bodies: unknown[] = [];
     const { parts } = await boot({
@@ -662,6 +706,24 @@ describe("transport", () => {
     expect(toRpcError(429, null, "0").retryAfterMs).toBe(1_000);
     expect(toRpcError(429, null, "30").retryAfterMs).toBe(30_000);
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
+  });
+
+  it("reads a refused file type as final, passing on only a known reason code", () => {
+    for (const reason of ["type_not_allowed", "declared_type_mismatch", "content_mismatch", "macro_content", "text_encoding_unsupported"]) {
+      const refused = toRpcError(415, { error: { code: "media_type_refused", message: "no", details: { reason, mime: "x" } } });
+      expect(refused.code, reason).toBe("INVALID_REQUEST");
+      // The explicit flag, not the coerced `retryable`, which is false for any error without one.
+      expect(refused.retryableFlag, reason).toBe(false);
+      expect(refused.details, reason).toEqual({ relayCode: "media_type_refused", reason });
+    }
+    // No reason, an unknown code, free text or not text: the code alone, still final.
+    for (const details of [undefined, {}, { reason: 7 }, { reason: "archive_nested" }, { reason: "Executables are not allowed" }]) {
+      const refused = toRpcError(415, { error: { code: "media_type_refused", details } });
+      expect(refused.code, JSON.stringify(details)).toBe("INVALID_REQUEST");
+      expect(refused.retryableFlag, JSON.stringify(details)).toBe(false);
+      expect(refused.details, JSON.stringify(details)).toEqual({ relayCode: "media_type_refused" });
+    }
+    expect(toRpcError(400, { error: { code: "invalid_request", details: "x" } }).details).toEqual({ relayCode: "invalid_request" });
   });
 
   it("reads the BFF's outage answer for any upstream 5xx as retryable, with its wait", () => {

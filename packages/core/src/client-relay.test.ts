@@ -15,6 +15,7 @@ import {
   takeFrame,
   toAgentEvent,
 } from "./client-relay";
+import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
 import { clientReasonOf, RpcError } from "./transport";
 
 const turn = (): RelayTurn => ({ agentId: "lan-bot", sessionKey: "s1", runId: "r1" });
@@ -319,5 +320,60 @@ describe("agents and conversations", () => {
       sessions: [{ key: "s1", agentId: "lan-bot", title: "Plans", updatedAt: "2026-01-02T03:04:05Z", messageCount: 4 }],
     });
     expect(mapSessions({ sessions: "x" })).toEqual({ sessions: [] });
+  });
+
+  it("drops a conversation whose key no host would send, and pages past it", () => {
+    const ok = "agent:lan-bot:app:direct:u_1-1";
+    const bad = ["a/b", "..", "a%zz", "a%", "k".repeat(SESSION_KEY_MAX + 1), "a\u0085b", "", 7];
+    const raw = { sessions: [{ key: ok }, ...bad.map((key) => ({ key }))], total: 20 };
+    expect(mapSessions(raw).sessions.map((s) => s.key)).toEqual([ok]);
+    // The page still counts the dropped rows, so the next page starts after them.
+    expect(mapSessionsPage(raw, 0, 1000)).toMatchObject({ sessions: [{ key: ok }], nextCursor: String(bad.length + 1) });
+  });
+});
+
+describe("a session key in a path", () => {
+  it("encodes a key as one segment, colons and all", () => {
+    expect(sessionKeySegment("agent:super-agent:app:direct:u_1-1")).toBe("agent%3Asuper-agent%3Aapp%3Adirect%3Au_1-1");
+    expect(sessionKeySegment("a b%2F?#")).toBe("a%20b%252F%3F%23");
+    expect(sessionKeySegment("k".repeat(SESSION_KEY_MAX))).toBe("k".repeat(SESSION_KEY_MAX));
+  });
+
+  it("refuses a key that could name another path", () => {
+    for (const key of [
+      "",
+      ".",
+      "..",
+      "a/b",
+      "a\\b",
+      "\\",
+      "/",
+      "a\nb",
+      "a\u0000b",
+      "a\u007fb",
+      "k".repeat(SESSION_KEY_MAX + 1),
+      7,
+      null,
+      undefined,
+    ])
+      expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
+    // Dots inside a key are part of its name, not a segment.
+    expect(sessionKeySegment("a..b")).toBe("a..b");
+  });
+
+  it("applies the rule the desktop host applies: code points, valid escapes, the same encoded set", () => {
+    // 512 characters is the cap however many UTF-16 units they take.
+    expect(sessionKeySegment("😀".repeat(SESSION_KEY_MAX))).not.toBeNull();
+    expect(sessionKeySegment("😀".repeat(SESSION_KEY_MAX + 1))).toBeNull();
+    // A `%` is taken only as the start of an escape, and is then encoded itself.
+    expect(sessionKeySegment("a%41")).toBe("a%2541");
+    for (const key of ["a%", "a%2", "a%zz", "%"]) expect(sessionKeySegment(key), key).toBeNull();
+    // Every byte outside the unreserved set is encoded, including the ones encodeURIComponent leaves.
+    expect(sessionKeySegment("!'()*")).toBe("%21%27%28%29%2A");
+    expect(sessionKeySegment("a-b.c_d~e")).toBe("a-b.c_d~e");
+    // A C1 control character and a lone surrogate are not keys.
+    for (const key of ["a\u0085b", "a\ud800b", "a\udc00"]) expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
+    expect(isSessionKey("agent:a1:app:direct:u_1-1")).toBe(true);
+    expect(isSessionKey("a%")).toBe(false);
   });
 });

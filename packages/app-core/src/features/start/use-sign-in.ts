@@ -14,10 +14,14 @@ import {
 } from "./sign-in-flow";
 
 export interface SignInApi extends SignInState {
-  /** Stored accounts; null while loading. */
+  /** Stored accounts; null while the first list (or a retry after a failure) loads. */
   accounts: readonly SignedInAccount[] | null;
   /** Listing the stored accounts failed; `reloadAccounts` tries again. */
   accountsFailed: boolean;
+  /**
+   * Lists the stored accounts again. A list already shown stays until the new one arrives,
+   * so its rows, an open dialog and focus inside them survive the reload.
+   */
   reloadAccounts(): void;
   canReopen: boolean;
   /** The simulated demo adapter is in use, so outcomes and accounts are sample data. */
@@ -51,6 +55,7 @@ export function useSignIn(): SignInApi {
   const [accounts, setAccounts] = useState<readonly SignedInAccount[] | null>(available ? null : []);
   const [accountsFailed, setAccountsFailed] = useState(false);
   const [accountsLoad, setAccountsLoad] = useState(0);
+  const listFailed = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
   const ctrl = useRef<AbortController | null>(null);
@@ -145,13 +150,16 @@ export function useSignIn(): SignInApi {
     if (!available) return;
     void accountsLoad; // a retry bumps this to load again
     let cancelled = false;
-    setAccounts(null);
+    // Only a failure is cleared for the placeholder; a shown list stays until the new one.
+    if (listFailed.current) setAccounts(null);
+    listFailed.current = false;
     setAccountsFailed(false);
     adapter()
       .then((a) => a?.listAccounts() ?? [])
       .then((list) => !cancelled && setAccounts(list))
       .catch(() => {
         if (cancelled) return;
+        listFailed.current = true;
         setAccounts([]);
         setAccountsFailed(true);
       });

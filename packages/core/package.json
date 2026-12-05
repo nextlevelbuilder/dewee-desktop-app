@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./app-view": "./src/app-view.ts"
+    "./app-view": "./src/app-view.ts",
+    "./session-key": "./src/session-key.ts",
+    "./chat-media": "./src/chat-media.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

@@ -84,7 +84,7 @@ const signingOutNow = () => useSession.getState().signingOut;
 
 /**
  * The account menu's sign-out, also offered as Try again when it did not happen. With
- * unsent messages or drafts for the account it asks first, with the same confirmation as
+ * unsent messages, drafts or attached files for the account it asks first, with the same confirmation as
  * Settings (`useSignOutConfirm`); render `dialog` next to the control. While a sign-out
  * runs, another request does nothing.
  */

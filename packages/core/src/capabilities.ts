@@ -57,7 +57,8 @@ export type FeatureId =
   | "approval-policy"
   | "crash-reports"
   | "member-roles"
-  | "spend-caps";
+  | "spend-caps"
+  | "run-status";
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
@@ -142,7 +143,8 @@ export function createCapabilities(map: CapabilityMap, fallback: Availability = 
  * `dark`; the rest are `gated`. Write controls inside a page that is itself on in demo
  * builds (changing a member's role, editing spend caps) have their own ids, `gated`, so the
  * features that own those controls can hide them while the Members and Usage pages still
- * render. Nothing reads these ids yet.
+ * render. Nothing reads these ids yet. `run-status` follows the demo fixture's runs, so a
+ * reopened demo conversation picks its answer up again.
  */
 export const DEMO_CAPABILITIES: CapabilityMap = {
   chat: "demo",
@@ -193,4 +195,5 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "crash-reports": "gated",
   "member-roles": "gated",
   "spend-caps": "gated",
+  "run-status": "demo",
 };

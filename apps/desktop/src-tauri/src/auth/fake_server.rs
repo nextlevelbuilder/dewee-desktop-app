@@ -43,6 +43,8 @@ pub struct State {
     /// Answer the capability read with a page of this status, as a server without the
     /// route does (its generic 404 page, or a success page).
     pub capabilities_page: Option<u16>,
+    /// The state the capability read reports for `tls_server_trust`, when it reports one.
+    pub tls_server_trust: Option<&'static str>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -75,6 +77,8 @@ pub struct State {
     pub refresh_calls: u32,
     pub revoked: Vec<String>,
     pub stream_bodies: Vec<Value>,
+    /// Each chat media upload: its content type and its body.
+    pub uploads: Vec<(String, String)>,
     codes: HashMap<String, CodeGrant>,
     used_codes: HashSet<String>,
     refresh: HashMap<String, RefreshEntry>,
@@ -153,6 +157,7 @@ impl FakeServer {
                 gateway_on: true,
                 suspended: false,
                 capabilities_page: None,
+                tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
                 run_in_progress: false,
@@ -168,6 +173,7 @@ impl FakeServer {
                 refresh_calls: 0,
                 revoked: Vec::new(),
                 stream_bodies: Vec::new(),
+                uploads: Vec::new(),
                 codes: HashMap::new(),
                 used_codes: HashSet::new(),
                 refresh: HashMap::new(),
@@ -262,7 +268,9 @@ impl FakeServer {
             }
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
             (_, r) if r.starts_with("/api/client/v1/") => {
-                self.member(&mut stream, &method, r, bearer, &body).await
+                let content_type = headers.get("content-type").cloned().unwrap_or_default();
+                self.member(&mut stream, &method, r, bearer, &body, &content_type)
+                    .await
             }
             _ => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
         }
@@ -375,6 +383,7 @@ impl FakeServer {
         route: &str,
         bearer: Option<String>,
         body: &str,
+        content_type: &str,
     ) {
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
@@ -447,19 +456,42 @@ impl FakeServer {
                 let _ = stream.shutdown().await;
             }
             ("GET", Some("capabilities")) => {
-                respond(
-                    stream,
-                    200,
-                    &json!({ "features": { "chat": { "state": "on" } } }),
-                )
-                .await
+                let mut features = json!({ "chat": { "state": "on" } });
+                if let Some(state) = self.with(|s| s.tls_server_trust) {
+                    features["tls_server_trust"] = json!({ "state": state });
+                }
+                respond(stream, 200, &json!({ "features": features })).await
             }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
+            // The run status of one conversation, under its encoded key: `old` stands for a
+            // server whose Gateway cannot tell, and any other key for another member's session.
+            ("GET", Some(t)) if t.starts_with("sessions/") && t.ends_with("/status") => {
+                let key = &t["sessions/".len()..t.len() - "/status".len()];
+                match key {
+                    "agent%3Asuper-agent%3Aapp%3Adirect%3Au_1-1" => {
+                        let running = self.with(|s| s.run_in_progress);
+                        let run_id = running.then_some("run_1");
+                        respond(
+                            stream,
+                            200,
+                            &json!({ "running": running, "run_id": run_id }),
+                        )
+                        .await
+                    }
+                    "old" => respond(stream, 404, &error("unsupported", "Not supported.")).await,
+                    _ => respond(stream, 404, &error("not_found", "Not found.")).await,
+                }
+            }
             ("POST", Some("chat/history")) => {
                 respond(stream, 200, &json!({ "messages": [], "next_cursor": null })).await
             }
             ("POST", Some("chat/abort")) => respond(stream, 200, &json!({ "aborted": true })).await,
             ("POST", Some("chat/stream")) => self.stream(stream, body).await,
+            ("POST", Some("chat/media")) => {
+                self.with(|s| s.uploads.push((content_type.to_string(), body.to_string())));
+                let stored = json!({ "path": "/uploads/u1/notes.txt", "filename": "notes.txt", "mime_type": "text/plain" });
+                respond(stream, 201, &stored).await
+            }
             _ => respond(stream, 404, &error("not_found", "Not found.")).await,
         }
     }
