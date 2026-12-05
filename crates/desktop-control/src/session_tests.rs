@@ -1,9 +1,9 @@
 //! Tests of the control session over the fake provider.
 
 use crate::{
-    ActionOutput, CaptureId, ControlSession, DesktopAction, DesktopProvider, Enablement,
-    FakeProvider, Held, ImageFormat, OsPoint, Permission, ProviderError, Request, RunError,
-    TakeoverSupport, CAPTURE_TTL_MS,
+    ActionOutput, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider, Enablement,
+    FakeProvider, Held, ImageFormat, OsPoint, Permission, ProviderError, Received, Request,
+    RunError, TakeoverSupport, CAPTURE_TTL_MS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError, GrantStore,
@@ -220,9 +220,22 @@ impl Env {
         policy: &Policy,
         approval: Option<&Approval>,
     ) -> Result<ActionOutput, RunError> {
-        let ctx = context(now, true);
+        self.run_received(s, cmd, &received(now), policy, approval)
+    }
+
+    /// Runs `cmd` as received at `received`, reading its clock.
+    fn run_received(
+        &self,
+        s: &mut ControlSession<FakeProvider>,
+        cmd: &CommandEnvelope,
+        received: &Received,
+        policy: &Policy,
+        approval: Option<&Approval>,
+    ) -> Result<ActionOutput, RunError> {
+        let ctx = context(received.at_ms(), true);
         let mut used = self.used.borrow_mut();
         s.run(Request {
+            received,
             cmd,
             ctx: &ctx,
             store: &self.store,
@@ -282,7 +295,24 @@ impl Env {
 }
 
 fn session() -> ControlSession<FakeProvider> {
-    ControlSession::new(FakeProvider::default(), ON).with_clock(|| NOW)
+    ControlSession::new(FakeProvider::default(), ON)
+}
+
+/// A command received at `now` on a clock that stays there.
+fn received(now: u64) -> Received {
+    Clock::new(move || now).receive()
+}
+
+/// A clock that answers `read(n)` on its `n`th read, counting from 0, and the number of
+/// reads so far.
+fn counting_clock(
+    read: impl Fn(u64) -> u64 + Send + Sync + 'static,
+) -> (Clock, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let reads = std::sync::Arc::new(AtomicU64::new(0));
+    let counted = reads.clone();
+    let clock = Clock::new(move || read(counted.fetch_add(1, Ordering::SeqCst)));
+    (clock, reads)
 }
 
 fn click_on(capture: &CaptureId, x: i64, y: i64) -> CommandEnvelope {
@@ -520,6 +550,7 @@ fn enablement_needs_all_three_conditions() {
     let mut s = session();
     let ctx = context(NOW, false);
     let r = s.run(Request {
+        received: &received(NOW),
         cmd: &list,
         ctx: &ctx,
         store: &env.store,
@@ -814,6 +845,7 @@ fn a_stop_prevents_the_effect_and_releases_held_input() {
     env.store.device_lane().stop();
     let ctx = context(NOW, true);
     let r = s.run(Request {
+        received: &received(NOW),
         cmd: &key(&["ctrl", "s"]),
         ctx: &ctx,
         store: &env.store,
@@ -1027,6 +1059,7 @@ fn the_target_is_resolved_by_the_provider_not_taken_from_the_context() {
         },
     };
     let r = s.run(Request {
+        received: &received(NOW),
         cmd: &cmd,
         ctx: &ctx,
         store: &env.store,
@@ -1463,15 +1496,25 @@ fn a_stop_while_a_capture_is_fitted_ends_it_at_once() {
 fn a_pause_while_a_capture_is_fitted_ends_it_even_after_a_resume() {
     let env = Env::new();
     let paused = env.store.device_lane().clone();
-    let mut s = session().with_clock(move || {
-        // A pause and resume land after the first recapture's lane check.
-        paused.pause();
-        paused.resume();
+    // Reads: the receipt, the start of the run, the effect's time, then the first
+    // recapture's deadline check, after its lane check. A pause and resume land there.
+    let (clock, _) = counting_clock(move |n| {
+        if n == 3 {
+            paused.pause();
+            paused.resume();
+        }
         NOW
     });
+    let mut s = session();
     s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
     assert_eq!(
-        env.run(&mut s, &too_large_capture()),
+        env.run_received(
+            &mut s,
+            &too_large_capture(),
+            &clock.receive(),
+            &env.policy,
+            None
+        ),
         Err(RunError::Refused(FailureCode::Paused))
     );
     assert_eq!(s.provider().recaptures.len(), 1);
@@ -1480,27 +1523,78 @@ fn a_pause_while_a_capture_is_fitted_ends_it_even_after_a_resume() {
 
 #[test]
 fn a_capture_fitted_past_its_deadline_ends_with_deadline_exceeded() {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
     let env = Env::new();
     let cmd = too_large_capture();
     let deadline = cmd.local_deadline_ms(NOW);
-    let reads = Arc::new(AtomicU64::new(0));
-    let counted = reads.clone();
-    // The first recapture is in time; the clock then passes the deadline.
-    let mut s = session().with_clock(move || {
-        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-            deadline
-        } else {
-            deadline + 1
-        }
-    });
+    // Reads: the receipt, the start of the run, the effect's time and the first
+    // recapture's check are in time; the clock then passes the deadline.
+    let (clock, reads) = counting_clock(move |n| if n < 4 { NOW } else { deadline + 1 });
+    let mut s = session();
     s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
     assert_eq!(
-        env.run(&mut s, &cmd),
+        env.run_received(&mut s, &cmd, &clock.receive(), &env.policy, None),
         Err(RunError::Refused(FailureCode::DeadlineExceeded))
     );
     assert_eq!(s.provider().recaptures.len(), 1);
-    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 5);
     assert!(s.captures().is_empty());
+}
+
+#[test]
+fn a_stop_during_a_recapture_that_fits_still_ends_the_command() {
+    let env = Env::new();
+    let cmd = too_large_capture();
+    let mut s = session();
+    // The first image is too large; the first recapture fits, but a stop lands during it.
+    s.provider_mut_for_tests().encoded_size = |format, _, _, _| match format {
+        ImageFormat::Png => MAX_CAPTURE_IMAGE_BYTES + 1,
+        ImageFormat::Jpeg => 64,
+    };
+    s.provider_mut_for_tests().stop_during_recapture =
+        Some(env.store.session_lane(&cmd.session_id).unwrap().clone());
+    assert_eq!(
+        env.run(&mut s, &cmd),
+        Err(RunError::Refused(FailureCode::Stopped))
+    );
+    assert_eq!(s.provider().recaptures.len(), 1);
+    assert!(s.captures().is_empty());
+}
+
+#[test]
+fn the_session_takes_both_times_from_the_received_clock() {
+    let env = Env::new();
+    let list = command_on(
+        "g-observe",
+        observe(),
+        "display:main",
+        "displays.list",
+        json!({}),
+    );
+    let run =
+        |s: &mut ControlSession<FakeProvider>, received: &Received, ctx: &AuthorityContext| {
+            s.run(Request {
+                received,
+                cmd: &list,
+                ctx,
+                store: &env.store,
+                policy: &env.policy,
+                approval: None,
+                used: &mut UsedApprovals::new(),
+                gateway_risk: Risk::Low,
+                within_session_grant: true,
+            })
+        };
+    let mut s = session();
+    // The host's context claims times past the deadline; the received clock is in time,
+    // and it is the one the session uses.
+    let mut ctx = context(NOW, true);
+    ctx.now_ms = u64::MAX;
+    ctx.received_at_ms = 0;
+    assert!(run(&mut s, &received(NOW), &ctx).is_ok());
+    // Received in time, but the clock has since passed the deadline.
+    let (clock, _) = counting_clock(|n| if n == 0 { NOW } else { NOW + 40_000 });
+    assert_eq!(
+        run(&mut s, &clock.receive(), &context(NOW, true)),
+        Err(RunError::Refused(FailureCode::DeadlineExceeded))
+    );
 }

@@ -29,6 +29,7 @@ mod grant_create;
 mod grant_request;
 mod plain_text;
 mod provider;
+mod result_fit;
 mod session;
 
 #[cfg(any(test, feature = "fake"))]
@@ -59,7 +60,8 @@ pub use provider::{
     ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, Frame, Permission, ProviderError,
     ProviderInfo, TakeoverSupport, WindowInfo,
 };
-pub use session::{ControlSession, Enablement, Request, RunError};
+pub use result_fit::{clipboard_read_output, list_output, FitError};
+pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 
 #[cfg(test)]
 mod session_tests;

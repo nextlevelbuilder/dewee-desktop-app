@@ -6,15 +6,16 @@
 //! and no error echoes its input.
 
 use dewee_device_broker::Risk;
-use dewee_device_protocol::{Access, ActionName, TargetId};
+use dewee_device_protocol::{strict, Access, ActionName, TargetId};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::fmt;
 
 /// Longest text one `keyboard.type` may carry, in characters.
 pub const MAX_TYPE_CHARS: usize = 10_000;
-/// Longest text one `clipboard.write` may carry, in characters.
-pub const MAX_CLIPBOARD_CHARS: usize = 100_000;
+/// Longest text one `clipboard.write` may carry, in characters (Unicode code points): the
+/// contract's clipboard limit, which also bounds `clipboard.read`'s output.
+pub const MAX_CLIPBOARD_CHARS: usize = dewee_device_protocol::MAX_CLIPBOARD_CHARS;
 /// Most key names in one `keyboard.key` combination.
 pub const MAX_KEYS: usize = 6;
 /// Longest `observe.wait`, in milliseconds.
@@ -698,7 +699,7 @@ fn args<T: for<'de> Deserialize<'de>>(map: &Map<String, Value>) -> Result<T, Act
     if map.values().any(Value::is_null) {
         return Err(ActionError::BadArgs);
     }
-    serde_json::from_value(Value::Object(map.clone())).map_err(|_| ActionError::BadArgs)
+    strict::from_value(Value::Object(map.clone())).map_err(|_| ActionError::BadArgs)
 }
 
 fn coord(v: i64) -> Result<i64, ActionError> {

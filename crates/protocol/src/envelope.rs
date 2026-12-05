@@ -477,7 +477,7 @@ pub struct ProtocolError {
 }
 
 impl ProtocolError {
-    const fn invalid(detail: &'static str) -> Self {
+    pub(crate) const fn invalid(detail: &'static str) -> Self {
         Self {
             code: FailureCode::InvalidCommand,
             detail,
@@ -524,7 +524,7 @@ pub fn parse_command(bytes: &[u8]) -> Result<CommandEnvelope, ProtocolError> {
     // Read the bytes again into the typed shape, which refuses duplicate keys; the
     // generic value read by `gate` keeps only the last of them.
     let raw: RawCommand =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
+        crate::strict::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
     CommandEnvelope::try_from(raw)
 }
 
@@ -549,7 +549,7 @@ pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError
     }
     // Typed read from the bytes, which refuses duplicate keys and other versions.
     let msg: DeviceMessage =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("message shape"))?;
+        crate::strict::from_slice(bytes).map_err(|_| ProtocolError::invalid("message shape"))?;
     debug_assert_eq!(msg.version(), PROTOCOL_VERSION);
     Ok(msg)
 }

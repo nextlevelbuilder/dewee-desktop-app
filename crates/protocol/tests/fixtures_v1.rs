@@ -1,8 +1,8 @@
 //! Conformance with the vendored v1 contract fixtures (see `fixtures/README.md`).
 
 use dewee_device_protocol::{
-    canonical_params, params_digest, parse_command, parse_device_message, DeviceMessage,
-    FailureCode, Outcome, MAX_CAPTURE_RESULT_BYTES, MAX_MESSAGE_BYTES,
+    canonical_params, params_digest, parse_command, parse_device_message, validate_output,
+    DeviceMessage, FailureCode, Outcome, MAX_CAPTURE_RESULT_BYTES, MAX_MESSAGE_BYTES,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -31,7 +31,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "59efafbda19344b9315d5f4fe277357612d34a49f4479e5b654acc57111a7e93";
+const MANIFEST_SHA256: &str = "fcab26083a33568c4421922b157978e235f10e8b1f4a4d138b1570f416cd02ba";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {
@@ -137,7 +137,8 @@ fn every_refusal_fixture_is_covered_by_a_check() {
             name.starts_with("invalid.command.")
                 || name.starts_with("refused.command.")
                 || name.starts_with("invalid.request.computer.grant.create.")
-                || name.starts_with("invalid.event.computer.grant.request."),
+                || name.starts_with("invalid.event.computer.grant.request.")
+                || name.starts_with("invalid.device.result."),
             "{name}: no check covers this kind of refusal"
         );
         let sidecar = name.replace(".json", ".expect.json");
@@ -145,42 +146,85 @@ fn every_refusal_fixture_is_covered_by_a_check() {
     }
 }
 
+/// The action of each command fixture, by `command_id`: a result names only its command.
+fn action_by_command_id() -> std::collections::BTreeMap<String, String> {
+    files()
+        .into_iter()
+        .filter(|f| f.starts_with("command."))
+        .map(|name| {
+            let cmd: Value = serde_json::from_slice(&read(&name)).unwrap();
+            (
+                cmd["command_id"].as_str().unwrap().to_string(),
+                cmd["action"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn every_device_message_parses_as_its_kind() {
-    let expect = [
-        ("device.ack.json", "ack"),
-        ("device.outcome_unknown.json", "outcome_unknown"),
-        ("device.result.displays.list.json", "succeeded"),
-        ("device.result.screen.capture.json", "succeeded"),
-        (
-            "device.result.failed.os_permission_missing.json",
-            "os_permission_missing",
-        ),
-        ("device.result.failed.secure_input.json", "secure_input"),
-        ("device.result.failed.wrong_resource.json", "wrong_resource"),
-        (
-            "device.result.failed.approval_mismatch.json",
-            "approval_mismatch",
-        ),
-        ("device.result.failed.busy.json", "busy"),
-        ("device.result.failed.cancelled.json", "cancelled"),
-    ];
+    // The kind comes from the name: device.ack, device.outcome_unknown,
+    // device.result.failed.<code>, and any other device.result.* succeeded.
+    let actions = action_by_command_id();
     let listed: Vec<String> = files()
         .into_iter()
         .filter(|f| f.starts_with("device."))
         .collect();
-    assert_eq!(listed.len(), expect.len());
-    for (name, kind) in expect {
+    assert!(!listed.is_empty());
+    for name in &listed {
         let msg = parse_device_message(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let got = match &msg {
-            DeviceMessage::Ack(_) => "ack".to_string(),
-            DeviceMessage::OutcomeUnknown(_) => "outcome_unknown".to_string(),
+        let kind = name.trim_end_matches(".json");
+        match &msg {
+            DeviceMessage::Ack(_) => assert_eq!(kind, "device.ack"),
+            DeviceMessage::OutcomeUnknown(_) => assert_eq!(kind, "device.outcome_unknown"),
             DeviceMessage::Result(r) => match &r.outcome {
-                Outcome::Succeeded { .. } => "succeeded".to_string(),
-                Outcome::Failed { code } => code.as_str().to_string(),
+                Outcome::Failed { code } => {
+                    assert_eq!(kind, format!("device.result.failed.{}", code.as_str()))
+                }
+                Outcome::Succeeded { output } => {
+                    assert!(!kind.starts_with("device.result.failed."), "{name}");
+                    let action = actions
+                        .get(r.command_id.as_str())
+                        .unwrap_or_else(|| panic!("{name}: no command fixture"));
+                    assert!(
+                        kind.starts_with(&format!("device.result.{action}")),
+                        "{name}"
+                    );
+                    validate_output(action, output).unwrap_or_else(|e| panic!("{name}: {e}"));
+                }
             },
-        };
-        assert_eq!(got, kind, "{name}");
+        }
+    }
+}
+
+#[test]
+fn every_invalid_device_result_is_refused_with_its_code() {
+    let actions = action_by_command_id();
+    let sidecars: Vec<String> = files()
+        .into_iter()
+        .filter(|f| f.starts_with("invalid.device.result.") && f.ends_with(".expect.json"))
+        .collect();
+    assert!(!sidecars.is_empty());
+    for sidecar in &sidecars {
+        let expect: Value = serde_json::from_slice(&read(sidecar)).unwrap();
+        assert_eq!(expect["refused_at"], "parse", "{sidecar}");
+        let fixture = expect["fixture"].as_str().unwrap();
+        let want = expect["code"].as_str().unwrap();
+        // Refused by the message parse, or by the output check against the action of the
+        // command fixture with the same command_id.
+        let got = parse_device_message(&read(fixture)).and_then(|msg| match &msg {
+            DeviceMessage::Result(r) => match &r.outcome {
+                Outcome::Succeeded { output } => {
+                    let action = actions
+                        .get(r.command_id.as_str())
+                        .unwrap_or_else(|| panic!("{fixture}: no command fixture"));
+                    validate_output(action, output)
+                }
+                Outcome::Failed { .. } => Ok(()),
+            },
+            _ => Ok(()),
+        });
+        assert_eq!(got.map_err(|e| e.code.as_str()), Err(want), "{fixture}");
     }
 }
 
