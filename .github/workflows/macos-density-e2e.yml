@@ -97,13 +97,34 @@ jobs:
       - name: Build the app (debug, app bundle only, the test build's frontend)
         working-directory: apps/desktop
         run: pnpm tauri build --debug --bundles app --config "$OVERLAY"
+      - name: Seed saved Dewee data (mutant)
+        run: |
+          for folder in "WebKit" "Application Support" "Caches"; do
+            mkdir -p "$HOME/Library/$folder/sh.dewee.desktop"
+            echo "saved before the run" > "$HOME/Library/$folder/sh.dewee.desktop/dewee-e2e-seed"
+          done
       - name: Run the density test (WKWebView)
         # Leaves room for the evidence upload if the driver hangs.
         timeout-minutes: 20
+        env:
+          DEWEE_E2E_OWN_MACHINE: "1"
         run: >-
           node tests/e2e/desktop-density/wkwebview.mjs
           --app apps/desktop/src-tauri/target/debug/bundle/macos/Dewee.app
           --out "$RUNNER_TEMP/desktop-density-wkwebview"
+      - name: Check the saved data came back (mutant)
+        if: ${{ !cancelled() }}
+        run: |
+          ok=1
+          for folder in "WebKit" "Application Support" "Caches"; do
+            seed="$HOME/Library/$folder/sh.dewee.desktop/dewee-e2e-seed"
+            if [ "$(cat "$seed" 2>/dev/null)" = "saved before the run" ]; then echo "back: $seed"; else echo "MISSING: $seed"; ok=0; fi
+            ls -la "$HOME/Library/$folder/sh.dewee.desktop" || true
+          done
+          left=$(ls -d "$HOME"/Library/*/sh.dewee.desktop*.dewee-e2e-backup-* 2>/dev/null || true)
+          if [ -n "$left" ]; then echo "backups left: $left"; ok=0; fi
+          ps -axo pid,command | grep -i -e dewee -e WebKit | grep -v grep || true
+          [ "$ok" = 1 ]
       - name: Keep the evidence
         if: ${{ !cancelled() }}
         run: cp "$RUNNER_TEMP/density-build/probe-build.json" "$RUNNER_TEMP/desktop-density-wkwebview/" 2>/dev/null || true
