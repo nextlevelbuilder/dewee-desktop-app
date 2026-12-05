@@ -129,6 +129,36 @@ fn process_start_secs(pid: i32) -> Option<u64> {
     Some(info.pbi_start_tvsec)
 }
 
+/// Where keyboard input goes: the frontmost app and its `AXFocusedWindow`, named only when
+/// exactly one of the app's windows in `snapshot` (or, without one, in a single new listing
+/// of the window server) has its frame and title. `None` when focus cannot be read.
+fn current_focus(snapshot: Option<&[RawWindow]>) -> Option<KeyboardFocus> {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let app = running_app_id(&front)?;
+    let pid = front.processIdentifier();
+    let window = match windows::focused_window(pid).ok()? {
+        None => None,
+        Some((frame, title)) => frame.and_then(|frame| {
+            let listed;
+            let list = match snapshot {
+                Some(list) => list,
+                None => {
+                    listed = windows::on_screen()?;
+                    &listed
+                }
+            };
+            let own: Vec<&RawWindow> = list.iter().filter(|w| w.pid == pid).collect();
+            let candidates: Vec<_> = own
+                .iter()
+                .map(|w| (Some(w.bounds), w.title.clone()))
+                .collect();
+            let i = pick_window(&candidates, frame, title.as_deref()).ok()?;
+            window_id(own[i])
+        }),
+    };
+    Some(KeyboardFocus { app, window })
+}
+
 /// A running app's id: its bundle id, or a generated one from its pid and start time.
 fn running_app_id(app: &NSRunningApplication) -> Option<AppId> {
     let bundle = app.bundleIdentifier().map(|b| b.to_string());
@@ -243,7 +273,8 @@ impl Backend for System {
             .filter_map(|a| Some((a.processIdentifier(), (running_app_id(a)?, a.isActive()))))
             .collect();
         let displays = self.displays();
-        let focused_id = self.keyboard_focus().and_then(|f| f.window);
+        // The same snapshot names the focused window: one listing per call.
+        let focused_id = current_focus(Some(&list)).and_then(|f| f.window);
         list.iter()
             .filter(|w| w.layer == 0)
             .filter_map(|w| {
@@ -264,26 +295,7 @@ impl Backend for System {
     }
 
     fn keyboard_focus(&self) -> Option<KeyboardFocus> {
-        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        let app = running_app_id(&front)?;
-        let pid = front.processIdentifier();
-        let window = match windows::focused_window(pid).ok()? {
-            None => None,
-            // Named only when exactly one of the app's listed windows is it.
-            Some((frame, title)) => frame.and_then(|frame| {
-                let own: Vec<RawWindow> = windows::on_screen()?
-                    .into_iter()
-                    .filter(|w| w.pid == pid)
-                    .collect();
-                let candidates: Vec<_> = own
-                    .iter()
-                    .map(|w| (Some(w.bounds), w.title.clone()))
-                    .collect();
-                let i = pick_window(&candidates, frame, title.as_deref()).ok()?;
-                window_id(&own[i])
-            }),
-        };
-        Some(KeyboardFocus { app, window })
+        current_focus(None)
     }
 
     fn on_main_thread(&self) -> bool {
