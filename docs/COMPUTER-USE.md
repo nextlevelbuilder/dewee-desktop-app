@@ -1,6 +1,6 @@
 # Computer Use and device execution
 
-Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. [ADR 0007](adr/0007-device-broker.md), [Dewee client #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12), an upstream request.
+Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. P0 provider decision: accepted under the owner's delegation (2026-12-05), narrowed; see ADR 0007. No desktop-control code merges until the owner confirms. [ADR 0007](adr/0007-device-broker.md), [Dewee client #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12), an upstream request.
 
 ## Product modes
 
@@ -20,11 +20,11 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | --- | --- |
 | Browser | Reuse Dewee Browser Relay, exact origin/tab scope, no managed fallback |
 | Files | Rust scoped file handles, read/write, safe realpath/symlink/TOCTOU |
-| Desktop | Cua Driver preferred P0 candidate only; supervised private sidecar/embedding |
-| macOS | ScreenCaptureKit, AXUIElement, CoreGraphics; signing/TCC/private API review |
-| Windows | Windows Graphics Capture, UI Automation, SendInput; lock/UIPI/elevation |
-| Linux | AT-SPI, Wayland portals/PipeWire/EIS where supported; X11 separately reviewed |
-| Alternatives | Native OS APIs, computer-use-rs or verified equivalent; DSH lifecycle reference, not runtime |
+| Desktop | Native-first (P0 decision, narrowed). Cua Driver NO-GO as bundled dependency; computer-use-rs NO-GO |
+| macOS | Undecided and off. ScreenCaptureKit, AXUIElement, CoreGraphics candidates; private SPI and self-approved TCC prompts forbidden; physical hardware blocked on the owner |
+| Windows | UI Automation and `PrintWindow` behind the broker guard and a Job Object kill path; classic Win32 targets only |
+| Linux | None for now. Semantic-only AT-SPI may be proposed later with physical GNOME/KDE Wayland evidence |
+| Alternatives | DSH lifecycle reference, not runtime. A Cua sidecar needs the hardening in ADR 0007 and a new owner decision |
 
 Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI, existing Browser Relay, semantic accessibility actions, then selected-surface screenshot/vision fallback; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
 

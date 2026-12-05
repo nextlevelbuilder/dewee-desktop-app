@@ -1,7 +1,8 @@
 ---
 title: "Computer Use P0: pinned comparative report and go/no-go recommendation"
 issue: 15
-status: proposed
+status: decided
+decision: "Accepted by the coordinator under the owner's delegation (2026-12-05), narrowed; recorded in ADR 0007 and D11. This report is kept as the 2026-12-03 record."
 date: 2026-12-03
 review: "Independent security review done on #215 (2026-12-03); both blockers and all nine should-fix items addressed in this revision. The later section \"VM/CI evidence\" and its pointers elsewhere were cleared by the same reviewer on #215 (comment 7377671655); the five fixes and the note it asked for are applied here and not yet re-checked. Not self-reviewed."
 ---

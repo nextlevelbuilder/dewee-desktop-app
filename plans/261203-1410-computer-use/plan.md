@@ -17,7 +17,7 @@ A bare `#N` is an issue or PR in this repository. Upstream Dewee dependencies ar
 
 ## Standing gates (apply to every phase)
 
-- **No driver and no desktop-controlling code in `dev`** until the owner explicitly accepts the P0 go/no-go in D11 / ADR 0007. Until then, a provider may run only in spike code outside the app workspace.
+- **No driver and no desktop-controlling code in `dev`** until the owner explicitly confirms. The P0 go/no-go was accepted under the owner's delegation on 2026-12-05 (narrowed), but landing desktop-control code, even dark, stays the owner's call; the Windows provider is prepared only as a draft PR. Until the owner confirms, a provider may run only in spike code or that draft.
 - **Physical evidence on macOS, Windows and Linux** (named GNOME and KDE Wayland sessions). Results from CI runners or VMs are labelled VM/CI evidence and never count as physical evidence.
 - **Default-off, no production enablement.** Staging only. Every privileged surface ships dark behind central upstream flags and typed capability negotiation; the kill switch wins.
 - **Independent security review** before any dependency is bundled and before any phase is enabled. The implementing session never reviews its own work.
@@ -28,7 +28,7 @@ A bare `#N` is an issue or PR in this repository. Upstream Dewee dependencies ar
 
 | Phase | Issue | Exit gate | Depends on | Status |
 | --- | --- | --- | --- | --- |
-| [01 P0 technology validation](phase-01-p0-technology-validation.md) | #15 | Owner accepts or rejects the go/no-go in D11 / ADR 0007 after independent security review | Owner prioritisation (met 2026-12-03) | In progress |
+| [01 P0 technology validation](phase-01-p0-technology-validation.md) | #15 | Owner accepts or rejects the go/no-go in D11 / ADR 0007 after independent security review | Owner prioritisation (met 2026-12-03) | Done: accepted under delegation, narrowed (2026-12-05) |
 | [02 P1 foundation](phase-02-p1-foundation.md) | #16 | Scoped browser and chosen-folder demo plus negative suite on reference environments; independent review | 01 accepted; native sign-in; upstream protocol, grant and relay contracts | Not started |
 | [03 P1 collaborative](phase-03-p1-collaborative.md) | #17 | Collaborative background workflow on each supported OS, concurrency and stop evidence, owner release decision for partial support | 01 accepted, 02 gate | Not started |
 | [04 P2 delegated](phase-04-p2-delegated.md) | #18 | Physical foreground and takeover matrix per OS, offline stop p95 <=250 ms, independent review | 03 gate | Not started |
@@ -52,7 +52,7 @@ flowchart LR
 | --- | --- | --- |
 | P0 research, spike outside the app workspace, report, Proposed ADR | Yes | That is P0 itself |
 | Threat model, protocol proposal and fixture drafts as docs | Yes | Documents, no desktop control |
-| Driver-independent #16 code in `dev` (broker lifecycle, identity, files, browser scope) | **Owner decision** | #12 bars only desktop-controlling code; #16 says it starts "after P0". See [phase 02](phase-02-p1-foundation.md#what-can-start-before-owner-p0-acceptance) |
+| Driver-independent #16 code in `dev` (broker lifecycle, identity, files, browser scope) | **Yes, dark** (decided 2026-12-05) | Only after a code check that no release build can switch it on and that no action path exists without a driver, a merge with current `dev`, and fresh independent QA ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)) |
 | Any provider, driver dependency or desktop observe/control code in `dev` | No | Standing gate |
 | #17, #18, #19 implementation | No | Each needs the previous gate |
 
@@ -64,5 +64,9 @@ flowchart LR
 
 ## Questions for the owner
 
-1. May driver-independent #16 work merge to `dev`, dark and default-off, before P0 acceptance, or must it wait as #16's text says? ([phase 02](phase-02-p1-foundation.md#what-can-start-before-owner-p0-acceptance))
-2. P0 cannot produce physical macOS or Linux evidence on the available hardware. Should the go/no-go be decided per OS (Windows now, macOS and Linux later), or held until physical machines are available? ([phase 01](phase-01-p0-technology-validation.md))
+Questions 1 and 2 were answered on 2026-12-05 by the coordinator under the owner's delegation ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)); the owner can veto either.
+
+1. ~~May driver-independent #16 work merge to `dev`, dark and default-off, before P0 acceptance?~~ Yes, dark, after the code check, a merge with current `dev` and fresh independent QA.
+2. ~~Decide per OS now, or hold?~~ Decided for Windows only (classic Win32). macOS stays undecided and off; no Linux Computer Use for now. Physical macOS and Linux hardware is blocked on the owner.
+
+Still the owner's call: landing any code that controls a desktop in `dev`, even dark; any release or enablement; widening beyond the decision.

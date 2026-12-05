@@ -2,7 +2,7 @@
 phase: 1
 title: "P0 technology validation and owner go/no-go"
 issue: 15
-status: in-progress
+status: completed
 ---
 
 # Phase 01: P0 technology validation (#15)
@@ -14,6 +14,8 @@ status: in-progress
 ## Exit gate
 
 The owner explicitly accepts or rejects the recommendation in D11 / ADR 0007, after an independent security review of the comparative report. Until then ADR 0007 stays **Proposed** for provider selection and nothing is bundled.
+
+Met on 2026-12-05 in delegated form: the coordinator accepted the recommendation under the owner's delegation, narrowed ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)). The owner can veto it, and landing any desktop-control code still needs the owner's confirmation.
 
 ## Dependencies
 
@@ -51,7 +53,7 @@ For each: real repo and pinned commit, licence and transitive licences from the 
 - [x] macOS and Linux recorded as BLOCKED by hardware; any runner results labelled VM/CI.
 - [x] ADR 0007 and D11 updated as **Proposed** with a per-OS go/no-go recommendation, in a separate draft docs PR labelled for owner decision.
 - [x] Independent security review of the report recorded on #15 ([review](../reports/261203-1530-code-reviewer-computer-use-p0-security-review.md); fixes in the revised report).
-- [ ] Owner decision recorded in D11 / ADR 0007 (owner only).
+- [x] Owner decision recorded in D11 / ADR 0007: accepted by the coordinator under the owner's delegation (2026-12-05), narrowed ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)).
 
 ## What can start before owner acceptance
 
