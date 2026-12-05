@@ -1,5 +1,6 @@
-//! The driver-independent authority core of the Dewee Device Broker (#16,
-//! ADR 0007): grants, lease generations and the recheck at the side effect.
+//! The driver-independent authority core of the Dewee Device Broker (#16, ADR 0007):
+//! grants, lease generations, the recheck at the side effect, and local policy
+//! evaluation with single-use approvals.
 //!
 //! The Dewee Gateway stays authoritative for tenant, identity, delegation, policy and
 //! grants. The broker checks again, locally, at the moment of every side effect, so a
@@ -11,12 +12,18 @@
 
 mod grants;
 mod lease;
+mod policy;
 
 pub use grants::{
     mode_covers, AuthorityContext, Grant, GrantError, GrantStore, Resolved, TargetState,
     MAX_FOREGROUND_CONTROL_MS, MAX_GRANT_DURATION_MS, MIN_GRANT_DURATION_MS,
 };
 pub use lease::LeaseTable;
+pub use policy::{
+    decide, evaluate, validate_approval, Approval, ApprovalError, ApproverKind, GovernanceMode,
+    Matcher, Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk,
+    UsedApprovals, Verdict, MAX_APPROVAL_LIFETIME_MS,
+};
 
 #[cfg(test)]
 pub(crate) mod fixtures;
