@@ -222,6 +222,19 @@ impl Env {
                 &["screen.capture", "windows.focus", "pointer.click"],
             ),
             grant_on("g-keys", control(), APP, &["keyboard.type", "keyboard.key"]),
+            grant_on(
+                "g-app-nav",
+                control(),
+                APP,
+                &[
+                    "screen.capture",
+                    "apps.open",
+                    "apps.focus",
+                    "windows.focus",
+                    "pointer.click",
+                    "pointer.drag",
+                ],
+            ),
         ] {
             insert_consented(&mut store, &window, g, &ctx).unwrap();
         }
@@ -1767,4 +1780,178 @@ fn a_whole_computer_grant_types_wherever_focus_is() {
     let p = s.provider();
     let windows: Vec<&str> = p.typed.iter().map(|(w, _)| w.as_str()).collect();
     assert_eq!(windows, ["fixture-1", "other-1", "other-1"]);
+}
+
+/// A command under the app grant that also opens and focuses apps and drags.
+fn nav_on(target: &str, action: &str, args: Value) -> CommandEnvelope {
+    Cmd {
+        grant_id: "g-app-nav",
+        mode: control(),
+        resource: APP,
+        target,
+        command_id: "cmd-1",
+    }
+    .build(action, args)
+}
+
+/// A fake whose other app has a window lying over part of the fixture window, at OS
+/// (150, 150) to (350, 350).
+fn other_window_on_top() -> FakeProvider {
+    let mut fake = FakeProvider::default();
+    let other = fake
+        .windows
+        .iter()
+        .position(|w| w.id.as_str() == "other-1")
+        .unwrap();
+    let mut on_top = fake.windows.remove(other);
+    on_top.bounds = crate::Bounds {
+        x: 150,
+        y: 150,
+        width: 200,
+        height: 200,
+    };
+    on_top.display = DisplayId::new("main").unwrap();
+    fake.windows.insert(0, on_top);
+    fake
+}
+
+/// Captures the fixture window under the navigation grant.
+fn capture_fixture(env: &Env, s: &mut ControlSession<FakeProvider>) -> CaptureId {
+    match env.run(
+        s,
+        &nav_on(
+            "window:fixture-1",
+            "screen.capture",
+            json!({"target": "window", "window_id": "fixture-1"}),
+        ),
+    ) {
+        Ok(ActionOutput::Capture { capture_id, .. }) => capture_id,
+        other => panic!("expected a capture, got {other:?}"),
+    }
+}
+
+#[test]
+fn apps_and_windows_outside_an_app_grant_are_neither_opened_nor_focused() {
+    let env = Env::new();
+    let mut s = session();
+    let before_apps = s.provider().apps.clone();
+    let before_windows = s.provider().windows.clone();
+    for (target, action, args) in [
+        (
+            "screen",
+            "apps.open",
+            json!({"app_id": "com.example.other"}),
+        ),
+        (
+            "screen",
+            "apps.focus",
+            json!({"app_id": "com.example.other"}),
+        ),
+        (
+            "window:fixture-1",
+            "apps.open",
+            json!({"app_id": "com.example.other"}),
+        ),
+        (
+            "window:fixture-1",
+            "apps.focus",
+            json!({"app_id": "com.example.other"}),
+        ),
+        (
+            "window:other-1",
+            "windows.focus",
+            json!({"window_id": "other-1"}),
+        ),
+        (
+            "window:fixture-1",
+            "windows.focus",
+            json!({"window_id": "other-1"}),
+        ),
+    ] {
+        let r = env.run(&mut s, &nav_on(target, action, args));
+        assert!(
+            matches!(r, Err(RunError::Refused(_))),
+            "{action} on {target}: {r:?}"
+        );
+    }
+    let p = s.provider();
+    assert_eq!(p.apps, before_apps);
+    assert_eq!(p.windows, before_windows);
+    assert_eq!(p.input_events, 0);
+}
+
+#[test]
+fn a_drag_dropped_on_another_app_s_window_is_refused_before_any_input() {
+    let env = Env::new();
+    let mut s = ControlSession::new(other_window_on_top(), ON);
+    let capture = capture_fixture(&env, &mut s);
+    let drag = |to: i64| {
+        nav_on(
+            "window:fixture-1",
+            "pointer.drag",
+            json!({"capture_id": capture.as_str(), "from": {"x": 10, "y": 10}, "to": {"x": to, "y": to}, "button": "left"}),
+        )
+    };
+    // From the fixture window, at OS (105, 105), onto the other app's at (150, 150).
+    let r = env.run(&mut s, &drag(100));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::TargetUnavailable)));
+    {
+        let p = s.provider();
+        assert_eq!(p.input_events, 0);
+        assert_eq!(p.cursor, (0.0, 0.0));
+        assert!(p.held.is_empty());
+    }
+    // Within the fixture window, the drag runs.
+    env.run(&mut s, &drag(20)).unwrap();
+    assert_eq!(s.provider().cursor, (110.0, 110.0));
+}
+
+#[test]
+fn a_click_with_modifiers_is_refused_when_another_app_has_keyboard_focus() {
+    let env = Env::new();
+    let mut s = session();
+    let capture = capture_fixture(&env, &mut s);
+    for w in &mut s.provider_mut_for_tests().windows {
+        w.focused = w.id.as_str() == "other-1";
+    }
+    let click = |modifiers: Option<Value>| {
+        let mut args =
+            json!({"capture_id": capture.as_str(), "x": 10, "y": 10, "button": "left", "count": 1});
+        if let Some(m) = modifiers {
+            args["modifiers"] = m;
+        }
+        nav_on("window:fixture-1", "pointer.click", args)
+    };
+    // The modifier would go to the other app: refused, nothing sent.
+    let r = env.run(&mut s, &click(Some(json!(["cmd"]))));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::TargetUnavailable)));
+    assert_eq!(s.provider().input_events, 0);
+    assert!(s.provider().held.is_empty());
+    // A plain click on the fixture window sends no key, so it runs.
+    env.run(&mut s, &click(None)).unwrap();
+    assert_eq!(s.provider().cursor, (105.0, 105.0));
+}
+
+#[test]
+fn a_modifier_click_stops_when_focus_moves_after_the_pointer_moved() {
+    let env = Env::new();
+    let fake = FakeProvider {
+        focus_moves: Some((1, WindowId::new("other-1").unwrap())),
+        ..FakeProvider::default()
+    };
+    let mut s = ControlSession::new(fake, ON);
+    let capture = capture_fixture(&env, &mut s);
+    let r = env.run(
+        &mut s,
+        &nav_on(
+            "window:fixture-1",
+            "pointer.click",
+            json!({"capture_id": capture.as_str(), "x": 10, "y": 10, "button": "left", "count": 1, "modifiers": ["cmd", "shift"]}),
+        ),
+    );
+    assert_eq!(r, Err(RunError::OutcomeUnknown));
+    let p = s.provider();
+    // Only the move was sent; no modifier or button stayed down.
+    assert_eq!(p.input_events, 1);
+    assert!(p.held.is_empty());
 }
