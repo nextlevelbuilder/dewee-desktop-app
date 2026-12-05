@@ -107,6 +107,7 @@ name = "dewee-device-broker"
 version = "0.0.0"
 dependencies = [
  "dewee-device-protocol",
+ "getrandom",
  "serde_json",
 ]
 
