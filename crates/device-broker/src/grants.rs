@@ -354,7 +354,8 @@ impl GrantStore {
 
     /// Accepts a grant from the Gateway. It must be well formed, for this device and
     /// connection, unexpired, on the current policy epoch and on the current lease
-    /// generation of its resource. Inserting the same grant twice is a no-op.
+    /// generation of its resource. Inserting the same grant again runs the same checks and
+    /// changes nothing when they pass.
     ///
     /// If its agent or resource lane was stopped, the first grant on its resource since the
     /// stop advances that resource's generation, so a grant issued before the stop is
@@ -521,7 +522,8 @@ impl GrantStore {
     /// action: the action table refuses a control action under observe access
     /// (`wrong_mode`) before this check, and no provider may run without it.
     ///
-    /// It checks: the capability is on, its grant is held,
+    /// It checks: the capability is on, the command obeys the envelope rules again
+    /// (including a deadline window over 0 and at most 120 s), its grant is held,
     /// unrevoked and unexpired, every bound field matches exactly, the grant's mode covers
     /// the command's (see [`mode_covers`]), the target resolves inside the granted resource,
     /// the policy epoch and the lease generation are the current ones, and the local
@@ -535,6 +537,8 @@ impl GrantStore {
         if !ctx.capability_enabled {
             return Err(F::CapabilityOff);
         }
+        // A command built in code never passed the parser, so its window is checked here.
+        cmd.check().map_err(|e| e.code)?;
         if self.revoked.contains(&cmd.grant_id) {
             return Err(F::GrantRevoked);
         }
@@ -943,9 +947,39 @@ mod tests {
         let mut late = context();
         late.now_ms = grant().expires_at_ms;
         assert!(s.insert(grant(), &late).is_err());
+        let mut moved = context();
+        moved.policy_epoch += 1;
+        assert_eq!(
+            s.insert(grant(), &moved),
+            Err(GrantError::Refused(FailureCode::StalePolicyEpoch))
+        );
         let mut changed = grant();
         changed.expires_at_ms = NOW + 120_000;
         assert_eq!(s.insert(changed, &context()), Err(GrantError::IdReused));
+        s.fence(&grant().resource);
+        assert_eq!(
+            s.insert(grant(), &context()),
+            Err(GrantError::Refused(FailureCode::StaleGeneration))
+        );
+    }
+
+    #[test]
+    fn a_command_whose_window_breaks_the_envelope_rules_is_refused() {
+        let s = store();
+        for deadline in [
+            command().issued_at_ms + 120_001,
+            u64::MAX,
+            command().issued_at_ms,
+            command().issued_at_ms - 1,
+        ] {
+            let mut cmd = command();
+            cmd.deadline_ms = deadline;
+            assert_eq!(
+                run(&s, &cmd, &context()),
+                (Err(FailureCode::InvalidCommand), false),
+                "{deadline}"
+            );
+        }
     }
 
     #[test]

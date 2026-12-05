@@ -261,7 +261,7 @@ pub struct Approval {
     /// Exact parameters approved.
     pub params_digest: String,
     /// Policy epoch at approval.
-    pub policy_epoch: u64,
+    policy_epoch: u64,
     /// Expiry, Unix milliseconds; invalid at and after.
     pub expires_at_ms: u64,
 }
@@ -351,8 +351,9 @@ pub const MAX_APPROVAL_LIFETIME_MS: u64 = 60 * 60 * 1000;
 /// The approvals this broker has used, by `command_id`, so none is used twice. Single
 /// use holds only within one store: the broker must keep one for its whole life and
 /// pass the same one to every [`decide`], and a restart forgets it. Persisting it, or
-/// refusing a repeated `command_id` on the effect path, is required before any provider. An entry
-/// is kept until its approval expires; an expired approval is refused anyway.
+/// refusing a repeated `command_id` on the effect path, is required before any
+/// provider. An entry is kept until its approval expires; an expired approval is refused
+/// anyway.
 #[derive(Debug, Default)]
 pub struct UsedApprovals {
     used: HashMap<CommandId, u64>,
@@ -402,6 +403,12 @@ impl UsedApprovals {
 /// ```compile_fail
 /// fn retarget(p: &mut dewee_device_broker::PolicyPass, r: dewee_device_broker::PolicyRequest) {
 ///     p.request = r;
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn reepoch(p: &mut dewee_device_broker::PolicyPass) {
+///     p.policy_epoch = 8;
 /// }
 /// ```
 ///
