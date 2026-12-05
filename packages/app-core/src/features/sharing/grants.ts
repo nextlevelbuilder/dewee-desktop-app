@@ -118,9 +118,14 @@ const toHost = (v: unknown): string | undefined => {
   return s && s.length <= 253 && HOST.test(s) ? s.toLowerCase() : undefined;
 };
 
-/** An action name such as `screen.capture`. */
-const ACTION = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
-const toAction = (v: unknown): string | undefined => (typeof v === "string" && ACTION.test(v) ? v : undefined);
+/**
+ * An action name such as `screen.capture`. Never shown as is: the screen names the actions
+ * it knows and counts the rest, so any bounded string is kept.
+ */
+const toAction = (v: unknown): string | undefined => {
+  const s = str(v);
+  return s && s.length <= 128 ? s : undefined;
+};
 
 function toResource(v: unknown): DesktopResource | undefined {
   const s = str(v);

@@ -1,4 +1,4 @@
-import { formatDayMonth, formatRelativeTime, formatTime, isNoAnswer, type Locale, type Vars } from "@dewee/core";
+import { type ConnectionState, formatDayMonth, formatRelativeTime, formatTime, isNoAnswer, type Locale, type Vars } from "@dewee/core";
 import { Button, Chip, Dialog, Skeleton, StateNotice } from "@dewee/ui";
 import { useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
@@ -7,7 +7,7 @@ import { canRevoke, type Grant, type GrantGroup, groupGrants } from "../../featu
 import { ReasonButton } from "../../features/sharing/parts";
 import { newIdempotencyKey, useDeviceGrants, useRevokeGrant } from "../../features/sharing/use-grants";
 import { safeReturnPath } from "../../features/work/return-path";
-import { useConnectionState, useLocale, useT } from "../../runtime";
+import { useLocale, useRuntime, useT } from "../../runtime";
 import { classifyEffect } from "../../shared/effect-failure";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
@@ -158,19 +158,43 @@ function GroupSection({ group, onRevoke }: { group: GrantGroup; onRevoke: (grant
   );
 }
 
-/** The grants section of the Devices screen, grouped per enrolled device. */
+/**
+ * The grants section of the Devices screen, grouped per enrolled device. The revoke dialog
+ * sits outside the list's states, so a re-read that fails while it is open never closes it.
+ */
 export function GrantList({ devices }: { devices: readonly DeviceView[] }) {
   const t = useT(grantMessages);
-  const td = useT(devicesMessages);
-  const location = useLocation();
   const grants = useDeviceGrants(true);
-  const { data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = grants;
-  const shown = useRetryInPlace({ queryKey, error, isError, isFetching, errorUpdateCount, refetch });
-  const failure = useReadFailure(shown.error);
   const [revoking, setRevoking] = useState<{ grant: Grant; device: string } | null>(null);
   // Stable, so the dialog keeps focus while it is open.
   const close = useRef(() => setRevoking(null)).current;
   if (!grants.enabled) return null;
+  const current = revoking && grants.data?.grants.find((g) => g.id === revoking.grant.id);
+  return (
+    <>
+      <GrantListBody grants={grants} devices={devices} onRevoke={(grant, device) => setRevoking({ grant, device })} />
+      <Dialog open={revoking !== null} onClose={close} title={t("dialogTitle")}>
+        {revoking && <RevokeFlow key={revoking.grant.id} grant={current ?? revoking.grant} device={revoking.device} onClose={close} />}
+      </Dialog>
+    </>
+  );
+}
+
+function GrantListBody({
+  grants,
+  devices,
+  onRevoke,
+}: {
+  grants: ReturnType<typeof useDeviceGrants>;
+  devices: readonly DeviceView[];
+  onRevoke: (grant: Grant, device: string) => void;
+}) {
+  const t = useT(grantMessages);
+  const td = useT(devicesMessages);
+  const location = useLocation();
+  const { data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = grants;
+  const shown = useRetryInPlace({ queryKey, error, isError, isFetching, errorUpdateCount, refetch });
+  const failure = useReadFailure(shown.error);
   if (shown.failed) {
     const { kind, retryable, noAnswer } = failure;
     if (kind === "signed-out") {
@@ -209,27 +233,23 @@ export function GrantList({ devices }: { devices: readonly DeviceView[] }) {
     );
   const groups = groupGrants(data.grants, devices, grants.desktop);
   const skipped = data.skipped - (grants.desktop ? 0 : data.skippedDesktop);
-  const current = revoking && data.grants.find((g) => g.id === revoking.grant.id);
   return (
     <>
       {groups.length === 0 ? (
         <StateNotice title={t("emptyTitle")} body={t("emptyBody")} />
       ) : (
-        groups.map((g) => <GroupSection key={g.deviceId} group={g} onRevoke={(grant, device) => setRevoking({ grant, device })} />)
+        groups.map((g) => <GroupSection key={g.deviceId} group={g} onRevoke={onRevoke} />)
       )}
       {skipped > 0 && (
         <div className="small sub" role="note">
           {t(skipped === 1 ? "skippedOne" : "skippedMany", { count: skipped })}
         </div>
       )}
-      <Dialog open={revoking !== null} onClose={close} title={t("dialogTitle")}>
-        {revoking && <RevokeFlow key={revoking.grant.id} grant={current ?? revoking.grant} device={revoking.device} onClose={close} />}
-      </Dialog>
     </>
   );
 }
 
-type RevokeResult =
+export type RevokeResult =
   | { kind: "done" }
   | { kind: "unknown" }
   | { kind: "signed-out" }
@@ -239,19 +259,35 @@ type RevokeResult =
   | { kind: "final" };
 
 /**
- * What a failed revoke means. No answer, or a code that cannot say the revoke did not run,
- * is an unknown outcome: the list is read again, and Try again (with the same key) is safe.
- * A retry after a server answer is offered only when the server flagged it retryable.
+ * What a failed revoke means, by the rules every lane shares for side effects
+ * (`classifyEffect`, as the work lane's `sideEffectOutcome`). Only a definite refusal is
+ * "not revoked"; no answer, a server failure, an unflagged unavailable and any code this
+ * client does not know are an unknown outcome, reconciled by reading the list again.
+ * `connection` is the transport's state when the failure is handled.
  */
-function revokeFailure(err: unknown, connection: Parameters<typeof classifyEffect>[1]): RevokeResult {
+export function revokeFailure(err: unknown, connection: ConnectionState): RevokeResult {
   const c = classifyEffect(err, connection);
+  // Held by this client before anything was sent: nothing happened on the server.
   if (c.held) return { kind: "busy" };
   if (isNoAnswer(err) || c.mayHaveRun) return { kind: "unknown" };
-  if (c.kind === "signed-out") return { kind: "signed-out" };
-  if (c.kind === "denied" || c.kind === "not-member") return { kind: "denied" };
-  if (c.kind === "not-found") return { kind: "gone" };
-  if (c.serverRetryable) return { kind: "busy" };
-  return { kind: "final" };
+  switch (c.kind) {
+    case "signed-out":
+      return { kind: "signed-out" };
+    case "denied":
+    case "not-member":
+      return { kind: "denied" };
+    case "not-found":
+      return { kind: "gone" };
+    case "invalid":
+    case "unsupported":
+      return { kind: "final" };
+    case "unavailable":
+    case "rate-limited":
+      // Only the server's own flag says the revoke was not made; the kind's default is a guess.
+      return c.serverRetryable ? { kind: "busy" } : { kind: "unknown" };
+    case "unknown":
+      return { kind: "unknown" };
+  }
 }
 
 /**
@@ -263,9 +299,11 @@ function revokeFailure(err: unknown, connection: Parameters<typeof classifyEffec
 function RevokeFlow({ grant, device, onClose }: { grant: Grant; device: string; onClose: () => void }) {
   const t = useT(grantMessages);
   const locale = useLocale();
-  const connection = useConnectionState();
+  const { transport } = useRuntime();
   const location = useLocation();
   const revoke = useRevokeGrant();
+  // The list as read again after the answer: Try again waits for it, as any re-check does.
+  const check = useDeviceGrants(true);
   const key = useRef<string | null>(null);
   const [result, setResult] = useState<RevokeResult | null>(null);
   const send = () => {
@@ -276,7 +314,7 @@ function RevokeFlow({ grant, device, onClose }: { grant: Grant; device: string; 
       { grantId: grant.id, idempotencyKey: key.current },
       {
         onSuccess: (answer) => setResult({ kind: answer === "revoked" ? "done" : "unknown" }),
-        onError: (err) => setResult(revokeFailure(err, connection)),
+        onError: (err) => setResult(revokeFailure(err, transport.state())),
       },
     );
   };
@@ -293,8 +331,11 @@ function RevokeFlow({ grant, device, onClose }: { grant: Grant; device: string; 
       </div>
     );
   if (result) {
-    // Try again only where it can help, and for an unknown outcome only while the grant still reads active.
-    const again = result.kind === "busy" || (result.kind === "unknown" && grant.state === "active");
+    // Try again (with the same key) only where it can help, and only once the list was read
+    // again without error and still shows this grant active.
+    const reread = check.data?.grants.find((g) => g.id === grant.id);
+    const reconciled = check.fetchStatus === "idle" && !check.isError && reread?.state === "active";
+    const again = (result.kind === "busy" || result.kind === "unknown") && reconciled;
     const from = safeReturnPath(`${location.pathname}${location.search}${location.hash}`);
     const [title, body, tone] = RESULT_WORDS[result.kind];
     return (

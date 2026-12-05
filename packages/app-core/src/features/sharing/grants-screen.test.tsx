@@ -153,6 +153,30 @@ describe("Device grants", () => {
     expect(third?.idempotencyKey).not.toBe(first?.idempotencyKey);
   });
 
+  it("offers no Try again on an unknown outcome until the list was read again", async () => {
+    const handlers = createGrantHandlers();
+    let reads = 0;
+    open({
+      grants: {
+        "devices.grants.list": (p, emit) => {
+          reads += 1;
+          if (reads > 1) throw new NoAnswerError();
+          return handlers["devices.grants.list"]!(p, emit);
+        },
+        "devices.grants.revoke": () => {
+          throw new NoAnswerError();
+        },
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke Sales Assistant’s access on Duy’s MacBook" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke access" }));
+    // The answer waits for the re-read, which fails (and so does its one automatic retry).
+    expect(await within(dialog).findByText("Not confirmed", {}, AFTER_RETRY)).toBeTruthy();
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("explains a refused revoke without a retry, and offers one only when the server says it can help", async () => {
     const refuse = (error: RpcError) => ({ ...createGrantHandlers(), "devices.grants.revoke": () => Promise.reject(error) });
     let { request } = open({ grants: refuse(new RpcError({ code: "PERMISSION_DENIED", message: "no" })) });

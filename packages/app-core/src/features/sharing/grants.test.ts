@@ -1,6 +1,6 @@
-import { translate } from "@dewee/core";
+import { NoAnswerError, RpcError, translate } from "@dewee/core";
 import { describe, expect, it } from "vitest";
-import { actionsLine, agentsLabel, scopeLine } from "../../screens/devices/grant-list";
+import { actionsLine, agentsLabel, revokeFailure, scopeLine } from "../../screens/devices/grant-list";
 import { grantMessages } from "../../screens/devices/grant-messages";
 import { readFailure } from "../../shared/read-failure";
 import { createGrantHandlers, demoGrantRows } from "./demo";
@@ -81,7 +81,8 @@ describe("grant rows", () => {
     ["no desktop agent", desktop({ agent: null })],
     ["an unknown presence", desktop({ mode: { access: "observe", presence: "sideways" } })],
     ["an empty app resource", desktop({ resource: "app:" })],
-    ["an action that is not a name", desktop({ actions: ["screen.capture", "rm -rf"] })],
+    ["an action that is not a string", desktop({ actions: ["screen.capture", 5] })],
+    ["actions that are not a list", desktop({ actions: "screen.capture" })],
   ])("drops a known-kind row with %s", (_case, row) => {
     expect(toGrant(row)).toBeNull();
   });
@@ -138,7 +139,7 @@ describe("revoke answer", () => {
   it("is served by the fixture once per idempotency key, and refused without one", async () => {
     const h = createGrantHandlers([browser()]);
     const revoke = h["devices.grants.revoke"]!;
-    await expect(Promise.resolve().then(() => revoke({ grantId: "g1" }, () => {}))).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(Promise.resolve().then(() => revoke({ grantId: "g1" }, () => {}))).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     const first = await revoke({ grantId: "g1", idempotencyKey: "k1" }, () => {});
     expect(revokeAnswer(first, "g1")).toBe("revoked");
     expect(await revoke({ grantId: "g1", idempotencyKey: "k1" }, () => {})).toBe(first);
@@ -180,9 +181,10 @@ describe("localised scope", () => {
 
   it("composes a desktop scope and names only known actions", () => {
     const g = toGrant(desktop({ mode: { access: "control", presence: "foreground" }, resource: "desktop:d1" })) as Grant;
-    expect(scopeLine(g, t("en"), "en")).toBe("Use the mouse and keyboard in the whole desktop, while you see it");
-    expect(scopeLine(g, t("vi"), "vi")).toBe("Dùng chuột và bàn phím trong toàn bộ màn hình, khi bạn đang nhìn thấy");
-    expect(actionsLine(["screen.capture", "pointer.click", "telepathy.read", "constructor.x"], t("en"))).toBe(
+    expect(scopeLine(g, t("en"), "en")).toBe("Use the mouse and keyboard in the whole desktop, in the foreground");
+    expect(scopeLine(g, t("vi"), "vi")).toBe("Dùng chuột và bàn phím trong toàn bộ màn hình, ở tiền cảnh");
+    expect(toGrant(desktop({ actions: ["screen.capture", "teleport"] }))).toMatchObject({ actions: ["screen.capture", "teleport"] });
+    expect(actionsLine(["screen.capture", "pointer.click", "telepathy.read", "constructor"], t("en"))).toBe(
       "Allowed: see the screen, click and 2 more",
     );
     expect(actionsLine(["telepathy.read"], t("vi"))).toBe("Được phép: 1 thao tác mà ứng dụng này chưa nhận ra");
@@ -200,5 +202,34 @@ describe("localised scope", () => {
   it("names the first agents, then a count", () => {
     const many = Array.from({ length: 5 }, (_, i) => ({ id: `a${i}`, name: `Agent ${i}` }));
     expect(agentsLabel(toGrant(browser({ agents: many })) as Grant, t("en"))).toBe("Agent 0, Agent 1, Agent 2 and 2 more");
+  });
+});
+
+describe("revoke failures", () => {
+  const rpc = (code: string, retryable?: boolean) => new RpcError({ code, message: code, retryable });
+  const kind = (err: unknown) => revokeFailure(err, "connected").kind;
+
+  it("says not revoked only for a definite refusal", () => {
+    expect(kind(rpc("PERMISSION_DENIED"))).toBe("denied");
+    expect(kind(rpc("TENANT_ACCESS_REVOKED"))).toBe("denied");
+    expect(kind(rpc("NOT_FOUND"))).toBe("gone");
+    expect(kind(rpc("INVALID_REQUEST"))).toBe("final");
+    expect(kind(rpc("UNAUTHENTICATED"))).toBe("signed-out");
+    // The server's own flag says the revoke was not made.
+    expect(kind(rpc("UNAVAILABLE", true))).toBe("busy");
+  });
+
+  it("treats anything that cannot say the revoke did not run as an unknown outcome", () => {
+    for (const err of [
+      new NoAnswerError(),
+      new Error("network"),
+      rpc("INTERNAL"),
+      rpc("UNAVAILABLE"),
+      rpc("IDEMPOTENCY_IN_PROGRESS"),
+      rpc("IDEMPOTENCY_KEY_REUSED"),
+      rpc("RATE_LIMITED"),
+      rpc("SOMETHING_NEW"),
+    ])
+      expect(kind(err), String(err)).toBe("unknown");
   });
 });

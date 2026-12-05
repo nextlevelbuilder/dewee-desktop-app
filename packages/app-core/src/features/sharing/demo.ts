@@ -104,7 +104,7 @@ export function createGrantHandlers(rows: Record<string, unknown>[] = demoGrantR
     "devices.grants.revoke": (params) => {
       const p = isRecord(params) ? params : {};
       const key = typeof p.idempotencyKey === "string" ? p.idempotencyKey : "";
-      if (!key) throw new RpcError({ code: "INVALID_ARGUMENT", message: "Idempotency-Key is required" });
+      if (!key) throw new RpcError({ code: "INVALID_REQUEST", message: "Idempotency-Key is required" });
       if (answers.has(key)) return answers.get(key);
       const row = rows.find((r) => r.id === p.grantId);
       if (!row) throw new RpcError({ code: "NOT_FOUND", message: "No such grant" });
