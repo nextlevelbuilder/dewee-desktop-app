@@ -72,7 +72,24 @@ jobs:
             VERSION=${EXISTING#v}
             echo "Resuming unpublished release $EXISTING"
           else
-            BASE=$(git cliff --bumped-version 2>/dev/null)
+            # Offline: the release notes template asks for pull request numbers, so in a
+            # checkout with a GitHub remote git-cliff calls the GitHub API, here without a
+            # token (it reads GITHUB_TOKEN), and panics with exit 101 when a call fails.
+            # The version needs only the commits and tags.
+            if BASE=$(git cliff --offline --bumped-version 2>cliff-error.txt); then :
+            else
+              STATUS=$?
+              cat cliff-error.txt
+              REASON=$(grep -m1 -A1 'panicked' cliff-error.txt | tail -1 || true)
+              [ -n "$REASON" ] || REASON=$(grep -m1 -E 'ERROR|[Ee]rror' cliff-error.txt || true)
+              echo "::error::git-cliff could not compute the next version (exit $STATUS): ${REASON:-see its output above}"
+              exit 1
+            fi
+            if ! [[ "$BASE" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              cat cliff-error.txt
+              echo "::error::git-cliff returned \"$BASE\" as the next version, which is not X.Y.Z"
+              exit 1
+            fi
             BASE=${BASE#v}
             if [ "$CHANNEL" = beta ]; then
               N=$(git tag -l "v${BASE}-beta.*" | sed -E 's/.*-beta\.([0-9]+)$/\1/' | sort -n | tail -1)
@@ -175,6 +192,21 @@ jobs:
           CHANNEL: ${{ needs.version.outputs.channel }}
         run: |
           set -euo pipefail
+          # The notes link pull requests, so git-cliff calls the GitHub API here and
+          # panics (exit 101) when a call fails. A failed call is retried twice; the
+          # last failure stops the run with git-cliff's own error.
+          notes() {
+            local attempt status reason
+            for attempt in 1 2 3; do
+              if git cliff "$@" > notes.md 2> cliff-error.txt; then return 0; else status=$?; fi
+              cat cliff-error.txt
+              [ "$attempt" = 3 ] || { echo "git-cliff failed (exit $status), retrying"; sleep $((attempt * 15)); }
+            done
+            reason=$(grep -m1 -A1 'panicked' cliff-error.txt | tail -1 || true)
+            [ -n "$reason" ] || reason=$(grep -m1 -E 'ERROR|[Ee]rror' cliff-error.txt || true)
+            echo "::error::git-cliff could not write the release notes after 3 attempts (exit $status): ${reason:-see its output above}"
+            exit 1
+          }
           if [ "$CHANNEL" = beta ]; then
             # Notes start after the last published release, so a failed draft beta
             # never hides commits from the next one.
@@ -183,7 +215,7 @@ jobs:
             for t in $(git tag --merged HEAD --sort=-creatordate --list 'v[0-9]*'); do
               if [ "$t" != "$TAG" ] && grep -qxF "$t" <<< "$PUBLISHED"; then PREV=$t; break; fi
             done
-            git cliff ${PREV:+$PREV..HEAD} --tag "$TAG" --strip all > notes.md
+            notes ${PREV:+"$PREV..HEAD"} --tag "$TAG" --strip all
             {
               printf '\n## About this beta\n\n'
               printf -- '- Built from `dev`. Desktop installers are unsigned in this channel; signing starts with the stable channel.\n'
@@ -191,7 +223,7 @@ jobs:
               printf -- '- Current status of every design feature: https://github.com/%s/issues/1\n' "$GITHUB_REPOSITORY"
             } >> notes.md
           else
-            git cliff --unreleased --tag "$TAG" --strip all > notes.md
+            notes --unreleased --tag "$TAG" --strip all
           fi
           cat notes.md
       - name: Create tag and draft release
