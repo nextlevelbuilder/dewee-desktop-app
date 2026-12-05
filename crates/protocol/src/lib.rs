@@ -30,4 +30,4 @@ pub use ids::{
     ActionName, AgentId, CommandId, DeviceId, GrantId, NameError, PrincipalId, ResourceRef,
     SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN, MAX_RESOURCE_LEN,
 };
-pub use receipts::{IssueOutcome, LedgerError, ReceiptLedger, ReceiptState, Transition};
+pub use receipts::{IssueOutcome, LedgerError, ReceiptLedger, ReceiptState, Report, Transition};

@@ -4,7 +4,7 @@
 use crate::envelope::{Access, CommandEnvelope, DeviceMessage, Outcome, UnknownReason};
 use crate::failure::FailureCode;
 use crate::ids::{CommandId, ResourceRef};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 /// PROPOSAL: where a command stands.
@@ -69,18 +69,32 @@ pub enum LedgerError {
     ReconcileFirst,
     /// The ledger is full of unsettled commands.
     Full,
-    /// The command was issued no later than a receipt this ledger has already evicted,
-    /// so it cannot be shown to be new. Refused rather than risk running it twice.
+    /// The command is one this ledger has already forgotten, or was issued no later than
+    /// the receipts it forgot, so it cannot be shown to be new. Refused rather than risk
+    /// running it twice. It may have run before, so it is reported as an unknown outcome,
+    /// never as a failure (which would mean it had no effect).
     TooOld,
+    /// The command breaks an envelope rule (version or deadline window). Only a command
+    /// built in code rather than parsed can reach the ledger like this.
+    Invalid,
+}
+
+/// How to report a refused ledger operation to the issuer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Report {
+    /// Refused before any effect, with this code.
+    Failed(FailureCode),
+    /// It may already have run; report `outcome_unknown` with this reason and reconcile.
+    Unknown(UnknownReason),
 }
 
 impl LedgerError {
-    /// The stable failure code to report to the issuer, where one applies.
-    pub const fn failure_code(self) -> FailureCode {
+    /// How to report this refusal. Only [`LedgerError::TooOld`] is uncertain.
+    pub const fn report(self) -> Report {
         match self {
-            Self::ReconcileFirst => FailureCode::ReconcileFirst,
-            Self::TooOld => FailureCode::DeadlineExceeded,
-            _ => FailureCode::InvalidCommand,
+            Self::ReconcileFirst => Report::Failed(FailureCode::ReconcileFirst),
+            Self::TooOld => Report::Unknown(UnknownReason::ResultLost),
+            _ => Report::Failed(FailureCode::InvalidCommand),
         }
     }
 }
@@ -95,6 +109,7 @@ impl fmt::Display for LedgerError {
             Self::ReconcileFirst => "reconcile the earlier unknown outcome first",
             Self::Full => "ledger full",
             Self::TooOld => "command older than the forgotten receipts",
+            Self::Invalid => "command breaks an envelope rule",
         })
     }
 }
@@ -114,13 +129,18 @@ struct Entry {
 /// `screen.capture` of the same resource, and until then no new control command on that
 /// resource is accepted. Observe commands still run, so the screen can be read again.
 ///
-/// Evicting a receipt raises a watermark of Gateway issue times: a command issued no later
-/// than an evicted one is refused as [`LedgerError::TooOld`], so a forgotten command can
-/// never come back as new. The watermark compares Gateway time with Gateway time only.
+/// Evicted receipts are remembered in two steps, so a forgotten command can never come
+/// back as new. The ids of the last `capacity` evicted commands are kept and refused as
+/// [`LedgerError::TooOld`]; that tolerates commands delivered out of order. When an id
+/// falls out of that list, its Gateway issue time raises a watermark, and any command
+/// issued no later than it is refused too. The watermark compares Gateway time with
+/// Gateway time only.
 pub struct ReceiptLedger {
     entries: HashMap<CommandId, Entry>,
     order: VecDeque<CommandId>,
     capacity: usize,
+    evicted: VecDeque<(CommandId, u64)>,
+    evicted_ids: HashSet<CommandId>,
     evicted_issued_at_ms: Option<u64>,
 }
 
@@ -132,6 +152,8 @@ impl ReceiptLedger {
             entries: HashMap::new(),
             order: VecDeque::new(),
             capacity: capacity.max(1),
+            evicted: VecDeque::new(),
+            evicted_ids: HashSet::new(),
             evicted_issued_at_ms: None,
         }
     }
@@ -154,9 +176,13 @@ impl ReceiptLedger {
             }
             return Ok(IssueOutcome::Duplicate(existing.state.clone()));
         }
-        if self
-            .evicted_issued_at_ms
-            .is_some_and(|w| command.issued_at_ms <= w)
+        if command.check().is_err() {
+            return Err(LedgerError::Invalid);
+        }
+        if self.evicted_ids.contains(&command.command_id)
+            || self
+                .evicted_issued_at_ms
+                .is_some_and(|w| command.issued_at_ms <= w)
         {
             return Err(LedgerError::TooOld);
         }
@@ -215,9 +241,15 @@ impl ReceiptLedger {
         let reobserves = matches!(next, ReceiptState::Settled(Outcome::Succeeded { .. }))
             && entry.command.action.as_str() == "screen.capture";
         let resource = entry.command.resource.clone();
+        let captured_after = entry.command.issued_at_ms;
         if reobserves {
+            // Only unknowns issued before the capture: a capture issued earlier may show
+            // the screen from before a later uncertain command.
             for e in self.entries.values_mut() {
-                if matches!(e.state, ReceiptState::Unknown(_)) && e.command.resource == resource {
+                if matches!(e.state, ReceiptState::Unknown(_))
+                    && e.command.resource == resource
+                    && e.command.issued_at_ms < captured_after
+                {
                     e.state = ReceiptState::Reobserved;
                 }
             }
@@ -225,10 +257,29 @@ impl ReceiptLedger {
         Ok(Transition::Changed(next))
     }
 
-    /// Marks every command whose local deadline has passed without a result as unknown.
-    /// `now_ms` is the local clock. Returns the ids that changed.
+    /// Settles every command whose local deadline has passed without a result. `now_ms`
+    /// is the local clock. An observe command has no effect to be unsure about, so it
+    /// fails with `deadline_exceeded`; a control command becomes unknown. Returns the ids
+    /// that changed.
     pub fn expire(&mut self, now_ms: u64) -> Vec<CommandId> {
-        self.mark_unknown(UnknownReason::DeadlinePassed, |e| now_ms > e.deadline_ms)
+        let mut changed = Vec::new();
+        for id in &self.order {
+            let Some(entry) = self.entries.get_mut(id) else {
+                continue;
+            };
+            let in_flight = matches!(entry.state, ReceiptState::Issued | ReceiptState::Acked);
+            if in_flight && now_ms > entry.deadline_ms {
+                entry.state = if entry.command.mode.access == Access::Observe {
+                    ReceiptState::Settled(Outcome::Failed {
+                        code: FailureCode::DeadlineExceeded,
+                    })
+                } else {
+                    ReceiptState::Unknown(UnknownReason::DeadlinePassed)
+                };
+                changed.push(id.clone());
+            }
+        }
+        changed
     }
 
     /// Marks every in-flight command as unknown after the connection dropped. Returns
@@ -286,7 +337,13 @@ impl ReceiptLedger {
         };
         if let Some(id) = self.order.remove(pos) {
             if let Some(e) = self.entries.remove(&id) {
-                let issued = e.command.issued_at_ms;
+                self.evicted_ids.insert(id.clone());
+                self.evicted.push_back((id, e.command.issued_at_ms));
+            }
+        }
+        while self.evicted.len() > self.capacity {
+            if let Some((id, issued)) = self.evicted.pop_front() {
+                self.evicted_ids.remove(&id);
                 self.evicted_issued_at_ms =
                     Some(self.evicted_issued_at_ms.map_or(issued, |w| w.max(issued)));
             }
@@ -433,8 +490,8 @@ mod tests {
             Err(LedgerError::ReconcileFirst)
         );
         assert_eq!(
-            LedgerError::ReconcileFirst.failure_code(),
-            FailureCode::ReconcileFirst
+            LedgerError::ReconcileFirst.report(),
+            Report::Failed(FailureCode::ReconcileFirst)
         );
         assert_eq!(
             ledger.apply(&ack(&cmd.command_id)),
@@ -497,6 +554,13 @@ mod tests {
                 UnknownReason::BrokerRestarted
             )))
         );
+        // A second unknown with another reason changes nothing; the first reason stays.
+        let lost = DeviceMessage::OutcomeUnknown(OutcomeUnknown {
+            v: PROTOCOL_VERSION,
+            command_id: cmd.command_id.clone(),
+            reason: UnknownReason::ConnectionLost,
+        });
+        assert_eq!(ledger.apply(&lost), Ok(Transition::Duplicate));
         assert_eq!(ledger.expire(u64::MAX), Vec::<CommandId>::new());
         assert_eq!(
             ledger.state(&cmd.command_id),
@@ -553,15 +617,92 @@ mod tests {
         let b = later(other("b", "r:b"), 5);
         assert_eq!(ledger.issue(&b, 1_005), Ok(IssueOutcome::Fresh));
         assert_eq!(ledger.state(&a.command_id), None, "a was evicted");
-        // Re-delivery of the evicted command is refused, not dispatched again.
+        // Re-delivery of the evicted command is refused, not dispatched again, and is
+        // reported as unknown: it may have run, so it must never read as "no effect".
         assert_eq!(ledger.issue(&a, 9_000), Err(LedgerError::TooOld));
         assert_eq!(
-            LedgerError::TooOld.failure_code(),
-            FailureCode::DeadlineExceeded
+            LedgerError::TooOld.report(),
+            Report::Unknown(UnknownReason::ResultLost)
         );
-        // So is anything issued at or before it.
+        // Once its id is pushed out of the remembered list, the watermark still refuses
+        // it and anything issued at or before it.
+        ledger.apply(&result(&b.command_id, ok())).unwrap();
+        let c = later(other("c", "r:c"), 10);
+        ledger.issue(&c, 9_000).unwrap();
+        assert_eq!(ledger.issue(&a, 9_000), Err(LedgerError::TooOld));
         let older = other("z", "r:z");
         assert_eq!(ledger.issue(&older, 9_000), Err(LedgerError::TooOld));
+    }
+
+    #[test]
+    fn a_command_delivered_out_of_order_after_an_eviction_still_runs() {
+        let mut ledger = ReceiptLedger::new(2);
+        let late = other("late", "r:l"); // issued first, delivered last
+        let a = later(other("a", "r:a"), 5);
+        ledger.issue(&a, 1_000).unwrap();
+        ledger.apply(&result(&a.command_id, ok())).unwrap();
+        let b = later(other("b", "r:b"), 6);
+        ledger.issue(&b, 1_001).unwrap();
+        ledger.apply(&result(&b.command_id, ok())).unwrap();
+        let c = later(other("c", "r:c"), 7);
+        ledger.issue(&c, 1_002).unwrap(); // evicts a
+        assert_eq!(ledger.state(&a.command_id), None);
+        assert_eq!(ledger.issue(&late, 1_003), Ok(IssueOutcome::Fresh));
+    }
+
+    #[test]
+    fn a_command_built_in_code_must_still_obey_the_envelope_rules() {
+        let mut ledger = ReceiptLedger::new(4);
+        let mut backwards = command();
+        backwards.deadline_ms = backwards.issued_at_ms - 1;
+        assert_eq!(ledger.issue(&backwards, 1_000), Err(LedgerError::Invalid));
+        let mut too_long = command();
+        too_long.deadline_ms = too_long.issued_at_ms + 120_001;
+        assert_eq!(ledger.issue(&too_long, 1_000), Err(LedgerError::Invalid));
+        let mut v2 = command();
+        v2.v = 2;
+        assert_eq!(ledger.issue(&v2, 1_000), Err(LedgerError::Invalid));
+    }
+
+    #[test]
+    fn an_observe_command_past_its_deadline_fails_and_blocks_nothing() {
+        let mut ledger = ReceiptLedger::new(4);
+        let mut look = command();
+        look.mode.access = Access::Observe;
+        ledger.issue(&look, 1_000).unwrap();
+        ledger.apply(&ack(&look.command_id)).unwrap();
+        assert_eq!(ledger.expire(31_001), vec![look.command_id.clone()]);
+        assert_eq!(
+            ledger.state(&look.command_id),
+            Some(&ReceiptState::Settled(Outcome::Failed {
+                code: FailureCode::DeadlineExceeded
+            }))
+        );
+        let act = other("act", "folder:reports");
+        assert_eq!(ledger.issue(&act, 31_002), Ok(IssueOutcome::Fresh));
+    }
+
+    #[test]
+    fn a_capture_issued_before_an_unknown_does_not_clear_it() {
+        let mut ledger = ReceiptLedger::new(8);
+        let mut capture = other("cap", "desktop:d1");
+        capture.mode.access = Access::Observe;
+        capture.action = crate::ActionName::new("screen.capture").unwrap();
+        ledger.issue(&capture, 1_000).unwrap();
+        let click = later(other("click", "desktop:d1"), 1);
+        ledger.issue(&click, 1_001).unwrap();
+        ledger
+            .apply(&DeviceMessage::OutcomeUnknown(OutcomeUnknown {
+                v: PROTOCOL_VERSION,
+                command_id: click.command_id.clone(),
+                reason: UnknownReason::ResultLost,
+            }))
+            .unwrap();
+        ledger.apply(&result(&capture.command_id, ok())).unwrap();
+        assert!(matches!(
+            ledger.state(&click.command_id),
+            Some(ReceiptState::Unknown(_))
+        ));
     }
 
     #[test]
