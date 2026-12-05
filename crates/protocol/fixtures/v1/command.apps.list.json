@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "trace_id": "0193a5b0-7000-7000-8000-0000000000e1",
+  "tenant_id": "0193a5b0-7000-7000-8000-000000000223",
+  "principal_id": "usr_0123456789abcdef0123456789abcdef",
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "target_id": "screen",
+  "grant_id": "0193a5b0-7000-4000-8000-0000000000a1",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "resource": "desktop:0193a5b0-7000-4000-8000-0000000000d1",
+  "policy_epoch": 7,
+  "lease_generation": 3,
+  "issued_at_ms": 1764921600000,
+  "deadline_ms": 1764921630000,
+  "command_id": "0193a5b0-7000-4000-8000-000000000c03",
+  "mode": {
+    "access": "observe",
+    "presence": "foreground"
+  },
+  "action": "apps.list",
+  "args": {}
+}
