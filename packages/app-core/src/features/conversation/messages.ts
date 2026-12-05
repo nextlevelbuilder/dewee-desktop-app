@@ -198,7 +198,7 @@ export const convMessages = defineMessages({
     refusedNotFound: "Cuộc trò chuyện hoặc agent này không còn tồn tại",
     refusedUnsupported: "Máy chủ này không hỗ trợ gửi tin nhắn này",
     refusedOutdated: "Dewee Chat đã được cập nhật. Hãy tải lại trang để tiếp tục",
-    refusedInvalid: "Dewee không nhận được tin nhắn này như đã viết",
+    refusedInvalid: "Tin nhắn này không hợp lệ nên Dewee không gửi được",
     refusedRateLimited: "Đang có quá nhiều tin nhắn, hãy chờ một chút",
     deniedTitle: "Bạn chưa có quyền xem cuộc trò chuyện này",
     deniedBody: "Hãy nhờ chủ workspace cấp quyền cho bạn.",

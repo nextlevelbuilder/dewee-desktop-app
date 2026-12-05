@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import conversationCss from "./conversation.css?raw";
 import type { TurnRefusal } from "./errors";
-import type { MessageHandlers } from "./message-item";
+import { type MessageHandlers, MessageItem } from "./message-item";
 import { MessageList } from "./message-list";
 import { convMessages } from "./messages";
 import { parseHistory } from "./parse";
@@ -159,7 +159,7 @@ describe("a turn the server refused", () => {
       en: "Dewee Chat was updated. Reload the page to continue",
       vi: "Dewee Chat đã được cập nhật. Hãy tải lại trang để tiếp tục",
     },
-    invalid: { en: "Dewee couldn't take this message as written", vi: "Dewee không nhận được tin nhắn này như đã viết" },
+    invalid: { en: "Dewee couldn't take this message as written", vi: "Tin nhắn này không hợp lệ nên Dewee không gửi được" },
     "rate-limited": { en: "Too many messages for now", vi: "Đang có quá nhiều tin nhắn, hãy chờ một chút" },
   };
   for (const refused of Object.keys(copies) as TurnRefusal[]) {
@@ -179,6 +179,33 @@ describe("a turn the server refused", () => {
       });
     }
   }
+
+  // A real send never sets a file refusal and a kind together; this message holds them all to pin the order.
+  it("says one reason, the most specific: its own, then a file's type, then the refusal's kind", () => {
+    const shown = (failure: NonNullable<ChatMessage["failure"]>) => {
+      const m: ChatMessage = { id: "x", author: { kind: "me", name: "Duy" }, text: "báo giá", delivery: "failed", failure };
+      render(
+        <RuntimeProvider runtime={runtime}>
+          <ul>
+            <MessageItem m={m} names={[]} handlers={{ onDiscard: () => {} }} />
+          </ul>
+        </RuntimeProvider>,
+      );
+      const line = screen.getByRole("alert").textContent ?? "";
+      cleanup();
+      return line;
+    };
+    const own = "Not accepted: The attached files were already used by a message or have expired. Attach them again in a new message.";
+    const file = "Not accepted: This file isn't UTF-8 text. Save it as UTF-8 and attach it in a new message";
+    const kind = `Not accepted: ${copies.invalid.en}`;
+    const all = shown({ retryable: false, clientReason: "files-used", fileRefusal: "text-encoding", refused: "invalid" });
+    expect(all).toContain(own);
+    expect(all).not.toContain(file);
+    expect(all).not.toContain(kind);
+    const fileAndKind = shown({ retryable: false, fileRefusal: "text-encoding", refused: "invalid" });
+    expect(fileAndKind).toContain(file);
+    expect(fileAndKind).not.toContain(kind);
+  });
 
   it("says nothing more than Not accepted when it has no reason to give", () => {
     const message: ChatMessage = {
