@@ -310,7 +310,13 @@ impl<P: DesktopProvider> ControlSession<P> {
             Ok(())
         };
         let outcome = execute_guarded(store, pass, &Desktop(cell), cmd, &ctx, |_grant| {
-            perform(&mut *cell.borrow_mut(), &action, &points, &focus, &keep_going)
+            perform(
+                &mut *cell.borrow_mut(),
+                &action,
+                &points,
+                &focus,
+                &keep_going,
+            )
         })?;
         let output = outcome?;
         if action.uses_input() {
