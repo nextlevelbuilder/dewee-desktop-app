@@ -234,6 +234,7 @@ impl<P: DesktopProvider> ControlSession<P> {
                 params_digest: params_digest(&cmd.args),
                 within_session_grant,
             },
+            &admission,
             approval,
             used,
             now,
@@ -253,15 +254,9 @@ impl<P: DesktopProvider> ControlSession<P> {
             }
             Ok(())
         };
-        let outcome = execute_guarded(
-            store,
-            admission,
-            pass,
-            &Desktop(cell),
-            cmd,
-            &ctx,
-            |_grant| perform(&mut *cell.borrow_mut(), &action, &points, &keep_going),
-        )?;
+        let outcome = execute_guarded(store, pass, &Desktop(cell), cmd, &ctx, |_grant| {
+            perform(&mut *cell.borrow_mut(), &action, &points, &keep_going)
+        })?;
         let output = outcome?;
         if action.uses_input() {
             self.last_input_ms = Some(now);

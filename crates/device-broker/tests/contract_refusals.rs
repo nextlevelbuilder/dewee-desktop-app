@@ -122,12 +122,13 @@ fn run(
             params_digest: params_digest(&cmd.args),
             within_session_grant: false,
         },
+        &admission,
         None,
         &mut UsedApprovals::new(),
         cmd.issued_at_ms,
     )
     .unwrap();
-    execute_guarded(store, admission, pass, desktop, cmd, ctx, |_| ())
+    execute_guarded(store, pass, desktop, cmd, ctx, |_| ())
 }
 
 #[test]

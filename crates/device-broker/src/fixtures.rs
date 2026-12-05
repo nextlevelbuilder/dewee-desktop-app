@@ -1,6 +1,7 @@
 //! Test fixtures shared by the unit tests of this crate.
 
 use crate::grants::{AuthorityContext, Grant, Resolved, TargetState};
+use crate::stop::{Admission, StopLane};
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, GrantId, Mode, Presence,
     PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId, PROTOCOL_VERSION,
@@ -83,5 +84,16 @@ pub(crate) fn target() -> TargetState {
     TargetState {
         target_id: TargetId::new("screen").unwrap(),
         resolved: Resolved::Screen,
+    }
+}
+
+/// An admission on fresh lanes of no store, for decisions that never reach an effect.
+pub(crate) fn admission() -> Admission {
+    let ticket = || StopLane::new().admit().unwrap();
+    Admission {
+        device: ticket(),
+        session: ticket(),
+        agent: ticket(),
+        resource: ticket(),
     }
 }

@@ -76,8 +76,8 @@ pub struct LaneTicket {
 /// Pause is separate: [`StopLane::resume`] clears it, and it must be called only from the
 /// trusted local UI, never from the relay or an agent. Resuming advances the lane
 /// epoch, so commands admitted before the pause never run after it; they must be admitted
-/// again and pass every lane and grant check again. A policy pass is not bound to the
-/// admission yet, so the caller must ask policy again too (see [`execute_guarded`]).
+/// again, ask policy again and pass every lane and grant check again: a policy pass
+/// carries the admission it was decided under (see [`execute_guarded`]).
 #[derive(Debug)]
 pub struct StopLane {
     id: u64,
@@ -248,7 +248,8 @@ pub trait ResolveTarget {
 ///
 /// It records the epoch of each lane at admission, so a stop, or a pause and resume, after
 /// it refuses the command. It is not tied to one command: the guarded path checks the
-/// lanes of the command it runs against these tickets.
+/// lanes of the command it runs against these tickets. [`crate::decide`] puts it in the
+/// [`PolicyPass`], so the effect runs under the admission policy decided for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admission {
     pub(crate) device: LaneTicket,
@@ -264,8 +265,8 @@ pub struct Admission {
 ///   `args`), under the command's policy epoch;
 /// - an approval the command carries was given for these exact `args`
 ///   ([`CommandEnvelope::verify_approval`]), else `approval_mismatch`;
-/// - the device, session, agent and resource lanes are still running at the epochs
-///   `admission` was made under;
+/// - the device, session, agent and resource lanes are still running at the epochs of the
+///   admission `pass` was decided under;
 /// - the grant check passes with `ctx`, including the target resolving inside the granted
 ///   resource as resolved when `ctx` was built;
 /// - the target, resolved again through `desktop`, still lies inside that resource;
@@ -275,30 +276,17 @@ pub struct Admission {
 /// The lanes belong to the store, so a caller can neither leave one out nor substitute a
 /// fresh lane for a stopped one. A refusal never calls `effect`.
 ///
-/// The caller must ask policy after admitting the command, never reuse a pass decided
-/// before a pause: the pass is not bound to the admission yet, so a pass from before a
-/// pause would still be accepted with a fresh admission after resume. Binding the two is
-/// required before the first provider.
+/// The admission comes only from the pass, so a pass decided before a stop or a pause is
+/// refused after it, and a fresh admission cannot be paired with an old pass.
 pub fn execute_guarded<T>(
     store: &GrantStore,
-    admission: Admission,
     pass: PolicyPass,
     desktop: &dyn ResolveTarget,
     cmd: &CommandEnvelope,
     ctx: &AuthorityContext,
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
-    guarded(
-        store,
-        admission,
-        pass,
-        desktop,
-        cmd,
-        ctx,
-        || {},
-        || {},
-        effect,
-    )
+    guarded(store, pass, desktop, cmd, ctx, || {}, || {}, effect)
 }
 
 /// True when `pass` was decided for exactly this command.
@@ -319,7 +307,6 @@ fn pass_matches(pass: &PolicyPass, cmd: &CommandEnvelope) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn guarded<T>(
     store: &GrantStore,
-    admission: Admission,
     pass: PolicyPass,
     desktop: &dyn ResolveTarget,
     cmd: &CommandEnvelope,
@@ -328,6 +315,7 @@ fn guarded<T>(
     resolving: impl FnOnce(),
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
+    let admission = *pass.admission();
     // The lanes first, so a stop in force is reported as `stopped` whatever else is wrong.
     store.lanes_running(cmd, &admission)?;
     if !pass_matches(&pass, cmd) {
@@ -386,7 +374,11 @@ mod tests {
     }
 
     /// A real policy decision for `cmd`, changed by `edit` before deciding.
-    fn pass_with(cmd: &CommandEnvelope, edit: impl FnOnce(&mut PolicyRequest)) -> PolicyPass {
+    fn pass_with(
+        admission: Admission,
+        cmd: &CommandEnvelope,
+        edit: impl FnOnce(&mut PolicyRequest),
+    ) -> PolicyPass {
         let policy = Policy {
             epoch: cmd.policy_epoch,
             layers: vec![PolicyLayer {
@@ -406,11 +398,19 @@ mod tests {
             within_session_grant: false,
         };
         edit(&mut req);
-        decide(&policy, &req, None, &mut UsedApprovals::new(), 0).unwrap()
+        decide(
+            &policy,
+            &req,
+            &admission,
+            None,
+            &mut UsedApprovals::new(),
+            0,
+        )
+        .unwrap()
     }
 
-    fn pass() -> PolicyPass {
-        pass_with(&command(), |_| {})
+    fn pass_for(admission: Admission) -> PolicyPass {
+        pass_with(admission, &command(), |_| {})
     }
 
     /// Runs the fixture command and reports whether the effect was called.
@@ -418,8 +418,7 @@ mod tests {
         let called = Cell::new(false);
         let r = execute_guarded(
             s,
-            admission,
-            pass(),
+            pass_for(admission),
             &Desktop::steady(),
             &command(),
             &context(),
@@ -438,8 +437,7 @@ mod tests {
         let called = Cell::new(false);
         let r = guarded(
             s,
-            admission,
-            pass(),
+            pass_for(admission),
             &Desktop::steady(),
             &command(),
             &context(),
@@ -557,8 +555,7 @@ mod tests {
         let r = s.admit(cmd).and_then(|admission| {
             execute_guarded(
                 s,
-                admission,
-                pass_with(cmd, |_| {}),
+                pass_with(admission, cmd, |_| {}),
                 &Desktop::steady(),
                 cmd,
                 &context(),
@@ -904,8 +901,7 @@ mod tests {
         session(&s).stop();
         let r = execute_guarded(
             &s,
-            a,
-            pass_with(&command(), |r| {
+            pass_with(a, &command(), |r| {
                 r.action = ActionName::new("screen.capture").unwrap()
             }),
             &Desktop::steady(),
@@ -937,6 +933,29 @@ mod tests {
         let ta = a.admit().unwrap();
         assert_eq!(b.check(ta), Err(FailureCode::Stopped));
         assert_eq!(a.check(ta), Ok(()));
+    }
+
+    #[test]
+    fn a_pass_decided_before_a_pause_never_runs_after_the_resume() {
+        for (what, lane) in SCOPED {
+            let s = store();
+            let early = pass_for(s.admit(&command()).unwrap());
+            lane(&s).pause();
+            lane(&s).resume();
+            // A fresh admission exists, but the pass still carries the old one.
+            assert!(s.admit(&command()).is_ok(), "{what}");
+            let called = Cell::new(false);
+            let r = execute_guarded(
+                &s,
+                early,
+                &Desktop::steady(),
+                &command(),
+                &context(),
+                |_| called.set(true),
+            );
+            assert_eq!(r, Err(FailureCode::Paused), "{what}");
+            assert!(!called.get(), "{what}");
+        }
     }
 
     #[test]
@@ -974,8 +993,7 @@ mod tests {
             let called = Cell::new(false);
             let r = execute_guarded(
                 &s,
-                a,
-                pass_with(&command(), |req| edit(req)),
+                pass_with(a, &command(), |req| edit(req)),
                 &Desktop::steady(),
                 &command(),
                 &context(),
@@ -991,8 +1009,7 @@ mod tests {
         moved.policy_epoch += 1;
         let r = execute_guarded(
             &s,
-            a,
-            pass_with(&moved, |_| {}),
+            pass_with(a, &moved, |_| {}),
             &Desktop::steady(),
             &command(),
             &context(),
@@ -1022,8 +1039,7 @@ mod tests {
             let called = Cell::new(false);
             let r = execute_guarded(
                 &s,
-                s.admit(&cmd).unwrap(),
-                pass_with(&cmd, |_| {}),
+                pass_with(s.admit(&cmd).unwrap(), &cmd, |_| {}),
                 desktop,
                 &cmd,
                 &ctx,

@@ -1,5 +1,6 @@
 //! Governance: strict, session and adaptive modes, layered rules and trusted approvals.
 
+use crate::stop::Admission;
 use dewee_device_protocol::{
     ActionName, AgentId, CommandId, DeviceId, FailureCode, PrincipalId, ResourceRef, TenantId,
 };
@@ -411,9 +412,11 @@ impl UsedApprovals {
 
 /// Proof that policy allowed one exact request, made only by [`decide`]. It names the
 /// command, workspace, agent, device, resource, action, parameters digest and policy
-/// epoch it was decided for. The side-effect path takes it by value and checks it against
-/// the command it runs, so an effect cannot run without a decision for that exact
-/// request, and one decision runs one effect.
+/// epoch it was decided for, and carries the [`Admission`] the decision was made under.
+/// The side-effect path takes it by value, checks it against the command it runs and
+/// checks the lanes against its admission, so an effect cannot run without a decision for
+/// that exact request, one decision runs one effect, and a decision made before a stop or
+/// a pause never runs after it, even with a fresh admission.
 ///
 /// It cannot be copied, cloned or built outside this crate:
 ///
@@ -436,15 +439,23 @@ impl UsedApprovals {
 /// ```
 ///
 /// ```compile_fail
+/// fn readmit(p: &mut dewee_device_broker::PolicyPass, a: dewee_device_broker::Admission) {
+///     p.admission = a;
+/// }
+/// ```
+///
+/// ```compile_fail
 /// let _ = dewee_device_broker::PolicyPass {
 ///     request: todo!(),
 ///     policy_epoch: 7,
+///     admission: todo!(),
 /// };
 /// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct PolicyPass {
     request: PolicyRequest,
     policy_epoch: u64,
+    admission: Admission,
 }
 
 impl PolicyPass {
@@ -462,14 +473,21 @@ impl PolicyPass {
     pub fn policy_epoch(&self) -> u64 {
         self.policy_epoch
     }
+
+    /// The admission the decision was made under.
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
 }
 
-/// Decides whether `req` may proceed now: allowed by policy, or needing approval and
-/// carrying a valid one that has not been used. A valid approval is used up here. Deny is
-/// final whatever the approval.
+/// Decides whether `req`, admitted as `admission`, may proceed now: allowed by policy, or
+/// needing approval and carrying a valid one that has not been used. A valid approval is
+/// used up here. Deny is final whatever the approval. Admit the command first
+/// ([`crate::GrantStore::admit`]); the pass carries that admission to the effect.
 pub fn decide(
     policy: &Policy,
     req: &PolicyRequest,
+    admission: &Admission,
     approval: Option<&Approval>,
     used: &mut UsedApprovals,
     now_ms: u64,
@@ -487,12 +505,14 @@ pub fn decide(
     Ok(PolicyPass {
         request: req.clone(),
         policy_epoch: policy.epoch,
+        admission: *admission,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::admission;
 
     const NOW: u64 = 1_000_000;
 
@@ -660,6 +680,7 @@ mod tests {
             decide(
                 &Policy::default(),
                 &req(Risk::Low),
+                &admission(),
                 None,
                 &mut UsedApprovals::new(),
                 NOW
@@ -830,18 +851,34 @@ mod tests {
     fn decide_happy_paths() {
         let p = policy(vec![mode(GovernanceMode::Adaptive)]);
         assert_eq!(
-            decide(&p, &req(Risk::Low), None, &mut UsedApprovals::new(), NOW).map(drop),
+            decide(
+                &p,
+                &req(Risk::Low),
+                &admission(),
+                None,
+                &mut UsedApprovals::new(),
+                NOW
+            )
+            .map(drop),
             Ok(())
         );
         let high = req(Risk::High);
         assert_eq!(
-            decide(&p, &high, None, &mut UsedApprovals::new(), NOW),
+            decide(
+                &p,
+                &high,
+                &admission(),
+                None,
+                &mut UsedApprovals::new(),
+                NOW
+            ),
             Err(FailureCode::ApprovalRequired)
         );
         assert_eq!(
             decide(
                 &p,
                 &high,
+                &admission(),
                 Some(&approval(&high)),
                 &mut UsedApprovals::new(),
                 NOW
@@ -856,6 +893,7 @@ mod tests {
             decide(
                 &p,
                 &critical,
+                &admission(),
                 Some(&stepped),
                 &mut UsedApprovals::new(),
                 NOW
@@ -872,7 +910,14 @@ mod tests {
         let mut a = approval(&r);
         a.step_up = true;
         assert_eq!(
-            decide(&p, &r, Some(&a), &mut UsedApprovals::new(), NOW),
+            decide(
+                &p,
+                &r,
+                &admission(),
+                Some(&a),
+                &mut UsedApprovals::new(),
+                NOW
+            ),
             Err(FailureCode::PolicyDenied)
         );
     }
@@ -928,7 +973,14 @@ mod tests {
             assert_eq!(validate_approval(&a, &r, v, 7, NOW), Err(want), "{want}");
             let p = policy(vec![mode(GovernanceMode::Adaptive)]);
             assert_eq!(
-                decide(&p, &r, Some(&a), &mut UsedApprovals::new(), NOW),
+                decide(
+                    &p,
+                    &r,
+                    &admission(),
+                    Some(&a),
+                    &mut UsedApprovals::new(),
+                    NOW
+                ),
                 Err(FailureCode::ApprovalRequired)
             );
         }
@@ -944,16 +996,38 @@ mod tests {
         let r = req(Risk::Medium);
         let a = approval(&r);
         assert_eq!(
-            decide(&p, &r, Some(&a), &mut UsedApprovals::new(), NOW).map(drop),
+            decide(
+                &p,
+                &r,
+                &admission(),
+                Some(&a),
+                &mut UsedApprovals::new(),
+                NOW
+            )
+            .map(drop),
             Ok(())
         );
         assert_eq!(
-            decide(&p, &r, Some(&a), &mut UsedApprovals::new(), a.expires_at_ms),
+            decide(
+                &p,
+                &r,
+                &admission(),
+                Some(&a),
+                &mut UsedApprovals::new(),
+                a.expires_at_ms
+            ),
             Err(FailureCode::ApprovalRequired)
         );
         let moved = Policy { epoch: 8, ..p };
         assert_eq!(
-            decide(&moved, &r, Some(&a), &mut UsedApprovals::new(), NOW),
+            decide(
+                &moved,
+                &r,
+                &admission(),
+                Some(&a),
+                &mut UsedApprovals::new(),
+                NOW
+            ),
             Err(FailureCode::ApprovalRequired)
         );
     }
@@ -964,10 +1038,10 @@ mod tests {
         let r = req(Risk::Medium);
         let a = approval(&r);
         let mut used = UsedApprovals::new();
-        let pass = decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        let pass = decide(&p, &r, &admission(), Some(&a), &mut used, NOW).unwrap();
         assert_eq!(pass.command_id(), &r.command_id);
         assert_eq!(
-            decide(&p, &r, Some(&a), &mut used, NOW + 1),
+            decide(&p, &r, &admission(), Some(&a), &mut used, NOW + 1),
             Err(FailureCode::ApprovalRequired),
             "a second use is refused"
         );
@@ -975,18 +1049,26 @@ mod tests {
         let mut retry = r.clone();
         retry.command_id = CommandId::new("cmd-2").unwrap();
         assert_eq!(
-            decide(&p, &retry, Some(&a), &mut used, NOW + 1),
+            decide(&p, &retry, &admission(), Some(&a), &mut used, NOW + 1),
             Err(FailureCode::ApprovalRequired)
         );
         let fresh = approval(&retry);
-        assert!(decide(&p, &retry, Some(&fresh), &mut used, NOW + 1).is_ok());
+        assert!(decide(&p, &retry, &admission(), Some(&fresh), &mut used, NOW + 1).is_ok());
         // A refused approval is not used up.
         let mut other = r.clone();
         other.command_id = CommandId::new("cmd-3").unwrap();
         let mut stale = approval(&other);
         stale.policy_epoch = 6;
-        assert!(decide(&p, &other, Some(&stale), &mut used, NOW).is_err());
-        assert!(decide(&p, &other, Some(&approval(&other)), &mut used, NOW).is_ok());
+        assert!(decide(&p, &other, &admission(), Some(&stale), &mut used, NOW).is_err());
+        assert!(decide(
+            &p,
+            &other,
+            &admission(),
+            Some(&approval(&other)),
+            &mut used,
+            NOW
+        )
+        .is_ok());
     }
 
     #[test]
@@ -995,12 +1077,20 @@ mod tests {
         let r = req(Risk::Medium);
         let a = approval(&r);
         let mut used = UsedApprovals::new();
-        decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        decide(&p, &r, &admission(), Some(&a), &mut used, NOW).unwrap();
         let mut later = r.clone();
         later.command_id = CommandId::new("cmd-9").unwrap();
         let mut b = approval(&later);
         b.expires_at_ms = a.expires_at_ms + 60_000;
-        decide(&p, &later, Some(&b), &mut used, a.expires_at_ms).unwrap();
+        decide(
+            &p,
+            &later,
+            &admission(),
+            Some(&b),
+            &mut used,
+            a.expires_at_ms,
+        )
+        .unwrap();
         assert_eq!(used.used.len(), 1, "the expired entry was pruned");
     }
 
@@ -1008,7 +1098,7 @@ mod tests {
     fn an_allowed_request_gets_a_pass_for_its_command() {
         let p = policy(vec![mode(GovernanceMode::Adaptive)]);
         let r = req(Risk::Low);
-        let pass = decide(&p, &r, None, &mut UsedApprovals::new(), NOW).unwrap();
+        let pass = decide(&p, &r, &admission(), None, &mut UsedApprovals::new(), NOW).unwrap();
         assert_eq!(pass.command_id().as_str(), "cmd-1");
     }
 
@@ -1018,15 +1108,23 @@ mod tests {
         let r = req(Risk::Medium);
         let a = approval(&r);
         let mut used = UsedApprovals::new();
-        decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        decide(&p, &r, &admission(), Some(&a), &mut used, NOW).unwrap();
         // A later decision prunes nothing still valid, and a step back changes nothing.
         let mut later = r.clone();
         later.command_id = CommandId::new("cmd-later").unwrap();
         let mut b = approval(&later);
         b.expires_at_ms = a.expires_at_ms + 60_000;
-        decide(&p, &later, Some(&b), &mut used, a.expires_at_ms + 10).unwrap();
+        decide(
+            &p,
+            &later,
+            &admission(),
+            Some(&b),
+            &mut used,
+            a.expires_at_ms + 10,
+        )
+        .unwrap();
         assert_eq!(
-            decide(&p, &r, Some(&a), &mut used, NOW + 5),
+            decide(&p, &r, &admission(), Some(&a), &mut used, NOW + 5),
             Err(FailureCode::ApprovalRequired)
         );
     }
@@ -1037,16 +1135,24 @@ mod tests {
         let r = req(Risk::Medium);
         let a = approval(&r);
         let mut used = UsedApprovals::new();
-        decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        decide(&p, &r, &admission(), Some(&a), &mut used, NOW).unwrap();
         // Another decision at exactly the expiry prunes the entry; the approval must not
         // come back on a clock that then steps back.
         let mut other = r.clone();
         other.command_id = CommandId::new("cmd-other").unwrap();
         let mut b = approval(&other);
         b.expires_at_ms = a.expires_at_ms + 60_000;
-        decide(&p, &other, Some(&b), &mut used, a.expires_at_ms).unwrap();
+        decide(
+            &p,
+            &other,
+            &admission(),
+            Some(&b),
+            &mut used,
+            a.expires_at_ms,
+        )
+        .unwrap();
         assert_eq!(
-            decide(&p, &r, Some(&a), &mut used, NOW + 5),
+            decide(&p, &r, &admission(), Some(&a), &mut used, NOW + 5),
             Err(FailureCode::ApprovalRequired)
         );
     }
@@ -1071,7 +1177,7 @@ mod tests {
     fn a_pass_names_the_whole_request_and_epoch() {
         let p = policy(vec![mode(GovernanceMode::Adaptive)]);
         let r = req(Risk::Low);
-        let pass = decide(&p, &r, None, &mut UsedApprovals::new(), NOW).unwrap();
+        let pass = decide(&p, &r, &admission(), None, &mut UsedApprovals::new(), NOW).unwrap();
         assert_eq!(pass.request(), &r);
         assert_eq!(pass.policy_epoch(), 7);
     }
