@@ -17,7 +17,7 @@ mod policy;
 mod stop;
 
 pub use grants::{
-    mode_covers, AuthorityContext, Grant, GrantError, GrantStore, Resolved, TargetState,
+    mode_covers, AuthorityContext, ConsentId, Grant, GrantError, GrantStore, Resolved, TargetState,
     MAX_FOREGROUND_CONTROL_MS, MAX_GRANT_DURATION_MS, MIN_GRANT_DURATION_MS,
 };
 pub use in_flight::{ControlSlot, ControlTicket};

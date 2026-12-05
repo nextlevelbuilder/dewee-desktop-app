@@ -8,6 +8,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Source of lane ids, unique within the process.
 static NEXT_LANE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Orders stops and consents within the process: every stop takes the next mark, and a
+/// consent records the latest mark when it is minted, so a consent minted after a stop is
+/// known to be after it.
+static STOP_CLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// The latest stop mark. A consent minted now records it.
+pub(crate) fn stop_clock() -> u64 {
+    STOP_CLOCK.load(Ordering::SeqCst)
+}
+
 /// Where a stop lane stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LaneState {
@@ -57,8 +67,11 @@ pub struct LaneTicket {
 ///
 /// Stopped is terminal: there is no operation that clears it, so neither an agent nor a
 /// remote message can restart a stopped lane. In a [`crate::GrantStore`] a stopped lane
-/// stays stopped for the life of the store (see [`crate::GrantStore::insert`]). Pause is separate: [`StopLane::resume`] clears it, and it must be called only
-/// from the trusted local UI, never from the relay or an agent. Resuming advances the lane
+/// is never cleared; only a grant whose consent the person gave on this device after the
+/// stop replaces it with a new lane (see [`crate::GrantStore::insert_consented`]).
+///
+/// Pause is separate: [`StopLane::resume`] clears it, and it must be called only from the
+/// trusted local UI, never from the relay or an agent. Resuming advances the lane
 /// epoch, so commands admitted before the pause never run after it; they must be admitted
 /// again and pass every lane and grant check again. A policy pass is not bound to the
 /// admission yet, so the caller must ask policy again too (see [`execute_guarded`]).
@@ -66,6 +79,9 @@ pub struct LaneTicket {
 pub struct StopLane {
     id: u64,
     word: AtomicU64,
+    /// The stop mark taken when the lane stopped; 0 while running or paused, and for the
+    /// instant between the stop and taking its mark.
+    stopped_at: AtomicU64,
 }
 
 impl Default for StopLane {
@@ -73,6 +89,7 @@ impl Default for StopLane {
         Self {
             id: NEXT_LANE_ID.fetch_add(1, Ordering::Relaxed),
             word: AtomicU64::new(pack(RUNNING, 0)),
+            stopped_at: AtomicU64::new(0),
         }
     }
 }
@@ -90,7 +107,19 @@ impl StopLane {
 
     /// Stops the lane. Idempotent; works in every state.
     pub fn stop(&self) {
-        self.transition(|state| (state != LaneState::Stopped).then_some(STOPPED));
+        if self.transition(|state| (state != LaneState::Stopped).then_some(STOPPED)) {
+            // Dispatch is already refused; the mark only orders the stop before later
+            // consents. Until it is set the stop counts as later than any consent.
+            let mark = STOP_CLOCK.fetch_add(1, Ordering::SeqCst) + 1;
+            self.stopped_at.store(mark, Ordering::SeqCst);
+        }
+    }
+
+    /// True when the lane is stopped and stopped no later than `clock`, the mark a
+    /// consent recorded when it was minted.
+    pub(crate) fn stopped_by(&self, clock: u64) -> bool {
+        let mark = self.stopped_at.load(Ordering::SeqCst);
+        self.state() == LaneState::Stopped && mark != 0 && mark <= clock
     }
 
     /// Pauses a running lane. Returns whether it changed.
@@ -272,7 +301,7 @@ fn guarded<T>(
 mod tests {
     use super::*;
     use crate::fixtures::{command, context, grant, target};
-    use crate::grants::Resolved;
+    use crate::grants::{GrantError, Resolved};
     use crate::policy::{
         decide, GovernanceMode, Policy, PolicyLayer, PolicyRequest, Risk, UsedApprovals,
     };
@@ -465,6 +494,149 @@ mod tests {
                 "{what}"
             );
         }
+    }
+
+    /// Admits `cmd` now and runs it under a pass for itself; reports whether the effect ran.
+    fn run_cmd(s: &GrantStore, cmd: &CommandEnvelope) -> (Result<(), FailureCode>, bool) {
+        let called = Cell::new(false);
+        let r = s.admit(cmd).and_then(|admission| {
+            execute_guarded(
+                s,
+                admission,
+                pass_with(cmd, |_| {}),
+                &Desktop::steady(),
+                cmd,
+                &context(),
+                |_| called.set(true),
+            )
+        });
+        (r, called.get())
+    }
+
+    /// The fixture grant under another id, and a command for it.
+    fn second_grant() -> (Grant, CommandEnvelope) {
+        let mut g = grant();
+        g.grant_id = GrantId::new("grant-2").unwrap();
+        let mut cmd = command();
+        cmd.grant_id = g.grant_id.clone();
+        cmd.command_id = CommandId::new("cmd-2").unwrap();
+        (g, cmd)
+    }
+
+    type Lane = fn(&GrantStore) -> Arc<StopLane>;
+    const SCOPED: [(&str, Lane); 3] = [
+        ("session", session),
+        ("agent", |s| {
+            Arc::clone(s.agent_lane(&command().agent_id).unwrap())
+        }),
+        ("resource", |s| {
+            Arc::clone(s.resource_lane(&command().resource).unwrap())
+        }),
+    ];
+
+    fn mint(s: &mut GrantStore) -> String {
+        let c = command();
+        s.mint_consent(c.agent_id, c.session_id, c.resource)
+            .as_str()
+            .to_string()
+    }
+
+    #[test]
+    fn a_consent_given_after_a_stop_opens_a_new_lane_for_its_grant_only() {
+        for (what, lane) in SCOPED {
+            let mut s = store();
+            let in_flight = s.admit(&command()).unwrap();
+            let stopped = lane(&s);
+            stopped.stop();
+            let consent = mint(&mut s);
+            let (fresh, cmd) = second_grant();
+            s.insert_consented(fresh, &consent, &context()).unwrap();
+            // A new lane, running; the old one stays stopped.
+            assert_eq!(lane(&s).state(), LaneState::Running, "{what}");
+            assert!(!Arc::ptr_eq(&lane(&s), &stopped), "{what}");
+            assert_eq!(stopped.state(), LaneState::Stopped, "{what}");
+            // The command admitted before the stop never runs.
+            assert_eq!(
+                run(&s, in_flight),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+            // The grant from before the stop is revoked, even admitted on the new lane.
+            assert_eq!(
+                run_cmd(&s, &command()),
+                (Err(FailureCode::GrantRevoked), false),
+                "{what}"
+            );
+            // The consented grant runs.
+            assert_eq!(run_cmd(&s, &cmd), (Ok(()), true), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_consent_minted_before_the_stop_reopens_nothing() {
+        for (what, lane) in SCOPED {
+            let mut s = store();
+            let consent = mint(&mut s);
+            lane(&s).stop();
+            let (fresh, cmd) = second_grant();
+            s.insert_consented(fresh, &consent, &context()).unwrap();
+            assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
+            assert_eq!(
+                run_cmd(&s, &cmd),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_consent_never_reopens_the_device_lane() {
+        let mut s = store();
+        s.device_lane().stop();
+        let consent = mint(&mut s);
+        let (fresh, cmd) = second_grant();
+        s.insert_consented(fresh, &consent, &context()).unwrap();
+        assert_eq!(s.device_lane().state(), LaneState::Stopped);
+        assert_eq!(run_cmd(&s, &cmd), (Err(FailureCode::Stopped), false));
+    }
+
+    #[test]
+    fn a_consent_opens_one_grant_for_exactly_what_was_consented() {
+        let mut s = store();
+        session(&s).stop();
+        let (fresh, _) = second_grant();
+        let invalid = |r: Result<(), GrantError>| r.unwrap_err().code();
+        // Never minted here.
+        assert_eq!(
+            invalid(s.insert_consented(fresh.clone(), "cns-999", &context())),
+            FailureCode::InvalidCommand
+        );
+        // Minted for another resource.
+        let c = command();
+        let other = s
+            .mint_consent(
+                c.agent_id.clone(),
+                c.session_id.clone(),
+                ResourceRef::new("app:com.example.other").unwrap(),
+            )
+            .as_str()
+            .to_string();
+        assert_eq!(
+            invalid(s.insert_consented(fresh.clone(), &other, &context())),
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(session(&s).state(), LaneState::Stopped);
+        // Used once; the same grant again is a no-op, another grant is refused.
+        let consent = mint(&mut s);
+        s.insert_consented(fresh.clone(), &consent, &context())
+            .unwrap();
+        s.insert_consented(fresh, &consent, &context()).unwrap();
+        let mut third = grant();
+        third.grant_id = GrantId::new("grant-3").unwrap();
+        assert_eq!(
+            invalid(s.insert_consented(third, &consent, &context())),
+            FailureCode::InvalidCommand
+        );
     }
 
     #[test]
