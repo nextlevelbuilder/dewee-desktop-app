@@ -1,14 +1,14 @@
-# Computer Use core crates (proposal)
+# Computer Use core crates
 
-Status: **proposal, dark.** Merged under the [2026-12-05 decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055) that driver-independent #16 code may land dark: nothing in a release build links, runs or switches it on, and it contains no driver. Desktop-control code still waits for the owner. See [Computer Use](../docs/COMPUTER-USE.md), [ADR 0007](../docs/adr/0007-device-broker.md) and phase 02 of the [Computer Use plan](../plans/261203-1410-computer-use/phase-02-p1-foundation.md) (#16).
+Status: **dark.** Merged under the [goal and provider decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361) and its [follow-up](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434972413): nothing in a release build links, runs or switches these crates on. See [Computer Use](../docs/COMPUTER-USE.md), [ADR 0007](../docs/adr/0007-device-broker.md) and phase 02 of the [Computer Use plan](../plans/261203-1410-computer-use/phase-02-p1-foundation.md) (#16).
 
-These crates hold the parts of the Device Broker design that do not depend on the P0 driver choice. They contain no driver, no provider and nothing that observes or controls a desktop, and the desktop host does not link them. Every type and name is a proposal: the upstream Dewee protocol, grant and lease contracts are not written yet, and these shapes change to match them once they are.
+These crates hold the parts of the Device Broker design that do not depend on the P0 driver choice. They contain no driver, no provider and nothing that observes or controls a desktop, and the desktop host does not link them. The wire shapes follow the upstream Dewee Computer Use device contract, version 1. `protocol/fixtures/v1/` is a pinned copy of its fixtures, and CI checks this crate against them (see [the fixtures README](protocol/fixtures/README.md)).
 
 | Crate | Holds |
 | --- | --- |
 | `protocol` (`dewee-device-protocol`) | Versioned command envelope, ACK / result / `outcome_unknown` messages, stable failure codes, and the receipt ledger that refuses to replay an uncertain command |
 
-The desktop action table (which actions exist and what their arguments are) is not here: it depends on which primitives P0 proves. Actions and resources are opaque validated names.
+The desktop action table (which actions exist and what their arguments are) is not in these crates; it lands separately with the provider-neutral action table. Here, actions and resources are opaque validated names.
 
 ## Checks
 

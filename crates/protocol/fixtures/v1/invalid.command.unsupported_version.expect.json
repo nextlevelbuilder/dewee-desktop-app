@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.unsupported_version.json",
+  "code": "unsupported_version",
+  "refused_at": "parse"
+}
