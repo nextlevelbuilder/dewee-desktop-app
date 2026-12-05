@@ -224,6 +224,30 @@
       "sha256": "659552dbc2630101b7418dbb3793d7f2fe3a32345c09c22bade37c4cf672957c"
     },
     {
+      "file": "invalid.event.computer.grant.request.reason_control_character.expect.json",
+      "sha256": "2f44902327e364a367f18309b0364a08f5752c4b858b4ecddf8e68e6bd685ca5"
+    },
+    {
+      "file": "invalid.event.computer.grant.request.reason_control_character.json",
+      "sha256": "8325e3de692162ac68540065456636067427eb3a82e9e3446e54f91acb1631a4"
+    },
+    {
+      "file": "invalid.event.computer.grant.request.reason_invisible_character.expect.json",
+      "sha256": "c1b038bc0193968f895c9a0f73ff787ec17d4b660dd85b25b5f48ab6d97d3afe"
+    },
+    {
+      "file": "invalid.event.computer.grant.request.reason_invisible_character.json",
+      "sha256": "a8ae6d752dab42bd2fcac5ee06d821f829b0ac0b611129d58605acbaf100bf0e"
+    },
+    {
+      "file": "invalid.event.computer.grant.request.reason_too_long.expect.json",
+      "sha256": "6c3792050185d979f5bdf980b7daee0bc024d7d2af2ca2ca863d3409f949b6bb"
+    },
+    {
+      "file": "invalid.event.computer.grant.request.reason_too_long.json",
+      "sha256": "28e9247d72b7b26bcea2c1aebf58073a73d09333b392f62d07d7268ca2cc103a"
+    },
+    {
       "file": "invalid.request.computer.grant.create.clipboard_mixed.expect.json",
       "sha256": "f6de17049258db3a4ea5d03d739ab10b97101028114ac5913ef7a85358c04d44"
     },

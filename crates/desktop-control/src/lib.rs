@@ -7,6 +7,8 @@
 //!   contract's failure codes.
 //! - [`GrantCreate`]: the grant request the device sends after native consent, checked as
 //!   the Gateway checks it, `consent_id` included.
+//! - [`GrantRequest`]: an agent's request for access, with its untrusted `reason` checked
+//!   as bounded plain text before the consent dialog shows it.
 //! - [`CaptureRegistry`]: pointer coordinates are in a capture's pixels; the session maps
 //!   them to OS coordinates through the transform recorded with that capture, and refuses
 //!   a stale capture with `capture_stale`.
@@ -24,6 +26,8 @@ mod action;
 mod capture;
 mod command;
 mod grant_create;
+mod grant_request;
+mod plain_text;
 mod provider;
 mod session;
 
@@ -46,6 +50,11 @@ pub use grant_create::{
     parse_grant_create, GrantCreate, MAX_CONSENT_ID_LEN, MAX_CONTROL_GRANT_TTL_SECONDS,
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
+pub use grant_request::{
+    parse_grant_request, GrantRequest, MAX_AGENT_NAME_CHARS, MAX_GRANT_REASON_BYTES,
+    MAX_GRANT_REASON_CHARS,
+};
+pub use plain_text::{is_plain_text, is_refused_in_plain_text};
 pub use provider::{
     ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, Frame, Permission, ProviderError,
     ProviderInfo, TakeoverSupport, WindowInfo,

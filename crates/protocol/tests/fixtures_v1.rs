@@ -31,7 +31,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "f495bebddac16d63fb9098ceb340a8e52eaf2467bb00d8d01faa87bab4158d16";
+const MANIFEST_SHA256: &str = "8f8eadc0baa23a7c88abeb8bfebfc8f96a8592d3e1d7767c3a1fac1d626ddd23";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {
@@ -136,7 +136,8 @@ fn every_refusal_fixture_is_covered_by_a_check() {
         assert!(
             name.starts_with("invalid.command.")
                 || name.starts_with("refused.command.")
-                || name.starts_with("invalid.request.computer.grant.create."),
+                || name.starts_with("invalid.request.computer.grant.create.")
+                || name.starts_with("invalid.event.computer.grant.request."),
             "{name}: no check covers this kind of refusal"
         );
         let sidecar = name.replace(".json", ".expect.json");

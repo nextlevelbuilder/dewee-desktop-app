@@ -32,7 +32,7 @@ pub use envelope::{
 pub use failure::FailureCode;
 pub use ids::{
     ActionName, AgentId, ApprovalId, CommandId, DeviceId, GrantId, NameError, PrincipalId,
-    ResourceRef, SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN,
+    RequestId, ResourceRef, SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN,
     MAX_RESOURCE_LEN,
 };
 pub use receipts::{IssueOutcome, LedgerError, ReceiptLedger, ReceiptState, Report, Transition};

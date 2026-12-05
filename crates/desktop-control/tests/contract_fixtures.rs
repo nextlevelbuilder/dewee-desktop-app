@@ -3,7 +3,8 @@
 //! crate.
 
 use dewee_desktop_control::{
-    parse_desktop_command, parse_grant_create, CaptureRegistry, CaptureTransform, DesktopAction,
+    parse_desktop_command, parse_grant_create, parse_grant_request, CaptureRegistry,
+    CaptureTransform, DesktopAction,
 };
 use dewee_device_protocol::{parse_command, FailureCode, ResourceRef};
 use serde_json::Value;
@@ -91,6 +92,30 @@ fn every_grant_request_fixture_parses_or_is_refused_with_its_code() {
             serde_json::from_value(expect["code"].clone()).expect("contract code");
         assert_eq!(
             parse_grant_create(&read(fixture)).map(|_| ()),
+            Err(want),
+            "{fixture}"
+        );
+    }
+}
+
+#[test]
+fn every_grant_request_event_fixture_parses_or_is_refused_with_its_code() {
+    let r = parse_grant_request(&read("event.computer.grant.request.json")).unwrap();
+    assert_eq!(r.agent_name, "Research assistant");
+    assert_eq!(
+        r.reason.as_deref(),
+        Some("Fill in the expense form you asked about")
+    );
+    let sidecars = names("invalid.event.computer.grant.request.", ".expect.json");
+    assert_eq!(sidecars.len(), 3, "{sidecars:?}");
+    for sidecar in &sidecars {
+        let expect: Value = serde_json::from_slice(&read(sidecar)).unwrap();
+        assert_eq!(expect["refused_at"], "parse", "{sidecar}");
+        let fixture = expect["fixture"].as_str().expect("fixture name");
+        let want: FailureCode =
+            serde_json::from_value(expect["code"].clone()).expect("contract code");
+        assert_eq!(
+            parse_grant_request(&read(fixture)).map(|_| ()),
             Err(want),
             "{fixture}"
         );

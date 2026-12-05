@@ -103,6 +103,10 @@ id_type!(
     ApprovalId
 );
 id_type!(
+    /// An agent's pending request for a grant, issued by the Gateway.
+    RequestId
+);
+id_type!(
     /// PROPOSAL: correlates a command with its run, attempt and policy trace.
     TraceId
 );
