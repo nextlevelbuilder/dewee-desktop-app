@@ -29,7 +29,8 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "macos")]
 mod macos {
     use dewee_desktop_control::{
-        ActionOutput, AppId, Clock, ControlSession, Enablement, Request, RunError, WindowId,
+        ActionOutput, AppId, Clock, ControlSession, Enablement, OsPoint, Request, RunError,
+        WindowId,
     };
     use dewee_device_broker::{
         AuthorityContext, ConsentScope, GovernanceMode, Grant, GrantStore, LaneState, Policy,
@@ -43,7 +44,7 @@ mod macos {
     use dewee_provider_macos::mac::{
         own_app_id, run_until, FixtureWindow, StopHotkey, System, STOP_HOTKEY,
     };
-    use dewee_provider_macos::MacProvider;
+    use dewee_provider_macos::{Backend, MacProvider};
     use objc2::MainThreadMarker;
     use serde_json::{json, Value};
     use std::process::ExitCode;
@@ -204,6 +205,52 @@ mod macos {
         }
     }
 
+    /// What the provider sees when a step fails: whether the fixture window is listed and
+    /// has keyboard focus, which window has it, and every window, any layer, under the
+    /// point a pointer step aimed at. These tell an overlay, an app that did not come to
+    /// the front and a window that is not listed apart.
+    fn diagnose(r: &Runner, ids: &Ids, at: Option<OsPoint>) -> String {
+        let provider = r.session.provider();
+        let backend = provider.backend();
+        let windows = backend.windows();
+        let fixture = windows.iter().find(|w| w.id == ids.window);
+        let focused = windows
+            .iter()
+            .find(|w| w.focused)
+            .map(|w| format!("{} of {}", w.id, w.app));
+        let mut text = format!(
+            "fixture listed: {}, fixture focused: {}, focused window: {}",
+            fixture.is_some(),
+            fixture.is_some_and(|w| w.focused),
+            focused.as_deref().unwrap_or("none")
+        );
+        if let Some(at) = at {
+            let under: Vec<String> = backend
+                .window_stack()
+                .unwrap_or_default()
+                .iter()
+                .filter(|w| {
+                    let b = w.bounds;
+                    at.x >= b.x as f64
+                        && at.y >= b.y as f64
+                        && at.x < (b.x + i64::from(b.width)) as f64
+                        && at.y < (b.y + i64::from(b.height)) as f64
+                })
+                .map(|w| {
+                    let app = w.app.as_ref().map_or("unknown owner", |a| a.as_str());
+                    format!("{} of {app} {:?}", w.id, w.bounds)
+                })
+                .collect();
+            text.push_str(&format!(
+                ", windows under ({:.0}, {:.0}), frontmost first: [{}]",
+                at.x,
+                at.y,
+                under.join("; ")
+            ));
+        }
+        text
+    }
+
     fn describe(e: RunError) -> String {
         match e {
             RunError::Refused(code) => format!("refused: {}", code.as_str()),
@@ -252,7 +299,7 @@ mod macos {
             "windows.focus",
             match focus {
                 Ok(_) => Outcome::Pass("fixture window raised".into()),
-                Err(e) => Outcome::Fail(describe(e)),
+                Err(e) => Outcome::Fail(format!("{}; {}", describe(e), diagnose(&r, ids, None))),
             },
         ));
 
@@ -262,7 +309,13 @@ mod macos {
         );
         let capture = match capture {
             Ok(ActionOutput::Capture { capture_id, frame }) => {
-                let (w, h) = (frame.transform.width, frame.transform.height);
+                let t = &frame.transform;
+                let (w, h) = (t.width, t.height);
+                // The middle of the image, in global points.
+                let at = OsPoint {
+                    x: t.origin_x + f64::from(w / 2) / t.scale,
+                    y: t.origin_y + f64::from(h / 2) / t.scale,
+                };
                 out.push((
                     "screen.capture",
                     Outcome::Pass(format!(
@@ -271,7 +324,7 @@ mod macos {
                         frame.data.len()
                     )),
                 ));
-                Some((capture_id, w, h))
+                Some((capture_id, w, h, at))
             }
             Ok(other) => {
                 out.push((
@@ -286,7 +339,7 @@ mod macos {
             }
         };
 
-        if let Some((capture_id, w, h)) = capture {
+        if let Some((capture_id, w, h, at)) = capture {
             let click = r.run(
                 "pointer.click",
                 json!({
@@ -301,7 +354,9 @@ mod macos {
                 "pointer.click",
                 match click {
                     Ok(_) => Outcome::Pass("clicked the middle of the fixture window".into()),
-                    Err(e) => Outcome::Fail(describe(e)),
+                    Err(e) => {
+                        Outcome::Fail(format!("{}; {}", describe(e), diagnose(&r, ids, Some(at))))
+                    }
                 },
             ));
         } else {
@@ -316,7 +371,7 @@ mod macos {
             "keyboard.type",
             match typed {
                 Ok(_) => Outcome::Pass("typed; the main thread checks the text".into()),
-                Err(e) => Outcome::Fail(describe(e)),
+                Err(e) => Outcome::Fail(format!("{}; {}", describe(e), diagnose(&r, ids, None))),
             },
         ));
 

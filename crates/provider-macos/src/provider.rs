@@ -674,12 +674,22 @@ fn cursor_pixel(t: &CaptureTransform, c: OsPoint) -> Option<PixelPoint> {
 /// The id of a running app: its bundle id, or [`unbundled_app_id`] when it has none, when
 /// the bundle id is not a valid contract app id, or when it starts with `pid.` (in any
 /// case), so that no bundle id can pass for, or collide with, a generated id.
-pub fn app_id(bundle: Option<&str>, pid: i32, launched_at_secs: u64) -> Option<AppId> {
+/// `started_at_secs` gives the process's start time, asked only for a generated id; with
+/// none, the app has no id.
+pub fn app_id(
+    bundle: Option<&str>,
+    pid: i32,
+    started_at_secs: impl FnOnce() -> Option<u64>,
+) -> Option<AppId> {
     let generated_prefix = |b: &str| b.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("pid."));
-    bundle
+    match bundle
         .filter(|b| !generated_prefix(b))
         .and_then(|b| AppId::new(b).ok())
-        .or_else(|| unbundled_app_id(pid, launched_at_secs))
+    {
+        Some(id) => Some(id),
+        None if pid > 0 => unbundled_app_id(pid, started_at_secs()?),
+        None => None,
+    }
 }
 
 /// True when `app` is a generated id, which names a process, not an installed app.

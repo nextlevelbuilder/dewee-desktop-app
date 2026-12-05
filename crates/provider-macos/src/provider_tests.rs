@@ -843,7 +843,7 @@ fn a_click_with_a_modifier_needs_keyboard_focus_inside_the_constraint() {
 
 #[test]
 fn a_bundle_id_never_passes_for_a_generated_id() {
-    let id = |b: Option<&str>| app_id(b, 7, 9).unwrap();
+    let id = |b: Option<&str>| app_id(b, 7, || Some(9)).unwrap();
     assert_eq!(
         id(Some("com.example.editor")).as_str(),
         "com.example.editor"
@@ -902,4 +902,14 @@ fn a_window_stack_that_cannot_be_read_refuses_constrained_pointer_input() {
     assert!(p.backend.posted.is_empty());
     p.perform(&plain, &[IN_FIXTURE], &FocusConstraint::Device)
         .unwrap();
+}
+
+#[test]
+fn a_generated_id_needs_the_process_start_time_and_a_real_pid() {
+    // A bundle id needs neither.
+    let bundled = app_id(Some("com.example.editor"), -1, || panic!("not asked"));
+    assert_eq!(bundled.unwrap().as_str(), "com.example.editor");
+    assert_eq!(app_id(None, 7, || None), None);
+    assert_eq!(app_id(None, -1, || Some(9)), None);
+    assert_eq!(app_id(None, 0, || Some(9)), None);
 }

@@ -52,6 +52,16 @@ impl FixtureWindow {
             NSTextView::alloc(main),
             NSRect::new(NSPoint::new(0.0, 0.0), frame.size),
         );
+        // Exact text: no correction, substitution or completion of what is typed.
+        text.setContinuousSpellCheckingEnabled(false);
+        text.setGrammarCheckingEnabled(false);
+        text.setAutomaticSpellingCorrectionEnabled(false);
+        text.setAutomaticQuoteSubstitutionEnabled(false);
+        text.setAutomaticDashSubstitutionEnabled(false);
+        text.setAutomaticTextReplacementEnabled(false);
+        text.setAutomaticLinkDetectionEnabled(false);
+        text.setAutomaticDataDetectionEnabled(false);
+        text.setAutomaticTextCompletionEnabled(false);
         window.setContentView(Some(&text));
         window.makeKeyAndOrderFront(None);
         window.makeFirstResponder(Some(&text));

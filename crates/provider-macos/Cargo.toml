@@ -14,6 +14,7 @@ dewee-device-protocol = { path = "../protocol" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+libc = "0.2"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -40,6 +41,7 @@ objc2-application-services = { version = "0.3", default-features = false, featur
     "libc",
     "AXError",
     "AXUIElement",
+    "AXValue",
     "HIServices",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = [

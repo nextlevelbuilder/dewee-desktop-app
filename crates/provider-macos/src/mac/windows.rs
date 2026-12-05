@@ -2,7 +2,7 @@
 //! window through Accessibility.
 
 use dewee_desktop_control::{Bounds, ProviderError};
-use objc2_application_services::{AXError, AXUIElement};
+use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
     CGSize, ConcreteType,
@@ -12,7 +12,6 @@ use objc2_core_graphics::{
     kCGWindowOwnerName, kCGWindowOwnerPID, CGRectMakeWithDictionaryRepresentation,
     CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
-use std::ffi::c_void;
 use std::ptr::NonNull;
 
 /// A dictionary with string keys, as the window server and the session return them.
@@ -126,55 +125,77 @@ pub(super) fn session_locked() -> bool {
     flag("CGSSessionScreenIsLocked") == Some(true) || flag("kCGSSessionOnConsoleKey") != Some(true)
 }
 
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    /// The window server id of an Accessibility window element. Not in the public headers,
-    /// but the only link between an AX window and its `CGWindowID`; it has been stable
-    /// since macOS 10.6 and is what window managers use.
-    fn _AXUIElementGetWindow(element: NonNull<c_void>, window: *mut u32) -> AXError;
+/// Copies attribute `name` of an Accessibility element.
+fn ax_copy(element: &AXUIElement, name: &'static str) -> Option<CFRetained<CFType>> {
+    let mut out: *const CFType = std::ptr::null();
+    // SAFETY: `out` is a valid place for the copied value, which the call returns +1
+    // retained on success and leaves untouched on failure.
+    let err = unsafe {
+        element.copy_attribute_value(&CFString::from_static_str(name), NonNull::from(&mut out))
+    };
+    let out = NonNull::new(out.cast_mut()).filter(|_| err == AXError::Success)?;
+    // SAFETY: a successful copy returns a +1 retained CF object, owned from here on.
+    Some(unsafe { CFRetained::from_raw(out) })
 }
 
-/// Raises window `number` of process `pid` and makes it the app's main window.
-/// [`ProviderError::TargetGone`] when Accessibility does not list it.
-pub(super) fn raise(pid: i32, number: u32) -> Result<(), ProviderError> {
+/// An Accessibility window's frame, from its AXPosition and AXSize, in global points.
+fn ax_frame(window: &AXUIElement) -> Option<Bounds> {
+    let position = ax_copy(window, "AXPosition")?.downcast::<AXValue>().ok()?;
+    let size = ax_copy(window, "AXSize")?.downcast::<AXValue>().ok()?;
+    let mut origin = CGPoint::new(0.0, 0.0);
+    let mut extent = CGSize::new(0.0, 0.0);
+    // SAFETY: each output is the struct its AXValueType names (a CGPoint for CGPoint, a
+    // CGSize for CGSize), valid and writable for the call; a value of another type makes
+    // the call return false without writing.
+    let read = unsafe {
+        position.value(AXValueType::CGPoint, NonNull::from(&mut origin).cast())
+            && size.value(AXValueType::CGSize, NonNull::from(&mut extent).cast())
+    };
+    if !read {
+        return None;
+    }
+    round_bounds(CGRect::new(origin, extent))
+}
+
+/// Raises the window of process `pid` with these bounds (and this title, when the window
+/// server shares it) and makes it the app's main window. Accessibility windows are matched
+/// by frame through public attributes only; [`ProviderError::TargetGone`] when no window,
+/// or more than one, matches.
+pub(super) fn raise(pid: i32, bounds: Bounds, title: Option<&str>) -> Result<(), ProviderError> {
     // SAFETY: AXUIElementCreateApplication accepts any pid; for one that does not exist,
     // the element's calls fail with an AXError.
     let app = unsafe { AXUIElement::new_application(pid) };
-    let mut out: *const CFType = std::ptr::null();
-    let attribute = CFString::from_static_str("AXWindows");
-    // SAFETY: `out` is a valid place for the copied value, which the call returns +1
-    // retained on success and leaves untouched on failure.
-    let err = unsafe { app.copy_attribute_value(&attribute, NonNull::from(&mut out)) };
-    let Some(out) = NonNull::new(out.cast_mut()).filter(|_| err == AXError::Success) else {
-        return Err(ProviderError::TargetGone);
-    };
-    // SAFETY: a successful copy returns a +1 retained CF object, owned from here on.
-    let windows: CFRetained<CFType> = unsafe { CFRetained::from_raw(out) };
-    let windows = windows
-        .downcast::<CFArray>()
-        .map_err(|_| ProviderError::TargetGone)?;
+    let windows = ax_copy(&app, "AXWindows")
+        .and_then(|w| w.downcast::<CFArray>().ok())
+        .ok_or(ProviderError::TargetGone)?;
     // SAFETY: the AXWindows attribute is an array of AXUIElements.
     let windows: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(windows) };
-    for window in windows.iter() {
-        let mut id = 0u32;
-        // SAFETY: `window` is a live AXUIElement for the call, and `id` a valid place for
-        // the result.
-        let err = unsafe { _AXUIElementGetWindow(NonNull::from(&*window).cast(), &mut id) };
-        if err != AXError::Success || id != number {
-            continue;
+    let mut matches: Vec<CFRetained<AXUIElement>> = windows
+        .iter()
+        .filter(|w| ax_frame(w) == Some(bounds))
+        .collect();
+    if matches.len() > 1 {
+        if let Some(title) = title {
+            matches.retain(|w| {
+                ax_copy(w, "AXTitle")
+                    .and_then(|t| t.downcast::<CFString>().ok())
+                    .is_some_and(|t| t.to_string() == title)
+            });
         }
-        let raise = CFString::from_static_str("AXRaise");
-        let main = CFString::from_static_str("AXMain");
-        // SAFETY: AXRaise is an action every AX window offers; the call only reports an
-        // AXError when it does not.
-        let raised = unsafe { window.perform_action(&raise) };
-        // SAFETY: AXMain takes a CFBoolean, which this passes.
-        let _ = unsafe { window.set_attribute_value(&main, CFBoolean::new(true)) };
-        return if raised == AXError::Success {
-            Ok(())
-        } else {
-            Err(ProviderError::FailedAfterStart)
-        };
     }
-    Err(ProviderError::TargetGone)
+    let [window] = matches.as_slice() else {
+        return Err(ProviderError::TargetGone);
+    };
+    let raise = CFString::from_static_str("AXRaise");
+    let main = CFString::from_static_str("AXMain");
+    // SAFETY: AXRaise is an action every AX window offers; the call only reports an
+    // AXError when it does not.
+    let raised = unsafe { window.perform_action(&raise) };
+    // SAFETY: AXMain takes a CFBoolean, which this passes.
+    let _ = unsafe { window.set_attribute_value(&main, CFBoolean::new(true)) };
+    if raised == AXError::Success {
+        Ok(())
+    } else {
+        Err(ProviderError::FailedAfterStart)
+    }
 }

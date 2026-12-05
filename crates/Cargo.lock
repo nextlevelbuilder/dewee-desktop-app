@@ -149,6 +149,7 @@ dependencies = [
  "dewee-desktop-control",
  "dewee-device-broker",
  "dewee-device-protocol",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-application-services",

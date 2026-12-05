@@ -82,15 +82,37 @@ impl System {
     }
 }
 
-/// A running app's id: its bundle id, or a generated one.
+/// When process `pid` started, Unix seconds, from the kernel; `None` when it is gone. This,
+/// not `NSRunningApplication.launchDate`, which is nil for a process LaunchServices did not
+/// start (a binary run from Terminal), tells a reused pid apart.
+fn process_start_secs(pid: i32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: the buffer is a writable proc_bsdinfo of the size passed, which is what the
+    // PROC_PIDTBSDINFO flavour fills; the call writes nothing else.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the kernel filled the whole struct, and it started zeroed, which is a valid
+    // proc_bsdinfo (plain integers and byte arrays) in any case.
+    let info = unsafe { info.assume_init() };
+    Some(info.pbi_start_tvsec)
+}
+
+/// A running app's id: its bundle id, or a generated one from its pid and start time.
 fn running_app_id(app: &NSRunningApplication) -> Option<AppId> {
     let bundle = app.bundleIdentifier().map(|b| b.to_string());
-    let launched = app
-        .launchDate()
-        .map(|d| d.timeIntervalSince1970())
-        .filter(|s| s.is_finite() && *s >= 0.0)
-        .map_or(0, |s| s as u64);
-    app_id(bundle.as_deref(), app.processIdentifier(), launched)
+    let pid = app.processIdentifier();
+    app_id(bundle.as_deref(), pid, || process_start_secs(pid))
 }
 
 fn running_apps() -> Vec<Retained<NSRunningApplication>> {
@@ -345,11 +367,11 @@ impl Backend for System {
             .as_str()
             .parse()
             .map_err(|_| ProviderError::TargetGone)?;
-        let pid = windows::on_screen()
+        let found = windows::on_screen()
             .and_then(|list| list.into_iter().find(|w| w.number == number))
-            .map(|w| w.pid)
             .ok_or(ProviderError::TargetGone)?;
-        windows::raise(pid, number)?;
+        let pid = found.pid;
+        windows::raise(pid, found.bounds, found.title.as_deref())?;
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
             .ok_or(ProviderError::FailedAfterStart)?;
         if app.activateWithOptions(NSApplicationActivationOptions::empty()) {
