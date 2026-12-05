@@ -248,6 +248,20 @@ impl JournalLink {
         result
     }
 
+    /// Appends `record` only if no write has failed since the last successful replace, so
+    /// a journal with a hole is never marked as shut down cleanly.
+    pub(crate) fn append_if_whole(&self, record: &JournalRecord) -> Result<(), JournalError> {
+        let _writing = self.lock();
+        if self.poisoned() {
+            return Err(JournalError("an earlier write failed".into()));
+        }
+        let result = self.journal.append(record);
+        if result.is_err() {
+            self.poisoned.store(true, Ordering::SeqCst);
+        }
+        result
+    }
+
     pub(crate) fn load(&self) -> Result<Vec<JournalRecord>, LoadError> {
         self.journal.load()
     }
@@ -399,5 +413,22 @@ mod tests {
         assert!(link.replace_with(|| vec![JournalRecord::Running]).is_ok());
         assert!(!link.poisoned());
         assert_eq!(journal.records(), [JournalRecord::Running]);
+    }
+
+    #[test]
+    fn a_clean_shutdown_is_never_marked_on_a_journal_with_a_hole() {
+        let journal = Arc::new(MemoryJournal::new());
+        let link = JournalLink::new(journal.clone());
+        journal.fail_writes(true);
+        assert!(link.append(&JournalRecord::Running).is_err());
+        journal.fail_writes(false);
+        assert!(link.append_if_whole(&JournalRecord::CleanShutdown).is_err());
+        assert!(journal.records().is_empty());
+        link.replace_with(|| vec![JournalRecord::Running]).unwrap();
+        link.append_if_whole(&JournalRecord::CleanShutdown).unwrap();
+        assert_eq!(
+            journal.records(),
+            [JournalRecord::Running, JournalRecord::CleanShutdown]
+        );
     }
 }

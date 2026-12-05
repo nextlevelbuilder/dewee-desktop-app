@@ -631,7 +631,8 @@ impl GrantStore {
     pub fn shutdown(&mut self, now_ms: u64) -> Result<(), JournalError> {
         self.compact(now_ms)?;
         match &self.journal {
-            Some(link) => link.append(&JournalRecord::CleanShutdown),
+            // Not if a lane's record failed after the compaction: the journal has a hole.
+            Some(link) => link.append_if_whole(&JournalRecord::CleanShutdown),
             None => Ok(()),
         }
     }
@@ -871,17 +872,20 @@ impl GrantStore {
     /// Admits `cmd` on the device lane and on its session, agent and resource lanes, all of
     /// which must be running. The caller cannot leave a lane out.
     pub fn admit(&self, cmd: &CommandEnvelope) -> Result<Admission, FailureCode> {
-        self.state_available()?;
         // The device lane first, so a device stop is reported as such even for a command
         // whose grant never arrived.
         let device = self.device_lane.admit()?;
         let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::GrantUnknown)?;
-        Ok(Admission {
+        let admission = Admission {
             device,
             session: session.admit()?,
             agent: agent.admit()?,
             resource: resource.admit()?,
-        })
+        };
+        // A stop in force is reported first; otherwise nothing runs while the journal is
+        // poisoned.
+        self.state_available()?;
+        Ok(admission)
     }
 
     /// Checks that the lanes `cmd` was admitted on are all still running at the epochs it
@@ -892,12 +896,12 @@ impl GrantStore {
         cmd: &CommandEnvelope,
         admission: &Admission,
     ) -> Result<(), FailureCode> {
-        self.state_available()?;
         self.device_lane.check(admission.device)?;
         let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::Stopped)?;
         session.check(admission.session)?;
         agent.check(admission.agent)?;
-        resource.check(admission.resource)
+        resource.check(admission.resource)?;
+        self.state_available()
     }
 
     /// The local device stop: stops the device lane, revokes every grant held, and advances

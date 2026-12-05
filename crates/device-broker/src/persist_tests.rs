@@ -432,3 +432,61 @@ fn a_stopped_lane_is_kept_while_a_grant_held_on_it_can_be_sent_again() {
     s.compact(at + 60_000).unwrap();
     assert!(s.session_lane(&cmd.session_id).is_none());
 }
+
+/// A journal whose replace, once armed, lets another thread stop `lane` and waits until
+/// the stop has landed in memory before it writes.
+#[derive(Debug, Default)]
+struct GatedJournal {
+    inner: MemoryJournal,
+    lane: std::sync::Mutex<Option<Arc<crate::stop::StopLane>>>,
+    go: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl StoreJournal for GatedJournal {
+    fn load(&self) -> Result<Vec<JournalRecord>, LoadError> {
+        self.inner.load()
+    }
+
+    fn append(&self, record: &JournalRecord) -> Result<(), crate::journal::JournalError> {
+        self.inner.append(record)
+    }
+
+    fn replace(&self, records: &[JournalRecord]) -> Result<(), crate::journal::JournalError> {
+        if let Some(go) = self.go.lock().unwrap().take() {
+            go.send(()).unwrap();
+            let lane = self.lane.lock().unwrap().clone().unwrap();
+            while lane.state() != LaneState::Stopped {
+                std::thread::yield_now();
+            }
+        }
+        self.inner.replace(records)
+    }
+}
+
+#[test]
+fn a_stop_that_lands_during_a_compaction_is_not_erased_by_it() {
+    let journal = Arc::new(GatedJournal::default());
+    journal
+        .inner
+        .replace(&[JournalRecord::Running, JournalRecord::CleanShutdown])
+        .unwrap();
+    let (mut s, _) = GrantStore::open(journal.clone(), NOW).unwrap();
+    s.insert(grant(), &context()).unwrap();
+    let lane = Arc::clone(s.session_lane(&command().session_id).unwrap());
+    *journal.lane.lock().unwrap() = Some(Arc::clone(&lane));
+    let (go, wait) = std::sync::mpsc::channel();
+    *journal.go.lock().unwrap() = Some(go);
+    let stopper = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        lane.stop();
+    });
+    // The snapshot is taken before the stop; the stop's record must still come after it.
+    s.compact(NOW).unwrap();
+    stopper.join().unwrap();
+    drop(s);
+    let (s, _) = GrantStore::open(journal, NOW).unwrap();
+    assert_eq!(
+        s.session_lane(&command().session_id).unwrap().state(),
+        LaneState::Stopped
+    );
+}
