@@ -1,20 +1,26 @@
 //! Tests of the control session over the fake provider.
 
 use crate::{
-    ActionOutput, ControlSession, DesktopAction, Enablement, FakeProvider, Held, Lanes, Permission,
-    ProviderError, Request, RunError, TakeoverSupport,
+    ActionOutput, CaptureId, ControlSession, DesktopAction, DesktopProvider, Enablement,
+    FakeProvider, Held, OsPoint, Permission, ProviderError, Request, RunError, TakeoverSupport,
+    CAPTURE_TTL_MS,
 };
 use dewee_device_broker::{
-    AuthorityContext, GovernanceMode, Grant, GrantStore, Policy, PolicyLayer, Risk, StopLane,
+    Admission, Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError,
+    GrantStore, LaneState, Policy, PolicyLayer, Resolved, Risk, StopLane, TargetState,
+    UsedApprovals,
 };
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId, Mode,
     Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 const NOW: u64 = 5_000_000;
+const DESKTOP: &str = "desktop:dev-1";
+const APP: &str = "app:dev.dewee.fixture";
 
 const ON: Enablement = Enablement {
     staging_build: true,
@@ -36,7 +42,7 @@ fn observe() -> Mode {
     }
 }
 
-fn grant(id: &str, mode: Mode, actions: &[&str]) -> Grant {
+fn grant_on(id: &str, mode: Mode, resource: &str, actions: &[&str]) -> Grant {
     Grant {
         grant_id: GrantId::new(id).unwrap(),
         tenant_id: TenantId::new("ws-1").unwrap(),
@@ -45,7 +51,7 @@ fn grant(id: &str, mode: Mode, actions: &[&str]) -> Grant {
         agent_id: AgentId::new("agent-1").unwrap(),
         session_id: SessionId::new("sess-1").unwrap(),
         mode,
-        resource: ResourceRef::new("desktop:this-device").unwrap(),
+        resource: ResourceRef::new(resource).unwrap(),
         actions: actions
             .iter()
             .map(|a| ActionName::new(*a).unwrap())
@@ -57,30 +63,66 @@ fn grant(id: &str, mode: Mode, actions: &[&str]) -> Grant {
     }
 }
 
-fn command(grant_id: &str, mode: Mode, action: &str, args: Value) -> CommandEnvelope {
-    let Value::Object(args) = args else {
-        panic!("args must be an object")
-    };
-    CommandEnvelope {
-        v: PROTOCOL_VERSION,
-        command_id: CommandId::new("cmd-1").unwrap(),
-        trace_id: TraceId::new("trace-1").unwrap(),
-        tenant_id: TenantId::new("ws-1").unwrap(),
-        principal_id: PrincipalId::new("user-1").unwrap(),
-        device_id: DeviceId::new("dev-1").unwrap(),
-        target_id: TargetId::new("screen").unwrap(),
-        grant_id: GrantId::new(grant_id).unwrap(),
-        agent_id: AgentId::new("agent-1").unwrap(),
-        session_id: SessionId::new("sess-1").unwrap(),
-        mode,
-        resource: ResourceRef::new("desktop:this-device").unwrap(),
-        action: ActionName::new(action).unwrap(),
-        args,
-        policy_epoch: 3,
-        lease_generation: 0,
-        issued_at_ms: NOW - 10,
-        deadline_ms: NOW + 30_000,
+fn grant(id: &str, mode: Mode, actions: &[&str]) -> Grant {
+    grant_on(id, mode, DESKTOP, actions)
+}
+
+/// A command for `grant_id` on `resource` and `target`, with id `command_id`.
+struct Cmd<'a> {
+    grant_id: &'a str,
+    mode: Mode,
+    resource: &'a str,
+    target: &'a str,
+    command_id: &'a str,
+}
+
+impl Cmd<'_> {
+    fn build(&self, action: &str, args: Value) -> CommandEnvelope {
+        let Value::Object(args) = args else {
+            panic!("args must be an object")
+        };
+        CommandEnvelope {
+            v: PROTOCOL_VERSION,
+            command_id: CommandId::new(self.command_id).unwrap(),
+            trace_id: TraceId::new("trace-1").unwrap(),
+            tenant_id: TenantId::new("ws-1").unwrap(),
+            principal_id: PrincipalId::new("user-1").unwrap(),
+            device_id: DeviceId::new("dev-1").unwrap(),
+            target_id: TargetId::new(self.target).unwrap(),
+            grant_id: GrantId::new(self.grant_id).unwrap(),
+            agent_id: AgentId::new("agent-1").unwrap(),
+            session_id: SessionId::new("sess-1").unwrap(),
+            mode: self.mode,
+            resource: ResourceRef::new(self.resource).unwrap(),
+            action: ActionName::new(action).unwrap(),
+            args,
+            policy_epoch: 3,
+            lease_generation: 0,
+            issued_at_ms: NOW - 10,
+            deadline_ms: NOW + 30_000,
+        }
     }
+}
+
+fn command(grant_id: &str, mode: Mode, action: &str, args: Value) -> CommandEnvelope {
+    command_on(grant_id, mode, "screen", action, args)
+}
+
+fn command_on(
+    grant_id: &str,
+    mode: Mode,
+    target: &str,
+    action: &str,
+    args: Value,
+) -> CommandEnvelope {
+    Cmd {
+        grant_id,
+        mode,
+        resource: DESKTOP,
+        target,
+        command_id: "cmd-1",
+    }
+    .build(action, args)
 }
 
 fn context(now: u64, enabled: bool) -> AuthorityContext {
@@ -90,6 +132,12 @@ fn context(now: u64, enabled: bool) -> AuthorityContext {
         device_id: DeviceId::new("dev-1").unwrap(),
         policy_epoch: 3,
         now_ms: now,
+        received_at_ms: now,
+        // The session replaces it with the provider's own resolution.
+        target: TargetState {
+            target_id: TargetId::new("screen").unwrap(),
+            resolved: Resolved::Missing,
+        },
         capability_enabled: enabled,
     }
 }
@@ -104,65 +152,97 @@ fn session_policy() -> Policy {
     }
 }
 
+fn adaptive_policy() -> Policy {
+    Policy {
+        epoch: 3,
+        layers: vec![PolicyLayer::default()],
+    }
+}
+
 const ALL_CONTROL: &[&str] = &[
     "pointer.move",
     "pointer.click",
     "pointer.drag",
     "pointer.scroll",
     "keyboard.type",
-    "keyboard.keys",
-    "windows.focus",
+    "keyboard.key",
     "apps.open",
+    "apps.focus",
+    "windows.focus",
+    // A control grant also covers the observe actions it lists.
+    "displays.list",
+];
+
+const ALL_OBSERVE: &[&str] = &[
+    "displays.list",
+    "screen.capture",
+    "apps.list",
+    "windows.list",
+    "observe.wait",
 ];
 
 struct Env {
     store: GrantStore,
     policy: Policy,
-    device: StopLane,
     session: StopLane,
+    used: RefCell<UsedApprovals>,
 }
 
 impl Env {
     fn new() -> Self {
         let mut store = GrantStore::new();
         let ctx = context(NOW, true);
-        store
-            .insert(grant("g-control", control(), ALL_CONTROL), &ctx)
-            .unwrap();
-        store
-            .insert(
-                grant(
-                    "g-observe",
-                    observe(),
-                    &[
-                        "screen.capture",
-                        "screen.list_displays",
-                        "windows.list",
-                        "apps.list",
-                        "wait",
-                    ],
-                ),
-                &ctx,
-            )
-            .unwrap();
-        store
-            .insert(
-                grant("g-clip", control(), &["clipboard.read", "clipboard.write"]),
-                &ctx,
-            )
-            .unwrap();
-        store
-            .insert(
-                grant("g-mixed", control(), &["clipboard.read", "pointer.click"]),
-                &ctx,
-            )
-            .unwrap();
+        for g in [
+            grant("g-control", control(), ALL_CONTROL),
+            grant("g-observe", observe(), ALL_OBSERVE),
+            grant("g-clip", control(), &["clipboard.read", "clipboard.write"]),
+            grant_on(
+                "g-app",
+                control(),
+                APP,
+                &["screen.capture", "windows.focus", "pointer.click"],
+            ),
+        ] {
+            store.insert(g, &ctx).unwrap();
+        }
         Self {
             store,
             policy: session_policy(),
-            device: StopLane::new(),
             session: StopLane::new(),
+            used: RefCell::new(UsedApprovals::new()),
         }
+    }
+
+    fn run_with(
+        &self,
+        s: &mut ControlSession<FakeProvider>,
+        cmd: &CommandEnvelope,
+        now: u64,
+        policy: &Policy,
+        approval: Option<&Approval>,
+    ) -> Result<ActionOutput, RunError> {
+        let device = self.store.device_lane().admit()?;
+        let ts = self.session.admit()?;
+        let scoped = [(&self.session, ts)];
+        let ctx = context(now, true);
+        let mut used = self.used.borrow_mut();
+        s.run(
+            Admission {
+                device,
+                scoped: &scoped,
+            },
+            Request {
+                cmd,
+                ctx: &ctx,
+                store: &self.store,
+                policy,
+                approval,
+                used: &mut used,
+                gateway_risk: Risk::Low,
+                params_digest: "digest".into(),
+                within_session_grant: true,
+            },
+        )
     }
 
     fn run_at(
@@ -171,26 +251,7 @@ impl Env {
         cmd: &CommandEnvelope,
         now: u64,
     ) -> Result<ActionOutput, RunError> {
-        let td = self.device.admit()?;
-        let ts = self.session.admit()?;
-        let scoped = [(&self.session, ts)];
-        let ctx = context(now, true);
-        s.run(
-            Lanes {
-                device: (&self.device, td),
-                scoped: &scoped,
-            },
-            Request {
-                cmd,
-                ctx: &ctx,
-                store: &self.store,
-                policy: &self.policy,
-                approval: None,
-                gateway_risk: Risk::Low,
-                params_digest: "digest".into(),
-                within_session_grant: true,
-            },
-        )
+        self.run_with(s, cmd, now, &self.policy, None)
     }
 
     fn run(
@@ -200,19 +261,70 @@ impl Env {
     ) -> Result<ActionOutput, RunError> {
         self.run_at(s, cmd, NOW)
     }
+
+    /// Captures `display` at `now` and returns the capture's id.
+    fn capture_at(
+        &self,
+        s: &mut ControlSession<FakeProvider>,
+        display: &str,
+        extra: Value,
+        now: u64,
+    ) -> CaptureId {
+        let mut args = json!({"target": "display", "display_id": display});
+        if let (Value::Object(a), Value::Object(e)) = (&mut args, extra) {
+            a.extend(e);
+        }
+        let cmd = command_on(
+            "g-observe",
+            observe(),
+            &format!("display:{display}"),
+            "screen.capture",
+            args,
+        );
+        match self.run_at(s, &cmd, now) {
+            Ok(ActionOutput::Capture { capture_id, .. }) => capture_id,
+            other => panic!("expected a capture, got {other:?}"),
+        }
+    }
+
+    fn capture(&self, s: &mut ControlSession<FakeProvider>, display: &str) -> CaptureId {
+        self.capture_at(s, display, json!({}), NOW)
+    }
 }
 
 fn session() -> ControlSession<FakeProvider> {
     ControlSession::new(FakeProvider::default(), ON)
 }
 
-fn click() -> CommandEnvelope {
+fn click_on(capture: &CaptureId, x: i64, y: i64) -> CommandEnvelope {
     command(
         "g-control",
         control(),
         "pointer.click",
-        json!({"display": "main", "x": 200, "y": 100}),
+        json!({"capture_id": capture.as_str(), "x": x, "y": y, "button": "left", "count": 1}),
     )
+}
+
+fn move_on(capture: &CaptureId, x: i64, y: i64) -> CommandEnvelope {
+    command(
+        "g-control",
+        control(),
+        "pointer.move",
+        json!({"capture_id": capture.as_str(), "x": x, "y": y}),
+    )
+}
+
+fn key(keys: &[&str]) -> CommandEnvelope {
+    command(
+        "g-control",
+        control(),
+        "keyboard.key",
+        json!({ "keys": keys }),
+    )
+}
+
+fn cursor(s: &ControlSession<FakeProvider>) -> (f64, f64) {
+    s.provider().cursor
 }
 
 #[test]
@@ -222,110 +334,161 @@ fn model_loop_capture_act_capture() {
     let shot = env
         .run(
             &mut s,
-            &command(
+            &command_on(
                 "g-observe",
                 observe(),
+                "display:main",
                 "screen.capture",
-                json!({"scope": {"kind": "screen"}}),
+                json!({"target": "display", "display_id": "main"}),
             ),
         )
         .unwrap();
-    let ActionOutput::Frames(frames) = shot else {
-        panic!("expected frames")
+    let ActionOutput::Capture { capture_id, frame } = shot else {
+        panic!("expected a capture")
     };
-    assert_eq!(frames.len(), 2);
-    assert_eq!((frames[0].width, frames[0].height), (2880, 1800));
-    env.run(&mut s, &click()).unwrap();
-    // HiDPI: pixel (200, 100) on a 2x display is point (100, 50).
-    assert_eq!(s.provider().cursor, (100.0, 50.0));
-    env.run(
-        &mut s,
-        &command(
-            "g-observe",
-            observe(),
-            "screen.capture",
-            json!({"scope": {"kind": "display", "id": "side"}}),
-        ),
-    )
-    .unwrap();
+    assert_eq!(
+        (frame.transform.width, frame.transform.height),
+        (2880, 1800)
+    );
+    env.run(&mut s, &click_on(&capture_id, 200, 100)).unwrap();
+    // HiDPI: pixel (200, 100) of a 2x display is point (100, 50).
+    assert_eq!(cursor(&s), (100.0, 50.0));
+    env.capture(&mut s, "side");
     assert_eq!(
         s.provider().performed,
         ["screen.capture", "pointer.click", "screen.capture"]
     );
+    assert_eq!(s.captures().len(), 2);
 }
 
 #[test]
-fn every_parity_action_runs_on_the_fake() {
+fn every_action_runs_on_the_fake() {
     let env = Env::new();
     let mut s = session();
+    let cap = env.capture(&mut s, "side");
+    let c = cap.as_str();
     let cases = [
-        ("g-observe", observe(), "screen.list_displays", json!({})),
-        ("g-observe", observe(), "windows.list", json!({})),
-        ("g-observe", observe(), "apps.list", json!({})),
-        ("g-observe", observe(), "wait", json!({"ms": 10})),
+        ("g-observe", observe(), "screen", "displays.list", json!({})),
+        ("g-observe", observe(), "screen", "apps.list", json!({})),
         (
             "g-observe",
             observe(),
+            "screen",
+            "windows.list",
+            json!({"app_id": "dev.dewee.fixture"}),
+        ),
+        (
+            "g-observe",
+            observe(),
+            "screen",
+            "observe.wait",
+            json!({"ms": 10}),
+        ),
+        (
+            "g-observe",
+            observe(),
+            "window:fixture-2",
             "screen.capture",
-            json!({"scope": {"kind": "window", "id": "fixture-2"}, "region": {"x": 0, "y": 0, "w": 50, "h": 40}}),
+            json!({"target": "window", "window_id": "fixture-2", "region": {"x": 0, "y": 0, "width": 50, "height": 40}}),
+        ),
+        (
+            "g-observe",
+            observe(),
+            "screen",
+            "screen.capture",
+            json!({"target": "screen", "max_width": 1440, "format": "jpeg"}),
         ),
         (
             "g-control",
             control(),
-            "pointer.move",
-            json!({"display": "side", "x": 10, "y": 10}),
-        ),
-        (
-            "g-control",
-            control(),
+            "screen",
             "pointer.drag",
-            json!({"from": {"display": "main", "x": 0, "y": 0}, "to": {"display": "main", "x": 20, "y": 20}}),
+            json!({"capture_id": c, "from": {"x": 0, "y": 0}, "to": {"x": 20, "y": 20}, "button": "left"}),
         ),
         (
             "g-control",
             control(),
+            "screen",
             "pointer.scroll",
-            json!({"display": "main", "x": 1, "y": 1, "dy": -3}),
+            json!({"capture_id": c, "x": 1, "y": 1, "dx": 0, "dy": -3}),
         ),
         (
             "g-control",
             control(),
+            "screen",
+            "pointer.click",
+            json!({"capture_id": c, "x": 5, "y": 5, "button": "right", "count": 2, "modifiers": ["shift"]}),
+        ),
+        (
+            "g-control",
+            control(),
+            "window:fixture-2",
             "windows.focus",
-            json!({"window": "fixture-2"}),
+            json!({"window_id": "fixture-2"}),
         ),
         (
             "g-control",
             control(),
+            "screen",
             "keyboard.type",
             json!({"text": "Tiếng Việt 😀"}),
         ),
         (
             "g-control",
             control(),
-            "keyboard.keys",
-            json!({"keys": ["ctrl", "a"]}),
+            "screen",
+            "keyboard.key",
+            json!({"keys": ["cmd", "shift", "4"]}),
         ),
         (
             "g-control",
             control(),
+            "screen",
             "apps.open",
-            json!({"app": "dev.dewee.fixture"}),
+            json!({"app_id": "com.example.other"}),
+        ),
+        (
+            "g-control",
+            control(),
+            "screen",
+            "apps.focus",
+            json!({"app_id": "com.example.other"}),
         ),
         (
             "g-clip",
             control(),
+            "screen",
             "clipboard.write",
             json!({"text": "copied"}),
         ),
-        ("g-clip", control(), "clipboard.read", json!({})),
+        ("g-clip", observe(), "screen", "clipboard.read", json!({})),
+        (
+            "g-control",
+            control(),
+            "screen",
+            "pointer.move",
+            json!({"capture_id": c, "x": 10, "y": 10}),
+        ),
     ];
-    for (g, mode, name, args) in cases {
-        env.run(&mut s, &command(g, mode, name, args))
+    let mut names: BTreeSet<&str> = BTreeSet::from(["screen.capture"]);
+    for (g, mode, target, name, args) in cases {
+        let out = env
+            .run(&mut s, &command_on(g, mode, target, name, args))
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        names.insert(name);
+        if name == "clipboard.read" {
+            assert_eq!(out, ActionOutput::Text("copied".into()));
+        }
     }
+    assert_eq!(names.len(), DesktopAction::NAMES.len());
     let p = s.provider();
-    assert_eq!(p.cursor, (0.5, 0.5));
+    // The side display is 1x at x = 1440.
+    assert_eq!(p.cursor, (1450.0, 10.0));
     assert_eq!(p.clipboard, "copied");
+    assert!(p
+        .apps
+        .iter()
+        .any(|a| a.id.as_str() == "com.example.other" && a.focused));
     assert!(p
         .typed
         .iter()
@@ -336,6 +499,12 @@ fn every_parity_action_runs_on_the_fake() {
 #[test]
 fn enablement_needs_all_three_conditions() {
     let env = Env::new();
+    let list = command(
+        "g-control",
+        control(),
+        "keyboard.type",
+        json!({"text": "x"}),
+    );
     for off in [
         Enablement {
             staging_build: false,
@@ -353,26 +522,27 @@ fn enablement_needs_all_three_conditions() {
     ] {
         let mut s = ControlSession::new(FakeProvider::default(), off);
         assert_eq!(
-            env.run(&mut s, &click()),
+            env.run(&mut s, &list),
             Err(RunError::Refused(FailureCode::CapabilityOff))
         );
         assert!(s.provider().performed.is_empty());
     }
     // The host's context must agree too.
     let mut s = session();
-    let td = env.device.admit().unwrap();
+    let device = env.store.device_lane().admit().unwrap();
     let ctx = context(NOW, false);
     let r = s.run(
-        Lanes {
-            device: (&env.device, td),
+        Admission {
+            device,
             scoped: &[],
         },
         Request {
-            cmd: &click(),
+            cmd: &list,
             ctx: &ctx,
             store: &env.store,
             policy: &env.policy,
             approval: None,
+            used: &mut UsedApprovals::new(),
             gateway_risk: Risk::Low,
             params_digest: String::new(),
             within_session_grant: true,
@@ -393,28 +563,15 @@ fn turning_enablement_off_releases_held_input() {
 }
 
 #[test]
-fn mode_must_match_and_control_needs_foreground() {
+fn control_needs_control_access_in_the_foreground() {
     let env = Env::new();
     let mut s = session();
-    // Observe action under a control mode, and control under observe.
+    let cap = env.capture(&mut s, "main");
+    let args = json!({"capture_id": cap.as_str(), "x": 1, "y": 1, "button": "left", "count": 1});
+    // A control action under observe access.
     let r = env.run(
         &mut s,
-        &command(
-            "g-control",
-            control(),
-            "screen.capture",
-            json!({"scope": {"kind": "screen"}}),
-        ),
-    );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::WrongMode)));
-    let r = env.run(
-        &mut s,
-        &command(
-            "g-observe",
-            observe(),
-            "pointer.click",
-            json!({"display": "main", "x": 1, "y": 1}),
-        ),
+        &command("g-control", observe(), "pointer.click", args.clone()),
     );
     assert_eq!(r, Err(RunError::Refused(FailureCode::WrongMode)));
     // Background control is never escalated to the foreground.
@@ -424,36 +581,72 @@ fn mode_must_match_and_control_needs_foreground() {
     };
     let r = env.run(
         &mut s,
-        &command(
-            "g-control",
-            background,
-            "pointer.click",
-            json!({"display": "main", "x": 1, "y": 1}),
-        ),
+        &command("g-control", background, "pointer.click", args),
     );
     assert_eq!(r, Err(RunError::Refused(FailureCode::WrongMode)));
-    assert!(s.provider().performed.is_empty());
+    assert_eq!(s.provider().performed, ["screen.capture"]);
+}
+
+#[test]
+fn a_control_grant_covers_the_observe_actions_it_lists() {
+    let env = Env::new();
+    let mut s = session();
+    // Under control access, and under observe access.
+    for mode in [control(), observe()] {
+        env.run(
+            &mut s,
+            &command("g-control", mode, "displays.list", json!({})),
+        )
+        .unwrap();
+    }
+    // Not the observe actions it does not list.
+    let r = env.run(
+        &mut s,
+        &command("g-control", control(), "apps.list", json!({})),
+    );
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ActionNotGranted)));
+    // An observe grant never covers control access, even for an observe action.
+    let r = env.run(
+        &mut s,
+        &command("g-observe", control(), "apps.list", json!({})),
+    );
+    assert_eq!(r, Err(RunError::Refused(FailureCode::WrongMode)));
 }
 
 #[test]
 fn unknown_actions_and_bad_args_are_invalid() {
     let env = Env::new();
     let mut s = session();
+    let invalid = Err(RunError::Refused(FailureCode::InvalidCommand));
     let r = env.run(
         &mut s,
         &command("g-control", control(), "shell.exec", json!({"cmd": "rm"})),
     );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::InvalidCommand)));
+    assert_eq!(r, invalid);
+    // A pointer action without a capture.
     let r = env.run(
         &mut s,
         &command(
             "g-control",
             control(),
             "pointer.click",
-            json!({"display": "main"}),
+            json!({"x": 1, "y": 1, "button": "left", "count": 1}),
         ),
     );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::InvalidCommand)));
+    assert_eq!(r, invalid);
+    // Arguments naming another window than the command's target.
+    let r = env.run(
+        &mut s,
+        &command_on(
+            "g-control",
+            control(),
+            "window:fixture-1",
+            "windows.focus",
+            json!({"window_id": "other-1"}),
+        ),
+    );
+    assert_eq!(r, invalid);
+    assert!(s.provider().performed.is_empty());
 }
 
 #[test]
@@ -465,95 +658,122 @@ fn an_action_outside_the_grant_is_refused() {
         &command(
             "g-observe",
             control(),
-            "pointer.click",
-            json!({"display": "main", "x": 1, "y": 1}),
+            "keyboard.type",
+            json!({"text": "x"}),
         ),
     );
-    // The observe grant's mode differs, so the grant check refuses before the effect.
-    assert!(matches!(r, Err(RunError::Refused(_))));
+    // The observe grant's mode does not cover control.
+    assert_eq!(r, Err(RunError::Refused(FailureCode::WrongMode)));
+    let r = env.run(
+        &mut s,
+        &command("g-control", observe(), "clipboard.read", json!({})),
+    );
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ActionNotGranted)));
     assert!(s.provider().performed.is_empty());
 }
 
 #[test]
 fn clipboard_needs_a_grant_of_its_own() {
     let env = Env::new();
-    let mut s = session();
-    let r = env.run(
-        &mut s,
-        &command("g-mixed", control(), "clipboard.read", json!({})),
+    let mut store = GrantStore::new();
+    let r = store.insert(
+        grant("g-mixed", control(), &["clipboard.read", "pointer.click"]),
+        &context(NOW, true),
     );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::ActionNotGranted)));
-    let r = env.run(
-        &mut s,
-        &command(
-            "g-mixed",
-            control(),
-            "pointer.click",
-            json!({"display": "main", "x": 1, "y": 1}),
-        ),
-    );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::ActionNotGranted)));
-    let r = env.run(
-        &mut s,
-        &command("g-control", control(), "clipboard.read", json!({})),
-    );
-    assert!(matches!(
-        r,
-        Err(RunError::Refused(FailureCode::ActionNotGranted))
-    ));
-    assert!(s.provider().performed.is_empty());
-}
-
-#[test]
-fn clipboard_read_is_high_risk_and_asks_in_a_session_grant() {
-    let env = Env::new();
-    let mut s = session();
-    // Adaptive (default): high risk asks even inside a session grant.
-    let adaptive = Policy {
-        epoch: 3,
-        layers: vec![PolicyLayer::default()],
-    };
-    let td = env.device.admit().unwrap();
-    let ctx = context(NOW, true);
-    let r = s.run(
-        Lanes {
-            device: (&env.device, td),
-            scoped: &[],
-        },
-        Request {
-            cmd: &command("g-clip", control(), "clipboard.read", json!({})),
-            ctx: &ctx,
-            store: &env.store,
-            policy: &adaptive,
-            approval: None,
-            gateway_risk: Risk::Low,
-            params_digest: String::new(),
-            within_session_grant: true,
-        },
-    );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::ApprovalRequired)));
-    assert!(s.provider().performed.is_empty());
-}
-
-#[test]
-fn security_layer_key_combinations_are_denied() {
-    let env = Env::new();
+    assert!(matches!(r, Err(GrantError::Invalid(_))), "{r:?}");
     let mut s = session();
     let r = env.run(
         &mut s,
         &command(
             "g-control",
             control(),
-            "keyboard.keys",
-            json!({"keys": ["ctrl", "alt", "delete"]}),
+            "clipboard.write",
+            json!({"text": "x"}),
         ),
     );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::PolicyDenied)));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ActionNotGranted)));
+    let r = env.run(
+        &mut s,
+        &command("g-clip", control(), "keyboard.type", json!({"text": "x"})),
+    );
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ActionNotGranted)));
+    assert!(s.provider().performed.is_empty());
+}
+
+fn approval_for(cmd: &CommandEnvelope) -> Approval {
+    Approval {
+        approver_id: PrincipalId::new("user-1").unwrap(),
+        approver_kind: ApproverKind::Human,
+        command_id: cmd.command_id.clone(),
+        step_up: true,
+        workspace: cmd.tenant_id.clone(),
+        agent: cmd.agent_id.clone(),
+        device: cmd.device_id.clone(),
+        resource: cmd.resource.clone(),
+        action: cmd.action.clone(),
+        params_digest: "digest".into(),
+        policy_epoch: 3,
+        expires_at_ms: NOW + 60_000,
+    }
+}
+
+#[test]
+fn clipboard_read_is_high_risk_and_asks_in_a_session_grant() {
+    let env = Env::new();
+    let mut s = session();
+    let read = command("g-clip", observe(), "clipboard.read", json!({}));
+    // Adaptive (default): high risk asks even inside a session grant.
+    let r = env.run_with(&mut s, &read, NOW, &adaptive_policy(), None);
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ApprovalRequired)));
     assert!(s.provider().performed.is_empty());
 }
 
 #[test]
-fn unsupported_actions_are_explained() {
+fn an_approval_answers_one_command_once() {
+    let env = Env::new();
+    let mut s = session();
+    let policy = adaptive_policy();
+    let read = command("g-clip", observe(), "clipboard.read", json!({}));
+    let approval = approval_for(&read);
+    env.run_with(&mut s, &read, NOW, &policy, Some(&approval))
+        .unwrap();
+    let again = env.run_with(&mut s, &read, NOW + 1, &policy, Some(&approval));
+    assert_eq!(again, Err(RunError::Refused(FailureCode::ApprovalRequired)));
+    // An approval for one command does not answer another.
+    let other = Cmd {
+        grant_id: "g-clip",
+        mode: observe(),
+        resource: DESKTOP,
+        target: "screen",
+        command_id: "cmd-2",
+    }
+    .build("clipboard.read", json!({}));
+    let r = env.run_with(&mut s, &other, NOW + 2, &policy, Some(&approval));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ApprovalRequired)));
+    assert_eq!(s.provider().performed, ["clipboard.read"]);
+}
+
+#[test]
+fn security_layer_key_combinations_are_denied() {
+    let env = Env::new();
+    let mut s = session();
+    for combo in [
+        &["ctrl", "alt", "delete"][..],
+        &["cmd", "alt", "delete"],
+        &["super", "l"],
+        &["cmd", "ctrl", "q"],
+    ] {
+        assert_eq!(
+            env.run(&mut s, &key(combo)),
+            Err(RunError::Refused(FailureCode::PolicyDenied)),
+            "{combo:?}"
+        );
+    }
+    assert!(s.provider().performed.is_empty());
+}
+
+#[test]
+fn an_action_the_provider_lacks_is_an_unsupported_environment() {
     let env = Env::new();
     let mut s = ControlSession::new(
         FakeProvider {
@@ -563,9 +783,10 @@ fn unsupported_actions_are_explained() {
         ON,
     );
     assert_eq!(
-        env.run(&mut s, &click()),
-        Err(RunError::Refused(FailureCode::UnsupportedAction))
+        env.run(&mut s, &key(&["ctrl", "s"])),
+        Err(RunError::Refused(FailureCode::UnsupportedEnvironment))
     );
+    assert!(s.provider().performed.is_empty());
 }
 
 #[test]
@@ -573,14 +794,18 @@ fn preflight_failures_are_explained_and_nothing_runs() {
     let env = Env::new();
     for (err, code) in [
         (
-            ProviderError::PermissionMissing(Permission::Accessibility),
-            FailureCode::PermissionMissing,
+            ProviderError::OsPermissionMissing(Permission::Accessibility),
+            FailureCode::OsPermissionMissing,
         ),
         (ProviderError::ScreenLocked, FailureCode::ScreenLocked),
         (ProviderError::SecureInput, FailureCode::SecureInput),
         (
-            ProviderError::UnsupportedCompositor,
-            FailureCode::UnsupportedCompositor,
+            ProviderError::PermissionPrompt,
+            FailureCode::TargetUnavailable,
+        ),
+        (
+            ProviderError::UnsupportedEnvironment,
+            FailureCode::UnsupportedEnvironment,
         ),
     ] {
         let mut s = ControlSession::new(
@@ -590,7 +815,10 @@ fn preflight_failures_are_explained_and_nothing_runs() {
             },
             ON,
         );
-        assert_eq!(env.run(&mut s, &click()), Err(RunError::Refused(code)));
+        assert_eq!(
+            env.run(&mut s, &key(&["ctrl", "s"])),
+            Err(RunError::Refused(code))
+        );
         assert!(s.provider().performed.is_empty());
     }
 }
@@ -599,20 +827,21 @@ fn preflight_failures_are_explained_and_nothing_runs() {
 fn a_stop_prevents_the_effect_and_releases_held_input() {
     let env = Env::new();
     let mut s = session();
-    let td = env.device.admit().unwrap();
-    env.device.stop();
+    let device = env.store.device_lane().admit().unwrap();
+    env.store.device_lane().stop();
     let ctx = context(NOW, true);
     let r = s.run(
-        Lanes {
-            device: (&env.device, td),
+        Admission {
+            device,
             scoped: &[],
         },
         Request {
-            cmd: &click(),
+            cmd: &key(&["ctrl", "s"]),
             ctx: &ctx,
             store: &env.store,
             policy: &env.policy,
             approval: None,
+            used: &mut UsedApprovals::new(),
             gateway_risk: Risk::Low,
             params_digest: String::new(),
             within_session_grant: true,
@@ -624,25 +853,54 @@ fn a_stop_prevents_the_effect_and_releases_held_input() {
 }
 
 #[test]
+fn a_fresh_lane_cannot_stand_in_for_the_stopped_device_lane() {
+    let env = Env::new();
+    let mut s = session();
+    env.store.device_lane().stop();
+    let fresh = StopLane::new();
+    let ctx = context(NOW, true);
+    let r = s.run(
+        Admission {
+            device: fresh.admit().unwrap(),
+            scoped: &[],
+        },
+        Request {
+            cmd: &key(&["ctrl", "s"]),
+            ctx: &ctx,
+            store: &env.store,
+            policy: &env.policy,
+            approval: None,
+            used: &mut UsedApprovals::new(),
+            gateway_risk: Risk::Low,
+            params_digest: String::new(),
+            within_session_grant: true,
+        },
+    );
+    assert_eq!(r, Err(RunError::Refused(FailureCode::Stopped)));
+    assert!(s.provider().performed.is_empty());
+}
+
+#[test]
 fn a_session_stop_also_prevents_the_effect() {
     let env = Env::new();
     let mut s = session();
-    let td = env.device.admit().unwrap();
+    let device = env.store.device_lane().admit().unwrap();
     let ts = env.session.admit().unwrap();
     env.session.stop();
     let ctx = context(NOW, true);
     let scoped = [(&env.session, ts)];
     let r = s.run(
-        Lanes {
-            device: (&env.device, td),
+        Admission {
+            device,
             scoped: &scoped,
         },
         Request {
-            cmd: &click(),
+            cmd: &key(&["ctrl", "s"]),
             ctx: &ctx,
             store: &env.store,
             policy: &env.policy,
             approval: None,
+            used: &mut UsedApprovals::new(),
             gateway_risk: Risk::Low,
             params_digest: String::new(),
             within_session_grant: true,
@@ -655,53 +913,280 @@ fn a_session_stop_also_prevents_the_effect() {
 #[test]
 fn a_failure_after_start_is_an_unknown_outcome_and_releases_held_buttons() {
     let env = Env::new();
-    let mut s = ControlSession::new(
-        FakeProvider {
-            fail_after_press: true,
-            ..Default::default()
-        },
-        ON,
-    );
-    let r = env.run(
-        &mut s,
-        &command("g-control", control(), "pointer.drag", json!({"from": {"display": "main", "x": 0, "y": 0}, "to": {"display": "main", "x": 9, "y": 9}})),
-    );
-    assert_eq!(r, Err(RunError::OutcomeUnknown));
-    assert!(s.provider().held.is_empty(), "the held button was released");
-    assert_eq!(s.provider().releases, 1);
-}
-
-#[test]
-fn a_missing_target_is_a_refusal_not_an_unknown_outcome() {
-    let env = Env::new();
     let mut s = session();
+    let cap = env.capture(&mut s, "main");
+    s.provider_mut_for_tests().fail_after_press = true;
     let r = env.run(
         &mut s,
         &command(
             "g-control",
             control(),
+            "pointer.drag",
+            json!({"capture_id": cap.as_str(), "from": {"x": 0, "y": 0}, "to": {"x": 9, "y": 9}, "button": "left"}),
+        ),
+    );
+    assert_eq!(r, Err(RunError::OutcomeUnknown));
+    assert!(s.provider().held.is_empty(), "the held button was released");
+    assert!(s.provider().releases >= 1);
+}
+
+#[test]
+fn input_is_released_after_every_action() {
+    let env = Env::new();
+    let mut s = session();
+    let before = s.provider().releases;
+    env.run(&mut s, &key(&["ctrl", "s"])).unwrap();
+    assert_eq!(s.provider().releases, before + 1);
+}
+
+#[test]
+fn a_target_that_is_gone_is_refused_before_any_effect() {
+    let env = Env::new();
+    let mut s = session();
+    // The window no longer exists, so it does not resolve inside the granted resource.
+    let r = env.run(
+        &mut s,
+        &command_on(
+            "g-control",
+            control(),
+            "window:gone",
             "windows.focus",
-            json!({"window": "gone"}),
+            json!({"window_id": "gone"}),
+        ),
+    );
+    assert_eq!(r, Err(RunError::Refused(FailureCode::WrongResource)));
+    // An app the provider cannot find is a refusal, not an unknown outcome.
+    let r = env.run(
+        &mut s,
+        &command(
+            "g-control",
+            control(),
+            "apps.focus",
+            json!({"app_id": "com.example.missing"}),
         ),
     );
     assert_eq!(r, Err(RunError::Refused(FailureCode::TargetUnavailable)));
+}
+
+fn on_app(target: &str, action: &str, args: Value) -> CommandEnvelope {
+    Cmd {
+        grant_id: "g-app",
+        mode: control(),
+        resource: APP,
+        target,
+        command_id: "cmd-1",
+    }
+    .build(action, args)
+}
+
+#[test]
+fn an_app_grant_reaches_only_that_app_s_windows() {
+    let env = Env::new();
+    let mut s = session();
+    env.run(
+        &mut s,
+        &on_app(
+            "window:fixture-2",
+            "windows.focus",
+            json!({"window_id": "fixture-2"}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(s.provider().performed, ["windows.focus"]);
+    let refused = Err(RunError::Refused(FailureCode::WrongResource));
+    // Another app's window, the whole screen and a display are outside the resource.
+    assert_eq!(
+        env.run(
+            &mut s,
+            &on_app(
+                "window:other-1",
+                "windows.focus",
+                json!({"window_id": "other-1"}),
+            ),
+        ),
+        refused
+    );
+    assert_eq!(
+        env.run(
+            &mut s,
+            &on_app("screen", "screen.capture", json!({"target": "screen"})),
+        ),
+        refused
+    );
+    assert_eq!(
+        env.run(
+            &mut s,
+            &on_app(
+                "display:main",
+                "screen.capture",
+                json!({"target": "display", "display_id": "main"}),
+            ),
+        ),
+        refused
+    );
+    // A window capture of the app is inside.
+    let out = env
+        .run(
+            &mut s,
+            &on_app(
+                "window:fixture-1",
+                "screen.capture",
+                json!({"target": "window", "window_id": "fixture-1"}),
+            ),
+        )
+        .unwrap();
+    assert!(matches!(out, ActionOutput::Capture { .. }));
+    assert_eq!(s.provider().performed, ["windows.focus", "screen.capture"]);
+}
+
+#[test]
+fn the_target_is_resolved_by_the_provider_not_taken_from_the_context() {
+    // The context says the window is the app's; the provider says it is gone.
+    let env = Env::new();
+    let mut s = session();
+    let cmd = on_app(
+        "window:fixture-1",
+        "windows.focus",
+        json!({"window_id": "fixture-1"}),
+    );
+    s.provider_mut_for_tests()
+        .windows
+        .retain(|w| w.id.as_str() != "fixture-1");
+    let device = env.store.device_lane().admit().unwrap();
+    let mut ctx = context(NOW, true);
+    ctx.target = TargetState {
+        target_id: cmd.target_id.clone(),
+        resolved: Resolved::Window {
+            app_id: "dev.dewee.fixture".into(),
+        },
+    };
+    let r = s.run(
+        Admission {
+            device,
+            scoped: &[],
+        },
+        Request {
+            cmd: &cmd,
+            ctx: &ctx,
+            store: &env.store,
+            policy: &env.policy,
+            approval: None,
+            used: &mut UsedApprovals::new(),
+            gateway_risk: Risk::Low,
+            params_digest: String::new(),
+            within_session_grant: true,
+        },
+    );
+    assert_eq!(r, Err(RunError::Refused(FailureCode::WrongResource)));
+    assert!(s.provider().performed.is_empty());
+}
+
+#[test]
+fn the_fake_resolves_screen_displays_and_windows_with_their_app() {
+    let p = FakeProvider::default();
+    let r = |t: &str| p.resolve(&TargetId::new(t).unwrap()).resolved;
+    assert_eq!(r("screen"), Resolved::Screen);
+    assert_eq!(r("display:side"), Resolved::Display);
+    assert_eq!(r("display:nope"), Resolved::Missing);
+    assert_eq!(
+        r("window:other-1"),
+        Resolved::Window {
+            app_id: "com.example.other".into()
+        }
+    );
+    assert_eq!(r("window:nope"), Resolved::Missing);
+    assert_eq!(r("app:dev.dewee.fixture"), Resolved::Missing);
+}
+
+#[test]
+fn pointer_coordinates_follow_the_capture_they_name() {
+    let env = Env::new();
+    let mut s = session();
+    let main = env.capture(&mut s, "main");
+    let side = env.capture(&mut s, "side");
+    // Multi-display: each capture maps on its own display.
+    env.run(&mut s, &move_on(&side, 10, 10)).unwrap();
+    assert_eq!(cursor(&s), (1450.0, 10.0));
+    env.run(&mut s, &move_on(&main, 10, 10)).unwrap();
+    assert_eq!(cursor(&s), (5.0, 5.0));
+    // A region of the 2x display: its first pixel is point (100, 60).
+    let zoom = env.capture_at(
+        &mut s,
+        "main",
+        json!({"region": {"x": 200, "y": 120, "width": 400, "height": 300}}),
+        NOW,
+    );
+    env.run(&mut s, &move_on(&zoom, 0, 0)).unwrap();
+    assert_eq!(cursor(&s), (100.0, 60.0));
+    env.run(&mut s, &move_on(&zoom, 40, 20)).unwrap();
+    assert_eq!(cursor(&s), (120.0, 70.0));
+    // Scaled down to 1440 wide: one pixel per point.
+    let small = env.capture_at(&mut s, "main", json!({"max_width": 1440}), NOW);
+    env.run(&mut s, &move_on(&small, 700, 300)).unwrap();
+    assert_eq!(cursor(&s), (700.0, 300.0));
+    // A point outside the image is invalid, not stale.
+    assert_eq!(
+        env.run(&mut s, &move_on(&zoom, 400, 0)),
+        Err(RunError::Refused(FailureCode::InvalidCommand))
+    );
+}
+
+#[test]
+fn a_capture_expires_after_120_seconds() {
+    let env = Env::new();
+    let mut s = session();
+    let cap = env.capture(&mut s, "main");
+    env.run_at(&mut s, &move_on(&cap, 2, 2), NOW + CAPTURE_TTL_MS)
+        .unwrap();
+    assert_eq!(
+        env.run_at(&mut s, &move_on(&cap, 2, 2), NOW + CAPTURE_TTL_MS + 1),
+        Err(RunError::Refused(FailureCode::CaptureStale))
+    );
+    assert_eq!(s.provider().performed, ["screen.capture", "pointer.move"]);
+}
+
+#[test]
+fn a_display_change_makes_earlier_captures_stale() {
+    let env = Env::new();
+    let mut s = session();
+    let cap = env.capture(&mut s, "main");
+    s.provider_mut_for_tests().display_generation += 1;
+    assert_eq!(
+        env.run(&mut s, &click_on(&cap, 2, 2)),
+        Err(RunError::Refused(FailureCode::CaptureStale))
+    );
+    // A capture taken after the change works.
+    let fresh = env.capture(&mut s, "main");
+    env.run(&mut s, &click_on(&fresh, 2, 2)).unwrap();
+}
+
+#[test]
+fn an_unknown_capture_is_stale() {
+    let env = Env::new();
+    let mut s = session();
+    let unknown = CaptureId::new("cap-0193a5b0-0001").unwrap();
+    assert_eq!(
+        env.run(&mut s, &click_on(&unknown, 1, 1)),
+        Err(RunError::Refused(FailureCode::CaptureStale))
+    );
+    assert!(s.provider().performed.is_empty());
 }
 
 #[test]
 fn human_input_after_the_last_effect_takes_over() {
     let env = Env::new();
     let mut s = session();
-    env.run_at(&mut s, &click(), NOW).unwrap();
-    // 200 ms later the person moved the mouse 50 ms ago, after the agent's click.
-    s_provider_idle(&mut s, Some(50));
-    let r = env.run_at(&mut s, &click(), NOW + 200);
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW).unwrap();
+    // 200 ms later the person moved the mouse 50 ms ago, after the agent's input.
+    s.provider_mut_for_tests().human_idle_ms = Some(50);
+    let r = env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 200);
     assert_eq!(r, Err(RunError::Refused(FailureCode::TakenOver)));
-    assert_eq!(env.device.state(), dewee_device_broker::LaneState::Paused);
-    assert_eq!(s.provider().performed, ["pointer.click"]);
-    assert!(s.provider().releases >= 1);
+    assert_eq!(env.store.device_lane().state(), LaneState::Paused);
+    assert_eq!(s.provider().performed, ["keyboard.key"]);
+    assert!(s.provider().releases >= 2);
     // Paused: nothing runs until a trusted resume and a fresh admission.
     assert_eq!(
-        env.run_at(&mut s, &click(), NOW + 300),
+        env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 300),
         Err(RunError::Refused(FailureCode::Paused))
     );
 }
@@ -710,19 +1195,14 @@ fn human_input_after_the_last_effect_takes_over() {
 fn human_input_before_the_last_effect_does_not_take_over() {
     let env = Env::new();
     let mut s = session();
-    env.run_at(&mut s, &click(), NOW).unwrap();
-    s_provider_idle(&mut s, Some(500));
-    env.run_at(&mut s, &click(), NOW + 200).unwrap();
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW).unwrap();
+    s.provider_mut_for_tests().human_idle_ms = Some(500);
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 200).unwrap();
     // Observation never triggers takeover.
-    s_provider_idle(&mut s, Some(0));
+    s.provider_mut_for_tests().human_idle_ms = Some(0);
     env.run_at(
         &mut s,
-        &command(
-            "g-observe",
-            observe(),
-            "screen.capture",
-            json!({"scope": {"kind": "screen"}}),
-        ),
+        &command("g-observe", observe(), "displays.list", json!({})),
         NOW + 300,
     )
     .unwrap();
@@ -739,9 +1219,9 @@ fn without_a_takeover_signal_control_continues_and_says_so() {
         },
         ON,
     );
-    assert_eq!(s.provider_info_takeover(), TakeoverSupport::BestEffort);
-    env.run_at(&mut s, &click(), NOW).unwrap();
-    env.run_at(&mut s, &click(), NOW + 100).unwrap();
+    assert_eq!(s.provider().info().takeover, TakeoverSupport::BestEffort);
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW).unwrap();
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 100).unwrap();
 }
 
 #[test]
@@ -751,21 +1231,31 @@ fn dropping_the_session_releases_held_input() {
     assert_eq!(s.provider().releases, 1);
     let released = std::rc::Rc::new(std::cell::Cell::new(false));
     struct Probe(std::rc::Rc<std::cell::Cell<bool>>, FakeProvider);
-    impl crate::DesktopProvider for Probe {
+    impl DesktopProvider for Probe {
         fn info(&self) -> crate::ProviderInfo {
             self.1.info()
         }
         fn preflight(&mut self, a: &DesktopAction) -> Result<(), ProviderError> {
             self.1.preflight(a)
         }
-        fn perform(&mut self, a: &DesktopAction) -> Result<ActionOutput, ProviderError> {
-            self.1.perform(a)
+        fn perform(
+            &mut self,
+            a: &DesktopAction,
+            p: &[OsPoint],
+        ) -> Result<ActionOutput, ProviderError> {
+            self.1.perform(a, p)
         }
         fn release_all(&mut self) {
             self.0.set(true);
         }
         fn ms_since_human_input(&mut self) -> Option<u64> {
             None
+        }
+        fn resolve(&self, t: &TargetId) -> TargetState {
+            self.1.resolve(t)
+        }
+        fn display_generation(&self) -> u64 {
+            0
         }
     }
     drop(ControlSession::new(
@@ -776,20 +1266,23 @@ fn dropping_the_session_releases_held_input() {
 }
 
 #[test]
-fn nothing_is_left_held_after_key_combinations() {
+fn nothing_is_left_held_after_key_combinations_or_modified_clicks() {
     let env = Env::new();
     let mut s = session();
+    env.run(&mut s, &key(&["cmd", "shift", "z"])).unwrap();
+    let cap = env.capture(&mut s, "main");
     env.run(
         &mut s,
         &command(
             "g-control",
             control(),
-            "keyboard.keys",
-            json!({"keys": ["cmd", "shift", "z"]}),
+            "pointer.click",
+            json!({"capture_id": cap.as_str(), "x": 1, "y": 1, "button": "left", "count": 1, "modifiers": ["cmd", "alt"]}),
         ),
     )
     .unwrap();
     assert!(s.provider().held.iter().all(|h| !matches!(h, Held::Key(_))));
+    assert!(s.provider().held.is_empty());
 }
 
 #[test]
@@ -798,17 +1291,8 @@ fn parse_table_matches_the_fake_support_list() {
     assert_eq!(names, DesktopAction::NAMES);
 }
 
-fn s_provider_idle(s: &mut ControlSession<FakeProvider>, idle: Option<u64>) {
-    s.provider_mut_for_tests().human_idle_ms = idle;
-}
-
 impl ControlSession<FakeProvider> {
     fn provider_mut_for_tests(&mut self) -> &mut FakeProvider {
-        &mut self.provider
-    }
-
-    fn provider_info_takeover(&self) -> TakeoverSupport {
-        use crate::DesktopProvider;
-        self.provider().info().takeover
+        self.provider.get_mut()
     }
 }

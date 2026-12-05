@@ -8,8 +8,9 @@ These crates hold the parts of the Device Broker design that do not depend on th
 | --- | --- |
 | `protocol` (`dewee-device-protocol`) | Versioned command envelope, ACK / result / `outcome_unknown` messages, stable failure codes, and the receipt ledger that refuses to replay an uncertain command |
 | `device-broker` (`dewee-device-broker`) | Grants bound to tenant, principal, device, agent, session, mode, resource, actions, expiry, policy epoch and lease generation; generation fencing, revocation, and the recheck immediately before a side effect; strict, session and adaptive governance across workspace, agent, device, resource, action and risk, with deny overriding, no widening and no self-approval; an offline, lock-free stop lane that prevents further dispatch |
+| `desktop-control` (`dewee-desktop-control`) | The contract's action table (16 actions, bounded arguments, key names and their per-OS modifier mapping, risk floor), the full command parse with the contract's refusal codes, the capture coordinate registry that maps capture pixels to OS points and refuses stale captures, the provider trait with its contract failure codes, and the control session that runs a command through enablement, policy, takeover, preflight, the stop lanes, the grant recheck and target resolution. The `fake` feature adds an in-memory provider; no OS provider is included |
 
-The desktop action table (which actions exist and what their arguments are) is not in these crates; it lands separately with the provider-neutral action table. Here, actions and resources are opaque validated names.
+`protocol` and `device-broker` treat actions and resources as opaque validated names; `desktop-control` holds the action table and checks it against the same fixtures.
 
 ## Checks
 

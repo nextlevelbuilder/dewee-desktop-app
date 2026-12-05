@@ -1,15 +1,18 @@
 //! The control session: the only path from a command to a provider.
 
-use crate::action::{combine_risk, ActionError, DesktopAction};
+use crate::action::{combine_risk, DesktopAction};
+use crate::capture::CaptureRegistry;
+use crate::command::check_command;
 use crate::provider::{ActionOutput, DesktopProvider, ProviderError};
 use dewee_device_broker::{
-    decide, execute_guarded, Approval, AuthorityContext, Grant, GrantStore, LaneTicket, Policy,
-    PolicyRequest, Risk, StopLane,
+    decide, execute_guarded, Admission, Approval, AuthorityContext, GrantStore, Policy,
+    PolicyRequest, ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
 };
-use dewee_device_protocol::{Access, CommandEnvelope, FailureCode, Presence};
+use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
+use std::cell::{Ref, RefCell};
 
-/// PROPOSAL: the three conditions that must all hold before any provider is used. The
-/// host derives each from its own sources, never from the WebView or a command:
+/// The three conditions that must all hold before any provider is used. The host derives
+/// each from its own sources, never from the WebView or a command:
 ///
 /// - `staging_build`: this is a beta build compiled against a non-production issuer;
 /// - `server_switch_on`: the server's capability read for the open workspace reports
@@ -32,29 +35,22 @@ impl Enablement {
     }
 }
 
-/// The stop lanes a command runs under: the device-wide lane, always, plus any session,
-/// agent or resource lanes.
-#[derive(Debug, Clone, Copy)]
-pub struct Lanes<'a> {
-    /// The device-wide lane and the ticket the command was admitted with.
-    pub device: (&'a StopLane, LaneTicket),
-    /// Narrower lanes.
-    pub scoped: &'a [(&'a StopLane, LaneTicket)],
-}
-
 /// Everything the broker knows about one command at the moment it runs. Build it then,
 /// never at dispatch time.
 pub struct Request<'a> {
     /// The command.
     pub cmd: &'a CommandEnvelope,
-    /// Authority from the broker's own sources, built now.
+    /// Authority from the broker's own sources, built now. Its `target` is replaced by the
+    /// provider's own resolution of the command's `target_id` at the moment of the run.
     pub ctx: &'a AuthorityContext,
-    /// Grants.
+    /// Grants, with the device-wide stop lane.
     pub store: &'a GrantStore,
     /// The effective policy the Gateway sent.
     pub policy: &'a Policy,
-    /// A trusted human approval for this exact request, if any.
+    /// A trusted human approval for this exact command, if any.
     pub approval: Option<&'a Approval>,
+    /// The approvals already used on this device; a valid approval is used up here.
+    pub used: &'a mut UsedApprovals,
     /// The Gateway's verified risk classification for this request.
     pub gateway_risk: Risk,
     /// Digest of the exact parameters an approval binds to.
@@ -79,39 +75,40 @@ impl From<FailureCode> for RunError {
     }
 }
 
-impl From<ActionError> for RunError {
-    fn from(_: ActionError) -> Self {
-        Self::Refused(FailureCode::InvalidCommand)
+/// The provider as the broker's [`ResolveTarget`]. It borrows the provider only for the
+/// duration of one resolution, so the effect can borrow it mutably afterwards.
+struct Desktop<'a, P>(&'a RefCell<P>);
+
+impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
+    fn resolve(&self, target: &TargetId) -> TargetState {
+        match self.0.try_borrow() {
+            Ok(p) => p.resolve(target),
+            // Never reached: nothing holds the provider mutably while the broker resolves.
+            // Failing closed keeps it that way.
+            Err(_) => TargetState {
+                target_id: target.clone(),
+                resolved: Resolved::Missing,
+            },
+        }
     }
 }
 
-fn is_clipboard_name(name: &str) -> bool {
-    name.starts_with("clipboard.")
-}
-
-/// Clipboard access needs a grant of its own: a grant that mixes clipboard actions with
-/// anything else is refused for every action.
-fn grant_mixes_clipboard(grant: &Grant) -> bool {
-    let clip = grant
-        .actions
-        .iter()
-        .filter(|a| is_clipboard_name(a.as_str()))
-        .count();
-    clip > 0 && clip < grant.actions.len()
-}
-
-/// PROPOSAL: one control session over one provider.
+/// One control session over one provider.
 ///
 /// [`ControlSession::run`] is the only way to reach the provider. In order, it checks:
-/// enablement; the action table; that the command's mode matches the action (control
-/// needs a foreground grant, mode B); that the provider supports the action; local
-/// policy with the stricter of the Gateway's risk and the local floor; takeover; the
-/// provider's preflight (permissions, lock screen, secure input); and then, immediately
-/// before the effect, the stop lanes and the full grant recheck. Held input is released
-/// on every stop, pause, takeover and uncertain failure, and when the session is dropped.
+/// enablement; the action table and the command's mode (a control action needs control
+/// access in the foreground); that the provider supports the action; takeover; the
+/// provider's preflight (permissions, lock screen, secure input, permission prompts); that
+/// a pointer action's capture is live and its points lie in it; local policy with the
+/// stricter of the Gateway's risk and the local floor; and then, immediately before the
+/// effect, the stop lanes, the full grant recheck and the target resolving inside the
+/// granted resource. Held input is released after every action, on every stop, pause,
+/// takeover and uncertain failure, when enablement turns off, and when the session is
+/// dropped.
 pub struct ControlSession<P: DesktopProvider> {
-    pub(crate) provider: P,
+    pub(crate) provider: RefCell<P>,
     enablement: Enablement,
+    captures: CaptureRegistry,
     /// Clock time of the last input effect this session made.
     last_input_ms: Option<u64>,
 }
@@ -120,15 +117,21 @@ impl<P: DesktopProvider> ControlSession<P> {
     /// A session over `provider` under `enablement`.
     pub fn new(provider: P, enablement: Enablement) -> Self {
         Self {
-            provider,
+            provider: RefCell::new(provider),
             enablement,
+            captures: CaptureRegistry::new(),
             last_input_ms: None,
         }
     }
 
     /// The provider, for capability discovery.
-    pub fn provider(&self) -> &P {
-        &self.provider
+    pub fn provider(&self) -> Ref<'_, P> {
+        self.provider.borrow()
+    }
+
+    /// The captures this session has taken.
+    pub fn captures(&self) -> &CaptureRegistry {
+        &self.captures
     }
 
     /// Updates enablement, for example when the server switch or consent changes. Turning
@@ -136,19 +139,24 @@ impl<P: DesktopProvider> ControlSession<P> {
     pub fn set_enablement(&mut self, enablement: Enablement) {
         self.enablement = enablement;
         if !enablement.allows() {
-            self.provider.release_all();
+            self.provider.get_mut().release_all();
         }
     }
 
     /// Releases held input. The host calls it on every stop, pause and revoke, in
     /// addition to the lanes refusing further dispatch.
     pub fn halt(&mut self) {
-        self.provider.release_all();
+        self.provider.get_mut().release_all();
     }
 
-    /// Runs one command.
-    pub fn run(&mut self, lanes: Lanes<'_>, req: Request<'_>) -> Result<ActionOutput, RunError> {
-        let result = self.run_inner(lanes, &req);
+    /// Runs one command admitted with `admission`, whose device ticket comes from
+    /// [`GrantStore::device_lane`] of `req.store`.
+    pub fn run(
+        &mut self,
+        admission: Admission<'_>,
+        req: Request<'_>,
+    ) -> Result<ActionOutput, RunError> {
+        let result = self.run_inner(admission, req);
         if matches!(
             result,
             Err(RunError::OutcomeUnknown)
@@ -156,84 +164,129 @@ impl<P: DesktopProvider> ControlSession<P> {
                     FailureCode::Stopped | FailureCode::Paused | FailureCode::TakenOver
                 ))
         ) {
-            self.provider.release_all();
+            self.provider.get_mut().release_all();
         }
         result
     }
 
-    fn run_inner(&mut self, lanes: Lanes<'_>, req: &Request<'_>) -> Result<ActionOutput, RunError> {
-        if !self.enablement.allows() || !req.ctx.capability_enabled {
+    fn run_inner(
+        &mut self,
+        admission: Admission<'_>,
+        req: Request<'_>,
+    ) -> Result<ActionOutput, RunError> {
+        let Request {
+            cmd,
+            ctx,
+            store,
+            policy,
+            approval,
+            used,
+            gateway_risk,
+            params_digest,
+            within_session_grant,
+        } = req;
+        let now = ctx.now_ms;
+        if !self.enablement.allows() || !ctx.capability_enabled {
             return Err(FailureCode::CapabilityOff.into());
         }
-        let action = DesktopAction::parse(&req.cmd.action, &req.cmd.args)?;
-        let mode = req.cmd.mode;
-        if mode.access != action.access() {
-            return Err(FailureCode::WrongMode.into());
+        let action = check_command(cmd)?;
+        let provider = self.provider.get_mut();
+        if !provider.info().actions.contains(&action.name()) {
+            return Err(FailureCode::UnsupportedEnvironment.into());
         }
-        // Background control (mode A) is not implemented; it never escalates to B.
-        if action.access() == Access::Control && mode.presence != Presence::Foreground {
-            return Err(FailureCode::WrongMode.into());
-        }
-        if !self.provider.info().actions.contains(&action.name()) {
-            return Err(FailureCode::UnsupportedAction.into());
-        }
-        let policy_req = PolicyRequest {
-            workspace: req.cmd.tenant_id.clone(),
-            agent: req.cmd.agent_id.clone(),
-            device: req.cmd.device_id.clone(),
-            resource: req.cmd.resource.clone(),
-            action: req.cmd.action.clone(),
-            risk: combine_risk(req.gateway_risk, action.risk_floor()),
-            params_digest: req.params_digest.clone(),
-            within_session_grant: req.within_session_grant,
-        };
-        decide(req.policy, &policy_req, req.approval, req.ctx.now_ms)?;
         if action.uses_input() {
-            self.check_takeover(lanes, req.ctx.now_ms)?;
+            self.check_takeover(store, now)?;
         }
-        self.provider.preflight(&action).map_err(refusal)?;
-
-        let provider = &mut self.provider;
-        let outcome = execute_guarded(
-            lanes.device,
-            lanes.scoped,
-            req.store,
-            req.cmd,
-            req.ctx,
-            |grant| {
-                if grant_mixes_clipboard(grant) {
-                    return Err(RunError::Refused(FailureCode::ActionNotGranted));
-                }
-                provider.perform(&action).map_err(|e| {
-                    if e.effect_possible() {
-                        RunError::OutcomeUnknown
-                    } else {
-                        refusal(e)
-                    }
-                })
+        let provider = self.provider.get_mut();
+        provider.preflight(&action).map_err(refusal)?;
+        let generation = provider.display_generation();
+        let points = match action.capture_points() {
+            Some((id, pixels)) => self
+                .captures
+                .map(id, &pixels, now, generation)
+                .map_err(|e| RunError::Refused(e.code()))?,
+            None => Vec::new(),
+        };
+        let pass = decide(
+            policy,
+            &PolicyRequest {
+                command_id: cmd.command_id.clone(),
+                workspace: cmd.tenant_id.clone(),
+                agent: cmd.agent_id.clone(),
+                device: cmd.device_id.clone(),
+                resource: cmd.resource.clone(),
+                action: cmd.action.clone(),
+                risk: combine_risk(gateway_risk, action.risk_floor()),
+                params_digest,
+                within_session_grant,
             },
+            approval,
+            used,
+            now,
+        )?;
+
+        let mut ctx = ctx.clone();
+        ctx.target = self.provider.get_mut().resolve(&cmd.target_id);
+        let cell = &self.provider;
+        let outcome = execute_guarded(
+            store,
+            admission,
+            pass,
+            &Desktop(cell),
+            cmd,
+            &ctx,
+            |_grant| perform(&mut *cell.borrow_mut(), &action, &points),
         )?;
         let output = outcome?;
         if action.uses_input() {
-            self.last_input_ms = Some(req.ctx.now_ms);
+            self.last_input_ms = Some(now);
         }
-        Ok(output)
+        match (&action, output) {
+            (DesktopAction::Capture { .. }, ActionOutput::Frame(frame)) => {
+                let capture_id = self
+                    .captures
+                    .record(frame.transform.clone(), now, generation);
+                Ok(ActionOutput::Capture { capture_id, frame })
+            }
+            // A capture must come back as a frame; anything else is a provider fault.
+            (DesktopAction::Capture { .. }, _) | (_, ActionOutput::Frame(_)) => {
+                Err(FailureCode::ProviderFailed.into())
+            }
+            (_, output) => Ok(output),
+        }
     }
 
-    /// Pauses the device lane when the person used the mouse or keyboard after this
-    /// session's last input. Resuming is a trusted local action with fresh authority.
-    fn check_takeover(&mut self, lanes: Lanes<'_>, now_ms: u64) -> Result<(), RunError> {
-        let (Some(last), Some(idle)) = (self.last_input_ms, self.provider.ms_since_human_input())
-        else {
+    /// Pauses the store's device lane when the person used the mouse or keyboard after
+    /// this session's last input. Resuming is a trusted local action with fresh authority.
+    fn check_takeover(&mut self, store: &GrantStore, now_ms: u64) -> Result<(), RunError> {
+        let idle = self.provider.get_mut().ms_since_human_input();
+        let (Some(last), Some(idle)) = (self.last_input_ms, idle) else {
             return Ok(());
         };
         let human_at = now_ms.saturating_sub(idle);
         if human_at > last {
-            lanes.device.0.pause();
+            store.device_lane().pause();
             return Err(FailureCode::TakenOver.into());
         }
         Ok(())
     }
+}
+
+/// Performs `action` and then releases anything the provider may still hold.
+fn perform<P: DesktopProvider>(
+    provider: &mut P,
+    action: &DesktopAction,
+    points: &[crate::capture::OsPoint],
+) -> Result<ActionOutput, RunError> {
+    let result = provider.perform(action, points);
+    provider.release_all();
+    result.map_err(|e| {
+        if e.effect_possible() {
+            RunError::OutcomeUnknown
+        } else {
+            refusal(e)
+        }
+    })
 }
 
 fn refusal(e: ProviderError) -> RunError {
@@ -242,6 +295,6 @@ fn refusal(e: ProviderError) -> RunError {
 
 impl<P: DesktopProvider> Drop for ControlSession<P> {
     fn drop(&mut self) {
-        self.provider.release_all();
+        self.provider.get_mut().release_all();
     }
 }

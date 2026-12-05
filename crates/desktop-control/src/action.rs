@@ -1,22 +1,25 @@
-//! The provider-neutral desktop action table.
+//! The provider-neutral desktop action table of the Computer Use device contract, version 1.
 //!
 //! A command names an action (`ActionName`) and carries opaque JSON `args`. This module
 //! turns the pair into a typed [`DesktopAction`], or refuses it. Every bound is checked
-//! here, before policy, grants or a provider see the action.
+//! here, before policy, grants or a provider see the action. Unknown fields are refused,
+//! and no error echoes its input.
 
 use dewee_device_broker::Risk;
-use dewee_device_protocol::{Access, ActionName};
+use dewee_device_protocol::{Access, ActionName, TargetId};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::fmt;
 
-/// Longest text one `keyboard.type` or `clipboard.write` may carry, in characters.
-pub const MAX_TEXT_CHARS: usize = 4096;
-/// Most keys in one `keyboard.keys` combination.
-pub const MAX_KEYS: usize = 5;
-/// Longest `wait`, in milliseconds.
+/// Longest text one `keyboard.type` may carry, in characters.
+pub const MAX_TYPE_CHARS: usize = 10_000;
+/// Longest text one `clipboard.write` may carry, in characters.
+pub const MAX_CLIPBOARD_CHARS: usize = 100_000;
+/// Most key names in one `keyboard.key` combination.
+pub const MAX_KEYS: usize = 6;
+/// Longest `observe.wait`, in milliseconds.
 pub const MAX_WAIT_MS: u64 = 10_000;
-/// Longest display, window or app reference.
+/// Longest display, window, app or capture reference.
 pub const MAX_REF_LEN: usize = 256;
 /// Largest coordinate or size accepted, in pixels.
 pub const MAX_COORD: i64 = 1 << 20;
@@ -32,7 +35,7 @@ pub enum ActionError {
     BadArgs,
     /// A value is outside its bound (text length, key count, coordinates, wait).
     OutOfBounds,
-    /// Text contains a control character other than newline or tab.
+    /// Text contains a control character the action does not accept.
     ControlCharacter,
     /// A key name is not known, or the combination has more than one non-modifier key.
     BadKeys,
@@ -59,7 +62,7 @@ macro_rules! os_ref {
         pub struct $name(String);
 
         impl $name {
-            /// Validates an OS reference: 1 to [`MAX_REF_LEN`] printable ASCII characters.
+            /// Validates a reference: 1 to [`MAX_REF_LEN`] printable ASCII characters.
             pub fn new(s: impl Into<String>) -> Result<Self, ActionError> {
                 let s = s.into();
                 let ok = !s.is_empty()
@@ -80,6 +83,12 @@ macro_rules! os_ref {
             }
         }
 
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 let s = String::deserialize(d)?;
@@ -90,67 +99,92 @@ macro_rules! os_ref {
 }
 
 os_ref!(
-    /// A display as the provider names it (stable for the session, never a screen index
-    /// the agent guesses).
+    /// A display, as `displays.list` names it.
     DisplayId
 );
 os_ref!(
-    /// A window as the provider names it.
+    /// A window, as `windows.list` names it.
     WindowId
 );
 os_ref!(
-    /// An application: a bundle id on macOS, a desktop-entry id on Linux.
+    /// An application: a bundle id on macOS, a desktop-entry id or executable name elsewhere.
     AppId
 );
+os_ref!(
+    /// A capture, as `screen.capture` named it. Pointer coordinates are in its pixels.
+    CaptureId
+);
 
-/// A point in the captured pixels of one display, origin at its top-left. The provider
-/// maps it to OS coordinates with that display's scale (see [`crate::DisplayInfo::to_os`]).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// A point in the pixels of one capture, origin at the image's top-left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Point {
-    /// Display the coordinates belong to.
-    pub display: DisplayId,
+pub struct PixelPoint {
     /// Horizontal pixel.
     pub x: i64,
     /// Vertical pixel.
     pub y: i64,
 }
 
-/// A rectangle in captured pixels.
+/// A region of a capture target, in the target's full-resolution pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Rect {
+pub struct Region {
     /// Left edge.
     pub x: i64,
     /// Top edge.
     pub y: i64,
     /// Width, at least 1.
-    pub w: i64,
+    pub width: i64,
     /// Height, at least 1.
-    pub h: i64,
+    pub height: i64,
 }
 
 /// What one capture covers.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CaptureScope {
-    /// Every display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureTarget {
+    /// The whole screen, every display in one image.
     Screen,
     /// One display.
-    Display {
-        /// Which display.
-        id: DisplayId,
-    },
+    Display(DisplayId),
     /// One window, captured on its own (never a screen region behind it).
-    Window {
-        /// Which window.
-        id: WindowId,
-    },
+    Window(WindowId),
+}
+
+impl CaptureTarget {
+    /// The `target_id` a command capturing this target must carry.
+    pub fn target_id(&self) -> String {
+        match self {
+            Self::Screen => "screen".to_owned(),
+            Self::Display(id) => format!("display:{id}"),
+            Self::Window(id) => format!("window:{id}"),
+        }
+    }
+}
+
+/// The image format of a capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    /// PNG, the default.
+    #[default]
+    Png,
+    /// JPEG.
+    Jpeg,
+}
+
+impl ImageFormat {
+    /// The MIME type.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
 }
 
 /// A mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "lowercase")]
 pub enum Button {
     /// Primary.
     Left,
@@ -160,51 +194,124 @@ pub enum Button {
     Middle,
 }
 
-/// A modifier key.
+/// A modifier key name of the contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Modifier {
-    /// Shift.
-    Shift,
-    /// Control.
+    /// `cmd`: the platform's primary modifier (see [`os_modifier`]).
+    Cmd,
+    /// `ctrl`: Control.
     Ctrl,
+    /// `alt`: Option on macOS, Alt elsewhere.
+    Alt,
+    /// `shift`: Shift.
+    Shift,
+    /// `super`: the Windows or Super key, its own key and never an alias of `cmd`.
+    Super,
+    /// `fn`: the Function key.
+    Fn,
+}
+
+impl Modifier {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "cmd" => Self::Cmd,
+            "ctrl" => Self::Ctrl,
+            "alt" => Self::Alt,
+            "shift" => Self::Shift,
+            "super" => Self::Super,
+            "fn" => Self::Fn,
+            _ => return None,
+        })
+    }
+}
+
+/// An operating system a provider runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Os {
+    /// macOS.
+    MacOs,
+    /// Linux (X11 or Wayland).
+    Linux,
+    /// Windows.
+    Windows,
+}
+
+impl Os {
+    /// Every supported OS.
+    pub const ALL: [Os; 3] = [Os::MacOs, Os::Linux, Os::Windows];
+}
+
+/// A physical modifier key as an OS input API names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum OsModifier {
+    /// Command (macOS).
+    Command,
+    /// Control.
+    Control,
     /// Option on macOS, Alt elsewhere.
     Alt,
-    /// Command on macOS, Super elsewhere.
-    Meta,
+    /// Shift.
+    Shift,
+    /// The Windows or Super key.
+    Super,
+    /// The Function key, which only macOS exposes to input APIs.
+    Function,
+}
+
+/// Maps a contract modifier to the key it presses on `os`, or `None` when that OS has no
+/// such key for input APIs.
+///
+/// - `cmd` is Command on macOS and Control on Linux and Windows.
+/// - `super` is the Super (Windows) key on Linux and Windows. macOS has no separate key for
+///   it, and it is never an alias of `cmd`, so it has no mapping there.
+/// - `fn` is the Function key on macOS. Elsewhere the keyboard handles Fn itself and input
+///   APIs cannot press it.
+pub fn os_modifier(m: Modifier, os: Os) -> Option<OsModifier> {
+    Some(match (m, os) {
+        (Modifier::Cmd, Os::MacOs) => OsModifier::Command,
+        (Modifier::Cmd, Os::Linux | Os::Windows) => OsModifier::Control,
+        (Modifier::Ctrl, _) => OsModifier::Control,
+        (Modifier::Alt, _) => OsModifier::Alt,
+        (Modifier::Shift, _) => OsModifier::Shift,
+        (Modifier::Super, Os::MacOs) => return None,
+        (Modifier::Super, Os::Linux | Os::Windows) => OsModifier::Super,
+        (Modifier::Fn, Os::MacOs) => OsModifier::Function,
+        (Modifier::Fn, Os::Linux | Os::Windows) => return None,
+    })
 }
 
 /// A named non-modifier key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NamedKey {
-    /// Return.
+    /// `enter`.
     Enter,
-    /// Tab.
+    /// `tab`.
     Tab,
-    /// Escape.
+    /// `escape`.
     Escape,
-    /// Backspace.
+    /// `backspace`.
     Backspace,
-    /// Forward delete.
+    /// `delete` (forward delete).
     Delete,
-    /// Space bar.
+    /// `space`.
     Space,
-    /// Arrow up.
+    /// `up`.
     Up,
-    /// Arrow down.
+    /// `down`.
     Down,
-    /// Arrow left.
+    /// `left`.
     Left,
-    /// Arrow right.
+    /// `right`.
     Right,
-    /// Home.
+    /// `home`.
     Home,
-    /// End.
+    /// `end`.
     End,
-    /// Page up.
+    /// `pageup`.
     PageUp,
-    /// Page down.
+    /// `pagedown`.
     PageDown,
-    /// Function key F1 to F12.
+    /// `f1` to `f24`.
     F(u8),
 }
 
@@ -213,8 +320,61 @@ pub enum NamedKey {
 pub enum Key {
     /// A named key.
     Named(NamedKey),
-    /// One printable character, lowercase for letters.
+    /// A lower-case ASCII letter or a digit.
     Char(char),
+}
+
+fn parse_key(name: &str) -> Option<Key> {
+    let named = match name {
+        "enter" => NamedKey::Enter,
+        "tab" => NamedKey::Tab,
+        "escape" => NamedKey::Escape,
+        "backspace" => NamedKey::Backspace,
+        "delete" => NamedKey::Delete,
+        "space" => NamedKey::Space,
+        "up" => NamedKey::Up,
+        "down" => NamedKey::Down,
+        "left" => NamedKey::Left,
+        "right" => NamedKey::Right,
+        "home" => NamedKey::Home,
+        "end" => NamedKey::End,
+        "pageup" => NamedKey::PageUp,
+        "pagedown" => NamedKey::PageDown,
+        _ => {
+            let bytes = name.as_bytes();
+            if let [c] = bytes {
+                return (c.is_ascii_lowercase() || c.is_ascii_digit())
+                    .then_some(Key::Char(char::from(*c)));
+            }
+            let digits = name.strip_prefix('f')?;
+            // Strict: one or two digits, no sign and no leading zero.
+            let ok = matches!(digits.len(), 1 | 2)
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && !digits.starts_with('0');
+            let n: u8 = if ok {
+                digits.parse().ok()?
+            } else {
+                return None;
+            };
+            return (1..=24).contains(&n).then_some(Key::Named(NamedKey::F(n)));
+        }
+    };
+    Some(Key::Named(named))
+}
+
+fn parse_modifiers<'a>(
+    names: impl IntoIterator<Item = &'a String>,
+) -> Result<Vec<Modifier>, ActionError> {
+    let mut out = Vec::new();
+    for name in names {
+        let m = Modifier::parse(name).ok_or(ActionError::BadKeys)?;
+        if out.contains(&m) {
+            return Err(ActionError::BadKeys);
+        }
+        out.push(m);
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// A key combination: modifiers held, then at most one key pressed and released.
@@ -227,134 +387,146 @@ pub struct KeyCombo {
 }
 
 impl KeyCombo {
-    /// Parses names such as `["ctrl", "shift", "t"]`.
+    /// Parses 1 to [`MAX_KEYS`] lower-case key names, such as `["cmd", "shift", "4"]`.
     pub fn parse(names: &[String]) -> Result<Self, ActionError> {
         if names.is_empty() || names.len() > MAX_KEYS {
             return Err(ActionError::BadKeys);
         }
-        let mut modifiers = Vec::new();
-        let mut key = None;
-        for raw in names {
-            let name = raw.to_ascii_lowercase();
-            let modifier = match name.as_str() {
-                "shift" => Some(Modifier::Shift),
-                "ctrl" | "control" => Some(Modifier::Ctrl),
-                "alt" | "option" => Some(Modifier::Alt),
-                "meta" | "cmd" | "command" | "super" => Some(Modifier::Meta),
-                _ => None,
-            };
-            if let Some(m) = modifier {
-                if modifiers.contains(&m) {
-                    return Err(ActionError::BadKeys);
-                }
-                modifiers.push(m);
-                continue;
-            }
-            if key.is_some() {
-                return Err(ActionError::BadKeys);
-            }
-            key = Some(parse_key(&name).ok_or(ActionError::BadKeys)?);
-        }
-        modifiers.sort();
+        let (mods, keys): (Vec<&String>, Vec<&String>) = names
+            .iter()
+            .partition(|n| Modifier::parse(n.as_str()).is_some());
+        let modifiers = parse_modifiers(mods)?;
+        let key = match keys.as_slice() {
+            [] => None,
+            [k] => Some(parse_key(k).ok_or(ActionError::BadKeys)?),
+            _ => return Err(ActionError::BadKeys),
+        };
         Ok(Self { modifiers, key })
     }
 
-    fn has(&self, m: Modifier) -> bool {
-        self.modifiers.contains(&m)
+    /// The OS modifiers this combination holds on `os`, sorted and unique (on Linux and
+    /// Windows `cmd` and `ctrl` are the same key), or `None` when one of them has no key on
+    /// that OS (see [`os_modifier`]).
+    pub fn os_modifiers(&self, os: Os) -> Option<Vec<OsModifier>> {
+        let mut out = self
+            .modifiers
+            .iter()
+            .map(|m| os_modifier(*m, os))
+            .collect::<Option<Vec<_>>>()?;
+        out.sort();
+        out.dedup();
+        Some(out)
     }
 
-    /// True for combinations that reach the OS security layer: the secure attention
-    /// sequence, locking the session, logging out, or force quit. They are restricted
-    /// (always denied), because the lock screen and secure surfaces are never driven.
+    /// True for combinations that reach the OS security layer on any OS: the secure
+    /// attention sequence, locking the session, logging out, force quit or leaving the
+    /// graphical session. They are restricted (always denied), because the lock screen and
+    /// secure surfaces are never driven. The check covers every OS, so the floor does not
+    /// depend on which provider runs.
     pub fn is_restricted(&self) -> bool {
-        let key = self.key;
-        let ctrl_alt = self.has(Modifier::Ctrl) && self.has(Modifier::Alt);
-        let meta_ctrl = self.has(Modifier::Meta) && self.has(Modifier::Ctrl);
-        let meta_alt = self.has(Modifier::Meta) && self.has(Modifier::Alt);
-        let meta_shift = self.has(Modifier::Meta) && self.has(Modifier::Shift);
-        match key {
-            Some(Key::Named(NamedKey::Delete)) | Some(Key::Named(NamedKey::Backspace)) => ctrl_alt,
-            Some(Key::Named(NamedKey::Escape)) => meta_alt,
-            Some(Key::Char('q')) => meta_ctrl || meta_shift,
-            Some(Key::Char('l')) => self.has(Modifier::Meta) || ctrl_alt,
+        Os::ALL.iter().any(|os| {
+            self.os_modifiers(*os)
+                .is_some_and(|mods| restricted_on(*os, &mods, self.key))
+        })
+    }
+}
+
+fn restricted_on(os: Os, mods: &[OsModifier], key: Option<Key>) -> bool {
+    use OsModifier as M;
+    let has = |m: M| mods.contains(&m);
+    let Some(key) = key else {
+        return false;
+    };
+    match os {
+        Os::MacOs => match key {
+            // Force quit.
+            Key::Named(NamedKey::Escape) => has(M::Command) && has(M::Alt),
+            // Lock screen, log out.
+            Key::Char('q') => has(M::Command) && (has(M::Control) || has(M::Shift)),
             _ => false,
+        },
+        Os::Linux | Os::Windows => {
+            let ctrl_alt = has(M::Control) && has(M::Alt);
+            match key {
+                // Secure attention sequence; X server kill.
+                Key::Named(NamedKey::Delete | NamedKey::Backspace) => ctrl_alt,
+                // Lock screen.
+                Key::Char('l') => has(M::Super) || ctrl_alt,
+                // Switch to a text console.
+                Key::Named(NamedKey::F(_)) => os == Os::Linux && ctrl_alt,
+                _ => false,
+            }
         }
     }
 }
 
-fn parse_key(name: &str) -> Option<Key> {
-    let named = match name {
-        "enter" | "return" => NamedKey::Enter,
-        "tab" => NamedKey::Tab,
-        "escape" | "esc" => NamedKey::Escape,
-        "backspace" => NamedKey::Backspace,
-        "delete" => NamedKey::Delete,
-        "space" => NamedKey::Space,
-        "up" => NamedKey::Up,
-        "down" => NamedKey::Down,
-        "left" => NamedKey::Left,
-        "right" => NamedKey::Right,
-        "home" => NamedKey::Home,
-        "end" => NamedKey::End,
-        "page_up" | "pageup" => NamedKey::PageUp,
-        "page_down" | "pagedown" => NamedKey::PageDown,
-        _ => {
-            if let Some(n) = name.strip_prefix('f').and_then(|d| d.parse::<u8>().ok()) {
-                if (1..=12).contains(&n) {
-                    return Some(Key::Named(NamedKey::F(n)));
-                }
-                return None;
-            }
-            let mut chars = name.chars();
-            let c = chars.next()?;
-            if chars.next().is_some() || c.is_control() || c.is_whitespace() {
-                return None;
-            }
-            return Some(Key::Char(c));
-        }
-    };
-    Some(Key::Named(named))
-}
-
-/// PROPOSAL: one desktop action. The wire name of each variant is in [`DesktopAction::NAMES`].
+/// One desktop action of the contract's action table, version 1. The wire name of each
+/// variant is in [`DesktopAction::NAMES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopAction {
-    /// `screen.capture`: capture a screen, a display or a window, optionally one region of it.
+    /// `displays.list`: displays with their bounds and scale.
+    ListDisplays,
+    /// `screen.capture`: capture the screen, a display or a window, optionally one region
+    /// of it (zoom), at most `max_width` pixels wide.
     Capture {
         /// What to capture.
-        scope: CaptureScope,
-        /// Zoom on this region of the capture, in its pixels.
-        region: Option<Rect>,
+        target: CaptureTarget,
+        /// Zoom on this region of the target, in its full-resolution pixels.
+        region: Option<Region>,
+        /// Largest image width; a wider capture is scaled down.
+        max_width: Option<u32>,
+        /// Image format.
+        format: ImageFormat,
     },
-    /// `screen.list_displays`: displays with their size and scale.
-    ListDisplays,
+    /// `apps.list`.
+    ListApps,
+    /// `windows.list`, optionally of one app.
+    ListWindows {
+        /// Only this app's windows.
+        app: Option<AppId>,
+    },
+    /// `observe.wait`: observe nothing, do nothing, for up to [`MAX_WAIT_MS`].
+    Wait {
+        /// How long.
+        ms: u64,
+    },
+    /// `clipboard.read`: needs a grant of its own.
+    ClipboardRead,
     /// `pointer.move`.
-    MouseMove {
-        /// Where.
-        to: Point,
+    PointerMove {
+        /// The capture the coordinates belong to.
+        capture: CaptureId,
+        /// Where, in the capture's pixels.
+        at: PixelPoint,
     },
-    /// `pointer.click`: one, two or three clicks.
-    Click {
-        /// Where.
-        at: Point,
+    /// `pointer.click`: one or two clicks, optionally with modifiers held.
+    PointerClick {
+        /// The capture the coordinates belong to.
+        capture: CaptureId,
+        /// Where, in the capture's pixels.
+        at: PixelPoint,
         /// Which button.
         button: Button,
-        /// 1 (single), 2 (double) or 3 (triple).
+        /// 1 (single) or 2 (double).
         count: u8,
+        /// Modifiers held during the click, sorted and unique.
+        modifiers: Vec<Modifier>,
     },
-    /// `pointer.drag`: press at `from`, move to `to`, release. Both on the same display.
-    Drag {
-        /// Start.
-        from: Point,
-        /// End.
-        to: Point,
-        /// Which button.
-        button: Button,
+    /// `pointer.drag`: press the left button at `from`, move to `to`, release.
+    PointerDrag {
+        /// The capture the coordinates belong to.
+        capture: CaptureId,
+        /// Start, in the capture's pixels.
+        from: PixelPoint,
+        /// End, in the capture's pixels.
+        to: PixelPoint,
     },
     /// `pointer.scroll`, in lines.
-    Scroll {
-        /// Where.
-        at: Point,
+    PointerScroll {
+        /// The capture the coordinates belong to.
+        capture: CaptureId,
+        /// Where, in the capture's pixels.
+        at: PixelPoint,
         /// Horizontal lines, positive to the right.
         dx: i32,
         /// Vertical lines, positive down.
@@ -365,90 +537,106 @@ pub enum DesktopAction {
         /// The text.
         text: String,
     },
-    /// `keyboard.keys`: a key combination.
-    Keys {
+    /// `keyboard.key`: one key combination.
+    KeyPress {
         /// The combination.
         combo: KeyCombo,
-    },
-    /// `apps.list`.
-    ListApps,
-    /// `windows.list`.
-    ListWindows,
-    /// `windows.focus`.
-    FocusWindow {
-        /// Which window.
-        window: WindowId,
     },
     /// `apps.open`.
     OpenApp {
         /// Which app.
         app: AppId,
     },
-    /// `clipboard.read`: needs a grant of its own.
-    ClipboardRead,
+    /// `apps.focus`.
+    FocusApp {
+        /// Which app.
+        app: AppId,
+    },
+    /// `windows.focus`.
+    FocusWindow {
+        /// Which window.
+        window: WindowId,
+    },
     /// `clipboard.write`: needs a grant of its own.
     ClipboardWrite {
         /// The text.
         text: String,
     },
-    /// `wait`: observe nothing, do nothing, for up to [`MAX_WAIT_MS`].
-    Wait {
-        /// How long.
-        ms: u64,
-    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CaptureKind {
+    Screen,
+    Display,
+    Window,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureArgs {
-    scope: CaptureScope,
+    target: CaptureKind,
     #[serde(default)]
-    region: Option<Rect>,
+    display_id: Option<DisplayId>,
+    #[serde(default)]
+    window_id: Option<WindowId>,
+    #[serde(default)]
+    region: Option<Region>,
+    #[serde(default)]
+    max_width: Option<i64>,
+    #[serde(default)]
+    format: Option<ImageFormat>,
 }
 
 #[derive(Deserialize)]
-struct ClickArgs {
-    #[serde(flatten)]
-    at: PointFields,
-    #[serde(default = "left")]
-    button: Button,
-    #[serde(default = "one")]
-    count: u8,
+#[serde(deny_unknown_fields)]
+struct ListWindowsArgs {
+    #[serde(default)]
+    app_id: Option<AppId>,
 }
 
 #[derive(Deserialize)]
-struct PointFields {
-    display: DisplayId,
+#[serde(deny_unknown_fields)]
+struct WaitArgs {
+    ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveArgs {
+    capture_id: CaptureId,
     x: i64,
     y: i64,
 }
 
-impl From<PointFields> for Point {
-    fn from(p: PointFields) -> Self {
-        Self {
-            display: p.display,
-            x: p.x,
-            y: p.y,
-        }
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClickArgs {
+    capture_id: CaptureId,
+    x: i64,
+    y: i64,
+    button: Button,
+    count: u8,
+    #[serde(default)]
+    modifiers: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DragArgs {
-    from: Point,
-    to: Point,
-    #[serde(default = "left")]
+    capture_id: CaptureId,
+    from: PixelPoint,
+    to: PixelPoint,
     button: Button,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ScrollArgs {
-    #[serde(flatten)]
-    at: PointFields,
-    #[serde(default)]
+    capture_id: CaptureId,
+    x: i64,
+    y: i64,
     dx: i32,
-    #[serde(default)]
     dy: i32,
 }
 
@@ -466,46 +654,22 @@ struct KeysArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WindowArgs {
-    window: WindowId,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AppArgs {
-    app: AppId,
+    app_id: AppId,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WaitArgs {
-    ms: u64,
+struct WindowArgs {
+    window_id: WindowId,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
-fn left() -> Button {
-    Button::Left
-}
-
-fn one() -> u8 {
-    1
-}
-
 fn args<T: for<'de> Deserialize<'de>>(map: &Map<String, Value>) -> Result<T, ActionError> {
-    // Points are flattened into some argument objects; serde's flatten does not support
-    // deny_unknown_fields, so those shapes are checked for unknown keys below.
     serde_json::from_value(Value::Object(map.clone())).map_err(|_| ActionError::BadArgs)
-}
-
-fn only_keys(map: &Map<String, Value>, allowed: &[&str]) -> Result<(), ActionError> {
-    if map.keys().all(|k| allowed.contains(&k.as_str())) {
-        Ok(())
-    } else {
-        Err(ActionError::BadArgs)
-    }
 }
 
 fn coord(v: i64) -> Result<i64, ActionError> {
@@ -516,136 +680,168 @@ fn coord(v: i64) -> Result<i64, ActionError> {
     }
 }
 
-fn point(p: Point) -> Result<Point, ActionError> {
+fn point(p: PixelPoint) -> Result<PixelPoint, ActionError> {
     coord(p.x)?;
     coord(p.y)?;
     Ok(p)
 }
 
-fn text(t: String) -> Result<String, ActionError> {
-    if t.is_empty() || t.chars().count() > MAX_TEXT_CHARS {
+fn size(v: i64) -> Result<i64, ActionError> {
+    if (1..=MAX_COORD).contains(&v) {
+        Ok(v)
+    } else {
+        Err(ActionError::OutOfBounds)
+    }
+}
+
+/// Checks text length and characters. Newline and tab are always accepted; carriage return
+/// only where `allow_cr` (clipboard text keeps the line endings it was given).
+fn text(t: String, min: usize, max: usize, allow_cr: bool) -> Result<String, ActionError> {
+    let n = t.chars().count();
+    if n < min || n > max {
         return Err(ActionError::OutOfBounds);
     }
-    if t.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+    let ok = |c: char| !c.is_control() || c == '\n' || c == '\t' || (allow_cr && c == '\r');
+    if !t.chars().all(ok) {
         return Err(ActionError::ControlCharacter);
     }
     Ok(t)
 }
 
+fn capture(a: CaptureArgs) -> Result<DesktopAction, ActionError> {
+    let target = match (a.target, a.display_id, a.window_id) {
+        (CaptureKind::Screen, None, None) => CaptureTarget::Screen,
+        (CaptureKind::Display, Some(d), None) => CaptureTarget::Display(d),
+        (CaptureKind::Window, None, Some(w)) => CaptureTarget::Window(w),
+        _ => return Err(ActionError::BadArgs),
+    };
+    if let Some(r) = a.region {
+        coord(r.x)?;
+        coord(r.y)?;
+        size(r.width)?;
+        size(r.height)?;
+    }
+    let max_width = match a.max_width {
+        Some(w) => Some(u32::try_from(size(w)?).map_err(|_| ActionError::OutOfBounds)?),
+        None => None,
+    };
+    Ok(DesktopAction::Capture {
+        target,
+        region: a.region,
+        max_width,
+        format: a.format.unwrap_or_default(),
+    })
+}
+
 impl DesktopAction {
-    /// Every wire name, in table order.
+    /// Every wire name, in the contract's table order.
     pub const NAMES: &'static [&'static str] = &[
+        "displays.list",
         "screen.capture",
-        "screen.list_displays",
+        "apps.list",
+        "windows.list",
+        "observe.wait",
+        "clipboard.read",
         "pointer.move",
         "pointer.click",
         "pointer.drag",
         "pointer.scroll",
         "keyboard.type",
-        "keyboard.keys",
-        "apps.list",
-        "windows.list",
-        "windows.focus",
+        "keyboard.key",
         "apps.open",
-        "clipboard.read",
+        "apps.focus",
+        "windows.focus",
         "clipboard.write",
-        "wait",
     ];
 
     /// Parses `action` with `args`, checking every bound.
     pub fn parse(action: &ActionName, map: &Map<String, Value>) -> Result<Self, ActionError> {
         Ok(match action.as_str() {
-            "screen.capture" => {
-                let a: CaptureArgs = args(map)?;
-                if let Some(r) = a.region {
-                    coord(r.x)?;
-                    coord(r.y)?;
-                    if !(1..=MAX_COORD).contains(&r.w) || !(1..=MAX_COORD).contains(&r.h) {
-                        return Err(ActionError::OutOfBounds);
-                    }
-                }
-                Self::Capture {
-                    scope: a.scope,
-                    region: a.region,
-                }
-            }
-            "screen.list_displays" => {
+            "displays.list" => {
                 args::<NoArgs>(map)?;
                 Self::ListDisplays
             }
-            "pointer.move" => Self::MouseMove {
-                to: point(args(map)?)?,
+            "screen.capture" => capture(args(map)?)?,
+            "apps.list" => {
+                args::<NoArgs>(map)?;
+                Self::ListApps
+            }
+            "windows.list" => Self::ListWindows {
+                app: args::<ListWindowsArgs>(map)?.app_id,
             },
-            "pointer.click" => {
-                only_keys(map, &["display", "x", "y", "button", "count"])?;
-                let a: ClickArgs = args(map)?;
-                if !(1..=3).contains(&a.count) {
+            "observe.wait" => {
+                let ms = args::<WaitArgs>(map)?.ms;
+                if !(1..=MAX_WAIT_MS).contains(&ms) {
                     return Err(ActionError::OutOfBounds);
                 }
-                Self::Click {
-                    at: point(a.at.into())?,
+                Self::Wait { ms }
+            }
+            "clipboard.read" => {
+                args::<NoArgs>(map)?;
+                Self::ClipboardRead
+            }
+            "pointer.move" => {
+                let a: MoveArgs = args(map)?;
+                Self::PointerMove {
+                    capture: a.capture_id,
+                    at: point(PixelPoint { x: a.x, y: a.y })?,
+                }
+            }
+            "pointer.click" => {
+                let a: ClickArgs = args(map)?;
+                if !(1..=2).contains(&a.count) {
+                    return Err(ActionError::OutOfBounds);
+                }
+                Self::PointerClick {
+                    capture: a.capture_id,
+                    at: point(PixelPoint { x: a.x, y: a.y })?,
                     button: a.button,
                     count: a.count,
+                    modifiers: parse_modifiers(&a.modifiers)?,
                 }
             }
             "pointer.drag" => {
                 let a: DragArgs = args(map)?;
-                if a.from.display != a.to.display {
+                if a.button != Button::Left {
                     return Err(ActionError::BadArgs);
                 }
-                Self::Drag {
+                Self::PointerDrag {
+                    capture: a.capture_id,
                     from: point(a.from)?,
                     to: point(a.to)?,
-                    button: a.button,
                 }
             }
             "pointer.scroll" => {
-                only_keys(map, &["display", "x", "y", "dx", "dy"])?;
                 let a: ScrollArgs = args(map)?;
                 let step = -MAX_SCROLL..=MAX_SCROLL;
                 if !step.contains(&a.dx) || !step.contains(&a.dy) || (a.dx == 0 && a.dy == 0) {
                     return Err(ActionError::OutOfBounds);
                 }
-                Self::Scroll {
-                    at: point(a.at.into())?,
+                Self::PointerScroll {
+                    capture: a.capture_id,
+                    at: point(PixelPoint { x: a.x, y: a.y })?,
                     dx: a.dx,
                     dy: a.dy,
                 }
             }
             "keyboard.type" => Self::TypeText {
-                text: text(args::<TextArgs>(map)?.text)?,
+                text: text(args::<TextArgs>(map)?.text, 1, MAX_TYPE_CHARS, false)?,
             },
-            "keyboard.keys" => Self::Keys {
+            "keyboard.key" => Self::KeyPress {
                 combo: KeyCombo::parse(&args::<KeysArgs>(map)?.keys)?,
             },
-            "apps.list" => {
-                args::<NoArgs>(map)?;
-                Self::ListApps
-            }
-            "windows.list" => {
-                args::<NoArgs>(map)?;
-                Self::ListWindows
-            }
-            "windows.focus" => Self::FocusWindow {
-                window: args::<WindowArgs>(map)?.window,
-            },
             "apps.open" => Self::OpenApp {
-                app: args::<AppArgs>(map)?.app,
+                app: args::<AppArgs>(map)?.app_id,
             },
-            "clipboard.read" => {
-                args::<NoArgs>(map)?;
-                Self::ClipboardRead
-            }
+            "apps.focus" => Self::FocusApp {
+                app: args::<AppArgs>(map)?.app_id,
+            },
+            "windows.focus" => Self::FocusWindow {
+                window: args::<WindowArgs>(map)?.window_id,
+            },
             "clipboard.write" => Self::ClipboardWrite {
-                text: text(args::<TextArgs>(map)?.text)?,
+                text: text(args::<TextArgs>(map)?.text, 0, MAX_CLIPBOARD_CHARS, true)?,
             },
-            "wait" => {
-                let ms = args::<WaitArgs>(map)?.ms;
-                if ms == 0 || ms > MAX_WAIT_MS {
-                    return Err(ActionError::OutOfBounds);
-                }
-                Self::Wait { ms }
-            }
             _ => return Err(ActionError::UnknownAction),
         })
     }
@@ -653,37 +849,39 @@ impl DesktopAction {
     /// The wire name.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ListDisplays => "displays.list",
             Self::Capture { .. } => "screen.capture",
-            Self::ListDisplays => "screen.list_displays",
-            Self::MouseMove { .. } => "pointer.move",
-            Self::Click { .. } => "pointer.click",
-            Self::Drag { .. } => "pointer.drag",
-            Self::Scroll { .. } => "pointer.scroll",
-            Self::TypeText { .. } => "keyboard.type",
-            Self::Keys { .. } => "keyboard.keys",
             Self::ListApps => "apps.list",
-            Self::ListWindows => "windows.list",
-            Self::FocusWindow { .. } => "windows.focus",
-            Self::OpenApp { .. } => "apps.open",
+            Self::ListWindows { .. } => "windows.list",
+            Self::Wait { .. } => "observe.wait",
             Self::ClipboardRead => "clipboard.read",
+            Self::PointerMove { .. } => "pointer.move",
+            Self::PointerClick { .. } => "pointer.click",
+            Self::PointerDrag { .. } => "pointer.drag",
+            Self::PointerScroll { .. } => "pointer.scroll",
+            Self::TypeText { .. } => "keyboard.type",
+            Self::KeyPress { .. } => "keyboard.key",
+            Self::OpenApp { .. } => "apps.open",
+            Self::FocusApp { .. } => "apps.focus",
+            Self::FocusWindow { .. } => "windows.focus",
             Self::ClipboardWrite { .. } => "clipboard.write",
-            Self::Wait { .. } => "wait",
         }
     }
 
-    /// Whether the action only observes, or changes state. The command's mode must match.
+    /// Whether the action only observes or changes state, per the contract's table.
     pub fn access(&self) -> Access {
         match self {
-            Self::Capture { .. }
-            | Self::ListDisplays
+            Self::ListDisplays
+            | Self::Capture { .. }
             | Self::ListApps
-            | Self::ListWindows
-            | Self::Wait { .. } => Access::Observe,
+            | Self::ListWindows { .. }
+            | Self::Wait { .. }
+            | Self::ClipboardRead => Access::Observe,
             _ => Access::Control,
         }
     }
 
-    /// True for clipboard actions, which need a grant that covers nothing else.
+    /// True for clipboard actions, which need a grant that lists nothing else.
     pub fn is_clipboard(&self) -> bool {
         matches!(self, Self::ClipboardRead | Self::ClipboardWrite { .. })
     }
@@ -693,28 +891,54 @@ impl DesktopAction {
     pub fn uses_input(&self) -> bool {
         matches!(
             self,
-            Self::MouseMove { .. }
-                | Self::Click { .. }
-                | Self::Drag { .. }
-                | Self::Scroll { .. }
+            Self::PointerMove { .. }
+                | Self::PointerClick { .. }
+                | Self::PointerDrag { .. }
+                | Self::PointerScroll { .. }
                 | Self::TypeText { .. }
-                | Self::Keys { .. }
-                | Self::FocusWindow { .. }
+                | Self::KeyPress { .. }
                 | Self::OpenApp { .. }
+                | Self::FocusApp { .. }
+                | Self::FocusWindow { .. }
         )
     }
 
-    /// PROPOSAL: the local risk floor. The Gateway's verified classification applies
-    /// first; the broker uses the stricter of the two (see [`combine_risk`]), so this
-    /// floor can only raise risk, never lower it.
+    /// For a pointer action, the capture it names and its points in that capture's pixels,
+    /// in argument order (`from` before `to` for a drag).
+    pub fn capture_points(&self) -> Option<(&CaptureId, Vec<PixelPoint>)> {
+        match self {
+            Self::PointerMove { capture, at }
+            | Self::PointerClick { capture, at, .. }
+            | Self::PointerScroll { capture, at, .. } => Some((capture, vec![*at])),
+            Self::PointerDrag { capture, from, to } => Some((capture, vec![*from, *to])),
+            _ => None,
+        }
+    }
+
+    /// True when the arguments name the same target as the command's `target_id`. The
+    /// broker checks `target_id` against the granted resource, so an argument that names a
+    /// display or window must not point anywhere else.
+    pub fn target_matches(&self, target_id: &TargetId) -> bool {
+        match self {
+            Self::Capture { target, .. } => target.target_id() == target_id.as_str(),
+            Self::FocusWindow { window } => {
+                target_id.as_str().strip_prefix("window:") == Some(window.as_str())
+            }
+            _ => true,
+        }
+    }
+
+    /// The local risk floor. The Gateway's verified classification applies first; the
+    /// broker uses the stricter of the two (see [`combine_risk`]), so this floor can only
+    /// raise risk, never lower it.
     ///
-    /// Observation is low. Pointer, keyboard, focus and opening an app are medium
-    /// (scoped edits inside a session grant). Reading the clipboard is high, because it
-    /// can expose what the person copied. Combinations that reach the OS security layer
-    /// are restricted.
+    /// Observation is low. Pointer, keyboard, focus, opening an app and writing the
+    /// clipboard are medium (scoped edits inside a session grant). Reading the clipboard is
+    /// high, because it can expose what the person copied. Combinations that reach the OS
+    /// security layer are restricted.
     pub fn risk_floor(&self) -> Risk {
         match self {
-            Self::Keys { combo } if combo.is_restricted() => Risk::Restricted,
+            Self::KeyPress { combo } if combo.is_restricted() => Risk::Restricted,
             Self::ClipboardRead => Risk::High,
             a if a.access() == Access::Observe => Risk::Low,
             _ => Risk::Medium,
@@ -756,32 +980,41 @@ mod tests {
         DesktopAction::parse(&ActionName::new(name).unwrap(), &map)
     }
 
+    fn keys(k: &[&str]) -> Result<KeyCombo, ActionError> {
+        KeyCombo::parse(&k.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
     #[test]
     fn every_name_parses_with_valid_args() {
         let valid = [
-            ("screen.capture", json!({"scope": {"kind": "screen"}})),
-            ("screen.list_displays", json!({})),
-            ("pointer.move", json!({"display": "d1", "x": 1, "y": 2})),
-            ("pointer.click", json!({"display": "d1", "x": 1, "y": 2})),
+            ("displays.list", json!({})),
+            ("screen.capture", json!({"target": "screen"})),
+            ("apps.list", json!({})),
+            ("windows.list", json!({})),
+            ("observe.wait", json!({"ms": 500})),
+            ("clipboard.read", json!({})),
+            ("pointer.move", json!({"capture_id": "c1", "x": 1, "y": 2})),
+            (
+                "pointer.click",
+                json!({"capture_id": "c1", "x": 1, "y": 2, "button": "left", "count": 1}),
+            ),
             (
                 "pointer.drag",
-                json!({"from": {"display": "d1", "x": 1, "y": 2}, "to": {"display": "d1", "x": 9, "y": 9}}),
+                json!({"capture_id": "c1", "from": {"x": 1, "y": 2}, "to": {"x": 9, "y": 9}, "button": "left"}),
             ),
             (
                 "pointer.scroll",
-                json!({"display": "d1", "x": 1, "y": 2, "dy": 3}),
+                json!({"capture_id": "c1", "x": 1, "y": 2, "dx": 0, "dy": 3}),
             ),
             ("keyboard.type", json!({"text": "Xin chào"})),
-            ("keyboard.keys", json!({"keys": ["ctrl", "s"]})),
-            ("apps.list", json!({})),
-            ("windows.list", json!({})),
-            ("windows.focus", json!({"window": "w1"})),
-            ("apps.open", json!({"app": "com.example.Fixture"})),
-            ("clipboard.read", json!({})),
+            ("keyboard.key", json!({"keys": ["ctrl", "s"]})),
+            ("apps.open", json!({"app_id": "com.example.Fixture"})),
+            ("apps.focus", json!({"app_id": "com.example.Fixture"})),
+            ("windows.focus", json!({"window_id": "w1"})),
             ("clipboard.write", json!({"text": "hi"})),
-            ("wait", json!({"ms": 500})),
         ];
         assert_eq!(valid.len(), DesktopAction::NAMES.len());
+        assert_eq!(DesktopAction::NAMES.len(), 16);
         for (name, args) in valid {
             let a = parse(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(a.name(), name);
@@ -789,118 +1022,167 @@ mod tests {
     }
 
     #[test]
-    fn capture_scopes_and_region() {
+    fn capture_targets_region_and_format() {
         let a = parse(
             "screen.capture",
-            json!({"scope": {"kind": "window", "id": "w7"}, "region": {"x": 0, "y": 0, "w": 10, "h": 10}}),
+            json!({"target": "window", "window_id": "w7", "region": {"x": 0, "y": 0, "width": 10, "height": 10}, "max_width": 800, "format": "jpeg"}),
         )
         .unwrap();
         assert_eq!(
             a,
             DesktopAction::Capture {
-                scope: CaptureScope::Window {
-                    id: WindowId::new("w7").unwrap()
-                },
-                region: Some(Rect {
+                target: CaptureTarget::Window(WindowId::new("w7").unwrap()),
+                region: Some(Region {
                     x: 0,
                     y: 0,
-                    w: 10,
-                    h: 10
-                })
+                    width: 10,
+                    height: 10
+                }),
+                max_width: Some(800),
+                format: ImageFormat::Jpeg,
             }
+        );
+        let bad = Err(ActionError::BadArgs);
+        // The id must match the target kind, and only the matching id may be given.
+        assert_eq!(parse("screen.capture", json!({"target": "display"})), bad);
+        assert_eq!(
+            parse(
+                "screen.capture",
+                json!({"target": "screen", "display_id": "1"})
+            ),
+            bad
         );
         assert_eq!(
             parse(
                 "screen.capture",
-                json!({"scope": {"kind": "screen"}, "region": {"x": 0, "y": 0, "w": 0, "h": 1}})
+                json!({"target": "display", "display_id": "1", "window_id": "w"})
+            ),
+            bad
+        );
+        assert_eq!(parse("screen.capture", json!({"target": "desktop"})), bad);
+        assert_eq!(
+            parse(
+                "screen.capture",
+                json!({"target": "screen", "format": "gif"})
+            ),
+            bad
+        );
+        assert_eq!(
+            parse(
+                "screen.capture",
+                json!({"target": "screen", "region": {"x": 0, "y": 0, "width": 0, "height": 1}})
             ),
             Err(ActionError::OutOfBounds)
         );
         assert_eq!(
             parse(
                 "screen.capture",
-                json!({"scope": {"kind": "desktop_duplication"}})
+                json!({"target": "screen", "max_width": 0})
             ),
-            Err(ActionError::BadArgs)
+            Err(ActionError::OutOfBounds)
         );
     }
 
     #[test]
     fn unknown_actions_and_fields_are_refused() {
+        let bad = Err(ActionError::BadArgs);
         assert_eq!(
             parse("shell.exec", json!({})),
             Err(ActionError::UnknownAction)
         );
+        // Names of an earlier draft are not in the table.
+        for old in ["screen.list_displays", "keyboard.keys", "wait"] {
+            assert_eq!(parse(old, json!({})), Err(ActionError::UnknownAction));
+        }
         assert_eq!(
             parse(
                 "pointer.click",
-                json!({"display": "d1", "x": 1, "y": 2, "z": 0})
+                json!({"capture_id": "c", "x": 1, "y": 2, "button": "left", "count": 1, "z": 0})
             ),
-            Err(ActionError::BadArgs)
+            bad
         );
         assert_eq!(
             parse(
                 "pointer.scroll",
-                json!({"display": "d1", "x": 1, "y": 2, "dy": 1, "speed": 9})
+                json!({"capture_id": "c", "x": 1, "y": 2, "dx": 0, "dy": 1, "speed": 9})
             ),
-            Err(ActionError::BadArgs)
+            bad
+        );
+        assert_eq!(parse("apps.list", json!({"all": true})), bad);
+        // A pointer action without a capture.
+        assert_eq!(parse("pointer.move", json!({"x": 1, "y": 2})), bad);
+        assert_eq!(
+            parse(
+                "pointer.click",
+                json!({"x": 1, "y": 2, "button": "left", "count": 1})
+            ),
+            bad
+        );
+        // Required fields stay required.
+        assert_eq!(
+            parse("pointer.click", json!({"capture_id": "c", "x": 1, "y": 2})),
+            bad
         );
         assert_eq!(
-            parse("apps.list", json!({"all": true})),
-            Err(ActionError::BadArgs)
+            parse(
+                "pointer.scroll",
+                json!({"capture_id": "c", "x": 1, "y": 2, "dy": 1})
+            ),
+            bad
         );
         assert_eq!(
-            parse("pointer.move", json!({"x": 1, "y": 2})),
-            Err(ActionError::BadArgs)
+            parse(
+                "pointer.drag",
+                json!({"capture_id": "c", "from": {"x": 1, "y": 1}, "to": {"x": 2, "y": 2}, "button": "right"})
+            ),
+            bad
         );
+        assert_eq!(parse("windows.focus", json!({"window": "w"})), bad);
+        assert_eq!(parse("apps.open", json!({"app": "x"})), bad);
     }
 
     #[test]
     fn bounds_are_enforced() {
         let out = Err(ActionError::OutOfBounds);
-        assert_eq!(
-            parse("pointer.move", json!({"display": "d", "x": -1, "y": 0})),
-            out
-        );
-        assert_eq!(
-            parse(
-                "pointer.move",
-                json!({"display": "d", "x": MAX_COORD + 1, "y": 0})
-            ),
-            out
-        );
-        assert_eq!(
+        let mv = |x: i64, y: i64| parse("pointer.move", json!({"capture_id": "c", "x": x, "y": y}));
+        assert_eq!(mv(-1, 0), out);
+        assert_eq!(mv(MAX_COORD + 1, 0), out);
+        assert!(mv(MAX_COORD, 0).is_ok());
+        let click = |count: u8| {
             parse(
                 "pointer.click",
-                json!({"display": "d", "x": 1, "y": 1, "count": 4})
-            ),
-            out
-        );
-        assert_eq!(
-            parse("pointer.scroll", json!({"display": "d", "x": 1, "y": 1})),
-            out
-        );
-        assert_eq!(
+                json!({"capture_id": "c", "x": 1, "y": 1, "button": "left", "count": count}),
+            )
+        };
+        assert_eq!(click(0), out);
+        assert_eq!(click(3), out);
+        assert!(click(2).is_ok());
+        let scroll = |dx: i32, dy: i32| {
             parse(
                 "pointer.scroll",
-                json!({"display": "d", "x": 1, "y": 1, "dy": 101})
-            ),
-            out
-        );
-        assert_eq!(parse("wait", json!({"ms": 0})), out);
-        assert_eq!(parse("wait", json!({"ms": MAX_WAIT_MS + 1})), out);
+                json!({"capture_id": "c", "x": 1, "y": 1, "dx": dx, "dy": dy}),
+            )
+        };
+        assert_eq!(scroll(0, 0), out);
+        assert_eq!(scroll(0, MAX_SCROLL + 1), out);
+        let wait = |ms: u64| parse("observe.wait", json!({ "ms": ms }));
+        assert_eq!(wait(0), out);
+        assert_eq!(wait(MAX_WAIT_MS + 1), out);
+        assert!(wait(1).is_ok() && wait(MAX_WAIT_MS).is_ok());
         assert_eq!(parse("keyboard.type", json!({"text": ""})), out);
-        let long: String = "a".repeat(MAX_TEXT_CHARS + 1);
-        assert_eq!(parse("keyboard.type", json!({ "text": long })), out);
+        let typed = |n: usize| parse("keyboard.type", json!({ "text": "a".repeat(n) }));
+        assert!(typed(MAX_TYPE_CHARS).is_ok());
+        assert_eq!(typed(MAX_TYPE_CHARS + 1), out);
+        let clip = |n: usize| parse("clipboard.write", json!({ "text": "é".repeat(n) }));
+        assert!(clip(0).is_ok());
+        assert!(clip(MAX_CLIPBOARD_CHARS).is_ok());
+        assert_eq!(clip(MAX_CLIPBOARD_CHARS + 1), out);
         assert_eq!(
-            parse("windows.focus", json!({"window": ""})),
+            parse("windows.focus", json!({"window_id": ""})),
             Err(ActionError::BadArgs)
         );
         assert_eq!(
-            parse(
-                "pointer.drag",
-                json!({"from": {"display": "a", "x": 1, "y": 1}, "to": {"display": "b", "x": 1, "y": 1}})
-            ),
+            parse("pointer.move", json!({"capture_id": "", "x": 1, "y": 1})),
             Err(ActionError::BadArgs)
         );
     }
@@ -923,67 +1205,198 @@ mod tests {
             Err(ActionError::ControlCharacter)
         );
         assert_eq!(
+            parse("keyboard.type", json!({"text": "a\rb"})),
+            Err(ActionError::ControlCharacter)
+        );
+        assert!(parse("clipboard.write", json!({"text": "a\r\nb"})).is_ok());
+        assert_eq!(
             parse("clipboard.write", json!({"text": "\u{001b}[2J"})),
             Err(ActionError::ControlCharacter)
         );
     }
 
     #[test]
-    fn key_combinations_parse_and_validate() {
-        let keys =
-            |k: &[&str]| KeyCombo::parse(&k.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    fn key_names_follow_the_contract_exactly() {
         assert_eq!(
-            keys(&["Shift", "cmd", "T"]).unwrap(),
+            keys(&["cmd", "shift", "4"]).unwrap(),
             KeyCombo {
-                modifiers: vec![Modifier::Shift, Modifier::Meta],
-                key: Some(Key::Char('t'))
+                modifiers: vec![Modifier::Cmd, Modifier::Shift],
+                key: Some(Key::Char('4'))
             }
         );
         assert_eq!(
-            keys(&["f12"]).unwrap().key,
-            Some(Key::Named(NamedKey::F(12)))
+            keys(&["f24"]).unwrap().key,
+            Some(Key::Named(NamedKey::F(24)))
         );
+        assert_eq!(keys(&["f1"]).unwrap().key, Some(Key::Named(NamedKey::F(1))));
+        for name in [
+            "enter",
+            "tab",
+            "escape",
+            "backspace",
+            "delete",
+            "space",
+            "up",
+            "down",
+            "left",
+            "right",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "a",
+            "z",
+            "0",
+            "9",
+        ] {
+            assert!(keys(&[name]).is_ok(), "{name}");
+        }
         assert_eq!(keys(&["ctrl"]).unwrap().key, None);
-        assert_eq!(keys(&[]), Err(ActionError::BadKeys));
-        assert_eq!(keys(&["a", "b"]), Err(ActionError::BadKeys));
-        assert_eq!(keys(&["ctrl", "ctrl", "a"]), Err(ActionError::BadKeys));
-        assert_eq!(keys(&["f13"]), Err(ActionError::BadKeys));
-        assert_eq!(keys(&["hyper"]), Err(ActionError::BadKeys));
+        let all_mods = ["cmd", "ctrl", "alt", "shift", "super", "fn"];
+        assert_eq!(keys(&all_mods).unwrap().modifiers.len(), 6);
+        let bad = Err(ActionError::BadKeys);
+        assert_eq!(keys(&[]), bad);
+        assert_eq!(keys(&["a", "b"]), bad);
+        assert_eq!(keys(&["ctrl", "ctrl", "a"]), bad);
         assert_eq!(
-            keys(&["shift", "ctrl", "alt", "meta", "x", "y"]),
-            Err(ActionError::BadKeys)
+            keys(&["cmd", "ctrl", "alt", "shift", "super", "fn", "a"]),
+            bad
         );
+        // Lower case only, no aliases, no punctuation, strict function keys.
+        for name in [
+            "Shift", "A", "CMD", "command", "meta", "control", "option", "return", "esc",
+            "page_up", "f0", "f25", "f01", "f+5", ",", " ", "é", "hyper",
+        ] {
+            assert_eq!(keys(&[name]), bad, "{name}");
+        }
     }
 
     #[test]
-    fn security_layer_combinations_are_restricted() {
-        let combo = |k: &[&str]| {
-            parse("keyboard.keys", json!({ "keys": k }))
+    fn modifiers_map_to_each_os() {
+        use Modifier as K;
+        use OsModifier as M;
+        let mac = |m| os_modifier(m, Os::MacOs);
+        let linux = |m| os_modifier(m, Os::Linux);
+        let windows = |m| os_modifier(m, Os::Windows);
+        assert_eq!(mac(K::Cmd), Some(M::Command));
+        assert_eq!(linux(K::Cmd), Some(M::Control));
+        assert_eq!(windows(K::Cmd), Some(M::Control));
+        assert_eq!(mac(K::Ctrl), Some(M::Control));
+        assert_eq!(linux(K::Super), Some(M::Super));
+        assert_eq!(windows(K::Super), Some(M::Super));
+        // Super is never an alias of cmd.
+        assert_eq!(mac(K::Super), None);
+        assert_eq!(mac(K::Fn), Some(M::Function));
+        assert_eq!(linux(K::Fn), None);
+        for os in Os::ALL {
+            assert_eq!(os_modifier(K::Alt, os), Some(M::Alt));
+            assert_eq!(os_modifier(K::Shift, os), Some(M::Shift));
+        }
+        // cmd and ctrl are one key on Linux and Windows.
+        let combo = keys(&["cmd", "ctrl", "c"]).unwrap();
+        assert_eq!(combo.os_modifiers(Os::Linux), Some(vec![M::Control]));
+        assert_eq!(
+            combo.os_modifiers(Os::MacOs),
+            Some(vec![M::Command, M::Control])
+        );
+        assert_eq!(keys(&["super", "l"]).unwrap().os_modifiers(Os::MacOs), None);
+    }
+
+    #[test]
+    fn security_layer_combinations_are_restricted_on_every_os() {
+        let floor = |k: &[&str]| {
+            parse("keyboard.key", json!({ "keys": k }))
                 .unwrap()
                 .risk_floor()
         };
-        assert_eq!(combo(&["ctrl", "alt", "delete"]), Risk::Restricted);
-        assert_eq!(combo(&["cmd", "ctrl", "q"]), Risk::Restricted);
-        assert_eq!(combo(&["cmd", "l"]), Risk::Restricted);
-        assert_eq!(combo(&["cmd", "alt", "escape"]), Risk::Restricted);
-        assert_eq!(combo(&["cmd", "shift", "q"]), Risk::Restricted);
-        assert_eq!(combo(&["ctrl", "s"]), Risk::Medium);
+        for restricted in [
+            &["ctrl", "alt", "delete"][..],
+            &["cmd", "alt", "delete"],
+            &["cmd", "alt", "backspace"],
+            &["cmd", "ctrl", "q"],
+            &["cmd", "shift", "q"],
+            &["cmd", "alt", "escape"],
+            &["super", "l"],
+            &["ctrl", "alt", "l"],
+            &["ctrl", "alt", "f2"],
+        ] {
+            assert_eq!(floor(restricted), Risk::Restricted, "{restricted:?}");
+        }
+        // cmd+l is the address bar on macOS and Ctrl+L elsewhere, not the lock screen.
+        for medium in [&["ctrl", "s"][..], &["cmd", "l"], &["cmd", "shift", "4"]] {
+            assert_eq!(floor(medium), Risk::Medium, "{medium:?}");
+        }
     }
 
     #[test]
     fn access_risk_and_input_classes() {
-        let capture = parse("screen.capture", json!({"scope": {"kind": "screen"}})).unwrap();
+        let capture = parse("screen.capture", json!({"target": "screen"})).unwrap();
         assert_eq!(capture.access(), Access::Observe);
         assert_eq!(capture.risk_floor(), Risk::Low);
         assert!(!capture.uses_input());
-        let click = parse("pointer.click", json!({"display": "d", "x": 1, "y": 1})).unwrap();
+        let click = parse(
+            "pointer.click",
+            json!({"capture_id": "c", "x": 1, "y": 1, "button": "left", "count": 1}),
+        )
+        .unwrap();
         assert_eq!(click.access(), Access::Control);
         assert_eq!(click.risk_floor(), Risk::Medium);
         assert!(click.uses_input());
         let read = parse("clipboard.read", json!({})).unwrap();
         assert!(read.is_clipboard());
-        assert_eq!(read.access(), Access::Control);
+        assert_eq!(read.access(), Access::Observe);
         assert_eq!(read.risk_floor(), Risk::High);
+        let write = parse("clipboard.write", json!({"text": "x"})).unwrap();
+        assert!(write.is_clipboard());
+        assert_eq!(write.access(), Access::Control);
+        let observe: Vec<&str> = DesktopAction::NAMES[..6].to_vec();
+        assert_eq!(
+            observe,
+            [
+                "displays.list",
+                "screen.capture",
+                "apps.list",
+                "windows.list",
+                "observe.wait",
+                "clipboard.read"
+            ]
+        );
+    }
+
+    #[test]
+    fn arguments_must_name_the_command_target() {
+        let t = |s: &str| TargetId::new(s).unwrap();
+        let display = parse(
+            "screen.capture",
+            json!({"target": "display", "display_id": "1"}),
+        )
+        .unwrap();
+        assert!(display.target_matches(&t("display:1")));
+        assert!(!display.target_matches(&t("display:2")));
+        assert!(!display.target_matches(&t("screen")));
+        let screen = parse("screen.capture", json!({"target": "screen"})).unwrap();
+        assert!(screen.target_matches(&t("screen")));
+        assert!(!screen.target_matches(&t("window:w")));
+        let focus = parse("windows.focus", json!({"window_id": "w-1"})).unwrap();
+        assert!(focus.target_matches(&t("window:w-1")));
+        assert!(!focus.target_matches(&t("window:w-2")));
+        assert!(!focus.target_matches(&t("screen")));
+    }
+
+    #[test]
+    fn pointer_actions_expose_their_capture_points_in_order() {
+        let drag = parse(
+            "pointer.drag",
+            json!({"capture_id": "c", "from": {"x": 1, "y": 2}, "to": {"x": 3, "y": 4}, "button": "left"}),
+        )
+        .unwrap();
+        let (id, pts) = drag.capture_points().unwrap();
+        assert_eq!(id.as_str(), "c");
+        assert_eq!(pts, [PixelPoint { x: 1, y: 2 }, PixelPoint { x: 3, y: 4 }]);
+        assert!(parse("apps.list", json!({}))
+            .unwrap()
+            .capture_points()
+            .is_none());
     }
 
     #[test]

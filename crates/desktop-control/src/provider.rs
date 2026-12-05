@@ -1,11 +1,14 @@
 //! The provider trait: what an OS provider must implement, and how it reports failure.
 
-use crate::action::{AppId, DesktopAction, DisplayId, Point, WindowId};
-use dewee_device_protocol::FailureCode;
+use crate::action::{AppId, DesktopAction, DisplayId, ImageFormat, PixelPoint, WindowId};
+use crate::capture::{CaptureTransform, OsPoint};
+use crate::CaptureId;
+use dewee_device_broker::TargetState;
+use dewee_device_protocol::{FailureCode, TargetId};
 use std::fmt;
 
 /// An OS permission a provider may need. The person grants it in the OS; nothing in
-/// Dewee approves it automatically.
+/// Dewee approves it automatically, and a permission prompt is never driven.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Permission {
     /// macOS Screen Recording (ScreenCaptureKit).
@@ -20,23 +23,26 @@ pub enum Permission {
     InAppConsent,
 }
 
-/// Why a provider could not act. Each maps to a stable, explained failure code.
+/// Why a provider could not act. Each maps to a contract failure code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderError {
-    /// A permission is missing.
-    PermissionMissing(Permission),
-    /// The session is locked or not the active console session.
+    /// An OS permission is missing: `os_permission_missing`. The person is told which one.
+    OsPermissionMissing(Permission),
+    /// The session is locked, the screen saver or login window is active:
+    /// `screen_locked`.
     ScreenLocked,
-    /// Secure input, a permission prompt or another protected surface is in front.
+    /// A secure input field or password prompt has focus: `secure_input`.
     SecureInput,
-    /// The compositor or display server has no supported path for this action.
-    UnsupportedCompositor,
-    /// This provider does not implement the action.
+    /// An OS permission prompt is in front: `target_unavailable`. It is never driven.
+    PermissionPrompt,
+    /// The compositor or session type has no supported path, for example Wayland without
+    /// the RemoteDesktop portal: `unsupported_environment`.
+    UnsupportedEnvironment,
+    /// This provider does not implement the action here: `unsupported_environment`.
     UnsupportedAction,
-    /// The display, window or app named by the action does not exist (any more).
+    /// The display, window or app named by the action does not exist (any more):
+    /// `target_unavailable`.
     TargetGone,
-    /// The provider refused before any effect, for another reason.
-    Refused,
     /// The provider started the action and it failed. Whether part of it took effect is
     /// unknown, so the command's outcome is unknown until the screen is observed again.
     FailedAfterStart,
@@ -48,16 +54,17 @@ impl ProviderError {
         matches!(self, Self::FailedAfterStart)
     }
 
-    /// The stable failure code. [`ProviderError::FailedAfterStart`] maps to
+    /// The contract failure code. [`ProviderError::FailedAfterStart`] maps to
     /// [`FailureCode::ProviderFailed`], but callers report it as an unknown outcome.
     pub fn code(&self) -> FailureCode {
         match self {
-            Self::PermissionMissing(_) => FailureCode::PermissionMissing,
+            Self::OsPermissionMissing(_) => FailureCode::OsPermissionMissing,
             Self::ScreenLocked => FailureCode::ScreenLocked,
             Self::SecureInput => FailureCode::SecureInput,
-            Self::UnsupportedCompositor => FailureCode::UnsupportedCompositor,
-            Self::UnsupportedAction => FailureCode::UnsupportedAction,
-            Self::TargetGone | Self::Refused => FailureCode::TargetUnavailable,
+            Self::UnsupportedEnvironment | Self::UnsupportedAction => {
+                FailureCode::UnsupportedEnvironment
+            }
+            Self::PermissionPrompt | Self::TargetGone => FailureCode::TargetUnavailable,
             Self::FailedAfterStart => FailureCode::ProviderFailed,
         }
     }
@@ -66,7 +73,7 @@ impl ProviderError {
 impl fmt::Display for ProviderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PermissionMissing(p) => write!(f, "permission missing: {p:?}"),
+            Self::OsPermissionMissing(p) => write!(f, "os permission missing: {p:?}"),
             other => f.write_str(other.code().as_str()),
         }
     }
@@ -92,51 +99,40 @@ pub enum TakeoverSupport {
 pub struct ProviderInfo {
     /// Provider name, such as `macos-native` or `linux-portal`.
     pub name: &'static str,
-    /// Wire names of the actions it supports; others fail as unsupported, never silently.
+    /// Wire names of the actions it supports; others fail as `unsupported_environment`,
+    /// never silently. This is the `actions` list the broker reports on attach.
     pub actions: Vec<&'static str>,
     /// How takeover is detected.
     pub takeover: TakeoverSupport,
 }
 
-/// One display. Pixels are what a capture returns; points are what the OS input APIs use.
+/// A rectangle in global OS coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    /// Left edge.
+    pub x: i64,
+    /// Top edge.
+    pub y: i64,
+    /// Width.
+    pub width: u32,
+    /// Height.
+    pub height: u32,
+}
+
+/// One display, as `displays.list` reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayInfo {
     /// Provider's id.
     pub id: DisplayId,
-    /// Origin in global OS coordinates (points).
-    pub origin_x: f64,
-    /// Origin in global OS coordinates (points).
-    pub origin_y: f64,
-    /// Size in captured pixels.
-    pub width_px: u32,
-    /// Size in captured pixels.
-    pub height_px: u32,
-    /// Captured pixels per OS point (2.0 on a typical Retina display).
-    pub scale: f64,
+    /// Bounds in global OS coordinates.
+    pub bounds: Bounds,
+    /// Physical pixels per OS point (2.0 on a typical Retina display).
+    pub scale_factor: f64,
     /// True for the main display.
     pub primary: bool,
 }
 
-impl DisplayInfo {
-    /// Maps a point in this display's captured pixels to global OS coordinates, or
-    /// `None` when it lies outside the display or the display has no valid scale.
-    pub fn to_os(&self, p: &Point) -> Option<(f64, f64)> {
-        if p.display != self.id || !(self.scale.is_finite() && self.scale > 0.0) {
-            return None;
-        }
-        let inside = (0..i64::from(self.width_px)).contains(&p.x)
-            && (0..i64::from(self.height_px)).contains(&p.y);
-        if !inside {
-            return None;
-        }
-        Some((
-            self.origin_x + p.x as f64 / self.scale,
-            self.origin_y + p.y as f64 / self.scale,
-        ))
-    }
-}
-
-/// One window.
+/// One window, as `windows.list` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
     /// Provider's id.
@@ -145,13 +141,17 @@ pub struct WindowInfo {
     pub app: AppId,
     /// Title, if the OS exposes it.
     pub title: String,
+    /// Bounds in global OS coordinates.
+    pub bounds: Bounds,
     /// Display it is mostly on.
     pub display: DisplayId,
     /// True when it has keyboard focus.
     pub focused: bool,
+    /// True when minimised.
+    pub minimized: bool,
 }
 
-/// One running or installed app.
+/// One running or installed app, as `apps.list` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppInfo {
     /// Provider's id.
@@ -160,29 +160,31 @@ pub struct AppInfo {
     pub name: String,
     /// True when running.
     pub running: bool,
+    /// True when frontmost.
+    pub focused: bool,
 }
 
-/// A captured image, held in memory only.
-#[derive(Clone, PartialEq, Eq)]
+/// A captured image, held in memory only, with how its pixels map to the OS.
+#[derive(Clone, PartialEq)]
 pub struct Frame {
-    /// Display the capture belongs to (for a window, the display it is on).
-    pub display: DisplayId,
-    /// Width in pixels.
-    pub width: u32,
-    /// Height in pixels.
-    pub height: u32,
-    /// Tightly packed RGBA8 rows.
-    pub rgba: Vec<u8>,
+    /// Encoded image format.
+    pub format: ImageFormat,
+    /// Encoded image bytes.
+    pub data: Vec<u8>,
+    /// How the image's pixels map to OS coordinates; also its size.
+    pub transform: CaptureTransform,
+    /// The cursor, in the image's pixels, when it is over the image.
+    pub cursor: Option<PixelPoint>,
 }
 
 impl fmt::Debug for Frame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Pixels can show anything on screen; never print them.
         f.debug_struct("Frame")
-            .field("display", &self.display)
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("rgba", &format_args!("[{} bytes]", self.rgba.len()))
+            .field("format", &self.format)
+            .field("data", &format_args!("[{} bytes]", self.data.len()))
+            .field("transform", &self.transform)
+            .field("cursor", &self.cursor)
             .finish()
     }
 }
@@ -190,8 +192,16 @@ impl fmt::Debug for Frame {
 /// What a successful action returns.
 #[derive(Clone, PartialEq)]
 pub enum ActionOutput {
-    /// Captures, one per display for a screen capture.
-    Frames(Vec<Frame>),
+    /// What a provider returns for `screen.capture`. The session records it and returns
+    /// [`ActionOutput::Capture`] instead.
+    Frame(Frame),
+    /// A recorded capture: its id, which pointer actions name, and the image.
+    Capture {
+        /// The id pointer actions use.
+        capture_id: CaptureId,
+        /// The image.
+        frame: Frame,
+    },
     /// Displays.
     Displays(Vec<DisplayInfo>),
     /// Windows.
@@ -207,7 +217,12 @@ pub enum ActionOutput {
 impl fmt::Debug for ActionOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Frames(v) => f.debug_tuple("Frames").field(v).finish(),
+            Self::Frame(v) => f.debug_tuple("Frame").field(v).finish(),
+            Self::Capture { capture_id, frame } => f
+                .debug_struct("Capture")
+                .field("capture_id", capture_id)
+                .field("frame", frame)
+                .finish(),
             Self::Displays(v) => f.debug_tuple("Displays").field(v).finish(),
             Self::Windows(v) => write!(f, "Windows([{} windows])", v.len()),
             Self::Apps(v) => write!(f, "Apps([{} apps])", v.len()),
@@ -217,22 +232,31 @@ impl fmt::Debug for ActionOutput {
     }
 }
 
-/// PROPOSAL: an OS provider. The broker owns every authority, scope and stop check; a
-/// provider only carries out an action it is handed, on the OS's public, consented APIs.
+/// An OS provider. The broker owns every authority, scope and stop check; a provider only
+/// carries out an action it is handed, on the OS's public, consented APIs.
 ///
-/// A provider must never drive the lock screen, secure input or a permission prompt: it
-/// returns [`ProviderError::ScreenLocked`] or [`ProviderError::SecureInput`] instead. It
-/// must leave no key or button held when an action returns, and [`DesktopProvider::release_all`]
-/// must release anything still held, from any state.
+/// A provider must never drive the lock screen, secure input or an OS permission prompt:
+/// it returns [`ProviderError::ScreenLocked`], [`ProviderError::SecureInput`] or
+/// [`ProviderError::PermissionPrompt`] instead. It must leave no key or button held when an
+/// action returns, and [`DesktopProvider::release_all`] must release anything still held,
+/// from any state.
 pub trait DesktopProvider {
     /// What this provider is and supports.
     fn info(&self) -> ProviderInfo;
 
-    /// Checks permissions, lock state and secure input before an action, with no effect.
+    /// Checks permissions, lock state, secure input and permission prompts before an
+    /// action, with no effect.
     fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError>;
 
-    /// Carries out the action.
-    fn perform(&mut self, action: &DesktopAction) -> Result<ActionOutput, ProviderError>;
+    /// Carries out the action. For a pointer action, `points` are its capture coordinates
+    /// already mapped to OS coordinates, in argument order (one point for move, click and
+    /// scroll; `from` then `to` for a drag); for every other action it is empty. A capture
+    /// returns [`ActionOutput::Frame`].
+    fn perform(
+        &mut self,
+        action: &DesktopAction,
+        points: &[OsPoint],
+    ) -> Result<ActionOutput, ProviderError>;
 
     /// Releases every key and button the provider may hold. Safe to call at any time and
     /// more than once.
@@ -242,85 +266,60 @@ pub trait DesktopProvider {
     /// provider's own input; `None` when the provider cannot tell (see
     /// [`ProviderInfo::takeover`]).
     fn ms_since_human_input(&mut self) -> Option<u64>;
+
+    /// What `target` (`screen`, `display:<id>` or `window:<id>`) is on the desktop right
+    /// now, with a window's owning app. Anything else, or a target that does not exist, is
+    /// [`dewee_device_broker::Resolved::Missing`].
+    fn resolve(&self, target: &TargetId) -> TargetState;
+
+    /// A number that changes whenever displays are added, removed, moved or rescaled.
+    /// Captures taken under an earlier value are stale.
+    fn display_generation(&self) -> u64;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn display(scale: f64) -> DisplayInfo {
-        DisplayInfo {
-            id: DisplayId::new("d1").unwrap(),
-            origin_x: 100.0,
-            origin_y: -50.0,
-            width_px: 2880,
-            height_px: 1800,
-            scale,
-            primary: false,
+    #[test]
+    fn error_codes_follow_the_contract_and_only_a_started_failure_is_uncertain() {
+        use FailureCode as F;
+        let cases = [
+            (
+                ProviderError::OsPermissionMissing(Permission::ScreenRecording),
+                F::OsPermissionMissing,
+            ),
+            (ProviderError::ScreenLocked, F::ScreenLocked),
+            (ProviderError::SecureInput, F::SecureInput),
+            (ProviderError::PermissionPrompt, F::TargetUnavailable),
+            (
+                ProviderError::UnsupportedEnvironment,
+                F::UnsupportedEnvironment,
+            ),
+            (ProviderError::UnsupportedAction, F::UnsupportedEnvironment),
+            (ProviderError::TargetGone, F::TargetUnavailable),
+            (ProviderError::FailedAfterStart, F::ProviderFailed),
+        ];
+        for (err, code) in cases {
+            assert_eq!(err.code(), code, "{err:?}");
+            assert_eq!(err.effect_possible(), code == F::ProviderFailed);
         }
-    }
-
-    fn at(x: i64, y: i64) -> Point {
-        Point {
-            display: DisplayId::new("d1").unwrap(),
-            x,
-            y,
-        }
-    }
-
-    #[test]
-    fn hidpi_pixels_map_to_points_on_the_right_display() {
-        let d = display(2.0);
-        assert_eq!(d.to_os(&at(0, 0)), Some((100.0, -50.0)));
-        assert_eq!(
-            d.to_os(&at(2879, 1799)),
-            Some((100.0 + 1439.5, -50.0 + 899.5))
-        );
-        assert_eq!(display(1.0).to_os(&at(10, 20)), Some((110.0, -30.0)));
-        assert_eq!(display(1.5).to_os(&at(30, 30)), Some((120.0, -30.0)));
-    }
-
-    #[test]
-    fn points_outside_or_on_another_display_do_not_map() {
-        let d = display(2.0);
-        assert_eq!(d.to_os(&at(2880, 0)), None);
-        assert_eq!(d.to_os(&at(0, 1800)), None);
-        let other = Point {
-            display: DisplayId::new("d2").unwrap(),
-            x: 1,
-            y: 1,
-        };
-        assert_eq!(d.to_os(&other), None);
-        assert_eq!(display(0.0).to_os(&at(1, 1)), None);
-        assert_eq!(display(f64::NAN).to_os(&at(1, 1)), None);
-    }
-
-    #[test]
-    fn error_codes_are_explained_and_only_a_started_failure_is_uncertain() {
-        assert_eq!(
-            ProviderError::PermissionMissing(Permission::ScreenRecording).code(),
-            FailureCode::PermissionMissing
-        );
-        assert_eq!(
-            ProviderError::ScreenLocked.code(),
-            FailureCode::ScreenLocked
-        );
-        assert_eq!(ProviderError::SecureInput.code(), FailureCode::SecureInput);
-        assert_eq!(
-            ProviderError::UnsupportedCompositor.code(),
-            FailureCode::UnsupportedCompositor
-        );
-        assert!(ProviderError::FailedAfterStart.effect_possible());
-        assert!(!ProviderError::TargetGone.effect_possible());
     }
 
     #[test]
     fn debug_never_prints_pixels_or_clipboard_text() {
         let f = Frame {
-            display: DisplayId::new("d1").unwrap(),
-            width: 1,
-            height: 1,
-            rgba: vec![1, 2, 3, 4],
+            format: ImageFormat::Png,
+            data: vec![1, 2, 3, 4],
+            transform: CaptureTransform {
+                display: None,
+                origin_x: 0.0,
+                origin_y: 0.0,
+                scale: 1.0,
+                width: 1,
+                height: 1,
+            },
+            cursor: None,
         };
         assert!(format!("{f:?}").contains("[4 bytes]"));
         let t = format!("{:?}", ActionOutput::Text("secret".into()));
