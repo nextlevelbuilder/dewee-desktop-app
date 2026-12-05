@@ -45,7 +45,7 @@ pub use capture::{
 };
 pub use command::{check_command, parse_desktop_command};
 #[cfg(any(test, feature = "fake"))]
-pub use fake::{FakeProvider, Held};
+pub use fake::{FakeProvider, Held, FAKE_TYPE_CHUNK};
 pub use grant_create::{
     parse_grant_create, GrantCreate, MAX_CONSENT_ID_LEN, MAX_CONTROL_GRANT_TTL_SECONDS,
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
@@ -56,8 +56,8 @@ pub use grant_request::{
 };
 pub use plain_text::{is_plain_text, is_refused_in_plain_text};
 pub use provider::{
-    ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, Frame, Permission, ProviderError,
-    ProviderInfo, TakeoverSupport, WindowInfo,
+    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo,
+    FocusConstraint, Frame, Permission, ProviderError, ProviderInfo, TakeoverSupport, WindowInfo,
 };
 pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 

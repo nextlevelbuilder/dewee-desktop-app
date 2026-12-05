@@ -3,7 +3,7 @@
 use crate::action::{combine_risk, DesktopAction};
 use crate::capture::CaptureRegistry;
 use crate::command::check_command;
-use crate::provider::{ActionOutput, DesktopProvider, Frame, ProviderError};
+use crate::provider::{ActionOutput, DesktopProvider, FocusConstraint, Frame, ProviderError};
 use dewee_device_broker::{
     decide, execute_guarded, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
     ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
@@ -162,7 +162,9 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
 /// [`ControlSession::run`] is the only way to reach the provider. In order, it checks:
 /// that the device lane and the command's session, agent and resource lanes are running
 /// (admitting the command on them); enablement; the action table and the command's mode (a control action needs control
-/// access in the foreground); that the provider supports the action; that no other control
+/// access in the foreground); where its input may land, from its resource and target (a
+/// [`FocusConstraint`] the provider checks before every input event); that the provider
+/// supports the action; that no other control
 /// command is in flight on the installation (else the retryable `busy`); takeover; the
 /// provider's preflight (permissions, lock screen, secure input, permission prompts); that
 /// a pointer action's capture is live and its points lie in it; local policy with the
@@ -255,6 +257,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             return Err(FailureCode::CapabilityOff.into());
         }
         let action = check_command(cmd)?;
+        let focus = FocusConstraint::for_command(cmd)?;
         let provider = self.provider.get_mut();
         if !provider.info().actions.contains(&action.name()) {
             return Err(FailureCode::UnsupportedEnvironment.into());
@@ -316,7 +319,15 @@ impl<P: DesktopProvider> ControlSession<P> {
             &Desktop(cell),
             cmd,
             &ctx,
-            |_grant| perform(&mut *cell.borrow_mut(), &action, &points, &keep_going),
+            |_grant| {
+                perform(
+                    &mut *cell.borrow_mut(),
+                    &action,
+                    &points,
+                    &focus,
+                    &keep_going,
+                )
+            },
         )?;
         let output = outcome?;
         if action.uses_input() {
@@ -369,10 +380,11 @@ fn perform<P: DesktopProvider>(
     provider: &mut P,
     action: &DesktopAction,
     points: &[crate::capture::OsPoint],
+    focus: &FocusConstraint,
     keep_going: &dyn Fn() -> Result<(), FailureCode>,
 ) -> Result<ActionOutput, RunError> {
     let result = provider
-        .perform(action, points)
+        .perform(action, points, focus)
         .map_err(provider_failure)
         .and_then(|output| match output {
             ActionOutput::Frame(frame) => {
