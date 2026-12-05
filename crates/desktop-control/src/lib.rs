@@ -13,6 +13,10 @@
 //!   them to OS coordinates through the transform recorded with that capture, and refuses
 //!   a stale capture with `capture_stale`.
 //! - [`DesktopProvider`]: what an OS provider implements, on public, consented OS APIs.
+//! - [`FittedResult`]: the only result message the device sends. Only
+//!   [`clipboard_read_result`], [`list_result`], [`fitted_result`] and
+//!   [`FittedResult::failed`] build one; they cut clipboard text and lists to fit one
+//!   message and check every result as the Gateway will.
 //! - [`ControlSession`]: the only path from a command to a provider. It applies
 //!   enablement (a beta against a non-production issuer, the `computer_use` server switch,
 //!   and on-device consent), local policy, takeover, the provider's preflight, and the
@@ -60,7 +64,7 @@ pub use provider::{
     ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, Frame, Permission, ProviderError,
     ProviderInfo, TakeoverSupport, WindowInfo,
 };
-pub use result_fit::{clipboard_read_output, list_output, FitError};
+pub use result_fit::{clipboard_read_result, fitted_result, list_result, FitError, FittedResult};
 pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 
 #[cfg(test)]
