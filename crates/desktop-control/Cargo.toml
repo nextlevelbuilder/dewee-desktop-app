@@ -1,0 +1,21 @@
+[package]
+name = "dewee-desktop-control"
+version = "0.0.0"
+description = "PROPOSAL: provider-neutral desktop action table, provider trait and control session for the Dewee Device Broker"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# An in-memory provider for tests and the host's own tests. Never a real desktop.
+fake = []
+
+[dependencies]
+dewee-device-protocol = { path = "../protocol" }
+dewee-device-broker = { path = "../device-broker" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

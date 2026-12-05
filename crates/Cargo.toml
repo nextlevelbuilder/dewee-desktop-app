@@ -3,7 +3,7 @@
 # upstream Dewee contracts these types stand in for do not exist yet.
 [workspace]
 resolver = "2"
-members = ["protocol", "device-broker"]
+members = ["protocol", "device-broker", "desktop-control"]
 
 [workspace.package]
 edition = "2021"

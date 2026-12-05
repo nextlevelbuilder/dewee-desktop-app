@@ -64,6 +64,18 @@ pub enum FailureCode {
     TargetUnavailable,
     /// The provider attempted the action and reported failure.
     ProviderFailed,
+    /// An OS permission the provider needs (for example Screen Recording or Accessibility) is not granted. The person grants it; nothing approves it automatically.
+    PermissionMissing,
+    /// The session is locked or not the active console session. The lock screen is never driven.
+    ScreenLocked,
+    /// Secure input, a permission prompt or another protected surface is in front. It is never driven.
+    SecureInput,
+    /// The display server or compositor offers no supported, consented path for this action.
+    UnsupportedCompositor,
+    /// The provider on this device does not support the action.
+    UnsupportedAction,
+    /// The person used the mouse or keyboard, so the session paused and needs fresh authority to resume.
+    TakenOver,
 }
 
 impl FailureCode {
@@ -93,6 +105,12 @@ impl FailureCode {
         Self::DeadlineExceeded,
         Self::TargetUnavailable,
         Self::ProviderFailed,
+        Self::PermissionMissing,
+        Self::ScreenLocked,
+        Self::SecureInput,
+        Self::UnsupportedCompositor,
+        Self::UnsupportedAction,
+        Self::TakenOver,
     ];
 
     /// The wire name.
@@ -122,6 +140,12 @@ impl FailureCode {
             Self::DeadlineExceeded => "deadline_exceeded",
             Self::TargetUnavailable => "target_unavailable",
             Self::ProviderFailed => "provider_failed",
+            Self::PermissionMissing => "permission_missing",
+            Self::ScreenLocked => "screen_locked",
+            Self::SecureInput => "secure_input",
+            Self::UnsupportedCompositor => "unsupported_compositor",
+            Self::UnsupportedAction => "unsupported_action",
+            Self::TakenOver => "taken_over",
         }
     }
 
@@ -173,6 +197,12 @@ mod tests {
                 "deadline_exceeded",
                 "target_unavailable",
                 "provider_failed",
+                "permission_missing",
+                "screen_locked",
+                "secure_input",
+                "unsupported_compositor",
+                "unsupported_action",
+                "taken_over",
             ]
         );
     }
