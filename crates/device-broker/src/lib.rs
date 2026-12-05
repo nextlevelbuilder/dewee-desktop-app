@@ -1,6 +1,6 @@
 //! The driver-independent authority core of the Dewee Device Broker (#16, ADR 0007):
 //! grants, lease generations, the recheck at the side effect, and local policy
-//! evaluation.
+//! evaluation with single-use approvals.
 //!
 //! The Dewee Gateway stays authoritative for tenant, identity, delegation, policy and
 //! grants. The broker checks again, locally, at the moment of every side effect, so a

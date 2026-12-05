@@ -1,8 +1,9 @@
 //! Governance: strict, session and adaptive modes, layered rules and trusted approvals.
 
 use dewee_device_protocol::{
-    ActionName, AgentId, DeviceId, FailureCode, PrincipalId, ResourceRef, TenantId,
+    ActionName, AgentId, CommandId, DeviceId, FailureCode, PrincipalId, ResourceRef, TenantId,
 };
+use std::collections::HashMap;
 use std::fmt;
 
 /// PROPOSAL: how much trusted approval a workspace asks for.
@@ -150,6 +151,8 @@ pub struct Policy {
 /// PROPOSAL: one request for an effect, in every governance dimension.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyRequest {
+    /// The command this request is for. An approval answers exactly one.
+    pub command_id: CommandId,
     /// Workspace.
     pub workspace: TenantId,
     /// Acting agent.
@@ -232,14 +235,17 @@ pub enum ApproverKind {
     Agent,
 }
 
-/// PROPOSAL: a trusted approval. It binds the exact request, the policy epoch and an
-/// expiry; it is revalidated at the effect, after any wait.
+/// A trusted approval. It answers one `command_id` and is used once (contract v1). It
+/// binds the exact request, the policy epoch and an expiry, and is revalidated at the
+/// effect, after any wait. A retry under a new `command_id` asks again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     /// Who approved.
     pub approver_id: PrincipalId,
     /// What kind of party approved.
     pub approver_kind: ApproverKind,
+    /// The one command it answers.
+    pub command_id: CommandId,
     /// Whether the approver passed explicit step-up.
     pub step_up: bool,
     /// Workspace approved for.
@@ -275,6 +281,8 @@ pub enum ApprovalError {
     Expired,
     /// The verdict needs step-up and the approval did not include it.
     StepUpRequired,
+    /// It was already used.
+    AlreadyUsed,
 }
 
 impl fmt::Display for ApprovalError {
@@ -286,6 +294,7 @@ impl fmt::Display for ApprovalError {
             Self::StaleEpoch => "policy changed since approval",
             Self::Expired => "approval expired",
             Self::StepUpRequired => "step-up required",
+            Self::AlreadyUsed => "approval already used",
         })
     }
 }
@@ -306,7 +315,8 @@ pub fn validate_approval(
     if approval.approver_id.as_str() == req.agent.as_str() {
         return Err(ApprovalError::SelfApproval);
     }
-    let same = approval.workspace == req.workspace
+    let same = approval.command_id == req.command_id
+        && approval.workspace == req.workspace
         && approval.agent == req.agent
         && approval.device == req.device
         && approval.resource == req.resource
@@ -327,24 +337,69 @@ pub fn validate_approval(
     Ok(())
 }
 
+/// The approvals this broker has used, by `command_id`, so none is used twice. An entry
+/// is kept until its approval expires; an expired approval is refused anyway.
+#[derive(Debug, Default)]
+pub struct UsedApprovals {
+    used: HashMap<CommandId, u64>,
+}
+
+impl UsedApprovals {
+    /// None used yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records `approval` as used at `now_ms`. Fails when it was used before.
+    fn consume(&mut self, approval: &Approval, now_ms: u64) -> Result<(), ApprovalError> {
+        self.used.retain(|_, expires| *expires > now_ms);
+        if self.used.contains_key(&approval.command_id) {
+            return Err(ApprovalError::AlreadyUsed);
+        }
+        self.used
+            .insert(approval.command_id.clone(), approval.expires_at_ms);
+        Ok(())
+    }
+}
+
+/// Proof that policy allowed one command, made only by [`decide`]. The side-effect path
+/// takes it by value and checks that it names the command it runs, so an effect cannot
+/// run without a decision for that exact command, and one decision runs one effect.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PolicyPass {
+    command_id: CommandId,
+}
+
+impl PolicyPass {
+    /// The command the decision was for.
+    pub fn command_id(&self) -> &CommandId {
+        &self.command_id
+    }
+}
+
 /// Decides whether `req` may proceed now: allowed by policy, or needing approval and
-/// carrying a valid one. Deny is final whatever the approval.
+/// carrying a valid one that has not been used. A valid approval is used up here. Deny is
+/// final whatever the approval.
 pub fn decide(
     policy: &Policy,
     req: &PolicyRequest,
     approval: Option<&Approval>,
+    used: &mut UsedApprovals,
     now_ms: u64,
-) -> Result<(), FailureCode> {
+) -> Result<PolicyPass, FailureCode> {
     match evaluate(policy, req) {
-        Verdict::Allow => Ok(()),
-        Verdict::Deny => Err(FailureCode::PolicyDenied),
+        Verdict::Allow => {}
+        Verdict::Deny => return Err(FailureCode::PolicyDenied),
         verdict @ (Verdict::Ask | Verdict::StepUp) => {
-            approval.ok_or(FailureCode::ApprovalRequired).and_then(|a| {
-                validate_approval(a, req, verdict, policy.epoch, now_ms)
-                    .map_err(|_| FailureCode::ApprovalRequired)
-            })
+            let a = approval.ok_or(FailureCode::ApprovalRequired)?;
+            validate_approval(a, req, verdict, policy.epoch, now_ms)
+                .and_then(|()| used.consume(a, now_ms))
+                .map_err(|_| FailureCode::ApprovalRequired)?;
         }
     }
+    Ok(PolicyPass {
+        command_id: req.command_id.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -355,6 +410,7 @@ mod tests {
 
     fn req(risk: Risk) -> PolicyRequest {
         PolicyRequest {
+            command_id: CommandId::new("cmd-1").unwrap(),
             workspace: TenantId::new("ws-1").unwrap(),
             agent: AgentId::new("agent-1").unwrap(),
             device: DeviceId::new("dev-1").unwrap(),
@@ -381,6 +437,7 @@ mod tests {
         Approval {
             approver_id: PrincipalId::new("user-1").unwrap(),
             approver_kind: ApproverKind::Human,
+            command_id: r.command_id.clone(),
             step_up: false,
             workspace: r.workspace.clone(),
             agent: r.agent.clone(),
@@ -512,7 +569,13 @@ mod tests {
     fn unknown_policy_denies() {
         assert_eq!(evaluate(&Policy::default(), &req(Risk::Low)), Verdict::Deny);
         assert_eq!(
-            decide(&Policy::default(), &req(Risk::Low), None, NOW),
+            decide(
+                &Policy::default(),
+                &req(Risk::Low),
+                None,
+                &mut UsedApprovals::new(),
+                NOW
+            ),
             Err(FailureCode::PolicyDenied)
         );
     }
@@ -678,17 +741,40 @@ mod tests {
     #[test]
     fn decide_happy_paths() {
         let p = policy(vec![mode(GovernanceMode::Adaptive)]);
-        assert_eq!(decide(&p, &req(Risk::Low), None, NOW), Ok(()));
+        assert_eq!(
+            decide(&p, &req(Risk::Low), None, &mut UsedApprovals::new(), NOW).map(drop),
+            Ok(())
+        );
         let high = req(Risk::High);
         assert_eq!(
-            decide(&p, &high, None, NOW),
+            decide(&p, &high, None, &mut UsedApprovals::new(), NOW),
             Err(FailureCode::ApprovalRequired)
         );
-        assert_eq!(decide(&p, &high, Some(&approval(&high)), NOW), Ok(()));
+        assert_eq!(
+            decide(
+                &p,
+                &high,
+                Some(&approval(&high)),
+                &mut UsedApprovals::new(),
+                NOW
+            )
+            .map(drop),
+            Ok(())
+        );
         let critical = req(Risk::Critical);
         let mut stepped = approval(&critical);
         stepped.step_up = true;
-        assert_eq!(decide(&p, &critical, Some(&stepped), NOW), Ok(()));
+        assert_eq!(
+            decide(
+                &p,
+                &critical,
+                Some(&stepped),
+                &mut UsedApprovals::new(),
+                NOW
+            )
+            .map(drop),
+            Ok(())
+        );
     }
 
     #[test]
@@ -698,7 +784,7 @@ mod tests {
         let mut a = approval(&r);
         a.step_up = true;
         assert_eq!(
-            decide(&p, &r, Some(&a), NOW),
+            decide(&p, &r, Some(&a), &mut UsedApprovals::new(), NOW),
             Err(FailureCode::PolicyDenied)
         );
     }
@@ -741,6 +827,10 @@ mod tests {
                 ApprovalError::WrongSubject,
                 Box::new(|a| a.params_digest = "digest-2".into()),
             ),
+            (
+                ApprovalError::WrongSubject,
+                Box::new(|a| a.command_id = CommandId::new("cmd-2").unwrap()),
+            ),
             (ApprovalError::StaleEpoch, Box::new(|a| a.policy_epoch = 6)),
             (ApprovalError::Expired, Box::new(|a| a.expires_at_ms = NOW)),
         ];
@@ -750,7 +840,7 @@ mod tests {
             assert_eq!(validate_approval(&a, &r, v, 7, NOW), Err(want), "{want}");
             let p = policy(vec![mode(GovernanceMode::Adaptive)]);
             assert_eq!(
-                decide(&p, &r, Some(&a), NOW),
+                decide(&p, &r, Some(&a), &mut UsedApprovals::new(), NOW),
                 Err(FailureCode::ApprovalRequired)
             );
         }
@@ -765,15 +855,72 @@ mod tests {
         let p = policy(vec![mode(GovernanceMode::Strict)]);
         let r = req(Risk::Medium);
         let a = approval(&r);
-        assert_eq!(decide(&p, &r, Some(&a), NOW), Ok(()));
         assert_eq!(
-            decide(&p, &r, Some(&a), a.expires_at_ms),
+            decide(&p, &r, Some(&a), &mut UsedApprovals::new(), NOW).map(drop),
+            Ok(())
+        );
+        assert_eq!(
+            decide(&p, &r, Some(&a), &mut UsedApprovals::new(), a.expires_at_ms),
             Err(FailureCode::ApprovalRequired)
         );
         let moved = Policy { epoch: 8, ..p };
         assert_eq!(
-            decide(&moved, &r, Some(&a), NOW),
+            decide(&moved, &r, Some(&a), &mut UsedApprovals::new(), NOW),
             Err(FailureCode::ApprovalRequired)
         );
+    }
+
+    #[test]
+    fn an_approval_is_used_once_and_answers_one_command() {
+        let p = policy(vec![mode(GovernanceMode::Strict)]);
+        let r = req(Risk::Medium);
+        let a = approval(&r);
+        let mut used = UsedApprovals::new();
+        let pass = decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        assert_eq!(pass.command_id(), &r.command_id);
+        assert_eq!(
+            decide(&p, &r, Some(&a), &mut used, NOW + 1),
+            Err(FailureCode::ApprovalRequired),
+            "a second use is refused"
+        );
+        // A retry under a new command id asks again; the old approval does not cover it.
+        let mut retry = r.clone();
+        retry.command_id = CommandId::new("cmd-2").unwrap();
+        assert_eq!(
+            decide(&p, &retry, Some(&a), &mut used, NOW + 1),
+            Err(FailureCode::ApprovalRequired)
+        );
+        let fresh = approval(&retry);
+        assert!(decide(&p, &retry, Some(&fresh), &mut used, NOW + 1).is_ok());
+        // A refused approval is not used up.
+        let mut other = r.clone();
+        other.command_id = CommandId::new("cmd-3").unwrap();
+        let mut stale = approval(&other);
+        stale.policy_epoch = 6;
+        assert!(decide(&p, &other, Some(&stale), &mut used, NOW).is_err());
+        assert!(decide(&p, &other, Some(&approval(&other)), &mut used, NOW).is_ok());
+    }
+
+    #[test]
+    fn used_approvals_are_forgotten_once_they_expire() {
+        let p = policy(vec![mode(GovernanceMode::Strict)]);
+        let r = req(Risk::Medium);
+        let a = approval(&r);
+        let mut used = UsedApprovals::new();
+        decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        let mut later = r.clone();
+        later.command_id = CommandId::new("cmd-9").unwrap();
+        let mut b = approval(&later);
+        b.expires_at_ms = a.expires_at_ms + 60_000;
+        decide(&p, &later, Some(&b), &mut used, a.expires_at_ms).unwrap();
+        assert_eq!(used.used.len(), 1, "the expired entry was pruned");
+    }
+
+    #[test]
+    fn an_allowed_request_gets_a_pass_for_its_command() {
+        let p = policy(vec![mode(GovernanceMode::Adaptive)]);
+        let r = req(Risk::Low);
+        let pass = decide(&p, &r, None, &mut UsedApprovals::new(), NOW).unwrap();
+        assert_eq!(pass.command_id().as_str(), "cmd-1");
     }
 }
