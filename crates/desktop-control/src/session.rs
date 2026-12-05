@@ -248,9 +248,10 @@ impl<P: DesktopProvider> ControlSession<P> {
                     .record(frame.transform.clone(), now, generation);
                 Ok(ActionOutput::Capture { capture_id, frame })
             }
-            // A capture must come back as a frame; anything else is a provider fault.
+            // A capture must come back as a frame. Anything else is a provider fault after
+            // the provider ran, so the outcome is unknown.
             (DesktopAction::Capture { .. }, _) | (_, ActionOutput::Frame(_)) => {
-                Err(FailureCode::ProviderFailed.into())
+                Err(RunError::OutcomeUnknown)
             }
             (_, output) => Ok(output),
         }

@@ -762,6 +762,8 @@ fn security_layer_key_combinations_are_denied() {
         &["cmd", "alt", "delete"],
         &["super", "l"],
         &["cmd", "ctrl", "q"],
+        &["fn", "ctrl", "alt", "delete"],
+        &["super", "cmd", "alt", "escape"],
     ] {
         assert_eq!(
             env.run(&mut s, &key(combo)),

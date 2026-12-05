@@ -422,11 +422,18 @@ impl KeyCombo {
     /// attention sequence, locking the session, logging out, force quit or leaving the
     /// graphical session. They are restricted (always denied), because the lock screen and
     /// secure surfaces are never driven. The check covers every OS, so the floor does not
-    /// depend on which provider runs.
+    /// depend on which provider runs. A modifier with no key on an OS is left out of that
+    /// OS's check rather than skipping it, so adding `fn` or `super` never lowers the floor.
     pub fn is_restricted(&self) -> bool {
         Os::ALL.iter().any(|os| {
-            self.os_modifiers(*os)
-                .is_some_and(|mods| restricted_on(*os, &mods, self.key))
+            let mut mods: Vec<OsModifier> = self
+                .modifiers
+                .iter()
+                .filter_map(|m| os_modifier(*m, *os))
+                .collect();
+            mods.sort();
+            mods.dedup();
+            restricted_on(*os, &mods, self.key)
         })
     }
 }
@@ -1319,6 +1326,10 @@ mod tests {
             &["super", "l"],
             &["ctrl", "alt", "l"],
             &["ctrl", "alt", "f2"],
+            // An unmappable modifier does not hide the combination on that OS.
+            &["fn", "ctrl", "alt", "delete"],
+            &["super", "cmd", "ctrl", "q"],
+            &["super", "cmd", "alt", "escape"],
         ] {
             assert_eq!(floor(restricted), Risk::Restricted, "{restricted:?}");
         }
