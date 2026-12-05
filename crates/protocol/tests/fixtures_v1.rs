@@ -85,7 +85,8 @@ fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
     let fixtures: Vec<&String> = names
         .iter()
         .filter(|f| {
-            (f.starts_with("invalid.") || f.starts_with("refused.")) && !f.ends_with(".expect.json")
+            (f.starts_with("invalid.command.") || f.starts_with("refused.command."))
+                && !f.ends_with(".expect.json")
         })
         .collect();
     assert_eq!(fixtures.len(), 6);
@@ -117,6 +118,27 @@ fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
         envelope_checked, 2,
         "unsupported_version and deadline_window_too_long"
     );
+}
+
+#[test]
+fn every_refusal_fixture_is_covered_by_a_check() {
+    // Commands are checked above. Grant-creation requests are refused when the device
+    // creates the grant; the broker's contract test checks them.
+    let names = files();
+    for name in &names {
+        let refusal = name.starts_with("invalid.") || name.starts_with("refused.");
+        if !refusal || name.ends_with(".expect.json") {
+            continue;
+        }
+        assert!(
+            name.starts_with("invalid.command.")
+                || name.starts_with("refused.command.")
+                || name.starts_with("invalid.request.computer.grant.create."),
+            "{name}: no check covers this kind of refusal"
+        );
+        let sidecar = name.replace(".json", ".expect.json");
+        assert!(names.contains(&sidecar), "{name}: no sidecar");
+    }
 }
 
 #[test]
