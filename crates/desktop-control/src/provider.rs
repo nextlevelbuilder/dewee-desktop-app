@@ -18,6 +18,14 @@ use std::fmt;
 /// - otherwise (`desktop:<device>`, the whole computer): any window on this device, or
 ///   none.
 ///
+/// The pointer check must hit-test the OS's full on-screen window list, every layer
+/// included: overlays, panels, menus, the Dock and system UI, not only the windows
+/// `windows.list` reports. When the topmost window under the point cannot be identified
+/// (its owner is unknown, or the list cannot be read), the provider treats it as no
+/// allowed window, so a `window:` or `app:` constraint refuses. A click or key with
+/// modifiers also sends key events, so the window with keyboard focus is checked before
+/// each modifier, as for any key.
+///
 /// `apps.open`, `apps.focus` and `windows.focus` must name an app or window it allows.
 ///
 /// When the check fails before any input was sent, the action fails with
@@ -80,6 +88,9 @@ impl FocusConstraint {
 /// The topmost window containing `at`, from `windows` listed frontmost first; minimised
 /// windows are skipped. A window's bounds include its left and top edges, not its right
 /// and bottom ones.
+///
+/// `windows` must be the OS's full on-screen list across every layer (see
+/// [`FocusConstraint`]); a window left out would let input reach whatever lies below it.
 pub fn topmost_window_at(windows: &[WindowInfo], at: OsPoint) -> Option<&WindowInfo> {
     windows.iter().find(|w| {
         let b = w.bounds;

@@ -271,8 +271,16 @@ impl FakeProvider {
         Ok(())
     }
 
-    fn press_modifiers(&mut self, modifiers: &[Modifier]) -> Result<(), ProviderError> {
-        for m in modifiers {
+    /// Presses each modifier, checking keyboard focus before each one; `started` says
+    /// whether input was already sent.
+    fn press_modifiers(
+        &mut self,
+        focus: &FocusConstraint,
+        modifiers: &[Modifier],
+        started: bool,
+    ) -> Result<(), ProviderError> {
+        for (i, m) in modifiers.iter().enumerate() {
+            self.check_focus(focus, started || i > 0)?;
             self.press(Held::Key(format!("{m:?}")))?;
             self.sent();
         }
@@ -431,9 +439,12 @@ impl DesktopProvider for FakeProvider {
                 button, modifiers, ..
             } => {
                 self.check_point(focus, points.first(), false)?;
+                if !modifiers.is_empty() {
+                    self.check_focus(focus, false)?;
+                }
                 self.move_to(points.first())?;
                 self.sent();
-                self.press_modifiers(modifiers)?;
+                self.press_modifiers(focus, modifiers, true)?;
                 self.check_point(focus, points.first(), true)?;
                 self.press(Held::Button(button_name(*button)))?;
                 self.sent();
@@ -469,7 +480,7 @@ impl DesktopProvider for FakeProvider {
             }
             DesktopAction::KeyPress { combo } => {
                 self.check_focus(focus, false)?;
-                self.press_modifiers(&combo.modifiers)?;
+                self.press_modifiers(focus, &combo.modifiers, false)?;
                 if let Some(key) = combo.key {
                     self.check_focus(focus, !combo.modifiers.is_empty())?;
                     if let Key::Char(c) = key {
