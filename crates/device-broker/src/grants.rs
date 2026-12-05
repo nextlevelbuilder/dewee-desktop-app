@@ -351,10 +351,12 @@ impl GrantStore {
     /// changes nothing when they pass.
     ///
     /// A stopped device, session, agent or resource lane stays stopped for the life of
-    /// the store: a grant for it is accepted but can never be admitted. Opening a new lane
-    /// after fresh consent needs proof that the grant was issued after the stop, which the
-    /// broker cannot derive from its own lease counter; that waits for the trusted consent
-    /// window and a stop report the Gateway issues new generations above.
+    /// the store: a grant for it is accepted but can never be admitted. The broker cannot
+    /// tell from its own lease counter that a grant was issued after the stop. Reopening a
+    /// stopped agent or resource lane lands before the first provider: the trusted consent
+    /// window mints a `consent_id` (a random nonce recorded locally with a monotonic time),
+    /// the device's grant creation carries it, and only a grant whose `consent_id` this
+    /// device minted after the stop opens a new lane.
     pub fn insert(&mut self, grant: Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
         grant.validate(ctx.now_ms)?;
         if self.revoked.contains(&grant.grant_id) {

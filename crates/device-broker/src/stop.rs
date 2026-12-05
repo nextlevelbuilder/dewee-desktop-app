@@ -59,8 +59,9 @@ pub struct LaneTicket {
 /// remote message can restart a stopped lane. Work resumes only on a new lane, under new
 /// grants. Pause is separate: [`StopLane::resume`] clears it, and it must be called only
 /// from the trusted local UI, never from the relay or an agent. Resuming advances the lane
-/// epoch, so commands admitted before the pause never run after it; they must be issued
-/// again and pass every check with fresh authority.
+/// epoch, so commands admitted before the pause never run after it; they must be admitted
+/// again and pass every lane and grant check again. A policy pass is not bound to the
+/// admission yet, so the caller must ask policy again too (see [`execute_guarded`]).
 #[derive(Debug)]
 pub struct StopLane {
     id: u64,
@@ -271,7 +272,7 @@ mod tests {
     use crate::policy::{
         decide, GovernanceMode, Policy, PolicyLayer, PolicyRequest, Risk, UsedApprovals,
     };
-    use dewee_device_protocol::{ActionName, CommandId, ResourceRef};
+    use dewee_device_protocol::{ActionName, CommandId, GrantId, ResourceRef};
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
@@ -427,6 +428,38 @@ mod tests {
             assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
             assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
             assert_eq!(s.device_lane().state(), LaneState::Running);
+        }
+    }
+
+    #[test]
+    fn a_stopped_lane_stays_stopped_when_a_new_grant_arrives() {
+        type Lane = fn(&GrantStore) -> Arc<StopLane>;
+        let lanes: [(&str, Lane); 4] = [
+            ("device", |s| Arc::clone(s.device_lane())),
+            ("session", session),
+            ("agent", |s| {
+                Arc::clone(s.agent_lane(&command().agent_id).unwrap())
+            }),
+            ("resource", |s| {
+                Arc::clone(s.resource_lane(&command().resource).unwrap())
+            }),
+        ];
+        for (what, lane) in lanes {
+            let mut s = store();
+            let in_flight = s.admit(&command()).unwrap();
+            lane(&s).stop();
+            let mut fresh = grant();
+            fresh.grant_id = GrantId::new("grant-2").unwrap();
+            s.insert(fresh.clone(), &context()).unwrap();
+            assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
+            let mut cmd = command();
+            cmd.grant_id = fresh.grant_id;
+            assert_eq!(s.admit(&cmd), Err(FailureCode::Stopped), "{what}");
+            assert_eq!(
+                run(&s, in_flight),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
         }
     }
 
