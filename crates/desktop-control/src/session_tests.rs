@@ -1941,3 +1941,50 @@ fn a_modifier_click_stops_when_focus_moves_after_the_pointer_moved() {
     assert_eq!(p.input_events, 1);
     assert!(p.held.is_empty());
 }
+
+#[test]
+fn a_click_on_another_window_of_the_same_app_is_refused_under_a_window_target() {
+    let env = Env::new();
+    let mut fake = FakeProvider::default();
+    // The app's first window lies over part of its second one.
+    let first = fake
+        .windows
+        .iter()
+        .position(|w| w.id.as_str() == "fixture-1")
+        .unwrap();
+    let mut on_top = fake.windows.remove(first);
+    on_top.bounds = crate::Bounds {
+        x: 1600,
+        y: 100,
+        width: 200,
+        height: 200,
+    };
+    on_top.display = DisplayId::new("side").unwrap();
+    fake.windows.insert(0, on_top);
+    let mut s = ControlSession::new(fake, ON);
+    let capture = match env.run(
+        &mut s,
+        &nav_on(
+            "window:fixture-2",
+            "screen.capture",
+            json!({"target": "window", "window_id": "fixture-2"}),
+        ),
+    ) {
+        Ok(ActionOutput::Capture { capture_id, .. }) => capture_id,
+        other => panic!("expected a capture, got {other:?}"),
+    };
+    let click = |x: i64, y: i64| {
+        nav_on(
+            "window:fixture-2",
+            "pointer.click",
+            json!({"capture_id": capture.as_str(), "x": x, "y": y, "button": "left", "count": 1}),
+        )
+    };
+    // OS (1640, 150) is on fixture-1: the same app, but not the target window.
+    let r = env.run(&mut s, &click(100, 100));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::TargetUnavailable)));
+    assert_eq!(s.provider().input_events, 0);
+    // OS (1550, 60) is on fixture-2 itself.
+    env.run(&mut s, &click(10, 10)).unwrap();
+    assert_eq!(s.provider().cursor, (1550.0, 60.0));
+}
