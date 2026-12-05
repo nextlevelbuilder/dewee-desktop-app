@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.click_modifier_not_modifier.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

@@ -1,12 +1,30 @@
 //! The independent local stop lane.
 
 use crate::grants::{AuthorityContext, Grant, GrantStore, TargetState};
+use crate::journal::{JournalLink, JournalRecord, LaneScope, PersistedLane};
 use crate::policy::PolicyPass;
-use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
+use dewee_device_protocol::{params_digest, CommandEnvelope, FailureCode, TargetId};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Source of lane ids, unique within the process.
 static NEXT_LANE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Orders stops and consents within the process: every stop takes the next mark, and a
+/// consent records the latest mark when it is minted, so a consent minted after a stop is
+/// known to be after it.
+static STOP_CLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// The latest stop mark. A consent minted now records it.
+pub(crate) fn stop_clock() -> u64 {
+    STOP_CLOCK.load(Ordering::SeqCst)
+}
+
+/// Moves the stop clock to at least `mark`, a mark saved before a restart, so every stop
+/// and consent from now on is later than it.
+pub(crate) fn restore_stop_clock(mark: u64) {
+    STOP_CLOCK.fetch_max(mark, Ordering::SeqCst);
+}
 
 /// Where a stop lane stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,7 +33,8 @@ pub enum LaneState {
     Running,
     /// Nothing dispatches until a trusted local resume.
     Paused,
-    /// Nothing dispatches again on this lane. Terminal.
+    /// Nothing dispatches on this lane. Only a grant the person consented to on this device
+    /// after the latest stop reopens it, and never the device lane.
     Stopped,
 }
 
@@ -55,17 +74,32 @@ pub struct LaneTicket {
 /// further dispatch; it does not undo effects that already ran, and releasing held input
 /// belongs to the provider, which this crate does not include.
 ///
-/// Stopped is terminal: there is no operation that clears it, so neither an agent nor a
-/// remote message can restart a stopped lane. Work resumes only on a new lane, under new
-/// grants. Pause is separate: [`StopLane::resume`] clears it, and it must be called only
-/// from the trusted local UI, never from the relay or an agent. Resuming advances the lane
+/// No public operation clears a stop, so neither an agent nor a remote message can restart
+/// a stopped lane. In a [`crate::GrantStore`] only a grant whose consent the person gave
+/// on this device after the latest stop reopens it, in place (see
+/// [`crate::GrantStore::insert`]): every handle to the lane keeps stopping the
+/// live lane, and a command admitted before the stop stays refused as stopped. The device
+/// lane is never reopened.
+///
+/// Pause is separate: [`StopLane::resume`] clears it, and it must be called only from the
+/// trusted local UI, never from the relay or an agent. Resuming advances the lane
 /// epoch, so commands admitted before the pause never run after it; they must be admitted
-/// again and pass every lane and grant check again. A policy pass is not bound to the
-/// admission yet, so the caller must ask policy again too (see [`execute_guarded`]).
+/// again, ask policy again and pass every lane and grant check again: a policy pass
+/// carries the admission it was decided under (see [`execute_guarded`]).
 #[derive(Debug)]
 pub struct StopLane {
     id: u64,
     word: AtomicU64,
+    /// The mark of the latest stop; 0 until the first one. It is set before the lane
+    /// changes state, so whoever sees a stopped state also sees at least its mark.
+    stopped_at: AtomicU64,
+    /// The lane epoch the latest stop moved to, written before the state changes, so a
+    /// ticket from before it is reported as stopped rather than paused, also once the lane
+    /// is reopened.
+    stopped_epoch: AtomicU64,
+    /// Where a store with a journal records this lane's changes. A failed write poisons
+    /// the journal, and the store then refuses every command.
+    journal: Option<(Arc<JournalLink>, LaneScope)>,
 }
 
 impl Default for StopLane {
@@ -73,6 +107,9 @@ impl Default for StopLane {
         Self {
             id: NEXT_LANE_ID.fetch_add(1, Ordering::Relaxed),
             word: AtomicU64::new(pack(RUNNING, 0)),
+            stopped_at: AtomicU64::new(0),
+            stopped_epoch: AtomicU64::new(0),
+            journal: None,
         }
     }
 }
@@ -83,25 +120,151 @@ impl StopLane {
         Self::default()
     }
 
+    /// A lane of a store with a journal, in `state` with its latest stop at `mark`. Its
+    /// changes are recorded under `scope`.
+    pub(crate) fn journaled(
+        link: Arc<JournalLink>,
+        scope: LaneScope,
+        state: LaneState,
+        mark: u64,
+    ) -> Self {
+        let state = match state {
+            LaneState::Running => RUNNING,
+            LaneState::Paused => PAUSED,
+            LaneState::Stopped => STOPPED,
+        };
+        restore_stop_clock(mark);
+        Self {
+            word: AtomicU64::new(pack(state, 0)),
+            stopped_at: AtomicU64::new(mark),
+            journal: Some((link, scope)),
+            ..Self::default()
+        }
+    }
+
+    /// The mark of the latest stop; 0 if it never stopped.
+    pub(crate) fn stop_mark(&self) -> u64 {
+        self.stopped_at.load(Ordering::SeqCst)
+    }
+
+    /// True when the lane is stopped and its latest stop came no later than `clock`.
+    pub(crate) fn stopped_by(&self, clock: u64) -> bool {
+        let mark = self.stop_mark();
+        self.state() == LaneState::Stopped && mark != 0 && mark <= clock
+    }
+
+    /// Records the lane's state in the store's journal, if it has one. The change already
+    /// holds in memory; a write that fails poisons the journal. The state is read under the
+    /// journal's write lock, so the last record of the lane is its latest state.
+    ///
+    /// Recording after the change is safe for every change, not only the ones that block:
+    /// - a stop or pause blocks at once, before any write could;
+    /// - a reopen or resume lets commands run again, but if its record fails the journal is
+    ///   poisoned, and every command is refused until a compaction writes the running state.
+    ///   A restart before then loads the older, stopped or paused, record: a lost record of
+    ///   a reopen or resume only makes the next load stricter. The revocations a reopen
+    ///   depends on are recorded before it (see [`crate::GrantStore::insert`]).
+    fn record(&self) {
+        if let Some((link, scope)) = &self.journal {
+            // A failure is kept in the link, which refuses every later command.
+            let _ = link.append_with(|| self.persisted(scope.clone()));
+        }
+    }
+
+    /// The record of this lane's current state under `scope`.
+    pub(crate) fn persisted(&self, scope: LaneScope) -> JournalRecord {
+        let state = match self.state() {
+            LaneState::Running => PersistedLane::Running,
+            LaneState::Paused => PersistedLane::Paused,
+            LaneState::Stopped => PersistedLane::Stopped,
+        };
+        JournalRecord::Lane {
+            lane: scope,
+            state,
+            mark: self.stop_mark(),
+        }
+    }
+
     /// The current state.
     pub fn state(&self) -> LaneState {
         unpack(self.word.load(Ordering::SeqCst)).0
     }
 
-    /// Stops the lane. Idempotent; works in every state.
+    /// Stops the lane. Works in every state. Every stop, even of a stopped lane, takes a
+    /// new mark and advances the epoch, so a consent minted before the latest stop cannot
+    /// reopen the lane.
     pub fn stop(&self) {
-        self.transition(|state| (state != LaneState::Stopped).then_some(STOPPED));
+        // The mark first: a reopen that sees the state this stop sets also sees its mark.
+        let mark = STOP_CLOCK.fetch_add(1, Ordering::SeqCst) + 1;
+        self.stopped_at.fetch_max(mark, Ordering::SeqCst);
+        let mut word = self.word.load(Ordering::SeqCst);
+        loop {
+            let epoch = unpack(word).1.wrapping_add(1);
+            // The stop's epoch before the state, so a command that sees the lane changed
+            // since its admission is told `stopped`, never `paused`. If another change wins
+            // the race, the next try records a later epoch; a stop always lands.
+            self.stopped_epoch.fetch_max(epoch, Ordering::SeqCst);
+            match self.word.compare_exchange_weak(
+                word,
+                pack(STOPPED, epoch),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(current) => word = current,
+            }
+        }
+        // Dispatch is already refused; the record only makes the stop outlive a restart.
+        self.record();
+    }
+
+    /// Reopens the lane, at a new epoch, when it is stopped and its latest stop came no
+    /// later than `clock`, the stop mark a consent recorded when it was minted. Returns
+    /// whether it reopened. A stop racing with it either lands first and is seen, or lands
+    /// after and stops the reopened lane.
+    pub(crate) fn reopen_if_stopped_by(&self, clock: u64) -> bool {
+        let mut word = self.word.load(Ordering::SeqCst);
+        loop {
+            let (state, epoch) = unpack(word);
+            if state != LaneState::Stopped {
+                return false;
+            }
+            let mark = self.stopped_at.load(Ordering::SeqCst);
+            if mark == 0 || mark > clock {
+                return false;
+            }
+            match self.word.compare_exchange_weak(
+                word,
+                pack(RUNNING, epoch.wrapping_add(1)),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    self.record();
+                    return true;
+                }
+                Err(current) => word = current,
+            }
+        }
     }
 
     /// Pauses a running lane. Returns whether it changed.
     pub fn pause(&self) -> bool {
-        self.transition(|state| (state == LaneState::Running).then_some(PAUSED))
+        let changed = self.transition(|state| (state == LaneState::Running).then_some(PAUSED));
+        if changed {
+            self.record();
+        }
+        changed
     }
 
     /// Resumes a paused lane. Returns whether it changed; a stopped lane never resumes.
     /// Trusted local UI only.
     pub fn resume(&self) -> bool {
-        self.transition(|state| (state == LaneState::Paused).then_some(RUNNING))
+        let changed = self.transition(|state| (state == LaneState::Paused).then_some(RUNNING));
+        if changed {
+            self.record();
+        }
+        changed
     }
 
     /// Admits a command now. Fails with [`FailureCode::Stopped`] or
@@ -124,8 +287,13 @@ impl StopLane {
         let word = self.word.load(Ordering::SeqCst);
         Self::gate(word)?;
         if word != ticket.word {
-            // Paused and resumed since admission.
-            return Err(FailureCode::Paused);
+            // Stopped and reopened, or paused and resumed, since admission.
+            let stopped_since = self.stopped_epoch.load(Ordering::SeqCst) > unpack(ticket.word).1;
+            return Err(if stopped_since {
+                FailureCode::Stopped
+            } else {
+                FailureCode::Paused
+            });
         }
         Ok(())
     }
@@ -167,6 +335,11 @@ pub trait ResolveTarget {
 
 /// The tickets a command was admitted with, on the store's device lane and on the lanes
 /// of its session, agent and resource. Only [`GrantStore::admit`] makes one.
+///
+/// It records the epoch of each lane at admission, so a stop, or a pause and resume, after
+/// it refuses the command. It is not tied to one command: the guarded path checks the
+/// lanes of the command it runs against these tickets. [`GrantStore::decide`] puts it in the
+/// [`PolicyPass`], so the effect runs under the admission policy decided for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admission {
     pub(crate) device: LaneTicket,
@@ -178,9 +351,12 @@ pub struct Admission {
 /// Runs `effect` for `cmd` only if, immediately before the call:
 ///
 /// - `pass` is policy's decision for this exact request: the same command, workspace,
-///   agent, device, resource and action, under the command's policy epoch;
-/// - the device, session, agent and resource lanes are still running at the epochs `admission` was
-///   made under;
+///   agent, device, resource, action and parameters digest (recomputed from the command's
+///   `args`), under the command's policy epoch;
+/// - an approval the command carries was given for these exact `args`
+///   ([`CommandEnvelope::verify_approval`]), else `approval_mismatch`;
+/// - the device, session, agent and resource lanes are still running at the epochs of the
+///   admission `pass` was decided under;
 /// - the grant check passes with `ctx`, including the target resolving inside the granted
 ///   resource as resolved when `ctx` was built;
 /// - the target, resolved again through `desktop`, still lies inside that resource;
@@ -190,35 +366,17 @@ pub struct Admission {
 /// The lanes belong to the store, so a caller can neither leave one out nor substitute a
 /// fresh lane for a stopped one. A refusal never calls `effect`.
 ///
-/// The caller must ask policy after admitting the command, never reuse a pass decided
-/// before a pause: the pass is not bound to the admission yet, so a pass from before a
-/// pause would still be accepted with a fresh admission after resume. Binding the two is
-/// required before the first provider.
-///
-/// The pass also names the parameters digest the caller gave policy, but it is not
-/// compared here: contract v1 does not define how a digest is computed from `args`, so
-/// the broker cannot recompute it from the command. Until it does, the caller that asks
-/// policy is trusted to digest this command's `args`.
+/// The admission comes only from the pass, so a pass decided before a stop or a pause is
+/// refused after it, and a fresh admission cannot be paired with an old pass.
 pub fn execute_guarded<T>(
     store: &GrantStore,
-    admission: Admission,
     pass: PolicyPass,
     desktop: &dyn ResolveTarget,
     cmd: &CommandEnvelope,
     ctx: &AuthorityContext,
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
-    guarded(
-        store,
-        admission,
-        pass,
-        desktop,
-        cmd,
-        ctx,
-        || {},
-        || {},
-        effect,
-    )
+    guarded(store, pass, desktop, cmd, ctx, || {}, || {}, effect)
 }
 
 /// True when `pass` was decided for exactly this command.
@@ -231,6 +389,7 @@ fn pass_matches(pass: &PolicyPass, cmd: &CommandEnvelope) -> bool {
         && r.resource == cmd.resource
         && r.action == cmd.action
         && pass.policy_epoch() == cmd.policy_epoch
+        && r.params_digest == params_digest(&cmd.args)
 }
 
 /// [`execute_guarded`] with two test hooks: `between`, after the first lane check and
@@ -238,7 +397,6 @@ fn pass_matches(pass: &PolicyPass, cmd: &CommandEnvelope) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn guarded<T>(
     store: &GrantStore,
-    admission: Admission,
     pass: PolicyPass,
     desktop: &dyn ResolveTarget,
     cmd: &CommandEnvelope,
@@ -247,11 +405,13 @@ fn guarded<T>(
     resolving: impl FnOnce(),
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
+    let admission = *pass.admission();
     // The lanes first, so a stop in force is reported as `stopped` whatever else is wrong.
     store.lanes_running(cmd, &admission)?;
     if !pass_matches(&pass, cmd) {
         return Err(FailureCode::PolicyDenied);
     }
+    cmd.verify_approval()?;
     between();
     store.execute(cmd, ctx, |grant| {
         let now = desktop.resolve(&cmd.target_id);
@@ -267,14 +427,19 @@ fn guarded<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{command, context, grant, target};
-    use crate::grants::Resolved;
+    use crate::fixtures::{command, context, grant, target, NOW};
+    use crate::grants::{
+        ConsentError, ConsentScope, ConsentWindow, GrantError, Resolved, CONSENT_TTL_MS,
+        MAX_CONSENTS,
+    };
     use crate::policy::{
         decide, GovernanceMode, Policy, PolicyLayer, PolicyRequest, Risk, UsedApprovals,
     };
-    use dewee_device_protocol::{ActionName, CommandId, GrantId, ResourceRef};
+    use dewee_device_protocol::{
+        Access, ActionName, AgentId, CommandId, GrantId, Presence, ResourceRef, SessionId,
+    };
     use std::cell::{Cell, RefCell};
-    use std::sync::Arc;
+    use std::collections::BTreeSet;
 
     /// A desktop whose answer the test can change.
     struct Desktop(RefCell<TargetState>);
@@ -293,12 +458,16 @@ mod tests {
 
     fn store() -> GrantStore {
         let mut s = GrantStore::new();
-        s.insert(grant(), &context()).unwrap();
+        s.insert_fresh(grant(), &context()).unwrap();
         s
     }
 
     /// A real policy decision for `cmd`, changed by `edit` before deciding.
-    fn pass_with(cmd: &CommandEnvelope, edit: impl FnOnce(&mut PolicyRequest)) -> PolicyPass {
+    fn pass_with(
+        admission: Admission,
+        cmd: &CommandEnvelope,
+        edit: impl FnOnce(&mut PolicyRequest),
+    ) -> PolicyPass {
         let policy = Policy {
             epoch: cmd.policy_epoch,
             layers: vec![PolicyLayer {
@@ -314,15 +483,23 @@ mod tests {
             resource: cmd.resource.clone(),
             action: cmd.action.clone(),
             risk: Risk::Low,
-            params_digest: "d".into(),
+            params_digest: params_digest(&cmd.args),
             within_session_grant: false,
         };
         edit(&mut req);
-        decide(&policy, &req, None, &mut UsedApprovals::new(), 0).unwrap()
+        decide(
+            &policy,
+            &req,
+            &admission,
+            None,
+            &mut UsedApprovals::new(),
+            0,
+        )
+        .unwrap()
     }
 
-    fn pass() -> PolicyPass {
-        pass_with(&command(), |_| {})
+    fn pass_for(admission: Admission) -> PolicyPass {
+        pass_with(admission, &command(), |_| {})
     }
 
     /// Runs the fixture command and reports whether the effect was called.
@@ -330,8 +507,7 @@ mod tests {
         let called = Cell::new(false);
         let r = execute_guarded(
             s,
-            admission,
-            pass(),
+            pass_for(admission),
             &Desktop::steady(),
             &command(),
             &context(),
@@ -350,8 +526,7 @@ mod tests {
         let called = Cell::new(false);
         let r = guarded(
             s,
-            admission,
-            pass(),
+            pass_for(admission),
             &Desktop::steady(),
             &command(),
             &context(),
@@ -432,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_lane_stays_stopped_when_a_new_grant_arrives() {
+    fn a_grant_consented_before_a_stop_is_refused_whenever_it_arrives() {
         type Lane = fn(&GrantStore) -> Arc<StopLane>;
         let lanes: [(&str, Lane); 4] = [
             ("device", |s| Arc::clone(s.device_lane())),
@@ -445,12 +620,18 @@ mod tests {
             }),
         ];
         for (what, lane) in lanes {
-            let mut s = store();
+            let (mut s, w) = windowed();
             let in_flight = s.admit(&command()).unwrap();
+            // Consented before the stop, sent by the Gateway only after it.
+            let consent = mint(&mut s, &w);
             lane(&s).stop();
             let mut fresh = grant();
             fresh.grant_id = GrantId::new("grant-2").unwrap();
-            s.insert(fresh.clone(), &context()).unwrap();
+            assert_eq!(
+                s.insert(fresh.clone(), &consent, &context()),
+                Err(GrantError::Refused(FailureCode::Stopped)),
+                "{what}"
+            );
             assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
             let mut cmd = command();
             cmd.grant_id = fresh.grant_id;
@@ -460,6 +641,356 @@ mod tests {
                 (Err(FailureCode::Stopped), false),
                 "{what}"
             );
+        }
+    }
+
+    /// Admits `cmd` now and runs it under a pass for itself; reports whether the effect ran.
+    fn run_cmd(s: &GrantStore, cmd: &CommandEnvelope) -> (Result<(), FailureCode>, bool) {
+        let called = Cell::new(false);
+        let r = s.admit(cmd).and_then(|admission| {
+            execute_guarded(
+                s,
+                pass_with(admission, cmd, |_| {}),
+                &Desktop::steady(),
+                cmd,
+                &context(),
+                |_| called.set(true),
+            )
+        });
+        (r, called.get())
+    }
+
+    /// The fixture grant under another id, and a command for it.
+    fn second_grant() -> (Grant, CommandEnvelope) {
+        let mut g = grant();
+        g.grant_id = GrantId::new("grant-2").unwrap();
+        let mut cmd = command();
+        cmd.grant_id = g.grant_id.clone();
+        cmd.command_id = CommandId::new("cmd-2").unwrap();
+        (g, cmd)
+    }
+
+    type Lane = fn(&GrantStore) -> Arc<StopLane>;
+    const SCOPED: [(&str, Lane); 3] = [
+        ("session", session),
+        ("agent", |s| {
+            Arc::clone(s.agent_lane(&command().agent_id).unwrap())
+        }),
+        ("resource", |s| {
+            Arc::clone(s.resource_lane(&command().resource).unwrap())
+        }),
+    ];
+
+    /// What the fixture grant needs: its agent, session, resource, mode, actions and
+    /// lifetime.
+    fn scope() -> ConsentScope {
+        let g = grant();
+        ConsentScope {
+            agent: g.agent_id,
+            session: g.session_id,
+            resource: g.resource,
+            mode: g.mode,
+            actions: g.actions,
+            max_ttl_ms: g.expires_at_ms - g.issued_at_ms,
+        }
+    }
+
+    /// The fixture store and its consent window.
+    fn windowed() -> (GrantStore, ConsentWindow) {
+        let mut s = store();
+        let w = s.consent_window().unwrap();
+        (s, w)
+    }
+
+    fn mint(s: &mut GrantStore, w: &ConsentWindow) -> String {
+        s.mint_consent(w, scope(), NOW)
+            .unwrap()
+            .as_str()
+            .to_string()
+    }
+
+    fn invalid(r: Result<(), GrantError>) -> FailureCode {
+        r.unwrap_err().code()
+    }
+
+    #[test]
+    fn a_consent_given_after_a_stop_reopens_the_lane_for_its_grant_only() {
+        for (what, lane) in SCOPED {
+            let (mut s, w) = windowed();
+            let in_flight = s.admit(&command()).unwrap();
+            let handle = lane(&s);
+            handle.stop();
+            let consent = mint(&mut s, &w);
+            let (fresh, cmd) = second_grant();
+            s.insert(fresh, &consent, &context()).unwrap();
+            // The same lane, reopened in place.
+            assert!(Arc::ptr_eq(&lane(&s), &handle), "{what}");
+            assert_eq!(handle.state(), LaneState::Running, "{what}");
+            // The command admitted before the stop never runs.
+            assert_eq!(
+                run(&s, in_flight),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+            // The grant from before the stop is revoked, even admitted on the reopened lane.
+            assert_eq!(
+                run_cmd(&s, &command()),
+                (Err(FailureCode::GrantRevoked), false),
+                "{what}"
+            );
+            // The consented grant runs.
+            assert_eq!(run_cmd(&s, &cmd), (Ok(()), true), "{what}");
+            // A handle taken before the reopen still stops the live lane.
+            let admitted = s.admit(&cmd).unwrap();
+            handle.stop();
+            assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
+            assert_eq!(s.lanes_running(&cmd, &admitted), Err(FailureCode::Stopped));
+            assert_eq!(
+                run_cmd(&s, &cmd),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_consent_minted_before_the_stop_reopens_nothing() {
+        for (what, lane) in SCOPED {
+            let (mut s, w) = windowed();
+            let consent = mint(&mut s, &w);
+            lane(&s).stop();
+            let (fresh, cmd) = second_grant();
+            assert_eq!(
+                s.insert(fresh, &consent, &context()),
+                Err(GrantError::Refused(FailureCode::Stopped)),
+                "{what}"
+            );
+            assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
+            assert_eq!(
+                run_cmd(&s, &cmd),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_consent_minted_before_a_second_stop_of_a_stopped_lane_reopens_nothing() {
+        for (what, lane) in SCOPED {
+            let (mut s, w) = windowed();
+            lane(&s).stop();
+            let consent = mint(&mut s, &w);
+            // Stopped again, while already stopped: the latest stop is after the consent.
+            lane(&s).stop();
+            let (fresh, cmd) = second_grant();
+            assert_eq!(
+                s.insert(fresh, &consent, &context()),
+                Err(GrantError::Refused(FailureCode::Stopped)),
+                "{what}"
+            );
+            assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
+            assert_eq!(
+                run_cmd(&s, &cmd),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grant_with_one_lane_stopped_after_its_consent_reopens_none() {
+        let (mut s, w) = windowed();
+        session(&s).stop();
+        let consent = mint(&mut s, &w);
+        let agent = Arc::clone(s.agent_lane(&command().agent_id).unwrap());
+        agent.stop();
+        let (fresh, cmd) = second_grant();
+        assert_eq!(
+            s.insert(fresh, &consent, &context()),
+            Err(GrantError::Refused(FailureCode::Stopped))
+        );
+        // Not even the session lane, stopped before the consent, reopened.
+        assert_eq!(session(&s).state(), LaneState::Stopped);
+        assert_eq!(agent.state(), LaneState::Stopped);
+        assert_eq!(run_cmd(&s, &cmd), (Err(FailureCode::Stopped), false));
+        // A fresh consent for the same grant reopens the agent lane too.
+        let again = mint(&mut s, &w);
+        let (fresh, _) = second_grant();
+        s.insert(fresh, &again, &context()).unwrap();
+        assert_eq!(run_cmd(&s, &cmd), (Ok(()), true));
+    }
+
+    #[test]
+    fn a_consent_never_reopens_the_device_lane() {
+        let (mut s, w) = windowed();
+        s.device_lane().stop();
+        let consent = mint(&mut s, &w);
+        let (fresh, cmd) = second_grant();
+        s.insert(fresh, &consent, &context()).unwrap();
+        assert_eq!(s.device_lane().state(), LaneState::Stopped);
+        assert_eq!(run_cmd(&s, &cmd), (Err(FailureCode::Stopped), false));
+    }
+
+    #[test]
+    fn a_consent_opens_one_grant_for_exactly_what_was_consented() {
+        let (mut s, w) = windowed();
+        session(&s).stop();
+        let (fresh, _) = second_grant();
+        // Never minted here.
+        assert_eq!(
+            invalid(s.insert(
+                fresh.clone(),
+                "cns-00000000000000000000000000000000",
+                &context()
+            )),
+            FailureCode::InvalidCommand
+        );
+        // Minted for another agent, session or resource.
+        let others: [fn(&mut ConsentScope); 3] = [
+            |c| c.agent = AgentId::new("agent-2").unwrap(),
+            |c| c.session = SessionId::new("sess-2").unwrap(),
+            |c| c.resource = ResourceRef::new("app:com.example.other").unwrap(),
+        ];
+        for other in others {
+            let mut scope = scope();
+            other(&mut scope);
+            let id = s.mint_consent(&w, scope, NOW).unwrap();
+            assert_eq!(
+                invalid(s.insert(fresh.clone(), id.as_str(), &context())),
+                FailureCode::InvalidCommand
+            );
+        }
+        assert_eq!(session(&s).state(), LaneState::Stopped);
+        // Used once; the same grant again is a no-op, another grant is refused.
+        let consent = mint(&mut s, &w);
+        s.insert(fresh.clone(), &consent, &context()).unwrap();
+        s.insert(fresh, &consent, &context()).unwrap();
+        let mut third = grant();
+        third.grant_id = GrantId::new("grant-3").unwrap();
+        assert_eq!(
+            invalid(s.insert(third, &consent, &context())),
+            FailureCode::InvalidCommand
+        );
+    }
+
+    #[test]
+    fn a_grant_broader_than_its_consent_is_refused() {
+        let narrower: [fn(&mut ConsentScope); 4] = [
+            // Fewer actions than the grant lists.
+            |c| {
+                c.actions = BTreeSet::from([ActionName::new("screen.capture").unwrap()]);
+            },
+            // Observe only, for a control grant.
+            |c| c.mode.access = Access::Observe,
+            // Background, for a foreground grant.
+            |c| c.mode.presence = Presence::Background,
+            // A shorter lifetime than the grant's.
+            |c| c.max_ttl_ms -= 1,
+        ];
+        for narrow in narrower {
+            let (mut s, w) = windowed();
+            session(&s).stop();
+            let mut scope = scope();
+            narrow(&mut scope);
+            let id = s.mint_consent(&w, scope.clone(), NOW).unwrap();
+            let (fresh, _) = second_grant();
+            assert_eq!(
+                invalid(s.insert(fresh, id.as_str(), &context())),
+                FailureCode::InvalidCommand,
+                "{scope:?}"
+            );
+            assert_eq!(session(&s).state(), LaneState::Stopped, "{scope:?}");
+        }
+        // A grant whose stated lifetime fits but which runs on longer from now.
+        let (mut s, w) = windowed();
+        let mut scope = scope();
+        scope.max_ttl_ms = 60_000;
+        let id = s.mint_consent(&w, scope, NOW).unwrap();
+        let (mut fresh, _) = second_grant();
+        fresh.issued_at_ms = NOW + 30_000;
+        fresh.expires_at_ms = NOW + 90_000;
+        assert_eq!(
+            invalid(s.insert(fresh, id.as_str(), &context())),
+            FailureCode::InvalidCommand
+        );
+        // Narrower than the consent is accepted: fewer actions, observe under control.
+        let (mut s, w) = windowed();
+        session(&s).stop();
+        let id = s.mint_consent(&w, scope_wider(), NOW).unwrap();
+        let (mut fresh, _) = second_grant();
+        fresh.actions = BTreeSet::from([ActionName::new("screen.capture").unwrap()]);
+        s.insert(fresh, id.as_str(), &context()).unwrap();
+        assert_eq!(session(&s).state(), LaneState::Running);
+    }
+
+    /// More than the fixture grant needs.
+    fn scope_wider() -> ConsentScope {
+        let mut c = scope();
+        c.actions.insert(ActionName::new("keyboard.type").unwrap());
+        c.max_ttl_ms += 60_000;
+        c
+    }
+
+    #[test]
+    fn a_consent_expires_and_a_clock_stepping_back_does_not_revive_it() {
+        let (mut s, w) = windowed();
+        session(&s).stop();
+        let consent = mint(&mut s, &w);
+        let (fresh, _) = second_grant();
+        let mut late = context();
+        late.now_ms = NOW + CONSENT_TTL_MS;
+        // The grant itself is unexpired at that time.
+        let mut later = fresh.clone();
+        later.issued_at_ms = late.now_ms - 1_000;
+        later.expires_at_ms = late.now_ms + 60_000;
+        assert_eq!(
+            invalid(s.insert(later, &consent, &late)),
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(
+            invalid(s.insert(fresh, &consent, &context())),
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(session(&s).state(), LaneState::Stopped);
+    }
+
+    #[test]
+    fn consents_are_bounded_and_freed_as_they_expire() {
+        let (mut s, w) = windowed();
+        for _ in 0..MAX_CONSENTS {
+            s.mint_consent(&w, scope(), NOW).unwrap();
+        }
+        assert_eq!(s.mint_consent(&w, scope(), NOW), Err(ConsentError::TooMany));
+        assert!(s.mint_consent(&w, scope(), NOW + CONSENT_TTL_MS).is_ok());
+    }
+
+    #[test]
+    fn only_the_one_consent_window_of_this_store_mints() {
+        let (mut s, w) = windowed();
+        assert!(s.consent_window().is_none());
+        let mut other = GrantStore::new();
+        let theirs = other.consent_window().unwrap();
+        assert_eq!(
+            s.mint_consent(&theirs, scope(), NOW),
+            Err(ConsentError::OtherStore)
+        );
+        assert!(s.mint_consent(&w, scope(), NOW).is_ok());
+    }
+
+    #[test]
+    fn consent_ids_are_random_and_fit_the_contract() {
+        let (mut s, w) = windowed();
+        let mut seen = BTreeSet::new();
+        for _ in 0..MAX_CONSENTS {
+            let id = mint(&mut s, &w);
+            let hex = id.strip_prefix("cns-").expect("cns- prefix");
+            assert_eq!(hex.len(), 32, "{id}");
+            assert!(
+                hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{id}"
+            );
+            assert!(id.len() <= 64);
+            assert!(seen.insert(id));
         }
     }
 
@@ -475,8 +1006,7 @@ mod tests {
         session(&s).stop();
         let r = execute_guarded(
             &s,
-            a,
-            pass_with(&command(), |r| {
+            pass_with(a, &command(), |r| {
                 r.action = ActionName::new("screen.capture").unwrap()
             }),
             &Desktop::steady(),
@@ -508,6 +1038,29 @@ mod tests {
         let ta = a.admit().unwrap();
         assert_eq!(b.check(ta), Err(FailureCode::Stopped));
         assert_eq!(a.check(ta), Ok(()));
+    }
+
+    #[test]
+    fn a_pass_decided_before_a_pause_never_runs_after_the_resume() {
+        for (what, lane) in SCOPED {
+            let s = store();
+            let early = pass_for(s.admit(&command()).unwrap());
+            lane(&s).pause();
+            lane(&s).resume();
+            // A fresh admission exists, but the pass still carries the old one.
+            assert!(s.admit(&command()).is_ok(), "{what}");
+            let called = Cell::new(false);
+            let r = execute_guarded(
+                &s,
+                early,
+                &Desktop::steady(),
+                &command(),
+                &context(),
+                |_| called.set(true),
+            );
+            assert_eq!(r, Err(FailureCode::Paused), "{what}");
+            assert!(!called.get(), "{what}");
+        }
     }
 
     #[test]
@@ -545,8 +1098,7 @@ mod tests {
             let called = Cell::new(false);
             let r = execute_guarded(
                 &s,
-                a,
-                pass_with(&command(), |req| edit(req)),
+                pass_with(a, &command(), |req| edit(req)),
                 &Desktop::steady(),
                 &command(),
                 &context(),
@@ -562,8 +1114,7 @@ mod tests {
         moved.policy_epoch += 1;
         let r = execute_guarded(
             &s,
-            a,
-            pass_with(&moved, |_| {}),
+            pass_with(a, &moved, |_| {}),
             &Desktop::steady(),
             &command(),
             &context(),
@@ -577,7 +1128,7 @@ mod tests {
         let mut s = GrantStore::new();
         let mut app = grant();
         app.resource = ResourceRef::new("app:com.example.editor").unwrap();
-        s.insert(app.clone(), &context()).unwrap();
+        s.insert_fresh(app.clone(), &context()).unwrap();
         let mut cmd = command();
         cmd.resource = app.resource;
         cmd.target_id = TargetId::new("window:w-1").unwrap();
@@ -593,8 +1144,7 @@ mod tests {
             let called = Cell::new(false);
             let r = execute_guarded(
                 &s,
-                s.admit(&cmd).unwrap(),
-                pass_with(&cmd, |_| {}),
+                pass_with(s.admit(&cmd).unwrap(), &cmd, |_| {}),
                 desktop,
                 &cmd,
                 &ctx,
@@ -639,7 +1189,7 @@ mod tests {
         // store loads the advanced generation.
         let mut fresh = GrantStore::new();
         fresh.fence(&grant().resource);
-        assert!(fresh.insert(grant(), &context()).is_err());
+        assert!(fresh.insert_fresh(grant(), &context()).is_err());
     }
 
     #[test]

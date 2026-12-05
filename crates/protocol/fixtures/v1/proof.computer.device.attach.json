@@ -1,0 +1,7 @@
+{
+  "public_key": "ed25519:CVepSQ1g0F4KdM5OTSZOukzvZ1s6I7eB5Yhf0hdDfBw=",
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "nonce": "n-6f1c2a9e4b7d0a5c3e8f1b2d4a6c8e0f",
+  "message_base64": "ZGV3ZWUuY29tcHV0ZXIuYXR0YWNoLnYxCjAxOTNhNWIwLTcwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDBkMQpuLTZmMWMyYTllNGI3ZDBhNWMzZThmMWIyZDRhNmM4ZTBm",
+  "signature": "ed25519:Qx+nhaF+HaSfLopIPbqrdMJL8dBFJltlEMAdZ2PGSuINgq/swyO1ZbfIKmYIpSWMY22khkNQzNI+Ar61cLdwCA=="
+}

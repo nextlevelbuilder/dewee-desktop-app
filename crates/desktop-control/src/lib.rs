@@ -1,0 +1,65 @@
+//! Provider-neutral desktop control for the Dewee Device Broker, following the upstream
+//! Computer Use device contract, version 1.
+//!
+//! - [`DesktopAction`]: the contract's action table (displays, capture, apps and windows,
+//!   wait, clipboard, pointer and keyboard), parsed and bounded before anything else sees
+//!   it. [`check_command`] and [`parse_desktop_command`] add the mode check with the
+//!   contract's failure codes.
+//! - [`GrantCreate`]: the grant request the device sends after native consent, checked as
+//!   the Gateway checks it, `consent_id` included.
+//! - [`GrantRequest`]: an agent's request for access, with its untrusted `reason` checked
+//!   as bounded plain text before the consent dialog shows it.
+//! - [`CaptureRegistry`]: pointer coordinates are in a capture's pixels; the session maps
+//!   them to OS coordinates through the transform recorded with that capture, and refuses
+//!   a stale capture with `capture_stale`.
+//! - [`DesktopProvider`]: what an OS provider implements, on public, consented OS APIs.
+//! - [`ControlSession`]: the only path from a command to a provider. It applies
+//!   enablement (a beta against a non-production issuer, the `computer_use` server switch,
+//!   and on-device consent), local policy, takeover, the provider's preflight, and the
+//!   stop lanes, grant recheck and target resolution immediately before every effect.
+//!
+//! This crate contains no OS code. Providers live in their own crates and are reachable
+//! only through [`ControlSession`]. With the `fake` feature (and in tests), `FakeProvider`
+//! is an in-memory provider that never touches a real display or input device.
+
+mod action;
+mod capture;
+mod command;
+mod grant_create;
+mod grant_request;
+mod plain_text;
+mod provider;
+mod session;
+
+#[cfg(any(test, feature = "fake"))]
+mod fake;
+
+pub use action::{
+    combine_risk, os_modifier, ActionError, AppId, Button, CaptureId, CaptureTarget, DesktopAction,
+    DisplayId, ImageFormat, Key, KeyCombo, Modifier, NamedKey, Os, OsModifier, PixelPoint, Region,
+    WindowId, MAX_APP_ID_LEN, MAX_CAPTURE_ID_LEN, MAX_CLIPBOARD_CHARS, MAX_COORD, MAX_KEYS,
+    MAX_SCROLL, MAX_SURFACE_ID_LEN, MAX_TYPE_CHARS, MAX_WAIT_MS,
+};
+pub use capture::{
+    CaptureRegistry, CaptureTransform, MapError, OsPoint, CAPTURE_TTL_MS, MAX_CAPTURES,
+};
+pub use command::{check_command, parse_desktop_command};
+#[cfg(any(test, feature = "fake"))]
+pub use fake::{FakeProvider, Held, FAKE_TYPE_CHUNK};
+pub use grant_create::{
+    parse_grant_create, GrantCreate, MAX_CONSENT_ID_LEN, MAX_CONTROL_GRANT_TTL_SECONDS,
+    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+};
+pub use grant_request::{
+    parse_grant_request, GrantRequest, MAX_AGENT_NAME_CHARS, MAX_GRANT_REASON_BYTES,
+    MAX_GRANT_REASON_CHARS,
+};
+pub use plain_text::{is_plain_text, is_refused_in_plain_text};
+pub use provider::{
+    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo,
+    FocusConstraint, Frame, Permission, ProviderError, ProviderInfo, TakeoverSupport, WindowInfo,
+};
+pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
+
+#[cfg(test)]
+mod session_tests;

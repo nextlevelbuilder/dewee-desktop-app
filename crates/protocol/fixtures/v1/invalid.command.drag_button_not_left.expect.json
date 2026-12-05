@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.drag_button_not_left.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

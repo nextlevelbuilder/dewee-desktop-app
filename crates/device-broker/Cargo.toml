@@ -9,9 +9,21 @@ publish.workspace = true
 
 [dependencies]
 dewee-device-protocol = { path = "../protocol" }
+# Consent ids: 128 bits from the OS's secure random source.
+getrandom = "0.2"
+# The journal records.
+serde.workspace = true
+# The file journal writes its records as JSON lines.
+serde_json = { workspace = true, optional = true }
+# The file journal's cross-process lock (an OS advisory lock on a lock file).
+fs4 = { version = "0.13", default-features = false, features = ["sync"], optional = true }
+
+[features]
+# A journal in a local file, fsynced on every write.
+file-journal = ["dep:serde_json", "dep:fs4"]
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-serde_json = "1"
+serde_json.workspace = true

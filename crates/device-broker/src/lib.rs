@@ -7,25 +7,40 @@
 //! grant revoked, expired or fenced after dispatch stops the effect. Grants follow the
 //! upstream Computer Use device contract, version 1.
 //!
-//! This crate performs no I/O and contains no driver or provider. It never observes or
-//! controls a desktop.
+//! The store keeps its durable state in a journal the host provides ([`StoreJournal`]).
+//! This crate performs no I/O itself, except the file journal behind the `file-journal`
+//! feature, and contains no driver or provider. It never observes or controls a desktop.
 
+#[cfg(feature = "file-journal")]
+mod file_journal;
 mod grants;
+mod in_flight;
+mod journal;
 mod lease;
 mod policy;
 mod stop;
 
+#[cfg(feature = "file-journal")]
+pub use file_journal::FileJournal;
 pub use grants::{
-    mode_covers, AuthorityContext, Grant, GrantError, GrantStore, Resolved, TargetState,
+    mode_covers, AuthorityContext, ConsentError, ConsentId, ConsentScope, ConsentWindow, Grant,
+    GrantError, GrantStore, Resolved, TargetState, CONSENT_TTL_MS, MAX_CONSENTS,
     MAX_FOREGROUND_CONTROL_MS, MAX_GRANT_DURATION_MS, MIN_GRANT_DURATION_MS,
+};
+pub use in_flight::{ControlSlot, ControlTicket};
+pub use journal::{
+    JournalError, JournalRecord, LaneScope, LoadError, LoadOutcome, MemoryJournal, PersistedLane,
+    StoreJournal,
 };
 pub use lease::LeaseTable;
 pub use policy::{
-    decide, evaluate, validate_approval, Approval, ApprovalError, ApproverKind, GovernanceMode,
-    Matcher, Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk,
-    UsedApprovals, Verdict, MAX_APPROVAL_LIFETIME_MS,
+    evaluate, validate_approval, Approval, ApprovalError, ApproverKind, GovernanceMode, Matcher,
+    Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk, Verdict,
+    MAX_APPROVAL_LIFETIME_MS,
 };
 pub use stop::{execute_guarded, Admission, LaneState, LaneTicket, ResolveTarget, StopLane};
 
 #[cfg(test)]
 pub(crate) mod fixtures;
+#[cfg(test)]
+mod persist_tests;
