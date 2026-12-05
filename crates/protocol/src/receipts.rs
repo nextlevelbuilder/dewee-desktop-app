@@ -72,7 +72,8 @@ pub enum LedgerError {
     /// The command is one this ledger has already forgotten, or was issued no later than
     /// the receipts it forgot, so it cannot be shown to be new. Refused rather than risk
     /// running it twice. It may have run before, so it is reported as an unknown outcome,
-    /// never as a failure (which would mean it had no effect).
+    /// never as a failure (which would mean it had no effect). This ledger holds no entry
+    /// for it, so the issuer, not this ledger, tracks and reconciles that unknown outcome.
     TooOld,
     /// The command breaks an envelope rule (version or deadline window). Only a command
     /// built in code rather than parsed can reach the ledger like this.
@@ -86,14 +87,20 @@ pub enum Report {
     Failed(FailureCode),
     /// It may already have run; report `outcome_unknown` with this reason and reconcile.
     Unknown(UnknownReason),
+    /// The id belongs to another command whose receipt stands. Send nothing keyed by this
+    /// id: a failure or unknown outcome for it would be applied to that other command.
+    NotThisCommand,
 }
 
 impl LedgerError {
-    /// How to report this refusal. Only [`LedgerError::TooOld`] is uncertain.
+    /// How to report a refusal from [`ReceiptLedger::issue`]. Only
+    /// [`LedgerError::TooOld`] is uncertain, and a reused id is never reported against the
+    /// command that owns it.
     pub const fn report(self) -> Report {
         match self {
             Self::ReconcileFirst => Report::Failed(FailureCode::ReconcileFirst),
             Self::TooOld => Report::Unknown(UnknownReason::ResultLost),
+            Self::IdReused => Report::NotThisCommand,
             _ => Report::Failed(FailureCode::InvalidCommand),
         }
     }
@@ -165,6 +172,11 @@ impl ReceiptLedger {
 
     /// Records a command received (or sent) at `received_at_ms` on the local clock, before
     /// it is dispatched. Its local deadline is that time plus its window.
+    ///
+    /// The ledger trusts the command's `mode.access`: an observe command skips
+    /// `reconcile_first` and, past its deadline, fails as having had no effect. So a command
+    /// must pass the action table's check that its action matches its access before it is
+    /// issued here; nothing may dispatch commands without that check.
     pub fn issue(
         &mut self,
         command: &CommandEnvelope,
@@ -176,15 +188,17 @@ impl ReceiptLedger {
             }
             return Ok(IssueOutcome::Duplicate(existing.state.clone()));
         }
-        if command.check().is_err() {
-            return Err(LedgerError::Invalid);
-        }
+        // A forgotten id is reported as unknown before anything else, so even a malformed
+        // command reusing it never reads as "no effect" for the command that had it.
         if self.evicted_ids.contains(&command.command_id)
             || self
                 .evicted_issued_at_ms
                 .is_some_and(|w| command.issued_at_ms <= w)
         {
             return Err(LedgerError::TooOld);
+        }
+        if command.check().is_err() {
+            return Err(LedgerError::Invalid);
         }
         if command.mode.access == Access::Control && self.unresolved_on(&command.resource) {
             return Err(LedgerError::ReconcileFirst);
@@ -357,6 +371,7 @@ mod tests {
     use super::*;
     use crate::envelope::tests::command;
     use crate::envelope::{Ack, CommandResult, OutcomeUnknown, PROTOCOL_VERSION};
+    use crate::ids::ActionName;
 
     fn ack(id: &CommandId) -> DeviceMessage {
         DeviceMessage::Ack(Ack {
@@ -751,5 +766,52 @@ mod tests {
             ledger.apply(&result(&click.command_id, ok())),
             Ok(Transition::Duplicate)
         );
+    }
+
+    #[test]
+    fn the_watermark_keeps_the_latest_issue_time_when_evictions_come_out_of_order() {
+        // Capacity 1, so each new command evicts the last and the remembered id list holds
+        // one id. `a` is issued after `b` but evicted first.
+        let mut ledger = ReceiptLedger::new(1);
+        let a = later(other("a", "r:a"), 50);
+        ledger.issue(&a, 1_000).unwrap();
+        ledger.apply(&result(&a.command_id, ok())).unwrap();
+        let b = later(other("b", "r:b"), 10);
+        ledger.issue(&b, 1_000).unwrap();
+        ledger.apply(&result(&b.command_id, ok())).unwrap();
+        let c = later(other("c", "r:c"), 60);
+        ledger.issue(&c, 1_000).unwrap();
+        ledger.apply(&result(&c.command_id, ok())).unwrap();
+        let d = later(other("d", "r:d"), 70);
+        ledger.issue(&d, 1_000).unwrap();
+        // Both `a` and `b` have left the id list; the watermark must still cover `a`.
+        assert_eq!(ledger.issue(&a, 1_000), Err(LedgerError::TooOld));
+    }
+
+    #[test]
+    fn a_reused_id_is_never_reported_against_the_command_that_owns_it() {
+        let mut ledger = ReceiptLedger::new(4);
+        let a = command();
+        ledger.issue(&a, 1_000).unwrap();
+        let mut changed = a.clone();
+        changed.action = ActionName::new("screen.capture").unwrap();
+        let err = ledger.issue(&changed, 1_000).unwrap_err();
+        assert_eq!(err, LedgerError::IdReused);
+        assert_eq!(err.report(), Report::NotThisCommand);
+        assert_eq!(ledger.state(&a.command_id), Some(&ReceiptState::Issued));
+    }
+
+    #[test]
+    fn a_malformed_command_reusing_a_forgotten_id_is_reported_as_unknown() {
+        let mut ledger = ReceiptLedger::new(1);
+        let a = other("a", "r:a");
+        ledger.issue(&a, 1_000).unwrap();
+        ledger.apply(&result(&a.command_id, ok())).unwrap();
+        ledger.issue(&later(other("b", "r:b"), 5), 1_000).unwrap();
+        let mut bad = a.clone();
+        bad.deadline_ms = bad.issued_at_ms;
+        assert!(bad.check().is_err());
+        let err = ledger.issue(&bad, 1_000).unwrap_err();
+        assert_eq!(err.report(), Report::Unknown(UnknownReason::ResultLost));
     }
 }
