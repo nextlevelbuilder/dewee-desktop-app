@@ -62,6 +62,14 @@ pub struct FakeProvider {
     /// When set, the next `preflight` stops this lane, once: a stop that lands after the
     /// command was admitted and before its effect.
     pub stop_during_preflight: Option<Arc<StopLane>>,
+    /// When set, the next `recapture` stops this lane, once: a stop that lands while a
+    /// capture is being fitted within the size limit.
+    pub stop_during_recapture: Option<Arc<StopLane>>,
+    /// Encoded size in bytes of a capture of `width` by `height` pixels in a format at a
+    /// JPEG quality (100 for the first encoding); tests replace it to model large displays.
+    pub encoded_size: fn(ImageFormat, u32, u32, u8) -> usize,
+    /// Every recapture asked for, as (max width, JPEG quality).
+    pub recaptures: Vec<(u32, u8)>,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -147,6 +155,9 @@ impl Default for FakeProvider {
             takeover: TakeoverSupport::Reliable,
             display_generation: 0,
             stop_during_preflight: None,
+            stop_during_recapture: None,
+            encoded_size: |_, _, _, _| 64,
+            recaptures: Vec::new(),
         }
     }
 }
@@ -215,6 +226,7 @@ impl FakeProvider {
         region: Option<Region>,
         max_width: Option<u32>,
         format: ImageFormat,
+        quality: u8,
     ) -> Result<Frame, ProviderError> {
         let (display, area, scale) = match target {
             CaptureTarget::Screen => {
@@ -275,7 +287,7 @@ impl FakeProvider {
         }
         Ok(Frame {
             format,
-            data: Vec::new(),
+            data: vec![0; (self.encoded_size)(format, t.width, t.height, quality)],
             transform: t,
             cursor: None,
         })
@@ -289,6 +301,22 @@ impl DesktopProvider for FakeProvider {
             actions: self.supported.clone(),
             takeover: self.takeover,
         }
+    }
+
+    fn recapture(
+        &mut self,
+        action: &DesktopAction,
+        max_width: u32,
+        quality: u8,
+    ) -> Result<Frame, ProviderError> {
+        let DesktopAction::Capture { target, region, .. } = action else {
+            return Err(ProviderError::UnsupportedAction);
+        };
+        self.recaptures.push((max_width, quality));
+        if let Some(lane) = self.stop_during_recapture.take() {
+            lane.stop();
+        }
+        self.capture(target, *region, Some(max_width), ImageFormat::Jpeg, quality)
     }
 
     fn preflight(&mut self, _action: &DesktopAction) -> Result<(), ProviderError> {
@@ -311,7 +339,7 @@ impl DesktopProvider for FakeProvider {
                 region,
                 max_width,
                 format,
-            } => ActionOutput::Frame(self.capture(target, *region, *max_width, *format)?),
+            } => ActionOutput::Frame(self.capture(target, *region, *max_width, *format, 100)?),
             DesktopAction::ListApps => ActionOutput::Apps(self.apps.clone()),
             DesktopAction::ListWindows { app } => ActionOutput::Windows(
                 self.windows

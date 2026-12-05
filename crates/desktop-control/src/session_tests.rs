@@ -2,8 +2,8 @@
 
 use crate::{
     ActionOutput, CaptureId, ControlSession, DesktopAction, DesktopProvider, Enablement,
-    FakeProvider, Held, OsPoint, Permission, ProviderError, Request, RunError, TakeoverSupport,
-    CAPTURE_TTL_MS,
+    FakeProvider, Held, ImageFormat, OsPoint, Permission, ProviderError, Request, RunError,
+    TakeoverSupport, CAPTURE_TTL_MS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError, GrantStore,
@@ -12,7 +12,7 @@ use dewee_device_broker::{
 use dewee_device_protocol::{
     params_digest, Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode,
     GrantId, Mode, Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId,
-    PROTOCOL_VERSION,
+    MAX_CAPTURE_IMAGE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -282,7 +282,7 @@ impl Env {
 }
 
 fn session() -> ControlSession<FakeProvider> {
-    ControlSession::new(FakeProvider::default(), ON)
+    ControlSession::new(FakeProvider::default(), ON).with_clock(|| NOW)
 }
 
 fn click_on(capture: &CaptureId, x: i64, y: i64) -> CommandEnvelope {
@@ -1277,18 +1277,127 @@ fn a_capture_of_the_desktop_cannot_aim_a_click_granted_on_one_app() {
 fn a_second_control_command_in_flight_is_busy_and_uses_nothing_up() {
     let env = Env::new();
     let mut s = session();
+    // Strict policy: this control command runs only with a human approval.
+    let strict = Policy {
+        epoch: 3,
+        layers: vec![PolicyLayer {
+            mode: Some(GovernanceMode::Strict),
+            ..Default::default()
+        }],
+    };
+    let cmd = key(&["ctrl", "s"]);
+    let approval = approval_for(&cmd);
     let in_flight = CommandId::new("cmd-0").unwrap();
     let held = env.store.control_slot().begin(&in_flight).unwrap();
-    let r = env.run(&mut s, &key(&["ctrl", "s"]));
+    let r = env.run_with(&mut s, &cmd, NOW, &strict, Some(&approval));
     assert_eq!(r, Err(RunError::Refused(FailureCode::Busy)));
+    assert!(FailureCode::Busy.is_retryable());
     assert!(s.provider().performed.is_empty());
     // Observe commands overlap with it.
     let list = command("g-observe", observe(), "displays.list", json!({}));
     assert!(env.run(&mut s, &list).is_ok());
     drop(held);
-    // Retried later, under the same rules, it runs and frees the slot after the effect.
-    env.run(&mut s, &key(&["ctrl", "s"])).unwrap();
+    // The busy refusal used nothing up: the same approval still answers the command, and
+    // the command runs and frees the slot after the effect.
+    env.run_with(&mut s, &cmd, NOW, &strict, Some(&approval))
+        .unwrap();
+    assert_eq!(s.provider().performed, ["displays.list", "keyboard.key"]);
     assert_eq!(env.store.control_slot().holder(), None);
+    // Now it is used.
+    let again = env.run_with(&mut s, &cmd, NOW, &strict, Some(&approval));
+    assert_eq!(again, Err(RunError::Refused(FailureCode::ApprovalRequired)));
+}
+
+/// A large display: PNG is 4 bytes a pixel, JPEG one byte a pixel at quality 100 and
+/// proportionally less below it.
+fn large_display(format: ImageFormat, width: u32, height: u32, quality: u8) -> usize {
+    let pixels = width as usize * height as usize;
+    match format {
+        ImageFormat::Png => pixels * 4,
+        ImageFormat::Jpeg => pixels * usize::from(quality) / 100,
+    }
+}
+
+#[test]
+fn a_capture_over_the_size_limit_is_sent_as_a_smaller_jpeg_that_fits() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().encoded_size = large_display;
+    let Ok(ActionOutput::Capture { capture_id, frame }) = env.run(
+        &mut s,
+        &command_on(
+            "g-observe",
+            observe(),
+            "display:main",
+            "screen.capture",
+            json!({"target": "display", "display_id": "main"}),
+        ),
+    ) else {
+        panic!("expected a capture")
+    };
+    assert!((1..=MAX_CAPTURE_IMAGE_BYTES).contains(&frame.data.len()));
+    assert_eq!(frame.format, ImageFormat::Jpeg);
+    // The recorded transform is the one of the image actually returned.
+    let first = s.provider().recaptures[0];
+    assert_eq!(first.1, 80);
+    let recorded = s.provider().recaptures.last().copied().unwrap();
+    assert_eq!(frame.transform.width, recorded.0.min(frame.transform.width));
+    assert!(s.captures().len() == 1);
+    // Pointer coordinates map through the smaller image's transform.
+    env.run(&mut s, &click_on(&capture_id, 1, 1)).unwrap();
+}
+
+#[test]
+fn a_capture_that_cannot_fit_fails_with_a_clear_code_and_records_nothing() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+    let cmd = command_on(
+        "g-observe",
+        observe(),
+        "display:main",
+        "screen.capture",
+        json!({"target": "display", "display_id": "main"}),
+    );
+    assert_eq!(
+        env.run(&mut s, &cmd),
+        Err(RunError::Refused(FailureCode::ProviderFailed))
+    );
+    assert!(s.captures().is_empty());
+    // Every quality at the capture's own width, half of it and a quarter: no more.
+    let tries = s.provider().recaptures.clone();
+    let w = tries[0].0;
+    let mut ladder = Vec::new();
+    for width in [w, w / 2, w / 4].into_iter().filter(|&x| x >= 160) {
+        ladder.extend([80, 60, 40].map(|q| (width, q)));
+    }
+    assert_eq!(tries, ladder);
+    assert!(tries.len() <= crate::session::MAX_RECAPTURES);
+    assert_eq!(crate::session::MAX_RECAPTURES, 9);
+    // An empty image is never sent either.
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| 0;
+    assert_eq!(
+        env.run(&mut s, &cmd),
+        Err(RunError::Refused(FailureCode::ProviderFailed))
+    );
+}
+
+#[test]
+fn capture_ids_are_random_and_follow_the_contract_id_rules() {
+    let env = Env::new();
+    let mut s = session();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        let id = env.capture(&mut s, "main");
+        let text = id.as_str();
+        let hex = text.strip_prefix("cap-").expect("cap- prefix");
+        assert_eq!(hex.len(), 32, "{text}");
+        assert!(hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert!(CommandId::new(text).is_ok(), "a contract id: {text}");
+        assert!(seen.insert(text.to_string()), "unique: {text}");
+    }
 }
 
 #[test]
@@ -1313,4 +1422,85 @@ fn a_stop_after_admission_prevents_the_effect_and_releases_held_input() {
         assert_eq!(s.provider().releases, 1);
         assert_eq!(env.store.control_slot().holder(), None);
     }
+}
+
+fn too_large_capture() -> CommandEnvelope {
+    command_on(
+        "g-observe",
+        observe(),
+        "display:main",
+        "screen.capture",
+        json!({"target": "display", "display_id": "main"}),
+    )
+}
+
+#[test]
+fn a_stop_while_a_capture_is_fitted_ends_it_at_once() {
+    let cmd = too_large_capture();
+    let lanes: [fn(&GrantStore, &CommandEnvelope) -> std::sync::Arc<dewee_device_broker::StopLane>;
+        4] = [
+        |st, _| st.device_lane().clone(),
+        |st, c| st.session_lane(&c.session_id).unwrap().clone(),
+        |st, c| st.agent_lane(&c.agent_id).unwrap().clone(),
+        |st, c| st.resource_lane(&c.resource).unwrap().clone(),
+    ];
+    for lane in lanes {
+        let env = Env::new();
+        let mut s = session();
+        s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+        s.provider_mut_for_tests().stop_during_recapture = Some(lane(&env.store, &cmd));
+        assert_eq!(
+            env.run(&mut s, &cmd),
+            Err(RunError::Refused(FailureCode::Stopped))
+        );
+        // The recapture during which the stop landed was the last one.
+        assert_eq!(s.provider().recaptures.len(), 1);
+        assert!(s.captures().is_empty());
+    }
+}
+
+#[test]
+fn a_pause_while_a_capture_is_fitted_ends_it_even_after_a_resume() {
+    let env = Env::new();
+    let paused = env.store.device_lane().clone();
+    let mut s = session().with_clock(move || {
+        // A pause and resume land after the first recapture's lane check.
+        paused.pause();
+        paused.resume();
+        NOW
+    });
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+    assert_eq!(
+        env.run(&mut s, &too_large_capture()),
+        Err(RunError::Refused(FailureCode::Paused))
+    );
+    assert_eq!(s.provider().recaptures.len(), 1);
+    assert!(s.captures().is_empty());
+}
+
+#[test]
+fn a_capture_fitted_past_its_deadline_ends_with_deadline_exceeded() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    let env = Env::new();
+    let cmd = too_large_capture();
+    let deadline = cmd.local_deadline_ms(NOW);
+    let reads = Arc::new(AtomicU64::new(0));
+    let counted = reads.clone();
+    // The first recapture is in time; the clock then passes the deadline.
+    let mut s = session().with_clock(move || {
+        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+            deadline
+        } else {
+            deadline + 1
+        }
+    });
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+    assert_eq!(
+        env.run(&mut s, &cmd),
+        Err(RunError::Refused(FailureCode::DeadlineExceeded))
+    );
+    assert_eq!(s.provider().recaptures.len(), 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert!(s.captures().is_empty());
 }

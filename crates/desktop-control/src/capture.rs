@@ -5,16 +5,13 @@
 use crate::action::{CaptureId, DisplayId, PixelPoint};
 use dewee_device_protocol::{FailureCode, ResourceRef};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fmt::Write as _;
 
 /// How long a capture's coordinates stay usable: a capture older than this is stale.
 pub const CAPTURE_TTL_MS: u64 = 120_000;
 
 /// Most captures the registry remembers; recording one more forgets the oldest.
 pub const MAX_CAPTURES: usize = 64;
-
-/// Source of capture sequence numbers, unique within the process.
-static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
 
 /// A point in global OS input coordinates (points on macOS, the input API's units
 /// elsewhere).
@@ -114,24 +111,23 @@ impl CaptureRegistry {
     }
 
     /// Records a capture of `resource` taken at `taken_at_ms` under `display_generation`,
-    /// and returns its new id. Expired captures are forgotten, and the oldest one when the
-    /// registry is full.
+    /// and returns its new id: `cap-` and 128 bits from the OS's secure random source, as
+    /// 32 lowercase hex digits, so no one can guess another capture's id. Expired captures
+    /// are forgotten, and the oldest one when the registry is full. `None`, recording
+    /// nothing, when the random source fails.
     pub fn record(
         &mut self,
         resource: ResourceRef,
         transform: CaptureTransform,
         taken_at_ms: u64,
         display_generation: u64,
-    ) -> CaptureId {
+    ) -> Option<CaptureId> {
+        let id = new_capture_id()?;
         self.entries
             .retain(|e| taken_at_ms.saturating_sub(e.taken_at_ms) <= CAPTURE_TTL_MS);
         while self.entries.len() >= MAX_CAPTURES {
             self.entries.pop_front();
         }
-        let seq = NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed);
-        // Unique within the process and, with the time, across restarts of the broker.
-        let id = CaptureId::new(format!("cap-{taken_at_ms}-{seq}"))
-            .expect("a generated capture id is short printable ASCII");
         self.entries.push_back(Entry {
             id: id.clone(),
             resource,
@@ -139,7 +135,7 @@ impl CaptureRegistry {
             taken_at_ms,
             display_generation,
         });
-        id
+        Some(id)
     }
 
     /// Maps `points` of capture `id` to OS coordinates for a command on `resource` at
@@ -182,6 +178,19 @@ impl CaptureRegistry {
     }
 }
 
+/// `cap-` and 128 random bits as lowercase hex, or `None` when the random source fails.
+fn new_capture_id() -> Option<CaptureId> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).ok()?;
+    let mut id = String::with_capacity(36);
+    id.push_str("cap-");
+    for b in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(id, "{b:02x}");
+    }
+    CaptureId::new(id).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,7 +229,9 @@ mod tests {
     #[test]
     fn hidpi_pixels_map_to_points() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(res(), transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0);
+        let id = r
+            .record(res(), transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0)
+            .unwrap();
         assert_eq!(
             one(&r, &id, at(200, 100), T0, 0),
             Ok(OsPoint { x: 100.0, y: 50.0 })
@@ -237,13 +248,17 @@ mod tests {
     #[test]
     fn each_capture_maps_on_its_own_display() {
         let mut r = CaptureRegistry::new();
-        let main = r.record(res(), transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0);
-        let side = r.record(
-            res(),
-            transform("2", 1440.0, -200.0, 1.0, 2560, 1440),
-            T0,
-            0,
-        );
+        let main = r
+            .record(res(), transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0)
+            .unwrap();
+        let side = r
+            .record(
+                res(),
+                transform("2", 1440.0, -200.0, 1.0, 2560, 1440),
+                T0,
+                0,
+            )
+            .unwrap();
         assert_ne!(main, side);
         assert_eq!(
             one(&r, &main, at(10, 10), T0, 0),
@@ -262,7 +277,9 @@ mod tests {
     fn a_region_capture_is_offset_and_a_downscaled_one_is_scaled() {
         let mut r = CaptureRegistry::new();
         // Region (200, 120) of a 2x display at the origin: its pixel 0 is point (100, 60).
-        let zoom = r.record(res(), transform("1", 100.0, 60.0, 2.0, 400, 300), T0, 0);
+        let zoom = r
+            .record(res(), transform("1", 100.0, 60.0, 2.0, 400, 300), T0, 0)
+            .unwrap();
         assert_eq!(
             one(&r, &zoom, at(0, 0), T0, 0),
             Ok(OsPoint { x: 100.0, y: 60.0 })
@@ -272,7 +289,9 @@ mod tests {
             Err(MapError::OutsideImage)
         );
         // A 2880-pixel display captured at most 1440 wide: one pixel per point.
-        let small = r.record(res(), transform("1", 0.0, 0.0, 1.0, 1440, 900), T0, 0);
+        let small = r
+            .record(res(), transform("1", 0.0, 0.0, 1.0, 1440, 900), T0, 0)
+            .unwrap();
         assert_eq!(
             one(&r, &small, at(100, 100), T0, 0),
             Ok(OsPoint { x: 100.0, y: 100.0 })
@@ -282,7 +301,9 @@ mod tests {
     #[test]
     fn a_capture_expires_after_120_seconds() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let id = r
+            .record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0)
+            .unwrap();
         assert!(one(&r, &id, at(1, 1), T0 + CAPTURE_TTL_MS, 0).is_ok());
         assert_eq!(
             one(&r, &id, at(1, 1), T0 + CAPTURE_TTL_MS + 1, 0),
@@ -295,7 +316,9 @@ mod tests {
     #[test]
     fn a_capture_maps_only_for_the_resource_it_was_taken_under() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let id = r
+            .record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0)
+            .unwrap();
         let app = ResourceRef::new("app:com.example.other").unwrap();
         assert_eq!(
             r.map(&id, &app, &[at(1, 1)], T0, 0),
@@ -308,7 +331,9 @@ mod tests {
     #[test]
     fn a_display_change_makes_earlier_captures_stale() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 4);
+        let id = r
+            .record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 4)
+            .unwrap();
         assert!(one(&r, &id, at(1, 1), T0, 4).is_ok());
         assert_eq!(one(&r, &id, at(1, 1), T0, 5), Err(MapError::Stale));
     }
@@ -323,7 +348,9 @@ mod tests {
     #[test]
     fn every_point_of_a_drag_must_lie_in_the_image() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let id = r
+            .record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0)
+            .unwrap();
         assert_eq!(
             r.map(&id, &res(), &[at(1, 1), at(10, 1)], T0, 0),
             Err(MapError::OutsideImage)
@@ -337,9 +364,12 @@ mod tests {
     #[test]
     fn the_registry_is_bounded_and_forgets_expired_captures() {
         let mut r = CaptureRegistry::new();
-        let first = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let first = r
+            .record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0)
+            .unwrap();
         for _ in 0..MAX_CAPTURES {
-            r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+            r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0)
+                .unwrap();
         }
         assert_eq!(r.len(), MAX_CAPTURES);
         assert_eq!(one(&r, &first, at(1, 1), T0, 0), Err(MapError::Stale));
@@ -348,7 +378,8 @@ mod tests {
             transform("1", 0.0, 0.0, 1.0, 10, 10),
             T0 + CAPTURE_TTL_MS + 1,
             0,
-        );
+        )
+        .unwrap();
         assert_eq!(r.len(), 1);
     }
 

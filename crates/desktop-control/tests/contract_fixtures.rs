@@ -32,7 +32,8 @@ fn names(prefix: &str, suffix: &str) -> Vec<String> {
 #[test]
 fn every_command_fixture_parses_into_its_action() {
     let files = names("command.", ".json");
-    assert_eq!(files.len(), 17, "{files:?}");
+    // One per action, plus a region capture and a scroll at its bounds.
+    assert_eq!(files.len(), 18, "{files:?}");
     let mut seen = BTreeSet::new();
     for name in &files {
         let raw: Value = serde_json::from_slice(&read(name)).unwrap();
@@ -70,8 +71,13 @@ fn every_parse_refusal_fixture_is_refused_with_its_code() {
         );
     }
     // Unknown action, pointer without a capture, control action under observe, a
-    // malformed region and malformed drag points.
-    assert_eq!(through_the_table, 5);
+    // malformed region, malformed drag points, a fractional or out-of-range coordinate,
+    // a scroll out of range, a fractional count, a control character in typed text, a
+    // zero scroll, a negative zero, a max_width out of range, a key combo with two keys or
+    // a repeated key, a click modifier that is not one or is repeated, a control character
+    // on the clipboard, a capture or focus whose args name another target, and an
+    // optional argument given as null.
+    assert_eq!(through_the_table, 21);
 }
 
 #[test]
@@ -144,12 +150,14 @@ fn a_capture_taken_under_another_app_is_refused_with_its_code() {
     };
     let now = cmd.issued_at_ms;
     let other = ResourceRef::new(format!("app:{captured_app}")).unwrap();
-    let id = captures.record(other, transform.clone(), now, 0);
+    let id = captures.record(other, transform.clone(), now, 0).unwrap();
     let err = captures
         .map(&id, &cmd.resource, &points, now, 0)
         .unwrap_err();
     assert_eq!(err.code().as_str(), expect["code"]);
     // The same capture taken under the command's own resource maps.
-    let own = captures.record(cmd.resource.clone(), transform, now, 0);
+    let own = captures
+        .record(cmd.resource.clone(), transform, now, 0)
+        .unwrap();
     assert!(captures.map(&own, &cmd.resource, &points, now, 0).is_ok());
 }

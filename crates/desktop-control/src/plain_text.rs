@@ -2,6 +2,10 @@
 
 /// The Unicode format characters (general category Cf, Unicode 15.0), as inclusive ranges.
 /// The tag block, line and paragraph separators, and controls are refused separately.
+///
+/// Pinned to the Unicode version of the Gateway's Go `unicode.Cf` table. When either side
+/// moves to a newer Unicode, compare the two tables again, or the device and the Gateway
+/// may disagree on a newly assigned format character.
 const FORMAT: &[(u32, u32)] = &[
     (0x00AD, 0x00AD),
     (0x0600, 0x0605),
