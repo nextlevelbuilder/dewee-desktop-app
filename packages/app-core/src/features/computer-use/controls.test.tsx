@@ -163,6 +163,25 @@ describe("ActiveIndicator", () => {
     expect(lane.state()).toBe("stopped");
   });
 
+  it("marks the shortcut handled, so the shell's device stop lane does not announce it again", () => {
+    const lane = new TestLane();
+    indicator(lane);
+    let handled: boolean | undefined;
+    const shell = (e: KeyboardEvent) => {
+      handled = e.defaultPrevented;
+    };
+    window.addEventListener("keydown", shell);
+    try {
+      act(() => {
+        fireEvent.keyDown(document.body, { code: "Period", ctrlKey: true, shiftKey: true });
+      });
+    } finally {
+      window.removeEventListener("keydown", shell);
+    }
+    expect(lane.stop).toHaveBeenCalledTimes(1);
+    expect(handled).toBe(true);
+  });
+
   it("pauses and resumes from the trusted UI", () => {
     const lane = new TestLane();
     indicator(lane);

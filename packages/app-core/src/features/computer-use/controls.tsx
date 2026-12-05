@@ -1,8 +1,7 @@
-import { Button, Chip, Icon } from "@dewee/ui";
-import { useCallback, useId } from "react";
+import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, matchesShortcut, spokenShortcut } from "@dewee/ui";
+import { useCallback, useEffect, useId } from "react";
 import { useAvailability, useRuntime, useT } from "../../runtime";
-import { stopKeys } from "../sharing/parts";
-import { useStopShortcut } from "../sharing/stop-bar";
+import { STOP_SHORTCUT } from "../../shell/device-control";
 import { type ConsentAnswer, type ConsentRequest, type ControlLane, controlsEnabled, type LaneState, useLaneState } from "./control-lane";
 import { computerUseMessages } from "./messages";
 
@@ -59,6 +58,23 @@ export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; 
   );
 }
 
+/**
+ * The app-wide stop shortcut stops this lane first. The listener runs in the capture phase
+ * and marks the key handled, so the shell's device stop lane, which skips a handled key,
+ * does not also announce that nothing was running.
+ */
+function useLaneStopShortcut(onStop: () => void) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !matchesShortcut(e, STOP_SHORTCUT)) return;
+      e.preventDefault();
+      onStop();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [onStop]);
+}
+
 const STATE_KEY = { running: "stateRunning", paused: "statePaused", stopped: "stateStopped" } as const;
 const STATE_TONE = { running: "ok", paused: "warn", stopped: "neutral" } as const;
 
@@ -76,8 +92,8 @@ function ActiveIndicatorBody({ lane, agentName, resourceLabel }: { lane: Control
   const t = useT(computerUseMessages);
   const state: LaneState = useLaneState(lane);
   const stop = useCallback(() => lane.stop(), [lane]);
-  useStopShortcut(stop);
-  const keys = stopKeys();
+  useLaneStopShortcut(stop);
+  const keys = formatShortcut(STOP_SHORTCUT);
   const detail = state === "running" ? t("running", { agent: agentName, resource: resourceLabel }) : t(state);
   return (
     <section className="cu-statusbar" aria-label={t("indicatorLabel")}>
@@ -105,14 +121,14 @@ function ActiveIndicatorBody({ lane, agentName, resourceLabel }: { lane: Control
             className="cu-stop row"
             style={{ gap: 6 }}
             onClick={stop}
-            aria-keyshortcuts={keys === "⌘⇧." ? "Meta+Shift+." : "Control+Shift+."}
+            aria-keyshortcuts={ariaKeyShortcut(STOP_SHORTCUT)}
           >
             <Icon name="stop" size={14} />
             {t("stop")}
             <span className="mono small" aria-hidden="true">
               {keys}
             </span>
-            <span className="sr">{t("stopShortcut", { keys })}</span>
+            <span className="sr">{t("stopShortcut", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
           </button>
         </span>
       )}
