@@ -1,5 +1,6 @@
 export * from "./app-view";
 export * from "./capabilities";
+export * from "./chat-media";
 export * from "./classify-error";
 export * from "./client-relay";
 export * from "./fixture-transport";
@@ -7,5 +8,6 @@ export * from "./i18n";
 export * from "./preferences";
 export * from "./protocol";
 export * from "./server-capabilities";
+export * from "./session-key";
 export * from "./signed-out-transport";
 export * from "./transport";

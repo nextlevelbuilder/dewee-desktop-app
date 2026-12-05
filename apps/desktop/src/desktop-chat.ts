@@ -15,8 +15,12 @@ import {
   Emitter,
   type HistoryPage,
   type Locale,
+  type MediaRef,
   mapAgents,
   mapSessionsPage,
+  mediaOfParams,
+  mediaWire,
+  parseMediaRef,
   type RelayTurn,
   type RequestOptions,
   RpcError,
@@ -24,8 +28,10 @@ import {
   relayFrame,
   relayPosition,
   SESSIONS_PAGE,
+  sessionKeySegment,
   takeFrame,
   translate,
+  uploadOfParams,
 } from "@dewee/core";
 import type { ClientRelay, StreamFrame } from "./desktop-session";
 
@@ -35,6 +41,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "sessions.list",
   "chat.history",
   "chat.send",
+  "chat.media.upload",
   "chat.abort",
 ]);
 
@@ -94,11 +101,14 @@ interface Params {
   since?: string;
   /** `sessions.list`: the `nextCursor` of the previous page. */
   cursor?: string;
+  /** `chat.send`: files the turn names; null when the list is not valid. */
+  media?: MediaRef[] | null;
 }
 
 function params(v: unknown): Params {
   if (!isRec(v)) return {};
   return {
+    media: mediaOfParams(v),
     agentId: str(v.agentId),
     sessionKey: str(v.sessionKey),
     message: str(v.message),
@@ -198,8 +208,10 @@ export function createDesktopChat(
    */
   const send = async (p: Params): Promise<{ runId?: string }> => {
     if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+    if (p.media === null) throw invalid("The attached files are not valid.");
     if (!p.sessionKey) throw newConversationUnavailable();
     const { agentId, sessionKey, message } = p;
+    const media = p.media ? { media: mediaWire(p.media) } : {};
     const workspaceId = await sideEffectWorkspace();
     const turn = { cut: false };
     const ctx: RelayTurn = { agentId, sessionKey };
@@ -241,11 +253,27 @@ export function createDesktopChat(
         if (wasEnded || turn.cut) return;
         agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
       };
-      void relay.stream({ workspaceId, message, agentKey: agentId, sessionKey }, onFrame).then(
+      void relay.stream({ workspaceId, message, agentKey: agentId, sessionKey, ...media }, onFrame).then(
         () => finish(),
         (error: unknown) => finish(error),
       );
     });
+  };
+
+  /**
+   * Uploads one chat file through the host and resolves with the server's reference to it.
+   * The signal stops it (the host drops its request); a stopped upload may still have been
+   * stored, and its reference is then simply never used.
+   */
+  const upload = async (raw: unknown, { signal, onProgress }: RequestOptions): Promise<MediaRef> => {
+    const file = uploadOfParams(raw);
+    if (!file) throw invalid("A file of at most 10 MB is required.");
+    const workspaceId = await sideEffectWorkspace();
+    const bytes = new Uint8Array(await file.file.arrayBuffer());
+    const answer = await relay.upload({ workspaceId, fileName: file.fileName, type: file.file.type, bytes }, { signal, onProgress });
+    const ref = parseMediaRef(answer);
+    if (!ref) throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+    return ref;
   };
 
   function cut() {
@@ -255,7 +283,8 @@ export function createDesktopChat(
   }
 
   return {
-    async request<T>(method: ClientMethod, raw: unknown, { signal }: RequestOptions): Promise<T> {
+    async request<T>(method: ClientMethod, raw: unknown, options: RequestOptions): Promise<T> {
+      const { signal } = options;
       const p = params(raw);
       switch (method) {
         case "agents.list":
@@ -266,6 +295,14 @@ export function createDesktopChat(
           return (await history(p, signal)) as T;
         case "chat.send":
           return (await send(p)) as T;
+        case "chat.session.status": {
+          // The host checks and encodes the key too; refusing here first spares a request.
+          const sessionKey = p.sessionKey;
+          if (!sessionKey || sessionKeySegment(sessionKey) === null) throw invalid("A conversation is required.");
+          return (await relay.runStatus({ workspaceId: await workspace(signal), sessionKey }, { signal })) as T;
+        }
+        case "chat.media.upload":
+          return (await upload(raw, options)) as T;
         case "chat.abort": {
           if (!p.sessionKey) throw invalid("A conversation is required.");
           const agentKey = p.agentId && AGENT_KEY.test(p.agentId) ? p.agentId : undefined;

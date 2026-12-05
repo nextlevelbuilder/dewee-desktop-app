@@ -155,11 +155,3 @@ export function LaneDemoBadge() {
   const t = useT(laneMessages);
   return <DemoBadge label={t("demo")} title={t("demoTitle")} />;
 }
-
-/** Platform shortcut label: ⌘ glyphs on Apple platforms, Ctrl elsewhere. */
-export function shortcut(mac: string, other: string): string {
-  if (typeof navigator === "undefined") return other;
-  const nav: Navigator & { userAgentData?: { platform?: string } } = navigator;
-  const platform = nav.userAgentData?.platform || nav.userAgent;
-  return /mac|iphone|ipad/i.test(platform) ? mac : other;
-}

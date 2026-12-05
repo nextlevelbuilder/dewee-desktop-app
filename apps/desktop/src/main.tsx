@@ -1,9 +1,10 @@
-import { App, createRouter, createSignedOutParts, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
+import { App, createRouter, createSignedOutParts, guardFileDrops, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
 import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { followAppMenu } from "./app-menu";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
+import { loadManagedServer } from "./managed-server";
 import { hostBridge, openUrl } from "./native";
 import { createUnsentReporter, onCloseRequested } from "./window-close";
 
@@ -11,6 +12,11 @@ const storage: PreferenceStorage = {
   get: (k) => window.localStorage.getItem(k),
   set: (k, v) => window.localStorage.setItem(k, v),
 };
+
+// The window's native drop handling is off (`dragDropEnabled: false`), so the WebView would
+// open a file dropped outside the composer in place of the app; the host's navigation guard
+// refuses that too.
+guardFileDrops();
 
 /** The native session, loaded before the first render; without one nobody is signed in. */
 async function loadSession(locale: () => Locale): Promise<DesktopSession | null> {
@@ -32,6 +38,8 @@ async function boot(): Promise<void> {
   const session = demo ? null : await loadSession(() => preferences.getState().locale);
   // Mini-app views open only where the host serves their sandbox origin (Windows today).
   const appViewOrigin = await loadAppViewOrigin(hostBridge, window.location.origin);
+  // The organization's server policy, read by the host at start; a demo build keeps none.
+  const managedServer = demo ? null : await loadManagedServer(hostBridge);
   const parts = demo
     ? (await import("@dewee/app-core/demo")).createDemoParts()
     : session
@@ -46,6 +54,7 @@ async function boot(): Promise<void> {
     onCloseRequested,
     reportUnsent: createUnsentReporter(hostBridge.invoke),
     ...(appViewOrigin ? { appViewOrigin } : {}),
+    ...(managedServer ? { managedServer } : {}),
     // No `pwa`: the desktop app is installed and updated natively, so install and
     // service-worker prompts stay hidden.
   };

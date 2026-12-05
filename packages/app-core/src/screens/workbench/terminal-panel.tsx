@@ -1,9 +1,9 @@
-import { Icon } from "@dewee/ui";
+import { formatShortcut, Icon } from "@dewee/ui";
 import { type RefObject, useId } from "react";
 import { Link } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import type { DemoSamples } from "../../features/agents/samples";
-import { LaneDemoBadge, OffButton, shortcut } from "../../features/agents/ui";
+import { LaneDemoBadge, OffButton } from "../../features/agents/ui";
 import { WorkbenchOffNotice } from "../../features/agents/workbench-surface";
 import { useT } from "../../runtime";
 import { workbenchMessages } from "./messages";
@@ -126,7 +126,7 @@ export function TerminalPanel({ samples, logRef }: { samples?: DemoSamples; logR
         )}
         <span className="row" style={{ marginLeft: "auto" }}>
           <OffButton className="btn btn-sm" describedBy={offId}>
-            {t("interrupt", { key: shortcut("⌃C", "Ctrl+C") })}
+            {t("interrupt", { key: formatShortcut("Ctrl+C") })}
           </OffButton>
           <OffButton className="btn-p btn-sm" describedBy={offId}>
             {t("share")}
