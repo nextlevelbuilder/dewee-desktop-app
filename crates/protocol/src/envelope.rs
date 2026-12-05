@@ -272,7 +272,7 @@ impl fmt::Debug for Redacted {
 
 /// PROPOSAL: the device received and accepted a command for processing. An ACK says
 /// nothing about the result, and a missing result after an ACK is an unknown outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ack {
     /// Protocol version.
@@ -287,9 +287,9 @@ pub struct Ack {
 /// PROPOSAL: the definite outcome of a command.
 ///
 /// Read by hand, not by a derive: serde buffers an internally tagged enum's content
-/// past [`crate::strict`] and accepts it in array form.
-#[derive(Clone, PartialEq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+/// past [`crate::strict`] and accepts it in array form. Encoded only by
+/// [`crate::OutgoingMessage`].
+#[derive(Clone, PartialEq)]
 pub enum Outcome {
     /// The action completed. `output` is opaque and bounded; `Debug` never prints it.
     Succeeded {
@@ -316,7 +316,7 @@ impl fmt::Debug for Outcome {
 }
 
 /// PROPOSAL: the definite result of a command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
     /// Protocol version.
@@ -342,10 +342,22 @@ pub enum UnknownReason {
     BrokerRestarted,
 }
 
+impl UnknownReason {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ResultLost => "result_lost",
+            Self::DeadlinePassed => "deadline_passed",
+            Self::ConnectionLost => "connection_lost",
+            Self::BrokerRestarted => "broker_restarted",
+        }
+    }
+}
+
 /// PROPOSAL: nobody can say whether the command took effect. It must be reconciled
 /// against the target before anything on the same resource runs again, and it is never
 /// replayed automatically.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutcomeUnknown {
     /// Protocol version.
@@ -360,9 +372,9 @@ pub struct OutcomeUnknown {
 /// PROPOSAL: a message from a device about a command. Three distinct kinds; an ACK is
 /// never a result, and an unknown outcome is never a failure.
 ///
-/// Read by hand, not by a derive, like [`Outcome`].
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+/// Read by hand, not by a derive, like [`Outcome`]. It does not implement `Serialize`: a
+/// device sends only an [`crate::OutgoingMessage`].
+#[derive(Debug, Clone, PartialEq)]
 pub enum DeviceMessage {
     /// Received, not yet settled.
     Ack(Ack),
@@ -705,6 +717,18 @@ fn strict_base64_len(s: &str) -> Option<usize> {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unknown_reasons_read_back_from_their_wire_names() {
+        for r in [
+            UnknownReason::ResultLost,
+            UnknownReason::DeadlinePassed,
+            UnknownReason::ConnectionLost,
+            UnknownReason::BrokerRestarted,
+        ] {
+            assert_eq!(serde_json::to_value(r).unwrap(), r.as_str());
+        }
+    }
 
     #[test]
     fn tagged_messages_and_their_content_refuse_the_array_form() {

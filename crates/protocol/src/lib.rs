@@ -19,6 +19,7 @@ mod digest;
 mod envelope;
 mod failure;
 mod ids;
+mod outgoing;
 mod output;
 mod receipts;
 pub mod strict;
@@ -37,5 +38,6 @@ pub use ids::{
     RequestId, ResourceRef, SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN,
     MAX_RESOURCE_LEN,
 };
+pub use outgoing::{FitError, OutgoingMessage};
 pub use output::{validate_output, MAX_CLIPBOARD_CHARS, TRUNCATABLE_ACTIONS};
 pub use receipts::{IssueOutcome, LedgerError, ReceiptLedger, ReceiptState, Report, Transition};
