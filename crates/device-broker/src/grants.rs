@@ -205,6 +205,17 @@ pub enum GrantError {
     Refused(FailureCode),
 }
 
+impl GrantError {
+    /// The stable failure code to report: a malformed grant or a reused id is an invalid
+    /// request; a refusal carries its own code.
+    pub fn code(&self) -> FailureCode {
+        match self {
+            Self::Invalid(_) | Self::IdReused => FailureCode::InvalidCommand,
+            Self::Refused(code) => *code,
+        }
+    }
+}
+
 impl fmt::Display for GrantError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

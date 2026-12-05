@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.grant.create.clipboard_mixed.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}
