@@ -75,9 +75,11 @@ fn every_parse_refusal_fixture_is_refused_with_its_code() {
     // a scroll out of range, a fractional count, a control character in typed text, a
     // zero scroll, a negative zero, a max_width out of range, a key combo with two keys or
     // a repeated key, a click modifier that is not one or is repeated, a control character
-    // on the clipboard, a capture or focus whose args name another target, and an
-    // optional argument given as null.
-    assert_eq!(through_the_table, 21);
+    // on the clipboard, a capture or focus whose args name another target, an optional
+    // argument given as null, a wait of zero or too long, a count out of range, a region
+    // coordinate out of range, an unknown button, format or key, a display_id without a
+    // display target, typed text too long, too many keys and a malformed capture_id.
+    assert_eq!(through_the_table, 33);
 }
 
 #[test]
