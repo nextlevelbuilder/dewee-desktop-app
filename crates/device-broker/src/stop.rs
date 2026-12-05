@@ -136,15 +136,20 @@ impl StopLane {
 /// under and the grant check passes, both immediately before the call. Lanes are checked
 /// first and again inside the grant check, so a stop that lands at any point before the
 /// effect prevents it. A refusal never calls `effect`.
+///
+/// The device-wide lane is a required argument, so no effect can run outside the device
+/// stop; `scoped` adds the session, agent or resource lanes that also apply.
 pub fn execute_guarded<T>(
-    lanes: &[(&StopLane, LaneTicket)],
+    device: (&StopLane, LaneTicket),
+    scoped: &[(&StopLane, LaneTicket)],
     store: &GrantStore,
     cmd: &CommandEnvelope,
     ctx: &AuthorityContext,
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
     let all_running = || {
-        lanes
+        device.0.check(device.1)?;
+        scoped
             .iter()
             .try_for_each(|(lane, ticket)| lane.check(*ticket))
     };
@@ -165,9 +170,12 @@ mod tests {
         s
     }
 
+    /// Runs the command with `lanes[0]` as the device lane and the rest as scoped lanes.
     fn run(lanes: &[(&StopLane, LaneTicket)], s: &GrantStore) -> (Result<(), FailureCode>, bool) {
         let called = Cell::new(false);
-        let r = execute_guarded(lanes, s, &command(), &context(), |_| called.set(true));
+        let r = execute_guarded(lanes[0], &lanes[1..], s, &command(), &context(), |_| {
+            called.set(true)
+        });
         (r, called.get())
     }
 
@@ -265,6 +273,19 @@ mod tests {
         let s = store();
         assert!(s.check(&command(), &context()).is_ok(), "grant still valid");
         assert_eq!(run(&[(&lane, t)], &s), (Err(FailureCode::Stopped), false));
+    }
+
+    #[test]
+    fn a_stopped_scoped_lane_blocks_while_the_device_lane_runs() {
+        let device = StopLane::new();
+        let session = StopLane::new();
+        let (td, ts) = (device.admit().unwrap(), session.admit().unwrap());
+        session.stop();
+        assert_eq!(
+            run(&[(&device, td), (&session, ts)], &store()),
+            (Err(FailureCode::Stopped), false)
+        );
+        assert_eq!(device.state(), LaneState::Running);
     }
 
     #[test]

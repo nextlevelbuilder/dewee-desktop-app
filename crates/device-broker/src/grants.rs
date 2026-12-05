@@ -108,8 +108,9 @@ impl std::error::Error for GrantError {}
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs
-/// only through [`crate::execute_guarded`], which checks the stop lanes and then
-/// [`GrantStore::execute`] immediately before calling it. `execute` alone skips the lanes.
+/// only through [`crate::execute_guarded`], which checks the stop lanes and then the
+/// grant immediately before calling it. That is the only public effect path: the grant-only
+/// path is private to this crate, so no caller can skip the lanes.
 #[derive(Debug, Default)]
 pub struct GrantStore {
     grants: HashMap<GrantId, Grant>,
@@ -268,7 +269,10 @@ impl GrantStore {
     /// Runs `effect` only if [`GrantStore::check`] passes with `ctx`, immediately before
     /// the call. `ctx` must be built at this moment, after any queueing, approval or
     /// resume, never carried over from dispatch. A refusal never calls `effect`.
-    pub fn execute<T>(
+    ///
+    /// Crate-private: it skips the stop lanes, so callers outside this crate use
+    /// [`crate::execute_guarded`].
+    pub(crate) fn execute<T>(
         &self,
         cmd: &CommandEnvelope,
         ctx: &AuthorityContext,
