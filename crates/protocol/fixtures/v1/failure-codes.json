@@ -36,7 +36,8 @@
     "device_offline",
     "approval_mismatch",
     "busy",
-    "cancelled"
+    "cancelled",
+    "broker_state_unavailable"
   ],
   "retryable": [
     "busy"

@@ -84,12 +84,20 @@
       "sha256": "0b392c758cb76f5b2b0ce6d1c65d5b214cbc26e4300b643a868d31bd77e09389"
     },
     {
+      "file": "device.result.clipboard.read.truncated.json",
+      "sha256": "edfcdb1bfa805985199be737edfc38f0fa36266232009714c3477248a954bcdb"
+    },
+    {
       "file": "device.result.displays.list.json",
       "sha256": "caea13caf4a8c799e4c644a745bb90e70621a5ac6ce2178c7a6e8e549ec9d6a8"
     },
     {
       "file": "device.result.failed.approval_mismatch.json",
       "sha256": "4a600026073c3ed80a26214aed226c5a69a3eb48895734035c09b0bb2e7c2f81"
+    },
+    {
+      "file": "device.result.failed.broker_state_unavailable.json",
+      "sha256": "6a84763d9f2996f6782ae387ded8543eada71d6c30566680b097c373950c9053"
     },
     {
       "file": "device.result.failed.busy.json",
@@ -116,6 +124,10 @@
       "sha256": "e1587f24ba4dbc89ab2ecc6e90e211e12923c8aad6c343b798bb05779988e7fe"
     },
     {
+      "file": "device.result.windows.list.truncated.json",
+      "sha256": "441cbfa659a1f52f1af345d7d63d7099c9e7fa4cf049d9f74e2800f1b729a200"
+    },
+    {
       "file": "digest.params.keyboard.type.json",
       "sha256": "6b23769f9da46cfe575fba67550e6bfcefddd0d65f724adf59d8d8339be69b59"
     },
@@ -137,7 +149,31 @@
     },
     {
       "file": "failure-codes.json",
-      "sha256": "d4452d15334a254e907f2cdae0ba2221a77c0f668a01e42645f05d1d7fea0446"
+      "sha256": "8fcbe15aa2780403ffd8470ee5cc7e1ede5641946d2cc0350e4cd7501554c919"
+    },
+    {
+      "file": "invalid.command.app_id_invalid.expect.json",
+      "sha256": "44ac740ac6fac64b1814b7c03ac0cfb38ceb2a4d804ee2c9fc029eb1a590af87"
+    },
+    {
+      "file": "invalid.command.app_id_invalid.json",
+      "sha256": "893035997ef3e83e588f26427c082b4de2c7174f73d9fc03598ecfd3f6358493"
+    },
+    {
+      "file": "invalid.command.app_id_too_long.expect.json",
+      "sha256": "006d0ddf8e1cf4f48322261f8de6ba9be74300b4cea75dfed04ce33f1efd39b1"
+    },
+    {
+      "file": "invalid.command.app_id_too_long.json",
+      "sha256": "853eef4ad74a69603deada80aab87dd6d2d4e8b1dd5c500eb3d9217e5b41ee1c"
+    },
+    {
+      "file": "invalid.command.arg_unknown.expect.json",
+      "sha256": "9c53a301c1a3057c43131729d01e4a4195cc58cc52f2319a1dcd1047fe3592f6"
+    },
+    {
+      "file": "invalid.command.arg_unknown.json",
+      "sha256": "0d5d5968d65943578e9ac1f10a9cac0a63dbef091e7233ed6019319b05aec83b"
     },
     {
       "file": "invalid.command.button_unknown.expect.json",
@@ -204,6 +240,14 @@
       "sha256": "dc7d363a9a6714ee6fcd4416750ca2c8f051d37f1f26d942e7331ea6faa89487"
     },
     {
+      "file": "invalid.command.clipboard_too_long.expect.json",
+      "sha256": "d0675f732d7bdfb63e6427208b8fde4f6e1b65126509a15b9275e422f4ede1d4"
+    },
+    {
+      "file": "invalid.command.clipboard_too_long.json",
+      "sha256": "6f42197eb28f303f3dcc19c5c5cbb665ac4bd7b757b1304018e49c9044153138"
+    },
+    {
       "file": "invalid.command.control_action_under_observe.expect.json",
       "sha256": "7b7476cd78d5ccda0a4bd2add5967377a875ed4c4f9c42c6908a145726b51bad"
     },
@@ -252,12 +296,36 @@
       "sha256": "be769d34a32ae026c79b970813b96afa03d463354d212659613fb57bc521936d"
     },
     {
+      "file": "invalid.command.display_id_too_long.expect.json",
+      "sha256": "833d231a9e05a9440179a5969ce50c69e4238082a1a305635da12b068032216c"
+    },
+    {
+      "file": "invalid.command.display_id_too_long.json",
+      "sha256": "d30072f3398ecb5ec2b25a5da9164c87c5aa6c5343c1b4108c1830731968f767"
+    },
+    {
       "file": "invalid.command.display_id_without_display_target.expect.json",
       "sha256": "7da0b33de6a460b8e6a39a67509f0b0dacfb26e6f741ac5d81e4de85e71202d0"
     },
     {
       "file": "invalid.command.display_id_without_display_target.json",
       "sha256": "4dffb4ee46a5be677aa052c6f085e9394a49eea8f82e69506c8ae28f2682c5f5"
+    },
+    {
+      "file": "invalid.command.display_target_without_display_id.expect.json",
+      "sha256": "e42a4ff88dc5cd2325e1fb1e29c54691112d5ca8b6bf8bf4fce48773eb1917f8"
+    },
+    {
+      "file": "invalid.command.display_target_without_display_id.json",
+      "sha256": "d6e2b87c79b308496d4d8c3dbd5fbb8504808b6b8cb8be4e757134d2095e8262"
+    },
+    {
+      "file": "invalid.command.drag_button_not_left.expect.json",
+      "sha256": "276b48686799247d9018c46f2165782b5939fc027f252a26a94eb8e1f4f460dc"
+    },
+    {
+      "file": "invalid.command.drag_button_not_left.json",
+      "sha256": "e4786761e86dd2622c6d9429236c59d1cff13fea480b139554214639d9d66092"
     },
     {
       "file": "invalid.command.drag_points.expect.json",
@@ -324,12 +392,28 @@
       "sha256": "f0620d946a5e174288efe3e726e1db2cae794367ed35efd7c36d6b3f2fb8ee56"
     },
     {
+      "file": "invalid.command.keys_empty.expect.json",
+      "sha256": "34263f2e030f3ba2a057da1e997123765fc2e8125ecb9eb15477eb0ffce6be20"
+    },
+    {
+      "file": "invalid.command.keys_empty.json",
+      "sha256": "fe53fd671929530e5932326b9132f3f69ee5dc0eeb4c73cfc25fe87df786c109"
+    },
+    {
       "file": "invalid.command.max_width_out_of_range.expect.json",
       "sha256": "4bdec0a85ad305a440c2e0790bac3805f81fba5c9e6a0568b2862b71641159b2"
     },
     {
       "file": "invalid.command.max_width_out_of_range.json",
       "sha256": "ab3a7bf866d1530fff4351f115fc4f8b9dcc03554c9a760b5e395fe02046e286"
+    },
+    {
+      "file": "invalid.command.message_too_large.expect.json",
+      "sha256": "fb89d3d95d6907e750f89f9f20f647fe6fab3a8a1942a08cecf9c0cec4fb69a5"
+    },
+    {
+      "file": "invalid.command.message_too_large.json",
+      "sha256": "07d665a40941f6786dfda85a6c8a93f71b6dadc03c56ab448a408b9a4a53f288"
     },
     {
       "file": "invalid.command.negative_zero.expect.json",
@@ -354,6 +438,14 @@
     {
       "file": "invalid.command.pointer_without_capture.json",
       "sha256": "2f6d87b59f177c79cd478de9038ed1299c91eac72fbdd64b6cc74f0005efd8d7"
+    },
+    {
+      "file": "invalid.command.region_shape.expect.json",
+      "sha256": "4e7d73d13cf886257d3d6cdb4793c50ed5297321256150ab72cb5387a74dc081"
+    },
+    {
+      "file": "invalid.command.region_shape.json",
+      "sha256": "03501d853b8ab491582cbabe06a46e06755366b2a1f2eb286f8122752f33ebf0"
     },
     {
       "file": "invalid.command.region_x_out_of_range.expect.json",
@@ -388,6 +480,22 @@
       "sha256": "224b779ec1761c13473c33d240b10589a1b1a8504ec486ee578cac6747593fc3"
     },
     {
+      "file": "invalid.command.target_unknown.expect.json",
+      "sha256": "b27e5f14f1eecb79ae3c8371a38a3bbab2abd4bef9093290a3fd47de703a1a7b"
+    },
+    {
+      "file": "invalid.command.target_unknown.json",
+      "sha256": "d18e427c6f1867cb25b54ab9c8764e87426eda61356d8b1ffd2e36b332c4f1f6"
+    },
+    {
+      "file": "invalid.command.text_empty.expect.json",
+      "sha256": "d5589f81d9dc549bb446b62401c2f8e4e96754885b82705bd5e19273e904476c"
+    },
+    {
+      "file": "invalid.command.text_empty.json",
+      "sha256": "c790e68123a304838937517e5e81a402aeb6db0b1df68ca10b380abd07c71ca3"
+    },
+    {
       "file": "invalid.command.text_too_long.expect.json",
       "sha256": "8c289e0d908bbc6bea1b22ac06c67fe91d8dbaa5d9ebe3625e1feba7c2c1ff46"
     },
@@ -402,6 +510,14 @@
     {
       "file": "invalid.command.too_many_keys.json",
       "sha256": "e00d769fe63611c4378ca5baf666540d350f96eec513b562bdcae1507b0a18d7"
+    },
+    {
+      "file": "invalid.command.type_c1_control.expect.json",
+      "sha256": "50d0fa79691cb92357fb54c56b549679ae8f9bdfb8fa8e7031487e51e31be2fd"
+    },
+    {
+      "file": "invalid.command.type_c1_control.json",
+      "sha256": "7e022a8b0b276246fe6da8ab86dd0fff28303242a504bd2600fde9d806f0a9ed"
     },
     {
       "file": "invalid.command.type_control_character.expect.json",
@@ -450,6 +566,46 @@
     {
       "file": "invalid.command.wait_zero.json",
       "sha256": "fa67e95a332b2d1a71b58510ea38330965b27818f2a56e251d4a94a421a3c35b"
+    },
+    {
+      "file": "invalid.command.window_id_invalid.expect.json",
+      "sha256": "0fad2f0d7b4d1945d4c8abff985bc9aa1051c0f1e0c6b6e49a6a4f78a1dc4c98"
+    },
+    {
+      "file": "invalid.command.window_id_invalid.json",
+      "sha256": "20f5352a8f5bb19260c0e3c1f47ee942081a74e509412c03b19ada7d5d0697bd"
+    },
+    {
+      "file": "invalid.command.window_id_without_window_target.expect.json",
+      "sha256": "fcce733319a73547860c11c1a240270b01d8f28b4c199e8be98d196acd2fed48"
+    },
+    {
+      "file": "invalid.command.window_id_without_window_target.json",
+      "sha256": "13242c9c9ee1aa710d6623f9855ad73171da72552ec007dff203263adafd0d54"
+    },
+    {
+      "file": "invalid.command.window_target_without_window_id.expect.json",
+      "sha256": "164d551e6579e2ac43960707a141160893da91e9c748285f1cc7a184554ff5c4"
+    },
+    {
+      "file": "invalid.command.window_target_without_window_id.json",
+      "sha256": "77393b6fad86f2f459f479611222d10a737501512e521ba8953c7b6c646b082f"
+    },
+    {
+      "file": "invalid.device.result.clipboard.read.text_too_long.expect.json",
+      "sha256": "82ec91795b464b92a7af5ecb22fe1402476ebcf070273656b71845574bd01464"
+    },
+    {
+      "file": "invalid.device.result.clipboard.read.text_too_long.json",
+      "sha256": "0ae529c081de2f4b1915b8226f835ecc71caffd5711aeb56fcb2d27bd4a2372b"
+    },
+    {
+      "file": "invalid.device.result.windows.list.truncated_not_boolean.expect.json",
+      "sha256": "b9bf1d0abdff131acf69dd75ddcfc1cfea80c78f6e8dcfd1b32756b1c6e10620"
+    },
+    {
+      "file": "invalid.device.result.windows.list.truncated_not_boolean.json",
+      "sha256": "1e5b86eb19575358b6e63235721f0a9c2d636916665a6f2d6341fcf129d4b185"
     },
     {
       "file": "invalid.event.computer.grant.request.reason_control_character.expect.json",
@@ -518,6 +674,14 @@
     {
       "file": "refused.command.approval_mismatch.json",
       "sha256": "e63d825c2065b2cfd9726480652878a19d38783ce3d5649ef69c4dcac09cfa24"
+    },
+    {
+      "file": "refused.command.broker_state_unavailable.expect.json",
+      "sha256": "28ac18fbf68c8fbd3ca4140882e7848bec2b8a952f3b35b049f34ff21061e83c"
+    },
+    {
+      "file": "refused.command.broker_state_unavailable.json",
+      "sha256": "8a6a3c53a2b6d5d3db5bdbbbfc6cf9f3d2a7c919ed4ed0a1f3c3573aac18ee30"
     },
     {
       "file": "refused.command.busy.expect.json",
