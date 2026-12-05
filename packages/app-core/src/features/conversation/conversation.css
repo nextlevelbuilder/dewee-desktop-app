@@ -107,6 +107,77 @@ label.cv-off {
 .cv-composer {
   padding: 10px 22px 16px;
 }
+.cv-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cv-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 240px;
+  padding: 6px 6px 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.cv-file-bad {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+.cv-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.cv-file-bar {
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--rule);
+  overflow: hidden;
+}
+.cv-file-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-file-bar span {
+    transition: none;
+  }
+}
+.cv-dropping {
+  border-style: dashed;
+}
+.cv-drop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  pointer-events: none;
+  z-index: 5;
+}
+.cv-sent-files {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
 .cv-menu {
   position: absolute;
   bottom: calc(100% + 6px);

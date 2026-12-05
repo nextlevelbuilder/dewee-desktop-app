@@ -2,6 +2,11 @@ export { App, createRouter } from "./app";
 export { SIGN_OUT_CHANNEL } from "./features/conversation/verified-key";
 export { endAccountOnDevice } from "./features/start/end-account-on-device";
 export {
+  type ManagedServer,
+  type ManagedServerPreset,
+  parseManagedServer,
+} from "./features/start/managed-server";
+export {
   type SecureStoreKind,
   type SignedOutNotice,
   type SignInAdapter,
@@ -22,6 +27,7 @@ export {
   useRuntime,
   useT,
 } from "./runtime";
+export { guardFileDrops } from "./shell/file-drop-guard";
 export { type DockApp, useDock } from "./shell/mini-app-dock";
 export { confirmActiveWorkspace, type SessionWorkspace, useSession, type WorkspaceSwitcher, WorkspaceSwitchRefused } from "./shell/session";
 export { createSignedOutParts } from "./signed-out";

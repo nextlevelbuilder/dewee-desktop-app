@@ -2,12 +2,14 @@ import { logoUrl, mascotUrl, StateNotice } from "@dewee/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
+import { lockedServer, presetServer } from "../../features/start/managed-server";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
 import { resolveServer, type ServerChoice } from "../../features/start/sign-in-flow";
 import { useSignIn } from "../../features/start/use-sign-in";
 import { safeReturnPath } from "../../features/work/return-path";
 import { useRuntime, useT } from "../../runtime";
+import { ManagedPolicyNotice, RestoreSkippedNote } from "./managed-notice";
 import { loginMessages } from "./messages";
 import { ServerPanel } from "./server-panel";
 import { useNoticeText } from "./sign-in-text";
@@ -25,13 +27,18 @@ function SignedOutNote() {
 /** Sign in (design board 01). */
 export default function LoginScreen() {
   const t = useT(loginMessages);
-  const { demo } = useRuntime();
+  const { demo, managedServer } = useRuntime();
   const signIn = useSignIn();
   const navigate = useNavigate();
   const location = useLocation();
   const noticeBodyId = useId();
-  const [kind, setKind] = useState<ServerChoice["kind"]>(demo ? "self-hosted" : "cloud");
-  const [address, setAddress] = useState("");
+  // The organization's preset is selected first; a locked one is the only choice.
+  const preset = presetServer(managedServer);
+  const locked = lockedServer(managedServer);
+  const [kind, setKind] = useState<ServerChoice["kind"]>(
+    preset ? (preset.cloud ? "cloud" : "self-hosted") : demo ? "self-hosted" : "cloud",
+  );
+  const [address, setAddress] = useState(preset && !preset.cloud ? preset.host : "");
   const noticeRef = useRef<HTMLDivElement>(null);
   const target = resolveServer(kind === "cloud" ? { kind } : { kind, address });
   const { status, account, reset } = signIn;
@@ -85,28 +92,38 @@ export default function LoginScreen() {
           {t("lead")}
         </p>
         <SignedOutNote />
-        <ServerPanel
-          kind={kind}
-          address={address}
-          host={target.ok ? target.host : null}
-          signIn={signIn}
-          onKind={(k) => changeServer(() => setKind(k))}
-          onAddress={(a) => changeServer(() => setAddress(a))}
-          onUnavailable={() => {
-            noticeRef.current?.focus();
-          }}
-          noticeBodyId={noticeBodyId}
-        />
+        <RestoreSkippedNote />
+        {managedServer?.state === "invalid" ? (
+          // No server is allowed until the administrator fixes the policy, so nothing to choose.
+          <ManagedPolicyNotice />
+        ) : (
+          <ServerPanel
+            kind={kind}
+            address={address}
+            host={target.ok ? target.host : null}
+            locked={locked}
+            signIn={signIn}
+            onKind={(k) => changeServer(() => setKind(k))}
+            onAddress={(a) => changeServer(() => setAddress(a))}
+            onUnavailable={() => {
+              noticeRef.current?.focus();
+            }}
+            noticeBodyId={noticeBodyId}
+          />
+        )}
       </main>
       <aside className="st-bare-right st-tinted">
         <div className="col" style={{ width: "100%", maxWidth: 440, gap: 14 }}>
-          <HandoffCard
-            signIn={signIn}
-            host={target.ok ? target.host : null}
-            origin={target.ok ? target.origin : null}
-            noticeRef={noticeRef}
-            noticeBodyId={noticeBodyId}
-          />
+          {managedServer?.state !== "invalid" && (
+            // Nothing to hand off while the policy allows no server.
+            <HandoffCard
+              signIn={signIn}
+              host={target.ok ? target.host : null}
+              origin={target.ok ? target.origin : null}
+              noticeRef={noticeRef}
+              noticeBodyId={noticeBodyId}
+            />
+          )}
           <AccountsCard signIn={signIn} />
           <HelpCard />
         </div>

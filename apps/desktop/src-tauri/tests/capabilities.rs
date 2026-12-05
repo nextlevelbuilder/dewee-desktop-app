@@ -204,7 +204,12 @@ fn squash(text: &str) -> String {
 
 /// Test-only files under `src/`, each declared `#[cfg(test)] mod <name>;` in its folder's
 /// `mod.rs`. Any other file is app code.
-const TEST_ONLY_FILES: &[&str] = &["auth/fake_server.rs", "auth/session_tests.rs"];
+const TEST_ONLY_FILES: &[&str] = &[
+    "auth/fake_server.rs",
+    "auth/pinning_tests.rs",
+    "auth/session_tests.rs",
+    "auth/tls_server.rs",
+];
 
 /// `text` without its `#[cfg(test)] mod <name> { .. }` blocks. Only each block's
 /// brace-balanced body is removed; whatever follows it is kept.
@@ -319,6 +324,70 @@ fn the_app_builds_no_unlisted_window_in_code() {
             );
         }
     }
+}
+
+/// Ways to make an HTTP client or send without one. Only `build_client` in `auth/api.rs`
+/// may use them, so every request goes through the clients that apply an origin's pins.
+const CLIENT_BUILDS: &[&str] = &[
+    "Client::builder",
+    "ClientBuilder",
+    "Client::new",
+    "Client::default",
+    "reqwest::get",
+    "reqwest::blocking",
+    "tls_backend_preconfigured",
+];
+
+/// `code` without the body of `fn build_client`, and that body.
+fn split_build_client(code: &str) -> (String, String) {
+    let start = code
+        .find("fn build_client(")
+        .expect("auth/api.rs has fn build_client");
+    let len = code[start..].find("\n}\n").expect("fn build_client ends") + 3;
+    let body = code[start..start + len].to_string();
+    (format!("{}{}", &code[..start], &code[start + len..]), body)
+}
+
+#[test]
+fn every_http_client_is_built_in_one_place() {
+    let mut factory = None;
+    for (path, code) in app_sources() {
+        let name = path.display().to_string();
+        let rest = if path.ends_with("auth/api.rs") {
+            let (rest, body) = split_build_client(&code);
+            factory = Some(body);
+            rest
+        } else {
+            code
+        };
+        let rest = squash(&rest);
+        for build in CLIENT_BUILDS {
+            assert!(
+                !rest.contains(build),
+                "{name} uses {build} outside build_client"
+            );
+        }
+    }
+    let factory = squash(&factory.expect("src/auth/api.rs"));
+    assert_eq!(factory.matches("reqwest::Client::builder()").count(), 1);
+}
+
+#[test]
+fn the_client_guard_sees_a_client_outside_the_factory() {
+    let code = "fn build_client(kind: Kind) -> Client {
+    reqwest::Client::builder().build()
+}
+fn other() {
+    let c = reqwest::Client::new();
+}
+";
+    let (rest, body) = split_build_client(code);
+    assert!(body.contains("Client::builder"));
+    assert!(!rest.contains("Client::builder"));
+    assert!(
+        rest.contains("Client::new"),
+        "code after the factory is still checked"
+    );
 }
 
 #[test]
