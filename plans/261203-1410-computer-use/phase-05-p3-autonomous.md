@@ -13,7 +13,7 @@ status: pending
 
 ## Exit gate
 
-Step (a) is gated like the phase 04 providers: dark, staging-only switch plus on-device consent, independent security review. For step (b), two gates in order. First, the owner accepts infrastructure and budget before any implementation. Then: a real isolated desktop end-to-end with host isolation and security, quota, time and cost budgets, termination and cleanup, recovery and unknown outcome, cross-tenant denial, no host or personal data leakage, capability discovery, a user-offline demo, and an independent security review before enablement.
+Step (a) is gated like the phase 04 providers: dark, staging-only switch plus on-device consent, an offline stop, and an independent security review. For step (b), two gates in order. First, the owner accepts infrastructure and budget before any implementation. Then: a real isolated desktop end-to-end with host isolation and security, quota, time and cost budgets, termination and cleanup, recovery and unknown outcome, cross-tenant denial, no host or personal data leakage, capability discovery, a user-offline demo, and an independent security review before enablement.
 
 ## Dependencies
 
