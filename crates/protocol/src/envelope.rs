@@ -158,13 +158,15 @@ impl TryFrom<RawCommand> for CommandEnvelope {
             issued_at_ms: r.issued_at_ms,
             deadline_ms: r.deadline_ms,
         };
-        cmd.validate()?;
+        cmd.check()?;
         Ok(cmd)
     }
 }
 
 impl CommandEnvelope {
-    fn validate(&self) -> Result<(), ProtocolError> {
+    /// Checks the envelope rules (version and deadline window). Parsing runs it; run it
+    /// again on a command built in code before trusting it.
+    pub fn check(&self) -> Result<(), ProtocolError> {
         if self.v != PROTOCOL_VERSION {
             return Err(ProtocolError {
                 code: FailureCode::UnsupportedVersion,
@@ -178,9 +180,11 @@ impl CommandEnvelope {
         }
     }
 
-    /// How long the command may wait before it starts, by the Gateway's own clock.
+    /// How long the command may wait before it starts, by the Gateway's own clock. Zero
+    /// for a deadline at or before the issue time, which [`CommandEnvelope::check`]
+    /// refuses.
     pub fn window_ms(&self) -> u64 {
-        self.deadline_ms - self.issued_at_ms
+        self.deadline_ms.saturating_sub(self.issued_at_ms)
     }
 
     /// The local deadline: the device's receive time plus the command's window. The
@@ -230,6 +234,7 @@ impl fmt::Debug for Redacted {
 #[serde(deny_unknown_fields)]
 pub struct Ack {
     /// Protocol version.
+    #[serde(deserialize_with = "version")]
     pub v: u32,
     /// The acknowledged command.
     pub command_id: CommandId,
@@ -271,6 +276,7 @@ impl fmt::Debug for Outcome {
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
     /// Protocol version.
+    #[serde(deserialize_with = "version")]
     pub v: u32,
     /// The command this settles.
     pub command_id: CommandId,
@@ -299,6 +305,7 @@ pub enum UnknownReason {
 #[serde(deny_unknown_fields)]
 pub struct OutcomeUnknown {
     /// Protocol version.
+    #[serde(deserialize_with = "version")]
     pub v: u32,
     /// The uncertain command.
     pub command_id: CommandId,
@@ -335,6 +342,17 @@ impl DeviceMessage {
             Self::Result(m) => m.v,
             Self::OutcomeUnknown(m) => m.v,
         }
+    }
+}
+
+/// Reads a protocol version and refuses any other, so a device message deserialized
+/// directly is held to the same version rule as one parsed at the boundary.
+fn version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = u32::deserialize(d)?;
+    if v == PROTOCOL_VERSION {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom("unsupported version"))
     }
 }
 
@@ -388,13 +406,15 @@ fn gate(bytes: &[u8], limit: usize) -> Result<Value, ProtocolError> {
     Ok(value)
 }
 
-/// Parses and validates a command at the system boundary.
+/// Parses and validates a command at the system boundary. Use it, not direct
+/// deserialization, for untrusted input: its errors are fixed text, while serde's own
+/// errors may quote the input.
 pub fn parse_command(bytes: &[u8]) -> Result<CommandEnvelope, ProtocolError> {
-    if bytes.len() > MAX_MESSAGE_BYTES {
-        return Err(ProtocolError::invalid("message too large"));
-    }
-    let raw: RawCommand = serde_json::from_value(gate(bytes, MAX_MESSAGE_BYTES)?)
-        .map_err(|_| ProtocolError::invalid("command shape"))?;
+    gate(bytes, MAX_MESSAGE_BYTES)?;
+    // Read the bytes again into the typed shape, which refuses duplicate keys; the
+    // generic value read by `gate` keeps only the last of them.
+    let raw: RawCommand =
+        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
     CommandEnvelope::try_from(raw)
 }
 
@@ -414,8 +434,9 @@ pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError
         Some("ack" | "result" | "outcome_unknown") => {}
         _ => return Err(ProtocolError::invalid("unknown message kind")),
     }
+    // Typed read from the bytes, which refuses duplicate keys and other versions.
     let msg: DeviceMessage =
-        serde_json::from_value(value).map_err(|_| ProtocolError::invalid("message shape"))?;
+        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("message shape"))?;
     debug_assert_eq!(msg.version(), PROTOCOL_VERSION);
     Ok(msg)
 }
@@ -581,6 +602,35 @@ pub(crate) mod tests {
             parse_command(&long).unwrap_err(),
             ProtocolError::invalid("deadline window too long")
         );
+    }
+
+    #[test]
+    fn duplicate_keys_are_refused() {
+        let base = command_json().to_string();
+        let dup = base.replacen("\"v\":1}", "\"v\":2,\"v\":1}", 1);
+        assert_ne!(dup, base, "test input must contain the duplicate");
+        assert_eq!(
+            parse_command(dup.as_bytes()).unwrap_err().code,
+            FailureCode::InvalidCommand
+        );
+        let ack = r#"{"kind":"ack","v":1,"command_id":"a","command_id":"b","received_at_ms":1}"#;
+        assert!(parse_device_message(ack.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_device_message_deserialized_directly_must_be_version_1() {
+        let ack = r#"{"kind":"ack","v":99,"command_id":"a","received_at_ms":1}"#;
+        assert!(serde_json::from_str::<DeviceMessage>(ack).is_err());
+        let ok = r#"{"kind":"ack","v":1,"command_id":"a","received_at_ms":1}"#;
+        assert!(serde_json::from_str::<DeviceMessage>(ok).is_ok());
+    }
+
+    #[test]
+    fn the_window_of_a_backwards_command_is_zero_not_a_wraparound() {
+        let mut cmd = command();
+        cmd.deadline_ms = cmd.issued_at_ms - 1;
+        assert_eq!(cmd.window_ms(), 0);
+        assert!(cmd.check().is_err());
     }
 
     #[test]

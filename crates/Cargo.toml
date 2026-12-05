@@ -1,6 +1,6 @@
-# PROPOSAL: shared Computer Use core crates for #16 (ADR 0007). Nothing here is linked
-# from the desktop host, observes or controls a desktop, or depends on a provider. The
-# upstream Dewee contracts these types stand in for do not exist yet.
+# Shared Computer Use core crates for #16 (ADR 0007). Nothing here is linked from the
+# desktop host, observes or controls a desktop, or depends on a provider. The wire types
+# follow the upstream Computer Use device contract, version 1.
 [workspace]
 resolver = "2"
 members = ["protocol"]
