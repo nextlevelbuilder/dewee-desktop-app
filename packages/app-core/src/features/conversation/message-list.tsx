@@ -36,9 +36,11 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
         ? t("retrying", { n: run.attempt ?? 2 })
         : tool && !tool.done
           ? t("usingTool")
-          : run.thinking || !run.text
-            ? t("thinking", { agent: agentName })
-            : "";
+          : run.resumed && !run.text
+            ? t("stillRunning", { agent: agentName })
+            : run.thinking || !run.text
+              ? t("thinking", { agent: agentName })
+              : "";
   return (
     <li className="msg" aria-busy="true">
       <Avatar name={agentName} kind="agent" small={compact} />

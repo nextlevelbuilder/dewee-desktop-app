@@ -146,6 +146,28 @@ describe("withAppStatus", () => {
     expect(h.events[0]).toEqual({ type: "rate-limited", now: 1_000, retryAfterMs: 2_000, autoRetry: true });
   });
 
+  it("tries a background read once and reports nothing about it but an incompatible server", async () => {
+    for (const error of [rateLimited({ retryable: true }), new RpcError({ code: "UNAVAILABLE", message: "down", retryable: true })]) {
+      const h = harness(() => {
+        throw error;
+      });
+      await expect(h.transport.request("chat.history", undefined, { background: true })).rejects.toBe(error);
+      expect(h.calls).toEqual(["chat.history"]);
+      expect(h.sleep).not.toHaveBeenCalled();
+      expect(h.events).toEqual([]);
+    }
+    const ok = harness(() => ["ok"]);
+    await expect(ok.transport.request("chat.history", undefined, { background: true })).resolves.toEqual(["ok"]);
+    expect(ok.events).toEqual([]);
+    const old = harness(() => {
+      throw new RpcError({ code: UNSUPPORTED_VERSION, message: "old" });
+    });
+    await expect(old.transport.request("chat.history", undefined, { background: true })).rejects.toMatchObject({
+      code: UNSUPPORTED_VERSION,
+    });
+    expect(old.events).toEqual([{ type: "server-version", server: null, supported: false }]);
+  });
+
   it("never replays a rate-limited side effect the server did not mark retryable", async () => {
     const h = harness(() => {
       throw rateLimited();

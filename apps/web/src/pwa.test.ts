@@ -17,7 +17,23 @@ const sw = vi.hoisted(() => ({
   listeners: [] as Array<() => void>,
   waiting: null as object | null,
   controller: {} as object,
+  /** How a waiting worker answers "do you precache this URL?" */
+  precached: (() => false) as Answer,
 }));
+
+/** A waiting worker's answer: listed or not, no answer at all, or a worker that cannot be messaged. */
+type Answer = (url: string) => boolean | "silent" | "throws";
+
+/** A waiting worker, answering PRECACHES as `sw.ts` does, on the port sent with it. */
+function newWorker() {
+  return {
+    postMessage(message: { type: string; url: string }, transfer: MessagePort[]) {
+      const answer = sw.precached(message.url);
+      if (answer === "throws") throw new DOMException("The worker is redundant.", "InvalidStateError");
+      if (message.type === "PRECACHES" && answer !== "silent") transfer[0]?.postMessage(answer);
+    },
+  };
+}
 
 vi.mock("virtual:pwa-register", () => ({
   registerSW: (options: SwOptions) => {
@@ -28,22 +44,23 @@ vi.mock("virtual:pwa-register", () => ({
 
 /**
  * A browser window as far as the host uses it; storage can be blocked like a strict privacy
- * mode. `entry` is the page's own entry script; `deployedWorker` is what `/sw.js` answers now;
- * `waitingAtLoad` is a worker already waiting when the page loaded.
+ * mode. `entry` is the page's own entry script; `precached` is how waiting workers answer
+ * what they precache; `waitingAtLoad` is a worker already waiting when the page loaded.
  */
 function stubBrowser({
   blockedStorage = false,
   entry,
-  deployedWorker,
+  precached = () => false,
   waitingAtLoad = null,
 }: {
   blockedStorage?: boolean;
   entry?: string;
-  deployedWorker?: () => Promise<Response>;
+  precached?: Answer;
   waitingAtLoad?: object | null;
 } = {}) {
   sw.listeners = [];
   sw.waiting = waitingAtLoad;
+  sw.precached = precached;
   sw.controller = {};
   const reload = vi.fn();
   const getRegistrations = vi.fn(async () => [] as ServiceWorkerRegistration[]);
@@ -66,13 +83,16 @@ function stubBrowser({
   };
   vi.stubGlobal("navigator", { userAgent: "test", maxTouchPoints: 0, serviceWorker });
   vi.stubGlobal("document", { querySelector: () => (entry ? { getAttribute: () => entry } : null) });
-  const fetch = vi.fn(deployedWorker ?? (async () => new Response("", { status: 404 })));
+  // Nothing in the update flow fetches: a fetch served by the active worker just after
+  // SKIP_WAITING holds the update's activation.
+  const fetch = vi.fn(async () => new Response("", { status: 404 }));
   vi.stubGlobal("fetch", fetch);
+  fetchCalls = () => fetch.mock.calls.length;
   return { reload, getRegistrations, fetch };
 }
 
 /** A worker waits (a new one unless given) and the plugin prompts, as every open tab sees it. */
-function updateWaiting(worker: object = {}) {
+function updateWaiting(worker: object = newWorker()) {
   sw.waiting = worker;
   sw.options.onRegisteredSW?.("/sw.js", { waiting: worker } as unknown as ServiceWorkerRegistration);
   sw.listeners.push(() => sw.options.onNeedReload?.());
@@ -86,8 +106,11 @@ function takeOver() {
   for (const listener of sw.listeners) listener();
 }
 
-/** The deployed `/sw.js`, precaching `entry()` as it is when fetched. */
-const deployed = (entry: () => string) => async () => new Response(`precacheAndRoute([{url:"${entry()}",revision:null}])`);
+/** Waiting workers that precache `entry()`, as it is when asked. */
+const deployed =
+  (entry: () => string): Answer =>
+  (url) =>
+    url === `/${entry()}`;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -96,7 +119,10 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  expect(fetchCalls()).toBe(0);
 });
+
+let fetchCalls = () => 0;
 
 describe("web PWA host updates", () => {
   it("never reloads a tab because another tab accepted the update", async () => {
@@ -137,11 +163,12 @@ describe("web PWA host updates", () => {
   });
 
   it("does not ask a page that already runs the waiting version, and activates it without a reload", async () => {
-    const browser = stubBrowser({ entry: "/assets/index-NEW.js", deployedWorker: deployed(() => "assets/index-NEW.js") });
+    const browser = stubBrowser({ entry: "/assets/index-NEW.js", precached: deployed(() => "assets/index-NEW.js") });
     const host = createWebPwaHost();
     updateWaiting();
     await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
-    expect(browser.fetch).toHaveBeenCalledWith("/sw.js", { cache: "no-store" });
+    // The waiting worker was asked; nothing went through the active one.
+    expect(browser.fetch).not.toHaveBeenCalled();
     expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: false });
     // The new worker takes control: this page runs that version already, so nothing changes.
     takeOver();
@@ -151,10 +178,10 @@ describe("web PWA host updates", () => {
 
   it("asks about a worker postponed before this page loaded, and activates only the newer one silently", async () => {
     // Later on v2; v3 is deployed; an online reload runs v3 while v2 still waits.
-    const postponed = {};
+    const postponed = newWorker();
     const browser = stubBrowser({
       entry: "/assets/index-V3.js",
-      deployedWorker: deployed(() => "assets/index-V3.js"),
+      precached: deployed(() => "assets/index-V3.js"),
       waitingAtLoad: postponed,
     });
     const host = createWebPwaHost();
@@ -171,10 +198,10 @@ describe("web PWA host updates", () => {
   });
 
   it("still reloads when the user chose Reload now on a postponed update while a newer one activates silently", async () => {
-    const postponed = {};
+    const postponed = newWorker();
     const browser = stubBrowser({
       entry: "/assets/index-V3.js",
-      deployedWorker: deployed(() => "assets/index-V3.js"),
+      precached: deployed(() => "assets/index-V3.js"),
       waitingAtLoad: postponed,
     });
     const host = createWebPwaHost();
@@ -190,7 +217,7 @@ describe("web PWA host updates", () => {
 
   it("asks for a later update in the same tab after a silent activation, and reloads once accepted", async () => {
     let entry = "assets/index-NEW.js";
-    const browser = stubBrowser({ entry: "/assets/index-NEW.js", deployedWorker: deployed(() => entry) });
+    const browser = stubBrowser({ entry: "/assets/index-NEW.js", precached: deployed(() => entry) });
     const host = createWebPwaHost();
     updateWaiting();
     await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
@@ -207,7 +234,7 @@ describe("web PWA host updates", () => {
 
   it("is told when another tab takes a later update after a silent activation", async () => {
     let entry = "assets/index-NEW.js";
-    const browser = stubBrowser({ entry: "/assets/index-NEW.js", deployedWorker: deployed(() => entry) });
+    const browser = stubBrowser({ entry: "/assets/index-NEW.js", precached: deployed(() => entry) });
     const host = createWebPwaHost();
     updateWaiting();
     await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
@@ -223,7 +250,7 @@ describe("web PWA host updates", () => {
 
   it("forgets a silent activation that never took control once a newer update waits", async () => {
     let entry = "assets/index-NEW.js";
-    const browser = stubBrowser({ entry: "/assets/index-NEW.js", deployedWorker: deployed(() => entry) });
+    const browser = stubBrowser({ entry: "/assets/index-NEW.js", precached: deployed(() => entry) });
     const host = createWebPwaHost();
     updateWaiting();
     await vi.waitFor(() => expect(sw.updateSW).toHaveBeenCalledWith(false));
@@ -237,19 +264,15 @@ describe("web PWA host updates", () => {
     expect(host.getSnapshot()).toMatchObject({ updateReady: false, reloadRequired: true });
   });
 
-  it("asks when the deployed worker brings another version, or cannot be read", async () => {
-    const cases: Array<() => Promise<Response>> = [
-      deployed(() => "assets/index-OTHER.js"),
-      async () => new Response("", { status: 503 }),
-      async () => {
-        throw new TypeError("offline");
-      },
-    ];
-    for (const deployedWorker of cases) {
-      stubBrowser({ entry: "/assets/index-NEW.js", deployedWorker });
+  it("asks when the waiting worker brings another version, does not answer, or cannot be asked", async () => {
+    const cases: Answer[] = [deployed(() => "assets/index-OTHER.js"), () => "silent", () => "throws"];
+    for (const precached of cases) {
+      stubBrowser({ entry: "/assets/index-NEW.js", precached });
       sw.updateSW.mockClear();
       const host = createWebPwaHost();
       updateWaiting();
+      // A worker that never answers is given up on after a while.
+      await vi.advanceTimersByTimeAsync(3_000);
       await vi.waitFor(() => expect(host.getSnapshot().updateReady).toBe(true));
       expect(sw.updateSW).not.toHaveBeenCalled();
     }

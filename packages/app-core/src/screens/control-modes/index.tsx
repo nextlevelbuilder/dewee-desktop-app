@@ -1,9 +1,10 @@
-import { Chip, Icon } from "@dewee/ui";
+import { Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
-import { OffNotice, ReasonButton, stopKeys, TrustedPreview } from "../../features/sharing/parts";
+import { OffNotice, ReasonButton, TrustedPreview } from "../../features/sharing/parts";
 import { StopBar } from "../../features/sharing/stop-bar";
 import { useT } from "../../runtime";
+import { STOP_SHORTCUT } from "../../shell/device-control";
 import { controlModesMessages } from "./messages";
 
 function Heading({ id, eyebrow, title, em }: { id: string; eyebrow: string; title: string; em: string }) {
@@ -22,7 +23,7 @@ function Heading({ id, eyebrow, title, em }: { id: string; eyebrow: string; titl
 
 function ModeB() {
   const t = useT(controlModesMessages);
-  const keys = stopKeys();
+  const keys = formatShortcut(STOP_SHORTCUT);
   const consentNote = useId();
   const activeNote = useId();
   return (
@@ -60,8 +61,11 @@ function ModeB() {
           <ReasonButton off reasonId={activeNote}>
             {t("pause")}
           </ReasonButton>
+          {/* No aria-keyshortcuts: this preview button is disabled, and ARIA requires shortcuts on
+              disabled elements to be unavailable. Screen readers hear the keys spoken. */}
           <ReasonButton className="cu-stop-outline" off reasonId={activeNote}>
-            {t("stop", { keys })}
+            <span aria-hidden="true">{t("stop", { keys })}</span>
+            <span className="sr">{t("stop", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
           </ReasonButton>
         </div>
       </TrustedPreview>

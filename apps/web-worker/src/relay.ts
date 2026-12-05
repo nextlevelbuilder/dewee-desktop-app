@@ -5,6 +5,16 @@
  * (no headers, no Origin, no cookies, no unknown body keys or query parameters).
  * Anything not in this table is refused before a token is even loaded.
  */
+
+import {
+  MAX_MEDIA_BYTES,
+  MAX_MEDIA_FILENAME,
+  MAX_MEDIA_FILES,
+  MAX_MEDIA_PATH,
+  MAX_MEDIA_TYPE,
+  MEDIA_FORM_OVERHEAD,
+} from "@dewee/core/chat-media";
+import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import { errorResponse } from "./http";
 
 export type RelayOperation = {
@@ -18,6 +28,12 @@ export type RelayOperation = {
   stream: boolean;
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
   fresh?: boolean;
+  /**
+   * Chat media only: the operation carries one file. Its body is opened (`countedUpload`) only
+   * after the session and CSRF checks passed, and is then streamed upstream as `uploadBody`.
+   */
+  upload?: true;
+  uploadBody?: CountedUpload;
 };
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -32,26 +48,52 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 type Field =
   | { kind: "text"; max: number; required?: boolean; pattern?: RegExp; allowEmpty?: boolean }
   | { kind: "int"; min: number; max: number; required?: boolean }
-  | { kind: "cursor" };
+  | { kind: "cursor" }
+  /** A session key under the one rule every host applies (`sessionKeySegment`). */
+  | { kind: "sessionKey"; required?: boolean }
+  | { kind: "media" };
 
 type Shape = Record<string, Field>;
 
 const HISTORY: Shape = {
-  session_key: { kind: "text", max: 512, required: true },
+  session_key: { kind: "sessionKey", required: true },
   cursor: { kind: "cursor" },
   limit: { kind: "int", min: 1, max: 200 },
 };
 const STREAM: Shape = {
   agent_key: { kind: "text", max: 64, pattern: AGENT_KEY },
   message: { kind: "text", max: 32_000, required: true, allowEmpty: true },
-  session_key: { kind: "text", max: 512 },
+  session_key: { kind: "sessionKey" },
   setup_action_id: { kind: "text", max: 36, pattern: UUID },
+  media: { kind: "media" },
 };
 const ABORT: Shape = {
-  session_key: { kind: "text", max: 512, required: true },
+  session_key: { kind: "sessionKey", required: true },
   run_id: { kind: "text", max: 128 },
   agent_key: { kind: "text", max: 64, pattern: AGENT_KEY },
 };
+
+/** Largest upload body: one file at the server's cap plus its multipart framing. */
+export const MAX_UPLOAD_BYTES = MAX_MEDIA_BYTES + MEDIA_FORM_OVERHEAD;
+
+const MEDIA_KEYS: ReadonlySet<string> = new Set(["path", "filename", "mime_type"]);
+const boundedText = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max && !CONTROL.test(v);
+
+/**
+ * A turn's `media`: a non-empty list of at most `MAX_MEDIA_FILES` references, each exactly
+ * `{path, filename, mime_type?}` within the server's bounds. The server checks each again,
+ * including that the file is the member's own.
+ */
+function validMedia(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MEDIA_FILES) return false;
+  return value.every((m) => {
+    if (typeof m !== "object" || m === null || Array.isArray(m)) return false;
+    const ref = m as Record<string, unknown>;
+    if (Object.keys(ref).some((k) => !MEDIA_KEYS.has(k))) return false;
+    if (!boundedText(ref.path, MAX_MEDIA_PATH) || !boundedText(ref.filename, MAX_MEDIA_FILENAME)) return false;
+    return ref.mime_type === undefined || boundedText(ref.mime_type, MAX_MEDIA_TYPE);
+  });
+}
 
 /** Validates `input` against `shape`: unknown keys, wrong types and out-of-range values are refused. */
 export function validateBody(input: unknown, shape: Shape): Record<string, unknown> | null {
@@ -62,7 +104,7 @@ export function validateBody(input: unknown, shape: Shape): Record<string, unkno
   for (const [key, field] of Object.entries(shape)) {
     const value = obj[key];
     if (value === undefined || value === null) {
-      if (field.kind !== "cursor" && field.required) return null;
+      if ((field.kind === "text" || field.kind === "int") && field.required) return null;
       continue;
     }
     if (field.kind === "text") {
@@ -70,6 +112,10 @@ export function validateBody(input: unknown, shape: Shape): Record<string, unkno
       if (!value.length && !field.allowEmpty) return null;
       if (field.pattern && !field.pattern.test(value)) return null;
       if (key !== "message" && CONTROL.test(value)) return null;
+    } else if (field.kind === "sessionKey") {
+      if (!isSessionKey(value)) return null;
+    } else if (field.kind === "media") {
+      if (!validMedia(value)) return null;
     } else if (field.kind === "int") {
       if (typeof value !== "number" || !Number.isInteger(value) || value < field.min || value > field.max) return null;
     } else {
@@ -130,6 +176,50 @@ async function readBody(request: Request): Promise<unknown | Response> {
   }
 }
 
+const tooLarge = () => errorResponse(413, "request_too_large", "The file is larger than 10 MB.");
+
+/** An upload body on its way upstream: the browser's form as sent, counted as it passes. */
+export type CountedUpload = {
+  /** The form's own content type, with its boundary. */
+  type: string;
+  stream: ReadableStream<Uint8Array>;
+  /** True once more than `MAX_UPLOAD_BYTES` passed: the stream then ends in an error. */
+  overLimit(): boolean;
+  /** When bytes last moved (epoch ms): when the stream opened, then at each chunk and at its end. */
+  lastMoved(): number;
+};
+
+/**
+ * Opens a chat media upload as a stream that goes straight upstream, never held whole: each
+ * chunk is counted as it passes, whatever length the request declared, and the stream fails
+ * once the count passes `max`, so the upstream call ends without the rest. The form is the
+ * browser's own; the server takes exactly one `file` part and checks its size, name and type.
+ */
+export function countedUpload(request: Request, max = MAX_UPLOAD_BYTES): CountedUpload | Response {
+  if (!request.body) return badRequest();
+  let size = 0;
+  let over = false;
+  let moved = Date.now();
+  const stream = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        moved = Date.now();
+        size += chunk.byteLength;
+        if (size > max) {
+          over = true;
+          controller.error(new RangeError("The upload is larger than its limit."));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+      flush() {
+        moved = Date.now();
+      },
+    }),
+  );
+  return { type: request.headers.get("content-type") ?? "", stream, overLimit: () => over, lastMoved: () => moved };
+}
+
 /**
  * Resolves a browser request under `/bff/api/` to an allowlisted operation, or the
  * error response that refuses it. `path` is the part after `/bff/api`.
@@ -166,6 +256,33 @@ export async function resolveOperation(request: Request, path: string, search: U
     const q = sessionsQuery(search);
     if (q === null) return badRequest();
     return { name: "sessions", method: "GET", upstreamPath: `${base}/sessions${q}`, stream: false };
+  }
+  // Whether a conversation's run is in flight. The session key is the one segment that is not a
+  // fixed name: it is decoded, checked and encoded again, so it can only ever name one session.
+  if (parts.length === 5 && parts[2] === "sessions" && parts[4] === "status") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let key: string;
+    try {
+      key = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    const segment = sessionKeySegment(key);
+    if (!segment) return badRequest();
+    return { name: "sessions.status", method: "GET", upstreamPath: `${base}/sessions/${segment}/status`, stream: false };
+  }
+
+  // An upload is resolved from its headers only; its body is read once the session's checks pass.
+  if (tail === "chat/media") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const type = request.headers.get("content-type") ?? "";
+    if (!/^multipart\/form-data\s*;\s*boundary=/i.test(type))
+      return errorResponse(415, "unsupported_media_type", "Send the file as a form.");
+    const declared = Number(request.headers.get("content-length") ?? "0");
+    if (declared > MAX_UPLOAD_BYTES) return tooLarge();
+    return { name: "chat.media", method: "POST", upstreamPath: `${base}/chat/media`, stream: false, upload: true };
   }
 
   const chat: Record<string, Shape> = { "chat/history": HISTORY, "chat/stream": STREAM, "chat/abort": ABORT };

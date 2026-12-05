@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut } from "./shortcuts";
+import { ariaKeyShortcut, detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut, spokenShortcut } from "./shortcuts";
 
 const ev = (key: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
   key,
@@ -66,5 +66,55 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut(ev("?", { shiftKey: true }), "?", "other")).toBe(true);
     expect(matchesShortcut(ev("?", { ctrlKey: true, shiftKey: true }), "?", "other")).toBe(false);
     expect(matchesShortcut(ev("Escape"), "Esc", "mac")).toBe(true);
+  });
+});
+
+describe("ariaKeyShortcut", () => {
+  it("names Command as Meta on mac and Control elsewhere", () => {
+    expect(ariaKeyShortcut("Mod+K", "mac")).toBe("Meta+K");
+    expect(ariaKeyShortcut("Mod+K", "other")).toBe("Control+K");
+    expect(ariaKeyShortcut("Mod+Shift+.", "mac")).toBe("Meta+Shift+.");
+    expect(ariaKeyShortcut("Mod+Shift+.", "other")).toBe("Control+Shift+.");
+  });
+  it("keeps the Control key Control on mac and names it once elsewhere", () => {
+    expect(ariaKeyShortcut("Ctrl+C", "mac")).toBe("Control+C");
+    expect(ariaKeyShortcut("Ctrl+Mod+K", "other")).toBe("Control+K");
+    expect(ariaKeyShortcut("Ctrl+Mod+K", "mac")).toBe("Meta+Control+K");
+  });
+  it("uses KeyboardEvent key names", () => {
+    expect(ariaKeyShortcut("Esc", "other")).toBe("Escape");
+    expect(ariaKeyShortcut("Mod+Enter", "mac")).toBe("Meta+Enter");
+    expect(ariaKeyShortcut("Up", "other")).toBe("ArrowUp");
+  });
+  it("names the key that types a shifted character, never the character", () => {
+    expect(ariaKeyShortcut("?", "other")).toBe("Shift+/");
+    expect(ariaKeyShortcut("Shift+?", "mac")).toBe("Shift+/");
+    expect(ariaKeyShortcut("Alt+Shift+?", "other")).toBe("Alt+Shift+/");
+    expect(ariaKeyShortcut("Mod+%", "mac")).toBe("Meta+Shift+5");
+    expect(ariaKeyShortcut("Mod+>", "other")).toBe("Control+Shift+.");
+  });
+  it("writes plus as the US key that types it, and the space bar as Space", () => {
+    expect(ariaKeyShortcut("Mod+Plus", "mac")).toBe("Meta+Shift+=");
+    expect(ariaKeyShortcut("Mod+Plus", "other")).toBe("Control+Shift+=");
+    expect(ariaKeyShortcut("Mod+Shift+Plus", "other")).toBe("Control+Shift+=");
+    expect(ariaKeyShortcut("Mod+=", "other")).toBe("Control+=");
+    expect(ariaKeyShortcut("Shift+Space", "other")).toBe("Shift+Space");
+  });
+});
+
+describe("spokenShortcut", () => {
+  it("uses spoken macOS key names instead of glyphs", () => {
+    expect(spokenShortcut("Shift+Enter", "mac")).toBe("Shift+Return");
+    expect(spokenShortcut("Mod+Shift+.", "mac")).toBe("Shift+Command+.");
+    expect(spokenShortcut("Ctrl+C", "mac")).toBe("Control+C");
+    expect(spokenShortcut("Alt+Up", "mac")).toBe("Option+Up Arrow");
+    expect(spokenShortcut("Mod+Plus", "mac")).toBe("Command+Plus");
+  });
+  it("reads like the label elsewhere, with arrows in words", () => {
+    expect(spokenShortcut("Shift+Enter", "other")).toBe("Shift+Enter");
+    expect(spokenShortcut("Mod+Shift+.", "other")).toBe("Ctrl+Shift+.");
+    expect(spokenShortcut("Ctrl+Mod+K", "other")).toBe("Ctrl+K");
+    expect(spokenShortcut("Down", "other")).toBe("Down Arrow");
+    expect(spokenShortcut("Esc", "other")).toBe("Esc");
   });
 });

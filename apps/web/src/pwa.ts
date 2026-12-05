@@ -15,6 +15,8 @@ const ROLLBACK_KEY = "dewee.pwa.rollbackAt";
 const ACTIVATION_TIMEOUT_MS = 10_000;
 /** Never reload from the network twice within this window (prevents reload loops). */
 const ROLLBACK_GUARD_MS = 60_000;
+/** How long a waiting worker has to say what it precaches; no answer reads as "not this version". */
+const ASK_TIMEOUT_MS = 3_000;
 
 /** Storage is read through a getter: the getter itself throws when the browser blocks storage. */
 type StorageGetter = () => Storage | undefined;
@@ -53,21 +55,39 @@ async function waitingWorker(): Promise<ServiceWorker | null> {
 }
 
 /**
+ * Asks `worker` whether it precaches `entry` (`sw.ts` answers PRECACHES on the port sent with
+ * the message). The question goes to that worker alone: nothing reaches the active worker,
+ * whose restart just after another tab's SKIP_WAITING would hold the update's activation.
+ */
+function precaches(worker: ServiceWorker, entry: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const done = (listed: boolean) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(listed);
+    };
+    const timer = setTimeout(() => done(false), ASK_TIMEOUT_MS);
+    channel.port1.onmessage = (event) => done(event.data === true);
+    try {
+      worker.postMessage({ type: "PRECACHES", url: `/${entry}` }, [channel.port2]);
+    } catch {
+      done(false);
+    }
+  });
+}
+
+/**
  * True when the waiting worker brings the version this page already runs, because page
- * loads reach the network (`pwa-navigation.ts`). The waiting worker must have installed
- * after this page loaded, so it is the deployed `/sw.js`; a worker already waiting at load
- * (an update postponed with Later) may be older than this page. Any doubt (an older waiting
- * worker, offline, an error) reads as false, so the user is asked.
+ * loads reach the network (`pwa-navigation.ts`): the waiting worker precaches this page's
+ * own entry script. Only a worker that installed after this page loaded is asked; one
+ * already waiting at load (an update postponed with Later) is older than this page. Any
+ * doubt (an older waiting worker, no answer, an error) reads as false, so the user is asked.
  */
 async function runsWaitingVersion(entry: string, waitingAtLoad: Promise<ServiceWorker | null>): Promise<boolean> {
   const [before, now] = await Promise.all([waitingAtLoad, waitingWorker()]);
   if (now === null || now === before) return false;
-  try {
-    const res = await fetch("/sw.js", { cache: "no-store" });
-    return res.ok && (await res.text()).includes(`"${entry}"`);
-  } catch {
-    return false;
-  }
+  return precaches(now, entry);
 }
 
 function isStandalone(): boolean {

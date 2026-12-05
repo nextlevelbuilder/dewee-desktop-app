@@ -78,6 +78,7 @@ export const CLIENT_REASONS = [
   "incomplete-request",
   "new-conversation-unavailable",
   "not-on-web",
+  "files-used",
 ] as const;
 export type ClientReason = (typeof CLIENT_REASONS)[number];
 const clientReasons: ReadonlySet<string> = new Set(CLIENT_REASONS);
@@ -134,6 +135,18 @@ export interface RequestOptions {
    * must not come from a short-lived cache a transport keeps in front of the server.
    */
   fresh?: boolean;
+  /**
+   * A read the client makes on its own in the background (a status re-check): its caller owns
+   * the backoff, so it is never retried for it, and its outcome never raises an app-wide state
+   * (a rate-limit banner, a degraded area) the person did not ask for.
+   */
+  background?: boolean;
+  /**
+   * `chat.media.upload` only: called as the file's bytes leave this device, with the bytes
+   * sent so far and the total. All bytes sent is not done: the upload is done when the
+   * request resolves with the server's reference.
+   */
+  onProgress?: (sent: number, total: number) => void;
 }
 
 /**

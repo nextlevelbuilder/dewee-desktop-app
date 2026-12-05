@@ -14,8 +14,13 @@
 //   4. A never shows the "updated in another tab" notice, which belongs to tabs that did not
 //      take the update themselves. It is watched in every document A loads, from first paint.
 //   5. A is asked to update and presses Reload now, then runs v3, controlled by a service
-//      worker that is still registered after the activation fallback window (pwa.ts).
+//      worker that is still registered after the activation fallback window (pwa.ts). As A
+//      presses it, B reads its session from the BFF eight times, 10 ms apart: ordinary
+//      traffic that, if it reached the outgoing worker just after SKIP_WAITING, would hold
+//      the activation in Chromium for 5 minutes (sw.ts, `staticRoutes`).
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
+//      Offline, a new tab still opens v3 from the precache; in Chromium, its build files
+//      come straight from Cache Storage by the worker's static routes.
 //   7. Deploy v4; A is asked to update again.
 //
 //   It also checks that A's precached index.html (the offline shell) ends up v3's, and that
@@ -322,6 +327,26 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"} [${current}] ${name}${detail ? ` (${detail})` : ""}`);
 }
 
+/**
+ * Eight BFF session reads from `page`, 10 ms apart, as an open tab's own traffic. Each must get
+ * an answer (any HTTP status): a burst that did not run would turn the update check into one
+ * without traffic.
+ */
+async function bffBurst(page) {
+  const statuses = await page.evaluate(async () => {
+    const reads = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      reads.push(fetch(`/bff/session?burst=${i}`).then((r) => r.status));
+    }
+    return Promise.all(reads);
+  });
+  check(
+    "B's BFF reads during Reload now all got an answer",
+    statuses.length === 8 && statuses.every((s) => s > 0),
+    JSON.stringify(statuses),
+  );
+}
 /** The build a page runs, as its entry script marked it. */
 const versionOf = (page) => page.evaluate(() => globalThis.__deweeTestBuild ?? null);
 const markPage = (page) =>
@@ -533,6 +558,7 @@ async function runIn(name) {
         nextPageLoad(a),
         a.waitForEvent("load", { timeout: STEP_TIMEOUT }),
         a.getByRole("button", { name: TEXT.reloadNow }).click(),
+        bffBurst(b),
       ]);
       log("pressed Reload now");
       await checkPolicy("Reload now's page load", load);
@@ -584,6 +610,43 @@ async function runIn(name) {
     check("B is never reloaded", await sameDocument(b));
     check("B keeps its unsent text", (await box.inputValue()) === DRAFT);
     check("B still runs v1 until its person reloads", (await versionOf(b)) === "v1");
+
+    // 6 (offline). With the network gone, a new tab still opens v3 from v3's worker: the shell
+    // from the worker, its build files from the precache (in Chromium, straight from Cache
+    // Storage by the worker's static routes; sw.ts `staticRoutes`).
+    const offlineTab = await context.newPage();
+    try {
+      await context.setOffline(true);
+      await offlineTab.goto(`${ORIGIN}${options.path}`, { timeout: STEP_TIMEOUT });
+      await offlineTab.waitForFunction(() => globalThis.__deweeTestBuild !== undefined, null, { timeout: STEP_TIMEOUT });
+      check("offline, a new tab opens v3 from the precache", (await versionOf(offlineTab)) === "v3", `runs ${await versionOf(offlineTab)}`);
+      if (current === "chromium") {
+        // Chromium reports the route each request took: every build file must have come from
+        // Cache Storage by the `/assets/*` rule, not from the worker's fetch listener.
+        const builds = await offlineTab.evaluate(() =>
+          performance
+            .getEntriesByType("resource")
+            .filter((entry) => new URL(entry.name).pathname.startsWith("/assets/"))
+            .map((entry) => ({
+              path: new URL(entry.name).pathname,
+              route: entry.workerFinalRouterSource ?? null,
+              delivery: "deliveryType" in entry ? entry.deliveryType : null,
+            })),
+        );
+        log(`offline build files: ${JSON.stringify(builds)}`);
+        const strays = builds.filter(({ route, delivery }) => route !== "cache" || (delivery !== null && delivery !== "cache-storage"));
+        check(
+          "offline, the new tab's build files came straight from Cache Storage",
+          builds.length > 0 && strays.length === 0,
+          `${builds.length} build files; not from the cache route: ${JSON.stringify(strays)}`,
+        );
+      }
+    } catch (error) {
+      check("offline, a new tab opens v3 from the precache", false, String(error).split("\n")[0]);
+    } finally {
+      await context.setOffline(false);
+      await offlineTab.close();
+    }
 
     // 7. The next deploy: A, whose page may have kept a stale worker state, is still asked.
     await serveBuild("v4");

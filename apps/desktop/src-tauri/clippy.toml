@@ -1,0 +1,21 @@
+# Every HTTP client and TLS connection is made in `build_client` (src/auth/api.rs), which
+# applies an origin's certificate pins. Making one anywhere else could skip a pin, so these
+# are refused everywhere; only that function allows them. CI runs clippy with -D warnings.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "build HTTP clients in auth::api::build_client, which applies pins" },
+    { path = "reqwest::Client::builder", reason = "build HTTP clients in auth::api::build_client, which applies pins" },
+    { path = "reqwest::ClientBuilder::new", reason = "build HTTP clients in auth::api::build_client, which applies pins" },
+    { path = "reqwest::get", reason = "send through auth::api::Api, whose clients apply pins" },
+    # The build's identity and Dewee Cloud target are fixed when it is compiled; at run time
+    # only the logout inhibit reads the environment, in end_session::linux::app_id
+    # (tests/build_target.rs checks which variables).
+    { path = "std::env::var", reason = "the app reads the environment only in end_session::linux::app_id" },
+    { path = "std::env::var_os", reason = "the app reads the environment only in end_session::linux::app_id" },
+    { path = "std::env::vars", reason = "the app reads the environment only in end_session::linux::app_id" },
+    { path = "std::env::vars_os", reason = "the app reads the environment only in end_session::linux::app_id" },
+]
+disallowed-types = [
+    { path = "reqwest::ClientBuilder", reason = "build HTTP clients in auth::api::build_client, which applies pins" },
+    { path = "tokio_rustls::TlsConnector", reason = "TLS connections go through auth::api::build_client, which applies pins" },
+    { path = "hyper_rustls::HttpsConnector", reason = "TLS connections go through auth::api::build_client, which applies pins" },
+]

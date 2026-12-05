@@ -5,6 +5,7 @@
  * the screens the same shapes.
  */
 
+import { sessionKeySegment } from "./session-key";
 import { ClientError } from "./transport";
 
 /** An agent key the client relay accepts. */
@@ -66,10 +67,15 @@ export function mapAgents(raw: unknown): { agents: Record<string, unknown>[] } {
   };
 }
 
+/**
+ * A conversation is listed only when its key passes the one session-key rule
+ * (`sessionKeySegment`): a key no host would send in a body or a path could never be read,
+ * sent to or stopped, so it is dropped rather than shown.
+ */
 export function mapSessions(raw: unknown): { sessions: Record<string, unknown>[] } {
   return {
     sessions: list(raw, "sessions").flatMap((s) =>
-      isRec(s) && str(s.key)
+      isRec(s) && sessionKeySegment(s.key) !== null
         ? [{ key: s.key, agentId: str(s.agent_key), title: str(s.title), updatedAt: str(s.updated_at), messageCount: s.message_count }]
         : [],
     ),

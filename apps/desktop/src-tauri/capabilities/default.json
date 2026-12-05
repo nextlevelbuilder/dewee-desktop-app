@@ -8,6 +8,7 @@
     "allow-open-external",
     "allow-app-view-origin",
     "allow-auth-session",
+    "allow-auth-managed-server",
     "allow-auth-discover",
     "allow-auth-begin",
     "allow-auth-cancel",
@@ -20,8 +21,10 @@
     "allow-client-capabilities",
     "allow-client-sessions",
     "allow-client-history",
+    "allow-client-run-status",
     "allow-client-cancel",
     "allow-client-abort",
-    "allow-client-stream"
+    "allow-client-stream",
+    "allow-client-upload"
   ]
 }
