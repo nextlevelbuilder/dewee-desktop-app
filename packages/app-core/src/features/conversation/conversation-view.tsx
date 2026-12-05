@@ -10,7 +10,7 @@ import { laneMessages } from "../agents/messages";
 import { isRunActive, type RunState } from "./chat-reducer";
 import { Composer, type ComposerItem } from "./composer";
 import type { DemoPin } from "./demo-store";
-import { useFailureReason } from "./errors";
+import { useReadReason } from "./errors";
 import type { MessageHandlers } from "./message-item";
 import { MessageList, type OlderMessages } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
@@ -79,7 +79,7 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
   const tr = useT(roomMessages);
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
-  const reasonOf = useFailureReason();
+  const reasonOf = useReadReason();
   switch (failure.kind) {
     case "signed-out":
       return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInLink />} />;
@@ -101,7 +101,7 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
     case "unreadable":
       return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
   }
-  if (!failure.retryable) return <StateNotice tone="bad" title={t("refusedTitle")} body={reasonOf(error)} />;
+  if (!failure.retryable) return <StateNotice tone="bad" title={t("refusedTitle")} body={reasonOf(error, failure)} />;
   return (
     <StateNotice
       tone="bad"
