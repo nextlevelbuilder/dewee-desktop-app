@@ -200,7 +200,7 @@ fn a_target_outside_the_granted_app_is_refused_at_execute() {
 fn an_approval_for_other_args_is_refused_at_execute() {
     let name = "refused.command.approval_mismatch.json";
     let want = execute_refusal(name);
-    let mut cmd = parse_command(&read(name)).unwrap();
+    let mut cmd = parse_command(&read(name)).unwrap().into_envelope();
     let screen = Desktop(Resolved::Screen);
     let (store, ctx) = granted(&cmd, &screen);
     let code = run(&store, &screen, &cmd, &ctx).unwrap_err();

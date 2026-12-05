@@ -5,6 +5,13 @@
 //! [`from_slice`] and [`from_value`] wrap the JSON deserializer so that every struct, at any
 //! depth, refuses an array, while arrays stay valid wherever a list is expected. Every
 //! boundary parser in these crates reads through them.
+//!
+//! An internally tagged or untagged enum derived by serde buffers its content past this
+//! wrapper and then accepts a struct in array form, so no type read through here derives
+//! one. The protocol's tagged messages implement `Deserialize` themselves: they read a JSON
+//! object, split off the tag and read the rest through [`from_value`]. A test
+//! (`tests/serde_attributes.rs`) parses every source file of these crates and refuses any
+//! `serde` attribute that buffers: `tag`, `untagged`, `flatten`, `content` or `other`.
 
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess,

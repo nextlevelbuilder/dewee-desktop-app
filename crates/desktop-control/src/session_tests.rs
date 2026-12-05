@@ -1,9 +1,10 @@
 //! Tests of the control session over the fake provider.
 
 use crate::{
-    ActionOutput, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider, Enablement,
-    FakeProvider, Held, ImageFormat, OsPoint, Permission, ProviderError, Received, Request,
-    RunError, TakeoverSupport, CAPTURE_TTL_MS,
+    ActionOutput, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider, DisplayId,
+    Enablement, FakeProvider, FocusConstraint, Held, ImageFormat, OsPoint, Permission,
+    ProviderError, Received, Request, RunError, TakeoverSupport, WindowId, CAPTURE_TTL_MS,
+    FAKE_TYPE_CHUNK,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant,
@@ -220,6 +221,7 @@ impl Env {
                 APP,
                 &["screen.capture", "windows.focus", "pointer.click"],
             ),
+            grant_on("g-keys", control(), APP, &["keyboard.type", "keyboard.key"]),
         ] {
             insert_consented(&mut store, &window, g, &ctx).unwrap();
         }
@@ -1249,8 +1251,9 @@ fn dropping_the_session_releases_held_input() {
             &mut self,
             a: &DesktopAction,
             p: &[OsPoint],
+            f: &FocusConstraint,
         ) -> Result<ActionOutput, ProviderError> {
-            self.1.perform(a, p)
+            self.1.perform(a, p, f)
         }
         fn release_all(&mut self) {
             self.0.set(true);
@@ -1611,4 +1614,157 @@ fn the_session_takes_both_times_from_the_received_clock() {
         run(&mut s, &clock.receive(), &context(NOW, true)),
         Err(RunError::Refused(FailureCode::DeadlineExceeded))
     );
+}
+
+/// A command under the app grant's keyboard grant, aimed at `window`.
+fn keys_on(window: &str, action: &str, args: Value) -> CommandEnvelope {
+    Cmd {
+        grant_id: "g-keys",
+        mode: control(),
+        resource: APP,
+        target: &format!("window:{window}"),
+        command_id: "cmd-1",
+    }
+    .build(action, args)
+}
+
+/// Text that the fake types in three chunks.
+fn three_chunks() -> String {
+    "a".repeat(FAKE_TYPE_CHUNK * 2 + 5)
+}
+
+#[test]
+fn typing_stops_when_focus_moves_to_another_app_and_the_outcome_is_unknown() {
+    let env = Env::new();
+    // After the first chunk, another app takes keyboard focus.
+    let fake = FakeProvider {
+        focus_moves: Some((1, WindowId::new("other-1").unwrap())),
+        ..FakeProvider::default()
+    };
+    let mut s = ControlSession::new(fake, ON);
+    let r = env.run(
+        &mut s,
+        &keys_on(
+            "fixture-1",
+            "keyboard.type",
+            json!({ "text": three_chunks() }),
+        ),
+    );
+    assert_eq!(r, Err(RunError::OutcomeUnknown));
+    let p = s.provider();
+    // Only the first chunk was typed, and into the target window.
+    assert_eq!(p.typed.len(), 1);
+    assert_eq!(p.typed[0].0.as_str(), "fixture-1");
+    assert!(p.typed.iter().all(|(w, _)| w.as_str() != "other-1"));
+    assert!(p.held.is_empty());
+}
+
+#[test]
+fn a_modifier_held_when_focus_moves_is_released_and_the_key_is_not_sent() {
+    let env = Env::new();
+    // Focus moves right after `ctrl` goes down, before `s`.
+    let fake = FakeProvider {
+        focus_moves: Some((1, WindowId::new("other-1").unwrap())),
+        ..FakeProvider::default()
+    };
+    let mut s = ControlSession::new(fake, ON);
+    let r = env.run(
+        &mut s,
+        &keys_on(
+            "fixture-1",
+            "keyboard.key",
+            json!({ "keys": ["ctrl", "s"] }),
+        ),
+    );
+    assert_eq!(r, Err(RunError::OutcomeUnknown));
+    let p = s.provider();
+    assert!(p.typed.is_empty(), "{:?}", p.typed);
+    assert!(p.held.is_empty());
+    assert!(p.releases >= 1);
+}
+
+#[test]
+fn keys_are_refused_with_nothing_sent_when_another_window_has_focus() {
+    let env = Env::new();
+    let mut s = session();
+    // fixture-1 has focus; the command aims at fixture-2 of the same app.
+    for (action, args) in [
+        ("keyboard.type", json!({ "text": "hi" })),
+        ("keyboard.key", json!({ "keys": ["ctrl", "s"] })),
+    ] {
+        let r = env.run(&mut s, &keys_on("fixture-2", action, args));
+        assert_eq!(r, Err(RunError::Refused(FailureCode::TargetUnavailable)));
+    }
+    let p = s.provider();
+    assert!(p.typed.is_empty());
+    assert_eq!(p.input_events, 0);
+    assert!(p.held.is_empty());
+}
+
+#[test]
+fn a_click_landing_on_another_app_s_window_is_refused_under_an_app_grant() {
+    let env = Env::new();
+    let mut fake = FakeProvider::default();
+    // Another app's window lies on top of part of the fixture window.
+    let other = fake
+        .windows
+        .iter()
+        .position(|w| w.id.as_str() == "other-1")
+        .unwrap();
+    let mut on_top = fake.windows.remove(other);
+    on_top.bounds = crate::Bounds {
+        x: 150,
+        y: 150,
+        width: 200,
+        height: 200,
+    };
+    on_top.display = DisplayId::new("main").unwrap();
+    fake.windows.insert(0, on_top);
+    let mut s = ControlSession::new(fake, ON);
+    let capture = match env.run(
+        &mut s,
+        &on_app(
+            "window:fixture-1",
+            "screen.capture",
+            json!({"target": "window", "window_id": "fixture-1"}),
+        ),
+    ) {
+        Ok(ActionOutput::Capture { capture_id, .. }) => capture_id,
+        other => panic!("expected a capture, got {other:?}"),
+    };
+    let click = |x: i64, y: i64| {
+        on_app(
+            "window:fixture-1",
+            "pointer.click",
+            json!({"capture_id": capture.as_str(), "x": x, "y": y, "button": "left", "count": 1}),
+        )
+    };
+    // At (100, 100) in the capture's pixels: OS (150, 150), on the other app's window.
+    let r = env.run(&mut s, &click(100, 100));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::TargetUnavailable)));
+    assert_eq!(s.provider().input_events, 0);
+    assert_eq!(s.provider().cursor, (0.0, 0.0));
+    // Beside it, on the fixture window itself, the click runs.
+    env.run(&mut s, &click(10, 10)).unwrap();
+    assert_eq!(s.provider().cursor, (105.0, 105.0));
+}
+
+#[test]
+fn a_whole_computer_grant_types_wherever_focus_is() {
+    let env = Env::new();
+    let fake = FakeProvider {
+        focus_moves: Some((1, WindowId::new("other-1").unwrap())),
+        ..FakeProvider::default()
+    };
+    let mut s = ControlSession::new(fake, ON);
+    let cmd = command(
+        "g-control",
+        control(),
+        "keyboard.type",
+        json!({ "text": three_chunks() }),
+    );
+    env.run(&mut s, &cmd).unwrap();
+    let p = s.provider();
+    let windows: Vec<&str> = p.typed.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(windows, ["fixture-1", "other-1", "other-1"]);
 }
