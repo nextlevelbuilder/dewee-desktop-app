@@ -12,6 +12,8 @@ use dewee_device_protocol::{
     params_digest, Access, CommandEnvelope, FailureCode, TargetId, MAX_CAPTURE_IMAGE_BYTES,
 };
 use std::cell::{Ref, RefCell};
+use std::fmt;
+use std::sync::Arc;
 
 /// The three conditions that must all hold before any provider is used. The host derives
 /// each from its own sources, never from the WebView or a command:
@@ -37,13 +39,74 @@ impl Enablement {
     }
 }
 
+/// The broker's own clock, Unix milliseconds. One clock stamps when a command arrives
+/// ([`Clock::receive`]) and is read again while it runs, so the command's deadline and the
+/// current time always come from the same source.
+#[derive(Clone)]
+pub struct Clock(Arc<dyn Fn() -> u64 + Send + Sync>);
+
+impl Clock {
+    /// The system clock. A clock before 1970 reads as 0, which never passes a deadline
+    /// early.
+    pub fn system() -> Self {
+        Self::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        })
+    }
+
+    /// A clock that reads `now`, for example a monotonic source mapped to Unix time.
+    pub fn new(now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
+    /// Now, Unix milliseconds.
+    pub fn now_ms(&self) -> u64 {
+        (self.0)()
+    }
+
+    /// Stamps a command as received now. Call it when the command arrives.
+    pub fn receive(&self) -> Received {
+        Received {
+            at_ms: self.now_ms(),
+            clock: self.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for Clock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Clock")
+    }
+}
+
+/// When a command arrived, with the clock that stamped it. Only [`Clock::receive`] makes
+/// one.
+#[derive(Debug, Clone)]
+pub struct Received {
+    at_ms: u64,
+    clock: Clock,
+}
+
+impl Received {
+    /// When the command arrived, Unix milliseconds.
+    pub fn at_ms(&self) -> u64 {
+        self.at_ms
+    }
+}
+
 /// Everything the broker knows about one command at the moment it runs. Build it then,
 /// never at dispatch time.
 pub struct Request<'a> {
     /// The command.
     pub cmd: &'a CommandEnvelope,
+    /// When the command arrived. Its clock is the only time source of the run: the session
+    /// sets `ctx`'s `received_at_ms` from it and `now_ms` from reading the clock.
+    pub received: &'a Received,
     /// Authority from the broker's own sources, built now. Its `target` is replaced by the
-    /// provider's own resolution of the command's `target_id` at the moment of the run.
+    /// provider's own resolution of the command's `target_id` at the moment of the run,
+    /// and its times by `received`.
     pub ctx: &'a AuthorityContext,
     /// Grants, with the device-wide stop lane.
     pub store: &'a GrantStore,
@@ -115,8 +178,6 @@ pub struct ControlSession<P: DesktopProvider> {
     captures: CaptureRegistry,
     /// Clock time of the last input effect this session made.
     last_input_ms: Option<u64>,
-    /// The broker's clock, Unix milliseconds, read again during steps that can run long.
-    clock: Box<dyn Fn() -> u64 + Send>,
 }
 
 impl<P: DesktopProvider> ControlSession<P> {
@@ -127,15 +188,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             enablement,
             captures: CaptureRegistry::new(),
             last_input_ms: None,
-            clock: Box::new(unix_now_ms),
         }
-    }
-
-    /// The same session reading `clock` instead of the system clock. It must be the clock
-    /// the host builds [`AuthorityContext::now_ms`] from.
-    pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + 'static) -> Self {
-        self.clock = Box::new(clock);
-        self
     }
 
     /// The provider, for capability discovery.
@@ -183,6 +236,7 @@ impl<P: DesktopProvider> ControlSession<P> {
     fn run_inner(&mut self, req: Request<'_>) -> Result<ActionOutput, RunError> {
         let Request {
             cmd,
+            received,
             ctx,
             store,
             policy,
@@ -191,7 +245,10 @@ impl<P: DesktopProvider> ControlSession<P> {
             gateway_risk,
             within_session_grant,
         } = req;
-        let now = ctx.now_ms;
+        let clock = &received.clock;
+        let mut ctx = ctx.clone();
+        ctx.received_at_ms = received.at_ms;
+        let now = clock.now_ms();
         // Lanes first, so a stop is reported before anything else.
         let admission = store.admit(cmd)?;
         if !self.enablement.allows() || !ctx.capability_enabled {
@@ -239,16 +296,15 @@ impl<P: DesktopProvider> ControlSession<P> {
             now,
         )?;
 
-        let mut ctx = ctx.clone();
         ctx.target = self.provider.get_mut().resolve(&cmd.target_id);
+        ctx.now_ms = clock.now_ms();
         let cell = &self.provider;
-        let clock = &self.clock;
         let deadline = cmd.local_deadline_ms(ctx.received_at_ms);
         // Before each recapture: the lanes still run at the admission's epochs and the
         // command's deadline has not passed.
         let keep_going = || {
             store.lanes_running(cmd, &admission)?;
-            if clock() > deadline {
+            if clock.now_ms() > deadline {
                 return Err(FailureCode::DeadlineExceeded);
             }
             Ok(())
@@ -344,7 +400,8 @@ fn fits(frame: &Frame) -> bool {
 /// Keeps a capture within [`MAX_CAPTURE_IMAGE_BYTES`], which the Gateway enforces: an
 /// image over it is captured again as JPEG at qualities 80, 60 and 40, at its own width,
 /// then half and a quarter of it, never narrower than [`MIN_CAPTURE_WIDTH`]: at most
-/// [`MAX_RECAPTURES`] recaptures. Before each one, `keep_going` must pass: a stop, pause or
+/// [`MAX_RECAPTURES`] recaptures. Before each one, and before returning one that fits,
+/// `keep_going` must pass: a stop, pause or
 /// passed deadline ends the ladder at once with its own code. A capture that still does not
 /// fit fails with `provider_failed` instead of a result the Gateway would refuse. The frame
 /// returned is the one recorded, so its transform matches the image actually sent.
@@ -369,6 +426,8 @@ fn fit_capture<P: DesktopProvider>(
             .recapture(action, width, quality)
             .map_err(provider_failure)?;
         if fits(&frame) {
+            // A stop or deadline that landed during this recapture still wins.
+            keep_going()?;
             return Ok(frame);
         }
     }
@@ -387,14 +446,6 @@ fn provider_failure(e: ProviderError) -> RunError {
 
 fn refusal(e: ProviderError) -> RunError {
     RunError::Refused(e.code())
-}
-
-/// The system clock, Unix milliseconds. A clock before 1970 reads as 0, which never passes
-/// a deadline early.
-fn unix_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl<P: DesktopProvider> Drop for ControlSession<P> {
