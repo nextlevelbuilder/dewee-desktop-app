@@ -692,7 +692,12 @@ struct WindowArgs {
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
+/// Reads the arguments into their shape. An argument given as `null` is refused, also an
+/// optional one: leave it out instead, as the Gateway requires.
 fn args<T: for<'de> Deserialize<'de>>(map: &Map<String, Value>) -> Result<T, ActionError> {
+    if map.values().any(Value::is_null) {
+        return Err(ActionError::BadArgs);
+    }
     serde_json::from_value(Value::Object(map.clone())).map_err(|_| ActionError::BadArgs)
 }
 
@@ -1166,6 +1171,43 @@ mod tests {
         );
         assert_eq!(parse("windows.focus", json!({"window": "w"})), bad);
         assert_eq!(parse("apps.open", json!({"app": "x"})), bad);
+    }
+
+    #[test]
+    fn an_optional_argument_given_as_null_is_refused() {
+        let bad = Err(ActionError::BadArgs);
+        for (name, args) in [
+            (
+                "screen.capture",
+                json!({"target": "screen", "region": null}),
+            ),
+            (
+                "screen.capture",
+                json!({"target": "screen", "max_width": null}),
+            ),
+            (
+                "screen.capture",
+                json!({"target": "screen", "format": null}),
+            ),
+            (
+                "screen.capture",
+                json!({"target": "screen", "display_id": null}),
+            ),
+            (
+                "screen.capture",
+                json!({"target": "screen", "window_id": null}),
+            ),
+            ("windows.list", json!({"app_id": null})),
+            (
+                "pointer.click",
+                json!({"capture_id": "c", "x": 1, "y": 1, "button": "left", "count": 1, "modifiers": null}),
+            ),
+        ] {
+            assert_eq!(parse(name, args.clone()), bad, "{name} {args}");
+        }
+        // Left out, the same optional arguments are fine.
+        assert!(parse("screen.capture", json!({"target": "screen"})).is_ok());
+        assert!(parse("windows.list", json!({})).is_ok());
     }
 
     #[test]
