@@ -22,7 +22,7 @@ A bare `#N` is an issue or PR in this repository. Upstream Dewee dependencies ar
 - **Default-off, no production enablement.** Staging only. Every privileged surface ships dark behind central upstream flags and typed capability negotiation; the kill switch wins.
 - **Independent security review** before any dependency is bundled and before any phase is enabled. The implementing session never reviews its own work.
 - **Security hard gates outrank the weighted score.** A candidate or capability that fails isolation, stop, signing, licensing or OS support is disabled or replaced, never shipped on its score.
-- **No silent escalation.** No automatic A to B, no broader target or provider fallback, no unattended personal desktop.
+- **No silent escalation.** No automatic A to B, no broader target or provider fallback, no unattended personal desktop. The one exception is opt-in keep-awake while an agent works under an active grant: it avoids idle sleep and auto-lock, never bypasses a lock, and a manual lock still stops the agent.
 
 ## Phases
 
@@ -53,7 +53,7 @@ flowchart LR
 | Threat model, protocol proposal and fixture drafts as docs | Yes | Documents, no desktop control |
 | Driver-independent #16 code in `dev`: the broker foundation (#218, #220, #221, #223) and the other driver-independent #16 items | **Yes, dark** (decided 2026-12-05) | After a code check that no release build can switch it on, a merge with current `dev`, and fresh independent QA (conditions carried over from item 5 of the [earlier decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)) |
 | macOS and Linux providers in `dev` | **Yes, dark** (decided 2026-12-05) | After the foundation; staging-only server switch plus on-device consent; independent security review per provider; tests on fixture windows or virtual displays only |
-| #18 delegated foreground on macOS and Linux | **Yes** (main line since 2026-12-05) | #17 background-first becomes a later refinement; #19 stays after both |
+| #18 delegated foreground on macOS and Linux | **Yes** (main line since 2026-12-05) | #17 background-first becomes a later refinement; #19 step (a) follows the macOS and Linux providers, step (b) waits for the owner's infrastructure decision ([coordinator decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435819040)) |
 
 ## Acceptance for this plan
 

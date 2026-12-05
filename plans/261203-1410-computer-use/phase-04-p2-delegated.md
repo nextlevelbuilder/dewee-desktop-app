@@ -26,14 +26,14 @@ Dark merges: the parity list on fixture windows and virtual displays per provide
 - [ ] Separate delegated grant: selected desktop or session, time-limited, explicit attended consent at the target device.
 - [ ] Global mouse, keyboard and clipboard arbitration; no background job competes for global input during a delegated session.
 - [ ] Human pause, takeover, stop and revoke release all held keys and buttons; resume re-observes and needs fresh authority.
-- [ ] Secure desktops, permission prompts, elevation, lock screen and unsupported compositors are denied. The lock screen, the login window and secure input are refused before any effect with the contract's failure codes `screen_locked` and `secure_input`, never driven ([screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211)).
-- [ ] "Keep awake while an agent is working": opt-in, per session, off by default. While a grant is active it prevents idle display sleep and auto-lock (macOS power assertion, implemented with `IOPMAssertion`; Linux/Windows equivalents); the decision lets it be time-limited and the implementation adds a time limit; the indicator stays visible; a manual lock or the person's input still stops or pauses the agent; the UI states plainly that the computer stays unlocked.
+- [ ] Secure desktops, permission prompts, elevation, lock screen and unsupported compositors are denied. The lock screen and secure input are refused before any effect with failure codes `screen_locked` and `secure_input` of the proposed device contract in #218, never driven ([screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211)).
+- [ ] "Keep awake while an agent is working": opt-in, per session, off by default. While a grant is active it prevents idle sleep and auto-lock (macOS power assertion, implemented with `IOPMAssertion`; Linux/Windows equivalents); the decision lets it be time-limited, and always adding a time limit is coordinator design; the indicator stays visible; a manual lock or the person's input still stops or pauses the agent; the UI states plainly that the computer stays unlocked.
 - [ ] Offline stop p95 <=250 ms, measured independently.
 - [ ] Web/PWA may request a session through the Gateway; consent, takeover and stop stay trusted at the device.
 
 ## What can start now
 
-The provider-neutral action table, provider trait and fake provider, then the macOS provider, then the Linux provider, each dark, reachable only through the broker's policy path, and usable only with a staging-only `computer_use` server switch plus on-device consent. Keep-awake is part of the provider work. After the macOS and Linux providers, #19 gets a headless virtual session on the same Linux machine (phase 05).
+The provider-neutral action table, provider trait and fake provider, then the macOS provider, then the Linux provider, each dark, reachable only through the broker's policy path, and usable only with a staging-only `computer_use` server switch plus on-device consent. Keep-awake is part of the provider work (coordinator design). After the macOS and Linux providers, #19 gets a headless virtual session on the same Linux machine (phase 05).
 
 ## Risks
 
