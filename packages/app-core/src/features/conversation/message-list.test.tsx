@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import conversationCss from "./conversation.css?raw";
-import type { MessageHandlers } from "./message-item";
+import type { TurnRefusal } from "./errors";
+import { type MessageHandlers, MessageItem } from "./message-item";
 import { MessageList } from "./message-list";
 import { convMessages } from "./messages";
 import { parseHistory } from "./parse";
@@ -139,6 +140,83 @@ describe("delivery states", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Không được chấp nhận: Dewee Chat trên web chưa hỗ trợ bắt đầu cuộc trò chuyện mới.");
     expect(alert.textContent).not.toMatch(/Starting a new conversation/);
+  });
+});
+
+describe("a turn the server refused", () => {
+  afterEach(cleanup);
+
+  const copies: Record<TurnRefusal, { en: string; vi: string }> = {
+    "signed-out": { en: "You're signed out", vi: "Bạn đã bị đăng xuất" },
+    denied: { en: "You don't have permission to send this", vi: "Bạn không có quyền gửi tin nhắn này" },
+    "not-member": {
+      en: "You're no longer a member of this workspace",
+      vi: "Bạn không còn là thành viên của không gian làm việc này",
+    },
+    "not-found": { en: "This conversation or agent no longer exists", vi: "Cuộc trò chuyện hoặc agent này không còn tồn tại" },
+    unsupported: { en: "This server doesn't support sending this", vi: "Máy chủ này không hỗ trợ gửi tin nhắn này" },
+    outdated: {
+      en: "Dewee Chat was updated. Reload the page to continue",
+      vi: "Dewee Chat đã được cập nhật. Hãy tải lại trang để tiếp tục",
+    },
+    invalid: { en: "Dewee couldn't take this message as written", vi: "Tin nhắn này không hợp lệ nên Dewee không gửi được" },
+    "rate-limited": { en: "Too many messages for now", vi: "Đang có quá nhiều tin nhắn, hãy chờ một chút" },
+  };
+  for (const refused of Object.keys(copies) as TurnRefusal[]) {
+    for (const locale of ["en", "vi"] as const) {
+      it(`explains ${refused} in the app's words in ${locale}`, () => {
+        const message: ChatMessage = {
+          id: "x",
+          author: { kind: "me", name: "Duy" },
+          text: "báo giá",
+          delivery: "failed",
+          failure: { retryable: false, refused },
+        };
+        render(list([message], { onRetry: () => {}, onDiscard: () => {} }, { locale }));
+        const notAccepted = locale === "en" ? "Not accepted" : "Không được chấp nhận";
+        // The whole line, so other words, the server's included, fail.
+        expect(within(screen.getByRole("alert")).getByText(`${notAccepted}: ${copies[refused][locale]}`)).toBeTruthy();
+      });
+    }
+  }
+
+  // A real send never sets a file refusal and a kind together; this message holds them all to pin the order.
+  it("says one reason, the most specific: its own, then a file's type, then the refusal's kind", () => {
+    const shown = (failure: NonNullable<ChatMessage["failure"]>) => {
+      const m: ChatMessage = { id: "x", author: { kind: "me", name: "Duy" }, text: "báo giá", delivery: "failed", failure };
+      render(
+        <RuntimeProvider runtime={runtime}>
+          <ul>
+            <MessageItem m={m} names={[]} handlers={{ onDiscard: () => {} }} />
+          </ul>
+        </RuntimeProvider>,
+      );
+      const line = screen.getByRole("alert").textContent ?? "";
+      cleanup();
+      return line;
+    };
+    const own = "Not accepted: The attached files were already used by a message or have expired. Attach them again in a new message.";
+    const file = "Not accepted: This file isn't UTF-8 text. Save it as UTF-8 and attach it in a new message";
+    const kind = `Not accepted: ${copies.invalid.en}`;
+    const all = shown({ retryable: false, clientReason: "files-used", fileRefusal: "text-encoding", refused: "invalid" });
+    expect(all).toContain(own);
+    expect(all).not.toContain(file);
+    expect(all).not.toContain(kind);
+    const fileAndKind = shown({ retryable: false, fileRefusal: "text-encoding", refused: "invalid" });
+    expect(fileAndKind).toContain(file);
+    expect(fileAndKind).not.toContain(kind);
+  });
+
+  it("says nothing more than Not accepted when it has no reason to give", () => {
+    const message: ChatMessage = {
+      id: "x",
+      author: { kind: "me", name: "Duy" },
+      text: "báo giá",
+      delivery: "failed",
+      failure: { retryable: false },
+    };
+    render(list([message], { onDiscard: () => {} }));
+    expect(screen.getByRole("alert").textContent).not.toContain("Not accepted:");
   });
 });
 

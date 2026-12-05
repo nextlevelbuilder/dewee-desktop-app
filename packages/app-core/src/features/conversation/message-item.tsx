@@ -4,6 +4,7 @@ import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
+import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
 import { clientReasonMessages, convMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
@@ -46,6 +47,18 @@ export function MessageText({ text, names, small }: { text: string; names: strin
   );
 }
 
+/** Why the server refused a message, in the app's words: never the server's own. */
+const REFUSED_COPY = {
+  "signed-out": "refusedSignedOut",
+  denied: "refusedDenied",
+  "not-member": "refusedNotMember",
+  "not-found": "refusedNotFound",
+  unsupported: "refusedUnsupported",
+  outdated: "refusedOutdated",
+  invalid: "refusedInvalid",
+  "rate-limited": "refusedRateLimited",
+} as const satisfies Record<TurnRefusal, keyof typeof convMessages.en>;
+
 /** The names of the files a message carried, as sent or as history lists them. */
 function messageFiles(m: ChatMessage): string[] {
   return m.fileNames ?? m.media?.map((f) => f.filename) ?? [];
@@ -65,7 +78,9 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
     ? tc(m.failure.clientReason)
     : m.failure?.fileRefusal
       ? t(turnRefusalCopy(m.failure.fileRefusal, messageFiles(m).length))
-      : m.failure?.reason;
+      : m.failure?.refused
+        ? t(REFUSED_COPY[m.failure.refused])
+        : undefined;
   switch (m.delivery) {
     case "sending":
       return <div className="small muted">{t("sending")}</div>;
