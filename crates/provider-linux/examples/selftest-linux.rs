@@ -34,8 +34,8 @@ mod linux {
         OsPoint, ProviderError, Request, RunError, WindowId,
     };
     use dewee_device_broker::{
-        AuthorityContext, ConsentScope, GovernanceMode, Grant, GrantStore, LaneState, Policy,
-        PolicyLayer, Resolved, Risk, StopLane, TargetState,
+        AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant, GrantStore,
+        LaneState, Policy, PolicyLayer, Resolved, Risk, StopLane, TargetState,
     };
     use dewee_device_protocol::{
         Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
@@ -412,6 +412,7 @@ mod linux {
     /// as the host does after the person approves in the native UI.
     fn grant(
         store: &mut GrantStore,
+        consents: &ConsentWindow,
         id: &str,
         actions: &[&str],
         resource: &ResourceRef,
@@ -435,7 +436,6 @@ mod linux {
             policy_epoch: EPOCH,
             lease_generation: 0,
         };
-        let window = store.consent_window().ok_or("no consent window")?;
         let scope = ConsentScope {
             agent: grant.agent_id.clone(),
             session: grant.session_id.clone(),
@@ -445,7 +445,7 @@ mod linux {
             max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
         };
         let consent = store
-            .mint_consent(&window, scope, now)
+            .mint_consent(consents, scope, now)
             .map_err(|e| format!("consent refused: {e:?}"))?;
         store
             .insert(grant, consent.as_str(), &context(now, "screen"))
@@ -578,9 +578,21 @@ mod linux {
 
         let clock = Clock::system();
         let resource = ResourceRef::new(format!("app:{app}")).expect("app resource");
+        // The store issues its consent window once, as the host takes it at startup.
+        let Some(consents) = store.consent_window() else {
+            out.push(("grant", Outcome::Fail("no consent window".into())));
+            return out;
+        };
         // Clipboard actions are never granted with others: they get a grant of their own.
         for (id, actions) in [(INPUT_GRANT, ACTIONS), (CLIPBOARD_GRANT, CLIPBOARD_ACTIONS)] {
-            if let Err(e) = grant(&mut store, id, actions, &resource, clock.now_ms()) {
+            if let Err(e) = grant(
+                &mut store,
+                &consents,
+                id,
+                actions,
+                &resource,
+                clock.now_ms(),
+            ) {
                 out.push(("grant", Outcome::Fail(e)));
                 return out;
             }
