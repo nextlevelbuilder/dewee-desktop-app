@@ -283,7 +283,7 @@ pub enum ApprovalError {
     StepUpRequired,
     /// It was already used.
     AlreadyUsed,
-    /// It stays valid for longer than [`MAX_APPROVAL_LIFETIME_MS`].
+    /// More than [`MAX_APPROVAL_LIFETIME_MS`] of validity remains when it is used.
     LifetimeTooLong,
 }
 
@@ -343,11 +343,15 @@ pub fn validate_approval(
     Ok(())
 }
 
-/// The longest an approval may stay valid, 1 hour. It bounds how long a used approval
-/// is remembered.
+/// The most validity an approval may have left when it is used, 1 hour. It bounds how
+/// long a used approval is remembered. It does not limit how long ago the approval was
+/// issued; that is the Gateway's rule.
 pub const MAX_APPROVAL_LIFETIME_MS: u64 = 60 * 60 * 1000;
 
-/// The approvals this broker has used, by `command_id`, so none is used twice. An entry
+/// The approvals this broker has used, by `command_id`, so none is used twice. Single
+/// use holds only within one store: the broker must keep one for its whole life and
+/// pass the same one to every [`decide`], and a restart forgets it. Persisting it, or
+/// refusing a repeated `command_id` on the effect path, is required before any provider. An entry
 /// is kept until its approval expires; an expired approval is refused anyway.
 #[derive(Debug, Default)]
 pub struct UsedApprovals {
@@ -392,6 +396,12 @@ impl UsedApprovals {
 /// ```compile_fail
 /// fn copy(p: &dewee_device_broker::PolicyPass) -> dewee_device_broker::PolicyPass {
 ///     p.clone()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn retarget(p: &mut dewee_device_broker::PolicyPass, r: dewee_device_broker::PolicyRequest) {
+///     p.request = r;
 /// }
 /// ```
 ///
@@ -985,6 +995,26 @@ mod tests {
         let mut b = approval(&later);
         b.expires_at_ms = a.expires_at_ms + 60_000;
         decide(&p, &later, Some(&b), &mut used, a.expires_at_ms + 10).unwrap();
+        assert_eq!(
+            decide(&p, &r, Some(&a), &mut used, NOW + 5),
+            Err(FailureCode::ApprovalRequired)
+        );
+    }
+
+    #[test]
+    fn a_used_approval_is_refused_when_the_clock_has_reached_its_expiry() {
+        let p = policy(vec![mode(GovernanceMode::Strict)]);
+        let r = req(Risk::Medium);
+        let a = approval(&r);
+        let mut used = UsedApprovals::new();
+        decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        // Another decision at exactly the expiry prunes the entry; the approval must not
+        // come back on a clock that then steps back.
+        let mut other = r.clone();
+        other.command_id = CommandId::new("cmd-other").unwrap();
+        let mut b = approval(&other);
+        b.expires_at_ms = a.expires_at_ms + 60_000;
+        decide(&p, &other, Some(&b), &mut used, a.expires_at_ms).unwrap();
         assert_eq!(
             decide(&p, &r, Some(&a), &mut used, NOW + 5),
             Err(FailureCode::ApprovalRequired)
