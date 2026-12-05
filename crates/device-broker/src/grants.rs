@@ -1,6 +1,7 @@
 //! Grants and the local authority check at the side effect.
 
 use crate::lease::LeaseTable;
+use crate::stop::StopLane;
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
     PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
@@ -136,7 +137,12 @@ impl TargetState {
     /// True when `target_id` names what was resolved and lies inside `resource` on
     /// `device`: any existing target for `desktop:<device>`, and only a window of the app
     /// for `app:<id>`. Every other resource kind is refused.
-    fn inside(&self, target_id: &TargetId, resource: &ResourceRef, device: &DeviceId) -> bool {
+    pub(crate) fn inside(
+        &self,
+        target_id: &TargetId,
+        resource: &ResourceRef,
+        device: &DeviceId,
+    ) -> bool {
         if self.target_id != *target_id {
             return false;
         }
@@ -211,7 +217,8 @@ impl fmt::Display for GrantError {
 
 impl std::error::Error for GrantError {}
 
-/// PROPOSAL: the grants this broker holds, their revocations and the lease table.
+/// The grants this broker holds, their revocations, the lease table and the device-wide
+/// stop lane.
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs
@@ -223,12 +230,19 @@ pub struct GrantStore {
     grants: HashMap<GrantId, Grant>,
     revoked: HashSet<GrantId>,
     leases: LeaseTable,
+    device_lane: StopLane,
 }
 
 impl GrantStore {
-    /// An empty store.
+    /// An empty store with a running device lane.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The device-wide stop lane. Every effect checks it; stopping it is terminal for this
+    /// store, and work resumes only in a new store under new grants.
+    pub fn device_lane(&self) -> &StopLane {
+        &self.device_lane
     }
 
     /// Accepts a grant from the Gateway. It must be well formed, for this device and

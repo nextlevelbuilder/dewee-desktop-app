@@ -25,7 +25,7 @@ pub use policy::{
     Matcher, Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk,
     UsedApprovals, Verdict,
 };
-pub use stop::{execute_guarded, LaneState, LaneTicket, StopLane};
+pub use stop::{execute_guarded, Admission, LaneState, LaneTicket, ResolveTarget, StopLane};
 
 #[cfg(test)]
 pub(crate) mod fixtures;
