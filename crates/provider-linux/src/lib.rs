@@ -1,0 +1,34 @@
+//! The Linux desktop provider for the Dewee control session. It is not linked from the
+//! desktop host, and it is reached only through `dewee_desktop_control::ControlSession`,
+//! behind its enablement, grants, policy and stop lanes.
+//!
+//! - [`LinuxProvider`] holds every decision: what each action sends, where its input may
+//!   land (the command's `FocusConstraint`, read from the OS before every event), what it
+//!   needs first and what it must release. It runs over a [`Backend`], so it is tested on
+//!   every OS with an in-memory one.
+//! - On X11 the provider sees every window, the focus and the stacking order. A window
+//!   whose owner cannot be identified is refused under an `app:` or `window:` constraint.
+//! - On Wayland it sees neither windows nor focus: input is allowed only on the whole
+//!   computer, and listing or focusing windows and apps is `unsupported_environment`.
+//! - Input needs the stop hotkey (Ctrl+Alt+Super+Period on X11): without it every input
+//!   action is refused as `unsupported_environment`; capture and observing still work.
+
+mod backend;
+mod ids;
+pub mod image;
+mod keys;
+mod provider;
+
+#[cfg(target_os = "linux")]
+pub mod x11;
+
+pub use backend::{
+    Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
+    MouseButton, OsRect, SessionKind, StackedWindow,
+};
+pub use ids::{linux_app_id, process_start_ticks, same_host, window_id, window_owner, window_xid};
+pub use provider::{LinuxProvider, PROVIDER_NAME};
+
+/// The provider over the X11 backend.
+#[cfg(target_os = "linux")]
+pub type X11Provider = LinuxProvider<x11::X11System>;

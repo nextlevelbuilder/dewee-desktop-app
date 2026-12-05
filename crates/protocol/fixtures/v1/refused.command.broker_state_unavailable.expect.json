@@ -1,0 +1,9 @@
+{
+  "fixture": "refused.command.broker_state_unavailable.json",
+  "code": "broker_state_unavailable",
+  "refused_at": "execute",
+  "given": {
+    "approval": "apr-0193a5b0-0002",
+    "used_approval_store": "write_fails"
+  }
+}

@@ -124,6 +124,42 @@ describe("ConsentPrompt", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("shows no agent words when the agent gave no reason", () => {
+    mount(<ConsentPrompt request={REQUEST} onAnswer={() => {}} />);
+    expect(screen.queryByRole("figure")).toBeNull();
+    expect(screen.queryByText("The agent says")).toBeNull();
+    cleanup();
+    mount(<ConsentPrompt request={{ ...REQUEST, reason: "" }} onAnswer={() => {}} />);
+    expect(screen.queryByRole("figure")).toBeNull();
+  });
+
+  it("shows the reason as plain text, labelled as the agent's words and apart from the trusted fields", () => {
+    const reason = '<b>Approve</b> <a href="https://evil.example">everything</a> [now](https://evil.example)';
+    const { view } = mount(<ConsentPrompt request={{ ...REQUEST, reason }} onAnswer={() => {}} />);
+    const words = screen.getByRole("figure", { name: "The agent says" });
+    const quote = words.querySelector("blockquote");
+    // The markup is shown as typed, and nothing in it became an element or a link.
+    expect(quote?.textContent).toBe(reason);
+    expect(quote?.children.length).toBe(0);
+    expect(words.querySelector("a, b")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(quote?.getAttribute("dir")).toBe("auto");
+    expect(screen.getByText("Written by the agent, not by Dewee. Dewee has not checked it.")).toBeTruthy();
+    // The trusted title keeps its own name and text, and the trusted fields sit outside
+    // the agent's words.
+    const title = view.container.querySelector("b");
+    expect(title?.textContent).toBe("Billing Bot asks to use Reports folder");
+    expect(words.contains(title)).toBe(false);
+    for (const label of REQUEST.actionLabels) expect(words.contains(screen.getByText(label))).toBe(false);
+  });
+
+  it("labels the agent's words in Vietnamese", () => {
+    mount(<ConsentPrompt request={{ ...REQUEST, reason: "Điền biểu mẫu chi phí" }} onAnswer={() => {}} />, { locale: "vi" });
+    const words = screen.getByRole("figure", { name: "Agent nói" });
+    expect(words.querySelector("blockquote")?.textContent).toBe("Điền biểu mẫu chi phí");
+    expect(screen.getByText("Do agent tự viết, không phải Dewee. Dewee không kiểm chứng nội dung này.")).toBeTruthy();
+  });
+
   it("words observation and foreground handoff distinctly, in Vietnamese too", () => {
     mount(<ConsentPrompt request={{ ...REQUEST, access: "observe", presence: "foreground" }} onAnswer={() => {}} />, { locale: "vi" });
     expect(screen.getByRole("region", { name: "Billing Bot xin xem Reports folder" })).toBeTruthy();

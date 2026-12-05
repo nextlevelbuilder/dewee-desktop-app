@@ -1,14 +1,23 @@
 //! Grants and the local authority check at the side effect.
 
+use crate::in_flight::ControlSlot;
+use crate::journal::{
+    JournalError, JournalLink, JournalRecord, LaneScope, LoadError, LoadOutcome, PersistedLane,
+    StoreJournal,
+};
 use crate::lease::LeaseTable;
-use crate::stop::{Admission, StopLane};
+use crate::policy::{
+    decide, Approval, Policy, PolicyPass, PolicyRequest, UsedApprovals, MAX_APPROVAL_LIFETIME_MS,
+};
+use crate::stop::{restore_stop_clock, stop_clock, Admission, LaneState, StopLane};
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
-    PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
+    PrincipalId, ResourceRef, SessionId, TargetId, TenantId, MAX_DEADLINE_WINDOW_MS,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The shortest lifetime a grant may have, 60 seconds (contract v1).
 pub const MIN_GRANT_DURATION_MS: u64 = 60 * 1000;
@@ -204,6 +213,114 @@ pub struct AuthorityContext {
     pub capability_enabled: bool,
 }
 
+/// How long a minted consent may be used, 5 minutes: long enough for the Gateway to create
+/// the grant and send it back.
+pub const CONSENT_TTL_MS: u64 = 5 * 60 * 1000;
+
+/// The most unexpired consents a store holds. Minting more is refused until some expire.
+pub const MAX_CONSENTS: usize = 32;
+
+/// A consent the person gave in the trusted consent window on this device, minted by
+/// [`GrantStore::mint_consent`]: `cns-` and 128 random bits from the OS, as 32 lowercase
+/// hex digits. The device's grant creation carries it as `consent_id`, and the Gateway
+/// echoes it on the grant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConsentId(String);
+
+impl ConsentId {
+    /// The id as sent in `consent_id`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ConsentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The capability to mint consents for one store. [`GrantStore::consent_window`] hands it
+/// out once, and the host gives it to the trusted native consent window and nothing else.
+/// It cannot be copied, cloned or built outside this crate:
+///
+/// ```compile_fail
+/// fn copy(w: &dewee_device_broker::ConsentWindow) -> dewee_device_broker::ConsentWindow {
+///     w.clone()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// let _ = dewee_device_broker::ConsentWindow { store: 1 };
+/// ```
+#[derive(Debug)]
+pub struct ConsentWindow {
+    store: u64,
+}
+
+/// Exactly what the person consented to: the grant may be no broader. It names the agent,
+/// session and resource, the mode, the actions, and the longest lifetime.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentScope {
+    /// The agent the grant is for.
+    pub agent: AgentId,
+    /// The agent session the grant is bound to.
+    pub session: SessionId,
+    /// The resource the grant names.
+    pub resource: ResourceRef,
+    /// The strongest mode the grant may have (see [`mode_covers`]).
+    pub mode: Mode,
+    /// The actions the grant may list; it may list fewer.
+    pub actions: BTreeSet<ActionName>,
+    /// The longest lifetime the grant may have, in milliseconds.
+    pub max_ttl_ms: u64,
+}
+
+/// Why a consent could not be minted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentError {
+    /// The consent window belongs to another store.
+    OtherStore,
+    /// [`MAX_CONSENTS`] unexpired consents are held already.
+    TooMany,
+    /// The OS's secure random source failed, so no id could be drawn.
+    NoRandomness,
+    /// The consent could not be recorded in the store's journal, so it was not minted.
+    NotRecorded,
+}
+
+impl fmt::Display for ConsentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::OtherStore => "consent window of another store",
+            Self::TooMany => "too many consents pending",
+            Self::NoRandomness => "secure random source failed",
+            Self::NotRecorded => "consent could not be recorded",
+        })
+    }
+}
+
+impl std::error::Error for ConsentError {}
+
+/// What one consent covers, and when it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Consent {
+    scope: ConsentScope,
+    /// The stop mark when it was minted: stops at or before it came before the consent.
+    minted_at: u64,
+    /// When it can no longer be used, on the broker's clock.
+    expires_at_ms: u64,
+    /// The grant it opened, once used. A consent opens one grant.
+    used_by: Option<GrantId>,
+    /// When it may be forgotten: its expiry while unused, then its grant's expiry, so the
+    /// grant can be sent again until it expires.
+    keep_until_ms: u64,
+}
+
+/// Source of store ids, so a consent window works only on the store that issued it.
+static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
+
 /// A grant the store refused to hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantError {
@@ -239,7 +356,7 @@ impl fmt::Display for GrantError {
 impl std::error::Error for GrantError {}
 
 /// The grants this broker holds, their revocations, the lease table, and the stop lanes:
-/// one for the device, and one per session and per agent that holds a grant.
+/// one for the device, and one per session, per agent and per resource that holds a grant.
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs
@@ -247,18 +364,78 @@ impl std::error::Error for GrantError {}
 /// grant immediately before calling it. That is the only public effect path: the grant-only
 /// path is private to this crate, so no caller can skip the lanes.
 ///
-/// The store keeps revocations, lease generations and stopped lanes in memory only. A
-/// new store forgets them, so the broker must keep one store for its life and persist
-/// that state before any provider can act.
-#[derive(Debug, Default)]
+/// A store from [`GrantStore::new`] keeps everything in memory and forgets it with the
+/// process. The broker opens its store with [`GrantStore::open`] instead, which keeps the
+/// state that must outlive a restart in a [`StoreJournal`]: revocations, lease generations,
+/// stopped and paused lanes, the stop clock and the approvals used. Grants are not kept;
+/// the Gateway sends them again. Pending consents are not kept either.
+///
+/// A change that lets an effect run (an approval used, a lane reopened) is recorded before
+/// it counts, or is refused with `broker_state_unavailable`. A change that blocks (a
+/// revocation, a fence, a stop) holds in memory at once; if its record cannot be written
+/// the journal is poisoned, and the store refuses every command with
+/// `broker_state_unavailable` until [`GrantStore::compact`] rewrites the journal.
+#[derive(Debug)]
 pub struct GrantStore {
+    id: u64,
     grants: HashMap<GrantId, Grant>,
-    revoked: HashSet<GrantId>,
+    /// Revoked grant ids, each with the broker time it may be forgotten: when a grant with
+    /// that id has expired anyway. [`UNRESOLVED`] until the store next sees the time.
+    revoked: HashMap<GrantId, u64>,
     leases: LeaseTable,
     device_lane: Arc<StopLane>,
     session_lanes: HashMap<SessionId, Arc<StopLane>>,
     agent_lanes: HashMap<AgentId, Arc<StopLane>>,
     resource_lanes: HashMap<ResourceRef, Arc<StopLane>>,
+    control: ControlSlot,
+    consents: HashMap<ConsentId, Consent>,
+    /// The newest broker time seen by the consent checks; consents expire against it, so
+    /// a clock that steps back cannot bring one back.
+    consent_clock_ms: u64,
+    consent_window_issued: bool,
+    /// Where durable state is recorded; `None` for a store kept in memory only.
+    journal: Option<Arc<JournalLink>>,
+    /// The approvals used, behind a lock so [`GrantStore::decide`] needs only a shared
+    /// borrow.
+    approvals: Mutex<UsedApprovals>,
+    /// The newest broker time the store has seen.
+    latest_ms: u64,
+}
+
+/// A time not known yet: resolved to [`MAX_GRANT_DURATION_MS`] after the next time the
+/// store sees. Every grant accepted before then expires by then.
+const UNRESOLVED: u64 = u64::MAX;
+
+/// True when `grant` is held on the lane of `scope`.
+fn held_on(grant: &Grant, scope: &LaneScope) -> bool {
+    match scope {
+        LaneScope::Device => true,
+        LaneScope::Session(s) => grant.session_id == *s,
+        LaneScope::Agent(a) => grant.agent_id == *a,
+        LaneScope::Resource(r) => grant.resource == *r,
+    }
+}
+
+impl Default for GrantStore {
+    fn default() -> Self {
+        Self {
+            id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
+            grants: HashMap::new(),
+            revoked: HashMap::new(),
+            leases: LeaseTable::default(),
+            device_lane: Arc::default(),
+            session_lanes: HashMap::new(),
+            agent_lanes: HashMap::new(),
+            resource_lanes: HashMap::new(),
+            control: ControlSlot::default(),
+            consents: HashMap::new(),
+            consent_clock_ms: 0,
+            consent_window_issued: false,
+            journal: None,
+            approvals: Mutex::default(),
+            latest_ms: 0,
+        }
+    }
 }
 
 impl GrantStore {
@@ -267,11 +444,419 @@ impl GrantStore {
         Self::default()
     }
 
+    /// Opens the broker's store on `journal`, at broker time `now_ms`, and reports how the
+    /// state saved by the previous run was loaded. The host logs anything but
+    /// [`LoadOutcome::Clean`].
+    ///
+    /// After an unclean load (no journal, a corrupt one, a run that did not shut down
+    /// cleanly, or a device stop), a stop the previous run made may be missing, and so may
+    /// the record of an approval it used. Every consent is forgotten, so no grant from
+    /// before the load is accepted again until the person consents again (every grant
+    /// needs a consent, see [`GrantStore::insert`]), and every approval that could have
+    /// been used before now is refused. A corrupt journal is not read at all: it is set
+    /// aside unchanged ([`StoreJournal::set_aside_corrupt`]) before a new one is written.
+    ///
+    /// The journal is then rewritten from the loaded state, marked as running, so a crash
+    /// before [`GrantStore::shutdown`] makes the next load unclean. Fails, writing
+    /// nothing, when the journal could not be read (an I/O error, which may pass: the host
+    /// retries or reports it) or a corrupt one could not be set aside; and fails when the
+    /// rewrite fails: the broker must not run without its journal.
+    pub fn open(
+        journal: Arc<dyn StoreJournal>,
+        now_ms: u64,
+    ) -> Result<(Self, LoadOutcome), JournalError> {
+        let link = Arc::new(JournalLink::new(journal));
+        let (records, mut outcome) = match link.load() {
+            Ok(records) => (records, LoadOutcome::Clean),
+            Err(LoadError::Missing) => (Vec::new(), LoadOutcome::Missing),
+            // A read that failed may work next time: nothing is rewritten over it.
+            Err(LoadError::Io(e)) => {
+                return Err(JournalError(format!("journal unreadable: {e}")));
+            }
+            // A newer broker's journal: reading or replacing it could lose its stops.
+            Err(e @ LoadError::UnsupportedVersion { .. }) => {
+                return Err(JournalError(e.to_string()));
+            }
+            Err(e @ LoadError::Corrupt { .. }) => {
+                link.set_aside_corrupt(now_ms)?;
+                (Vec::new(), LoadOutcome::Corrupt(e))
+            }
+        };
+        let mut store = Self {
+            device_lane: Arc::new(StopLane::journaled(
+                Arc::clone(&link),
+                LaneScope::Device,
+                LaneState::Running,
+                0,
+            )),
+            journal: Some(Arc::clone(&link)),
+            ..Self::default()
+        };
+        // Only a run whose last record says it shut down cleanly loaded cleanly.
+        let clean = matches!(records.last(), Some(JournalRecord::CleanShutdown));
+        let mut lanes: HashMap<LaneScope, (PersistedLane, u64)> = HashMap::new();
+        let mut consents: HashMap<ConsentId, Consent> = HashMap::new();
+        let approvals = store.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        approvals.journal = Some(Arc::clone(&link));
+        for record in records {
+            match record {
+                JournalRecord::Running | JournalRecord::CleanShutdown => {}
+                JournalRecord::StopClock { mark } => restore_stop_clock(mark),
+                JournalRecord::Consent {
+                    consent_id,
+                    scope,
+                    minted_at,
+                    expires_at_ms,
+                } => {
+                    restore_stop_clock(minted_at);
+                    consents.insert(
+                        ConsentId(consent_id),
+                        Consent {
+                            scope,
+                            minted_at,
+                            expires_at_ms,
+                            used_by: None,
+                            keep_until_ms: expires_at_ms,
+                        },
+                    );
+                }
+                JournalRecord::ConsentUsed {
+                    consent_id,
+                    grant_id,
+                    grant_expires_at_ms,
+                } => {
+                    // A use without its consent cannot open anything; it is dropped.
+                    if let Some(c) = consents.get_mut(&ConsentId(consent_id)) {
+                        c.used_by = Some(grant_id);
+                        c.keep_until_ms = grant_expires_at_ms;
+                    }
+                }
+                JournalRecord::ApprovalsRefusedUntil { at_or_before_ms } => {
+                    approvals.refused_until_ms = approvals.refused_until_ms.max(at_or_before_ms);
+                }
+                JournalRecord::Revoked {
+                    grant_id,
+                    keep_until_ms,
+                } => {
+                    let keep = store.revoked.entry(grant_id).or_insert(keep_until_ms);
+                    *keep = (*keep).max(keep_until_ms);
+                }
+                JournalRecord::Fenced {
+                    resource,
+                    generation,
+                } => store.leases.restore(resource, generation),
+                JournalRecord::Lane { lane, state, mark } => {
+                    lanes.insert(lane, (state, mark));
+                }
+                JournalRecord::ApprovalUsed {
+                    command_id,
+                    expires_at_ms,
+                } => {
+                    approvals.used.insert(command_id, expires_at_ms);
+                }
+                JournalRecord::ApprovalClock { latest_ms } => {
+                    approvals.latest_ms = approvals.latest_ms.max(latest_ms);
+                }
+            }
+        }
+        store.latest_ms = approvals.latest_ms;
+        let mut device_stopped = false;
+        for (scope, (state, mark)) in lanes {
+            restore_stop_clock(mark);
+            let state = match state {
+                // A running lane that never stopped is the default; nothing to restore.
+                PersistedLane::Running if mark == 0 => continue,
+                // Reopened after a stop: its mark still refuses consents minted before it.
+                PersistedLane::Running => LaneState::Running,
+                PersistedLane::Paused => LaneState::Paused,
+                PersistedLane::Stopped => LaneState::Stopped,
+            };
+            let lane = Arc::new(StopLane::journaled(
+                Arc::clone(&link),
+                scope.clone(),
+                state,
+                mark,
+            ));
+            match scope {
+                // A device stop is kept as what it did: its revocations and fences. The
+                // device lane runs again, and the load counts as unclean, so every consent
+                // from before it is forgotten.
+                LaneScope::Device if state == LaneState::Stopped => device_stopped = true,
+                LaneScope::Device => store.device_lane = lane,
+                LaneScope::Session(id) => {
+                    store.session_lanes.insert(id, lane);
+                }
+                LaneScope::Agent(id) => {
+                    store.agent_lanes.insert(id, lane);
+                }
+                LaneScope::Resource(id) => {
+                    store.resource_lanes.insert(id, lane);
+                }
+            }
+        }
+        if outcome == LoadOutcome::Clean && !clean {
+            outcome = LoadOutcome::NotShutDownCleanly;
+        }
+        if outcome == LoadOutcome::Clean && device_stopped {
+            outcome = LoadOutcome::DeviceStopped;
+        }
+        store.observe(now_ms);
+        if outcome.is_unclean() {
+            let now = store.latest_ms;
+            let approvals = store.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+            approvals.refused_until_ms = approvals
+                .refused_until_ms
+                .max(now.saturating_add(MAX_APPROVAL_LIFETIME_MS));
+        }
+        if !outcome.is_unclean() {
+            store.consents = consents;
+        }
+        store.compact(now_ms)?;
+        Ok((store, outcome))
+    }
+
+    /// Prunes what has expired by `now_ms` and rewrites the journal from the store's state,
+    /// in one step. A journal poisoned by a failed write is whole again once this succeeds.
+    /// The host calls it periodically, so the journal stays small. A store kept in memory
+    /// only is pruned and nothing is written.
+    ///
+    /// Pruned: grants that expired (once no command issued under them can still arrive),
+    /// revoked ids whose grant has expired anyway, consents that expired unused or whose
+    /// grant has expired, used approvals that expired, and stopped session, agent and
+    /// resource lanes that no grant is held on, whose handle nobody else holds, and for
+    /// which no consent minted before their stop is kept.
+    pub fn compact(&mut self, now_ms: u64) -> Result<(), JournalError> {
+        self.observe(now_ms);
+        self.prune();
+        let Some(link) = self.journal.clone() else {
+            return Ok(());
+        };
+        let approvals = self.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        let used: Vec<JournalRecord> = approvals
+            .used
+            .iter()
+            .map(|(command_id, expires_at_ms)| JournalRecord::ApprovalUsed {
+                command_id: command_id.clone(),
+                expires_at_ms: *expires_at_ms,
+            })
+            .collect();
+        let refused_until_ms = approvals.refused_until_ms;
+        // Built under the journal's write lock, so a lane change racing with it is either
+        // in the snapshot or recorded after it.
+        link.replace_with(|| {
+            let mut records = self.snapshot(refused_until_ms);
+            records.extend(used);
+            records
+        })
+    }
+
+    /// Compacts, then records that this run shut down cleanly, so the next
+    /// [`GrantStore::open`] loads cleanly. Call it last: any change recorded after it makes
+    /// the next load unclean again. A store kept in memory only does nothing.
+    pub fn shutdown(&mut self, now_ms: u64) -> Result<(), JournalError> {
+        self.compact(now_ms)?;
+        match &self.journal {
+            // Not if a lane's record failed after the compaction: the journal has a hole.
+            Some(link) => link.append_if_whole(&JournalRecord::CleanShutdown),
+            None => Ok(()),
+        }
+    }
+
+    /// The durable state as records, starting with the running marker. The approvals used
+    /// are added by the caller.
+    fn snapshot(&self, refused_until_ms: u64) -> Vec<JournalRecord> {
+        let now = self.latest_ms;
+        let mut records = vec![
+            JournalRecord::Running,
+            JournalRecord::StopClock { mark: stop_clock() },
+            JournalRecord::ApprovalClock { latest_ms: now },
+        ];
+        if refused_until_ms > now {
+            records.push(JournalRecord::ApprovalsRefusedUntil {
+                at_or_before_ms: refused_until_ms,
+            });
+        }
+        records.extend(
+            self.revoked
+                .iter()
+                .map(|(grant_id, keep)| JournalRecord::Revoked {
+                    grant_id: grant_id.clone(),
+                    keep_until_ms: *keep,
+                }),
+        );
+        records.extend(
+            self.leases
+                .fenced()
+                .map(|(resource, generation)| JournalRecord::Fenced {
+                    resource: resource.clone(),
+                    generation,
+                }),
+        );
+        if self.device_lane.state() != LaneState::Running {
+            records.push(self.device_lane.persisted(LaneScope::Device));
+        }
+        for (scope, lane) in self.scoped_lanes_all() {
+            // Every lane that ever stopped is kept with its stop mark while a consent minted
+            // before that stop is kept, running or not, so a restart cannot let that consent
+            // past the stop. Grants need no check of their own: a grant's consent is kept as
+            // long as the grant, and a grant from before a stop holds an older consent.
+            let mark = lane.stop_mark();
+            let older_consent = mark != 0 && self.consents.values().any(|c| c.minted_at < mark);
+            if lane.state() != LaneState::Running || older_consent {
+                records.push(lane.persisted(scope));
+            }
+        }
+        for (id, c) in &self.consents {
+            records.push(JournalRecord::Consent {
+                consent_id: id.0.clone(),
+                scope: c.scope.clone(),
+                minted_at: c.minted_at,
+                expires_at_ms: c.expires_at_ms,
+            });
+            if let Some(grant_id) = &c.used_by {
+                records.push(JournalRecord::ConsentUsed {
+                    consent_id: id.0.clone(),
+                    grant_id: grant_id.clone(),
+                    grant_expires_at_ms: c.keep_until_ms,
+                });
+            }
+        }
+        records
+    }
+
+    /// Every session, agent and resource lane, with its scope.
+    fn scoped_lanes_all(&self) -> impl Iterator<Item = (LaneScope, &Arc<StopLane>)> {
+        let sessions = self
+            .session_lanes
+            .iter()
+            .map(|(id, lane)| (LaneScope::Session(id.clone()), lane));
+        let agents = self
+            .agent_lanes
+            .iter()
+            .map(|(id, lane)| (LaneScope::Agent(id.clone()), lane));
+        let resources = self
+            .resource_lanes
+            .iter()
+            .map(|(id, lane)| (LaneScope::Resource(id.clone()), lane));
+        sessions.chain(agents).chain(resources)
+    }
+
+    /// Takes in broker time `now_ms`: the newest time seen only moves forward, and the
+    /// time kept for a revocation of a grant never held starts from it.
+    fn observe(&mut self, now_ms: u64) {
+        self.latest_ms = self.latest_ms.max(now_ms);
+        let fresh = self.latest_ms.saturating_add(MAX_GRANT_DURATION_MS);
+        for keep in self.revoked.values_mut() {
+            if *keep == UNRESOLVED {
+                *keep = fresh;
+            }
+        }
+        let latest = self.latest_ms;
+        let approvals = self.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        approvals.latest_ms = approvals.latest_ms.max(latest);
+        self.latest_ms = approvals.latest_ms;
+    }
+
+    /// Forgets what can no longer matter at the newest time seen (see
+    /// [`GrantStore::compact`]).
+    fn prune(&mut self) {
+        let now = self.latest_ms;
+        // An expired grant is kept while a command issued under it could still arrive, so
+        // that command is told `grant_expired`, not `grant_unknown`.
+        self.grants
+            .retain(|_, g| g.expires_at_ms.saturating_add(MAX_DEADLINE_WINDOW_MS) > now);
+        self.revoked.retain(|_, keep| *keep > now);
+        self.prune_consents(now);
+        let approvals = self.approvals.get_mut().unwrap_or_else(|e| e.into_inner());
+        approvals.used.retain(|_, expires| *expires > now);
+        let grants = &self.grants;
+        let consents = &self.consents;
+        // A stopped lane is forgotten once nothing from before its stop can come back: no
+        // grant is held on it and no consent minted before the stop is kept. Every grant
+        // needs a consent, so a grant from before the stop is refused without the lane.
+        let prunable = |scope: LaneScope, lane: &Arc<StopLane>| {
+            let mark = lane.stop_mark();
+            lane.state() == LaneState::Stopped
+                && Arc::strong_count(lane) == 1
+                && !grants.values().any(|g| held_on(g, &scope))
+                && !consents.values().any(|c| c.minted_at < mark)
+        };
+        self.session_lanes
+            .retain(|id, lane| !prunable(LaneScope::Session(id.clone()), lane));
+        self.agent_lanes
+            .retain(|id, lane| !prunable(LaneScope::Agent(id.clone()), lane));
+        self.resource_lanes
+            .retain(|id, lane| !prunable(LaneScope::Resource(id.clone()), lane));
+    }
+
+    /// Records `record` in the journal, if the store has one. A failure poisons it.
+    fn record(&self, record: JournalRecord) {
+        if let Some(link) = &self.journal {
+            // Kept in the link, which refuses every later command.
+            let _ = link.append(&record);
+        }
+    }
+
+    /// `broker_state_unavailable` when a journal write failed and no compaction has
+    /// rewritten the journal since.
+    fn state_available(&self) -> Result<(), FailureCode> {
+        match &self.journal {
+            Some(link) if link.poisoned() => Err(FailureCode::BrokerStateUnavailable),
+            _ => Ok(()),
+        }
+    }
+
+    /// A new running lane for `scope`, recording its changes when the store has a journal.
+    fn new_lane(&self, scope: LaneScope) -> Arc<StopLane> {
+        Arc::new(match &self.journal {
+            Some(link) => StopLane::journaled(Arc::clone(link), scope, LaneState::Running, 0),
+            None => StopLane::new(),
+        })
+    }
+
+    /// Decides whether `req`, admitted as `admission`, may proceed now: allowed by policy,
+    /// or needing approval and carrying a valid one that this store has not used. A valid
+    /// approval is used up here, and its use is recorded before it counts: a use that
+    /// cannot be recorded is refused with `broker_state_unavailable`, and so is every
+    /// request while the journal is poisoned. Deny is final whatever the approval. Admit
+    /// the command first ([`GrantStore::admit`]); the pass carries that admission to the
+    /// effect.
+    pub fn decide(
+        &self,
+        policy: &Policy,
+        req: &PolicyRequest,
+        admission: &Admission,
+        approval: Option<&Approval>,
+        now_ms: u64,
+    ) -> Result<PolicyPass, FailureCode> {
+        self.state_available()?;
+        // A panic while the set was locked leaves it whole: a use is inserted last.
+        let mut used = self.approvals.lock().unwrap_or_else(|e| e.into_inner());
+        decide(policy, req, admission, approval, &mut used, now_ms)
+    }
+
+    /// The capability to mint consents on this store, once: the host takes it at startup
+    /// and gives it to the trusted consent window. Every later call returns `None`.
+    pub fn consent_window(&mut self) -> Option<ConsentWindow> {
+        if self.consent_window_issued {
+            return None;
+        }
+        self.consent_window_issued = true;
+        Some(ConsentWindow { store: self.id })
+    }
+
     /// The device-wide stop lane. Every effect checks it; stopping it is terminal for this
     /// store, and work resumes only in a new store under new grants. Clone the handle so
     /// the stop control can stop it without taking any lock on the store.
     pub fn device_lane(&self) -> &Arc<StopLane> {
         &self.device_lane
+    }
+
+    /// The installation's control slot: at most one control command is in flight at a
+    /// time, and a second one is refused with the retryable `busy`. Observe commands do not
+    /// take it.
+    pub fn control_slot(&self) -> &ControlSlot {
+        &self.control
     }
 
     /// The stop lane of `session`, once a grant for it was inserted. Every effect for the
@@ -308,17 +893,22 @@ impl GrantStore {
         // whose grant never arrived.
         let device = self.device_lane.admit()?;
         let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::GrantUnknown)?;
-        Ok(Admission {
+        let admission = Admission {
             device,
             session: session.admit()?,
             agent: agent.admit()?,
             resource: resource.admit()?,
-        })
+        };
+        // A stop in force is reported first; otherwise nothing runs while the journal is
+        // poisoned.
+        self.state_available()?;
+        Ok(admission)
     }
 
     /// Checks that the lanes `cmd` was admitted on are all still running at the epochs it
-    /// was admitted under.
-    pub(crate) fn lanes_running(
+    /// was admitted under: `stopped` or `paused` otherwise. A step that runs long inside an
+    /// effect, such as capturing again, calls it before each step.
+    pub fn lanes_running(
         &self,
         cmd: &CommandEnvelope,
         admission: &Admission,
@@ -327,45 +917,264 @@ impl GrantStore {
         let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::Stopped)?;
         session.check(admission.session)?;
         agent.check(admission.agent)?;
-        resource.check(admission.resource)
+        resource.check(admission.resource)?;
+        self.state_available()
     }
 
-    /// The local device stop: stops the device lane, then advances the lease generation of
-    /// every resource a grant was held for, so those grants and any command issued under
-    /// them are stale. The lane stop itself needs no lock: a stop control holding a clone
-    /// of [`GrantStore::device_lane`] stops dispatch first, and this follows when the store
-    /// is available. A store built later starts its own generations, so a host must load
-    /// the current ones into it before it accepts grants.
+    /// The local device stop: stops the device lane, revokes every grant held, and advances
+    /// the lease generation of every resource a grant was held for, so any command issued
+    /// under those grants is stale. The lane stop itself needs no lock: a stop control
+    /// holding a clone of [`GrantStore::device_lane`] stops dispatch first, and this follows
+    /// when the store is available. The revocations and fences are what a journal keeps of
+    /// a device stop: the next [`GrantStore::open`] starts the device lane running again,
+    /// and accepts only grants the person consents to again.
     pub fn stop_device(&mut self) {
         self.device_lane.stop();
         let resources: HashSet<ResourceRef> =
             self.grants.values().map(|g| g.resource.clone()).collect();
+        self.revoke_all();
         for r in resources {
-            self.leases.fence(&r);
+            self.fence(&r);
         }
     }
 
-    /// Accepts a grant from the Gateway. It must be well formed, for this device and
-    /// connection, unexpired, on the current policy epoch and on the current lease
-    /// generation of its resource. Inserting the same grant again runs the same checks and
-    /// changes nothing when they pass.
+    /// Records that the person consented, in the trusted consent window on this device,
+    /// to a grant no broader than `scope`, and returns the `consent_id` the device's grant
+    /// creation carries. Only the holder of this store's [`ConsentWindow`] can call it. The
+    /// consent can be used for [`CONSENT_TTL_MS`] from `now_ms`, the broker's clock. With a
+    /// journal it is recorded before the id is returned; if that fails, nothing is minted.
+    pub fn mint_consent(
+        &mut self,
+        window: &ConsentWindow,
+        scope: ConsentScope,
+        now_ms: u64,
+    ) -> Result<ConsentId, ConsentError> {
+        if window.store != self.id {
+            return Err(ConsentError::OtherStore);
+        }
+        self.prune_consents(now_ms);
+        let pending = self.consents.values().filter(|c| c.used_by.is_none());
+        if pending.count() >= MAX_CONSENTS {
+            return Err(ConsentError::TooMany);
+        }
+        let mut bits = [0u8; 16];
+        getrandom::getrandom(&mut bits).map_err(|_| ConsentError::NoRandomness)?;
+        let hex: String = bits.iter().map(|b| format!("{b:02x}")).collect();
+        let id = ConsentId(format!("cns-{hex}"));
+        let expires_at_ms = self.consent_clock_ms.saturating_add(CONSENT_TTL_MS);
+        let consent = Consent {
+            scope,
+            minted_at: stop_clock(),
+            expires_at_ms,
+            used_by: None,
+            keep_until_ms: expires_at_ms,
+        };
+        if let Some(link) = &self.journal {
+            link.append(&JournalRecord::Consent {
+                consent_id: id.0.clone(),
+                scope: consent.scope.clone(),
+                minted_at: consent.minted_at,
+                expires_at_ms,
+            })
+            .map_err(|_| ConsentError::NotRecorded)?;
+        }
+        self.consents.insert(id.clone(), consent);
+        Ok(id)
+    }
+
+    /// Test only: mints a consent for exactly `grant` at `now_ms`, without the consent
+    /// window.
+    #[cfg(test)]
+    pub(crate) fn consent_for(
+        &mut self,
+        grant: &Grant,
+        now_ms: u64,
+    ) -> Result<ConsentId, ConsentError> {
+        let scope = ConsentScope {
+            agent: grant.agent_id.clone(),
+            session: grant.session_id.clone(),
+            resource: grant.resource.clone(),
+            mode: grant.mode,
+            actions: grant.actions.clone(),
+            max_ttl_ms: grant
+                .expires_at_ms
+                .saturating_sub(grant.issued_at_ms)
+                .max(grant.expires_at_ms.saturating_sub(now_ms)),
+        };
+        let window = ConsentWindow { store: self.id };
+        self.mint_consent(&window, scope, now_ms)
+    }
+
+    /// Test only: mints a consent for exactly `grant` at `ctx.now_ms`, without the consent
+    /// window, and inserts the grant with it.
+    #[cfg(test)]
+    pub(crate) fn insert_fresh(
+        &mut self,
+        grant: Grant,
+        ctx: &AuthorityContext,
+    ) -> Result<(), GrantError> {
+        let id = self
+            .consent_for(&grant, ctx.now_ms)
+            .map_err(|_| GrantError::Invalid("no consent"))?;
+        self.insert(grant, id.as_str(), ctx)
+    }
+
+    /// Forgets consents that expired unused, and used ones whose grant has expired, by the
+    /// newest time seen.
+    fn prune_consents(&mut self, now_ms: u64) {
+        self.consent_clock_ms = self.consent_clock_ms.max(now_ms);
+        let now = self.consent_clock_ms;
+        self.consents.retain(|_, c| c.keep_until_ms > now);
+    }
+
+    /// Accepts a grant from the Gateway, created from the consent `consent_id`, which the
+    /// device's grant creation carried and the Gateway echoes. There is no other way in:
+    /// every grant needs a consent the person gave on this device.
     ///
-    /// A stopped device, session, agent or resource lane stays stopped for the life of
-    /// the store: a grant for it is accepted but can never be admitted. The broker cannot
-    /// tell from its own lease counter that a grant was issued after the stop. Reopening a
-    /// stopped agent or resource lane lands before the first provider: the trusted consent
-    /// window mints a `consent_id` (a random nonce recorded locally with a monotonic time),
-    /// the device's grant creation carries it, and only a grant whose `consent_id` this
-    /// device minted after the stop opens a new lane.
-    pub fn insert(&mut self, grant: Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
+    /// The consent must be one this store minted, unexpired and unused, or already used by
+    /// this same grant (the Gateway sending it again, also after a restart). A grant sent
+    /// again must expire exactly when it did when first accepted; a later expiry under the
+    /// same id is refused as a reused id. The grant must
+    /// be no broader than it: the same agent, session and resource, a mode the consented
+    /// one covers, only consented actions, and a lifetime, both in total and from now, no
+    /// longer than the consented one. An unknown, expired or used consent, or a grant
+    /// broader than it, is refused as invalid. Then the grant must be well formed, for this
+    /// device and connection, unexpired, on the current policy epoch and on the current
+    /// lease generation of its resource.
+    ///
+    /// The consent must have been minted after the latest stop of every lane the grant
+    /// touches: the device lane and its session, agent and resource lanes. Otherwise the
+    /// grant is from before that stop and is refused as `stopped`, whenever it arrives.
+    ///
+    /// A session, agent or resource lane that is stopped, by a stop that came before the
+    /// consent, is reopened in place, at a new epoch, and every other grant held under it
+    /// is revoked first: nothing from before the stop runs again, and commands admitted
+    /// before the stop stay refused. The device lane is never reopened: a grant on a
+    /// stopped device lane is accepted but never admitted.
+    ///
+    /// The consent's use is recorded before the grant is held; if it cannot be, or while
+    /// the journal is poisoned, the grant is refused with `broker_state_unavailable`.
+    /// Inserting the same grant again runs the same checks and changes nothing when they
+    /// pass.
+    pub fn insert(
+        &mut self,
+        grant: Grant,
+        consent_id: &str,
+        ctx: &AuthorityContext,
+    ) -> Result<(), GrantError> {
+        self.observe(ctx.now_ms);
+        self.state_available().map_err(GrantError::Refused)?;
+        self.prune_consents(ctx.now_ms);
+        let key = ConsentId(consent_id.to_string());
+        let now = self.consent_clock_ms;
+        let consent = self
+            .consents
+            .get(&key)
+            .filter(|c| match &c.used_by {
+                Some(used) => *used == grant.grant_id,
+                None => c.expires_at_ms > now,
+            })
+            .ok_or(GrantError::Invalid("consent unknown, expired or used"))?;
+        // The grant a used consent opened comes back only as it was: a later expiry under
+        // the same id would extend it past what was accepted.
+        if consent.used_by.is_some() && consent.keep_until_ms != grant.expires_at_ms {
+            return Err(GrantError::IdReused);
+        }
+        let scope = &consent.scope;
+        if scope.agent != grant.agent_id
+            || scope.session != grant.session_id
+            || scope.resource != grant.resource
+        {
+            return Err(GrantError::Invalid("consent was given for another grant"));
+        }
+        if !mode_covers(scope.mode, grant.mode) || !grant.actions.is_subset(&scope.actions) {
+            return Err(GrantError::Invalid("grant broader than the consent"));
+        }
+        let lifetime = grant.expires_at_ms.saturating_sub(grant.issued_at_ms);
+        let remaining = grant.expires_at_ms.saturating_sub(ctx.now_ms);
+        if lifetime > scope.max_ttl_ms || remaining > scope.max_ttl_ms {
+            return Err(GrantError::Invalid("grant outlives the consent"));
+        }
+        let minted_at = consent.minted_at;
+        let used = consent.used_by.is_some();
+        self.accept(&grant, ctx)?;
+        let lanes = [
+            (
+                LaneScope::Session(grant.session_id.clone()),
+                self.session_lanes.get(&grant.session_id).cloned(),
+            ),
+            (
+                LaneScope::Agent(grant.agent_id.clone()),
+                self.agent_lanes.get(&grant.agent_id).cloned(),
+            ),
+            (
+                LaneScope::Resource(grant.resource.clone()),
+                self.resource_lanes.get(&grant.resource).cloned(),
+            ),
+        ];
+        let stopped_since = |lane: &StopLane| lane.stop_mark() > minted_at;
+        if stopped_since(&self.device_lane)
+            || lanes
+                .iter()
+                .any(|(_, lane)| lane.as_deref().is_some_and(stopped_since))
+        {
+            return Err(GrantError::Refused(FailureCode::Stopped));
+        }
+        if !used {
+            if let Some(link) = &self.journal {
+                link.append(&JournalRecord::ConsentUsed {
+                    consent_id: key.0.clone(),
+                    grant_id: grant.grant_id.clone(),
+                    grant_expires_at_ms: grant.expires_at_ms,
+                })
+                .map_err(|_| GrantError::Refused(FailureCode::BrokerStateUnavailable))?;
+            }
+            if let Some(c) = self.consents.get_mut(&key) {
+                c.used_by = Some(grant.grant_id.clone());
+                c.keep_until_ms = grant.expires_at_ms;
+            }
+        }
+        for (scope, lane) in lanes {
+            let Some(lane) = lane.filter(|l| l.stopped_by(minted_at)) else {
+                continue;
+            };
+            // The grants from before the stop are revoked, and their revocations recorded,
+            // before the lane runs again: a restart in between never brings them back.
+            self.revoke_where(|g| held_on(g, &scope) && g.grant_id != grant.grant_id);
+            self.state_available().map_err(GrantError::Refused)?;
+            lane.reopen_if_stopped_by(minted_at);
+        }
+        self.hold(grant);
+        Ok(())
+    }
+
+    /// Opens the grant's lanes where none exist yet and holds it.
+    fn hold(&mut self, grant: Grant) {
+        if !self.session_lanes.contains_key(&grant.session_id) {
+            let lane = self.new_lane(LaneScope::Session(grant.session_id.clone()));
+            self.session_lanes.insert(grant.session_id.clone(), lane);
+        }
+        if !self.agent_lanes.contains_key(&grant.agent_id) {
+            let lane = self.new_lane(LaneScope::Agent(grant.agent_id.clone()));
+            self.agent_lanes.insert(grant.agent_id.clone(), lane);
+        }
+        if !self.resource_lanes.contains_key(&grant.resource) {
+            let lane = self.new_lane(LaneScope::Resource(grant.resource.clone()));
+            self.resource_lanes.insert(grant.resource.clone(), lane);
+        }
+        self.grants.insert(grant.grant_id.clone(), grant);
+    }
+
+    /// Every check a grant must pass before the store holds it.
+    fn accept(&self, grant: &Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
         grant.validate(ctx.now_ms)?;
-        if self.revoked.contains(&grant.grant_id) {
+        if self.revoked.contains_key(&grant.grant_id) {
             return Err(GrantError::Refused(FailureCode::GrantRevoked));
         }
         if self
             .grants
             .get(&grant.grant_id)
-            .is_some_and(|held| *held != grant)
+            .is_some_and(|held| held != grant)
         {
             return Err(GrantError::IdReused);
         }
@@ -396,21 +1205,22 @@ impl GrantStore {
         if grant.lease_generation != self.leases.current(&grant.resource) {
             return refuse(FailureCode::StaleGeneration);
         }
-        self.session_lanes
-            .entry(grant.session_id.clone())
-            .or_default();
-        self.agent_lanes.entry(grant.agent_id.clone()).or_default();
-        self.resource_lanes
-            .entry(grant.resource.clone())
-            .or_default();
-        self.grants.insert(grant.grant_id.clone(), grant);
         Ok(())
     }
 
     /// Revokes a grant. The id stays revoked even if it was not held, so a grant that
-    /// arrives after its revocation is refused. Returns whether it was held.
+    /// arrives after its revocation is refused, until a grant with that id has expired
+    /// anyway. Returns whether it was held. The revocation holds at once; with a journal it
+    /// is recorded, and a failed write refuses every command until a compaction.
     pub fn revoke(&mut self, id: &GrantId) -> bool {
-        self.revoked.insert(id.clone());
+        if !self.revoked.contains_key(id) {
+            let keep = self.grants.get(id).map_or(UNRESOLVED, |g| g.expires_at_ms);
+            self.revoked.insert(id.clone(), keep);
+            self.record(JournalRecord::Revoked {
+                grant_id: id.clone(),
+                keep_until_ms: keep,
+            });
+        }
         self.grants.remove(id).is_some()
     }
 
@@ -445,7 +1255,12 @@ impl GrantStore {
     /// Advances the lease generation of `resource`, fencing every grant and queued command
     /// issued under an earlier one. Returns the new generation.
     pub fn fence(&mut self, resource: &ResourceRef) -> u64 {
-        self.leases.fence(resource)
+        let generation = self.leases.fence(resource);
+        self.record(JournalRecord::Fenced {
+            resource: resource.clone(),
+            generation,
+        });
+        generation
     }
 
     /// The current lease generation of `resource`.
@@ -474,7 +1289,7 @@ impl GrantStore {
         }
         // A command built in code never passed the parser, so its window is checked here.
         cmd.check().map_err(|e| e.code)?;
-        if self.revoked.contains(&cmd.grant_id) {
+        if self.revoked.contains_key(&cmd.grant_id) {
             return Err(F::GrantRevoked);
         }
         let grant = self.grants.get(&cmd.grant_id).ok_or(F::GrantUnknown)?;
@@ -549,7 +1364,7 @@ mod tests {
 
     fn store() -> GrantStore {
         let mut s = GrantStore::new();
-        s.insert(grant(), &context()).unwrap();
+        s.insert_fresh(grant(), &context()).unwrap();
         s
     }
 
@@ -765,7 +1580,7 @@ mod tests {
         let mut s = GrantStore::new();
         assert!(!s.revoke(&grant().grant_id), "not held yet");
         assert_eq!(
-            s.insert(grant(), &context()),
+            s.insert_fresh(grant(), &context()),
             Err(GrantError::Refused(FailureCode::GrantRevoked))
         );
         assert_eq!(
@@ -780,7 +1595,7 @@ mod tests {
         let mut other = grant();
         other.grant_id = GrantId::new("grant-2").unwrap();
         other.session_id = SessionId::new("sess-2").unwrap();
-        s.insert(other.clone(), &context()).unwrap();
+        s.insert_fresh(other.clone(), &context()).unwrap();
         assert_eq!(s.revoke_session(&grant().session_id), 1);
         assert!(s.check(&command(), &context()).is_err());
         assert_eq!(s.revoke_agent(&AgentId::new("agent-9").unwrap()), 0);
@@ -864,36 +1679,39 @@ mod tests {
         for (want, mutate) in cases {
             let (mut g, mut ctx) = (grant(), context());
             mutate(&mut g, &mut ctx);
-            assert_eq!(GrantStore::new().insert(g, &ctx), Err(want), "{want}");
+            assert_eq!(GrantStore::new().insert_fresh(g, &ctx), Err(want), "{want}");
         }
     }
 
     #[test]
     fn insert_is_idempotent_and_refuses_a_reused_id() {
         let mut s = store();
-        assert_eq!(s.insert(grant(), &context()), Ok(()));
+        assert_eq!(s.insert_fresh(grant(), &context()), Ok(()));
         // A repeat is checked like a new grant.
         let mut off = context();
         off.capability_enabled = false;
         assert_eq!(
-            s.insert(grant(), &off),
+            s.insert_fresh(grant(), &off),
             Err(GrantError::Refused(FailureCode::CapabilityOff))
         );
         let mut late = context();
         late.now_ms = grant().expires_at_ms;
-        assert!(s.insert(grant(), &late).is_err());
+        assert!(s.insert_fresh(grant(), &late).is_err());
         let mut moved = context();
         moved.policy_epoch += 1;
         assert_eq!(
-            s.insert(grant(), &moved),
+            s.insert_fresh(grant(), &moved),
             Err(GrantError::Refused(FailureCode::StalePolicyEpoch))
         );
         let mut changed = grant();
         changed.expires_at_ms = NOW + 120_000;
-        assert_eq!(s.insert(changed, &context()), Err(GrantError::IdReused));
+        assert_eq!(
+            s.insert_fresh(changed, &context()),
+            Err(GrantError::IdReused)
+        );
         s.fence(&grant().resource);
         assert_eq!(
-            s.insert(grant(), &context()),
+            s.insert_fresh(grant(), &context()),
             Err(GrantError::Refused(FailureCode::StaleGeneration))
         );
     }
@@ -922,12 +1740,12 @@ mod tests {
         let mut s = GrantStore::new();
         s.fence(&grant().resource);
         assert_eq!(
-            s.insert(grant(), &context()),
+            s.insert_fresh(grant(), &context()),
             Err(GrantError::Refused(FailureCode::StaleGeneration))
         );
         let mut current = grant();
         current.lease_generation = s.generation(&current.resource);
-        assert_eq!(s.insert(current, &context()), Ok(()));
+        assert_eq!(s.insert_fresh(current, &context()), Ok(()));
     }
 
     #[test]
@@ -941,7 +1759,7 @@ mod tests {
         let mut s = GrantStore::new();
         let mut watch = grant();
         watch.mode.access = Access::Observe;
-        s.insert(watch, &context()).unwrap();
+        s.insert_fresh(watch, &context()).unwrap();
         assert_eq!(
             run(&s, &command(), &context()),
             (Err(FailureCode::WrongMode), false)
@@ -967,7 +1785,7 @@ mod tests {
             ActionName::new("clipboard.read").unwrap(),
             ActionName::new("clipboard.write").unwrap(),
         ]);
-        s.insert(clip, &context()).unwrap();
+        s.insert_fresh(clip, &context()).unwrap();
         let mut read = command();
         read.grant_id = GrantId::new("grant-clip").unwrap();
         read.action = ActionName::new("clipboard.read").unwrap();
@@ -986,7 +1804,7 @@ mod tests {
         let mut s = GrantStore::new();
         let mut app = grant();
         app.resource = ResourceRef::new("app:com.example.editor").unwrap();
-        s.insert(app.clone(), &context()).unwrap();
+        s.insert_fresh(app.clone(), &context()).unwrap();
         let mut cmd = command();
         cmd.resource = app.resource.clone();
         cmd.target_id = TargetId::new("window:w-1").unwrap();
@@ -1073,7 +1891,7 @@ mod tests {
             let mut g = grant();
             g.resource = ResourceRef::new(resource).unwrap();
             assert_eq!(
-                GrantStore::new().insert(g, &context()),
+                GrantStore::new().insert_fresh(g, &context()),
                 Err(GrantError::Refused(FailureCode::WrongResource)),
                 "{resource}"
             );
@@ -1096,7 +1914,7 @@ mod tests {
         let mut s = GrantStore::new();
         let mut app = grant();
         app.resource = ResourceRef::new("app:com.example.editor").unwrap();
-        s.insert(app.clone(), &context()).unwrap();
+        s.insert_fresh(app.clone(), &context()).unwrap();
         for (id, resolved) in [
             ("screen", Resolved::Screen),
             ("display:1", Resolved::Display),

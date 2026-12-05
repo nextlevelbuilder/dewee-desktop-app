@@ -1,7 +1,9 @@
 //! The grant-creation fixtures in the vendored v1 contract, run through
 //! `GrantStore::insert`, which is where the device creates a grant.
 
-use dewee_device_broker::{AuthorityContext, Grant, GrantStore, Resolved, TargetState};
+use dewee_device_broker::{
+    AuthorityContext, ConsentScope, Grant, GrantError, GrantStore, Resolved, TargetState,
+};
 use dewee_device_protocol::{
     ActionName, AgentId, DeviceId, FailureCode, GrantId, Mode, PrincipalId, ResourceRef, SessionId,
     TargetId, TenantId,
@@ -64,6 +66,28 @@ fn grant_from(request: &Value, id: &str) -> (Grant, AuthorityContext) {
     (grant, ctx)
 }
 
+/// Inserts `grant` through a consent minted for exactly it on `store`'s consent window,
+/// which this takes.
+fn insert_consented(
+    store: &mut GrantStore,
+    grant: Grant,
+    ctx: &AuthorityContext,
+) -> Result<(), GrantError> {
+    let window = store
+        .consent_window()
+        .expect("the consent window is taken once");
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
+    };
+    let consent = store.mint_consent(&window, scope, ctx.now_ms).unwrap();
+    store.insert(grant, consent.as_str(), ctx)
+}
+
 #[test]
 fn valid_grant_requests_create_grants() {
     for name in [
@@ -71,7 +95,8 @@ fn valid_grant_requests_create_grants() {
         "request.computer.grant.create.clipboard.json",
     ] {
         let (grant, ctx) = grant_from(&json(name), "0193a5b0-7000-4000-8000-0000000000a1");
-        assert_eq!(GrantStore::new().insert(grant, &ctx), Ok(()), "{name}");
+        let r = insert_consented(&mut GrantStore::new(), grant, &ctx);
+        assert_eq!(r, Ok(()), "{name}");
     }
 }
 
@@ -82,7 +107,7 @@ fn a_grant_request_mixing_clipboard_and_other_actions_is_refused() {
     assert_eq!(expect["fixture"], name);
     assert_eq!(expect["refused_at"], "parse");
     let (grant, ctx) = grant_from(&json(name), "0193a5b0-7000-4000-8000-0000000000a3");
-    let err = GrantStore::new().insert(grant, &ctx).unwrap_err();
+    let err = insert_consented(&mut GrantStore::new(), grant, &ctx).unwrap_err();
     assert_eq!(err.code(), FailureCode::InvalidCommand);
     assert_eq!(err.code().as_str(), expect["code"].as_str().unwrap());
 }
