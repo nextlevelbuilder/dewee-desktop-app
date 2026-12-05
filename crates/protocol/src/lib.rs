@@ -14,20 +14,28 @@
 //! This crate performs no I/O, holds no credentials and never observes or controls a
 //! desktop.
 
+mod attach;
+mod digest;
 mod envelope;
 mod failure;
 mod ids;
+mod output;
 mod receipts;
+pub mod strict;
 
+pub use attach::{attach_message, is_valid_nonce, ATTACH_DOMAIN, CHALLENGE_TTL_MS, KEY_PREFIX};
+pub use digest::{canonical_params, params_digest};
 pub use envelope::{
-    parse_command, parse_device_message, Access, Ack, CommandEnvelope, CommandResult,
-    DeviceMessage, Mode, Outcome, OutcomeUnknown, Presence, ProtocolError, UnknownReason,
-    MAX_CAPTURE_IMAGE_BYTES, MAX_CAPTURE_RESULT_BYTES, MAX_DEADLINE_WINDOW_MS, MAX_MESSAGE_BYTES,
-    PROTOCOL_VERSION,
+    parse_command, parse_device_message, Access, Ack, CommandApproval, CommandEnvelope,
+    CommandResult, DeviceMessage, Mode, Outcome, OutcomeUnknown, Presence, ProtocolError,
+    UnknownReason, MAX_CAPTURE_IMAGE_BYTES, MAX_CAPTURE_RESULT_BYTES, MAX_DEADLINE_WINDOW_MS,
+    MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
 };
 pub use failure::FailureCode;
 pub use ids::{
-    ActionName, AgentId, CommandId, DeviceId, GrantId, NameError, PrincipalId, ResourceRef,
-    SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN, MAX_RESOURCE_LEN,
+    ActionName, AgentId, ApprovalId, CommandId, DeviceId, GrantId, NameError, PrincipalId,
+    RequestId, ResourceRef, SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN,
+    MAX_RESOURCE_LEN,
 };
+pub use output::{validate_output, MAX_CLIPBOARD_CHARS, TRUNCATABLE_ACTIONS};
 pub use receipts::{IssueOutcome, LedgerError, ReceiptLedger, ReceiptState, Report, Transition};

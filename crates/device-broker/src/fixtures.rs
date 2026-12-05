@@ -61,6 +61,7 @@ pub(crate) fn command() -> CommandEnvelope {
         lease_generation: 0,
         issued_at_ms: NOW - 10,
         deadline_ms: NOW + 30_000,
+        approval: None,
     }
 }
 

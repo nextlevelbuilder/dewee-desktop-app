@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.grant.create.desktop_other_device.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

@@ -1,8 +1,8 @@
 //! Conformance with the vendored v1 contract fixtures (see `fixtures/README.md`).
 
 use dewee_device_protocol::{
-    parse_command, parse_device_message, DeviceMessage, FailureCode, Outcome,
-    MAX_CAPTURE_RESULT_BYTES, MAX_MESSAGE_BYTES,
+    canonical_params, params_digest, parse_command, parse_device_message, validate_output,
+    DeviceMessage, FailureCode, Outcome, MAX_CAPTURE_RESULT_BYTES, MAX_MESSAGE_BYTES,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -31,7 +31,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "a1741f143523c2448d76b1e16578825287fca54c22411127626b27987ff79af6";
+const MANIFEST_SHA256: &str = "fcab26083a33568c4421922b157978e235f10e8b1f4a4d138b1570f416cd02ba";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {
@@ -70,8 +70,8 @@ fn every_valid_command_parses() {
         .collect();
     assert_eq!(
         commands.len(),
-        17,
-        "one fixture per v1 action plus a region capture"
+        18,
+        "one fixture per v1 action, plus a region capture and a scroll at its bounds"
     );
     for name in commands {
         let cmd = parse_command(&read(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -79,14 +79,6 @@ fn every_valid_command_parses() {
         assert!(cmd.window_ms() <= 120_000);
     }
 }
-
-/// Parse-time refusals that the action table makes, not the envelope. The action-table
-/// crate checks these against their sidecars.
-const ACTION_TABLE_REFUSALS: [&str; 3] = [
-    "invalid.command.unknown_action.json",
-    "invalid.command.pointer_without_capture.json",
-    "invalid.command.control_action_under_observe.json",
-];
 
 #[test]
 fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
@@ -98,7 +90,8 @@ fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
                 && !f.ends_with(".expect.json")
         })
         .collect();
-    assert_eq!(fixtures.len(), 6);
+    // Counts come from the vendored files, so a re-vendor needs no edit here.
+    assert!(!fixtures.is_empty());
     let mut envelope_checked = 0;
     for name in fixtures {
         let sidecar = name.replace(".json", ".expect.json");
@@ -117,16 +110,17 @@ fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
                 assert_eq!(err.code.as_str(), code, "{name}");
                 envelope_checked += 1;
             }
-            ("parse", Ok(_)) => assert!(ACTION_TABLE_REFUSALS.contains(&name.as_str()), "{name}"),
+            // A valid envelope the action table refuses; the action-table crate checks
+            // every parse refusal against its sidecar.
+            ("parse", Ok(_)) => {}
             // Refused only when the broker runs it; the envelope itself is valid.
             ("execute", res) => assert!(res.is_ok(), "{name}"),
             (other, _) => panic!("{sidecar}: unknown refused_at {other}"),
         }
     }
-    assert_eq!(
-        envelope_checked, 2,
-        "unsupported_version and deadline_window_too_long"
-    );
+    // Some refusals come from the envelope itself: the version, the deadline window,
+    // repeated or case-variant members, an unpaired surrogate.
+    assert!(envelope_checked > 0);
 }
 
 #[test]
@@ -142,7 +136,9 @@ fn every_refusal_fixture_is_covered_by_a_check() {
         assert!(
             name.starts_with("invalid.command.")
                 || name.starts_with("refused.command.")
-                || name.starts_with("invalid.request.computer.grant.create."),
+                || name.starts_with("invalid.request.computer.grant.create.")
+                || name.starts_with("invalid.event.computer.grant.request.")
+                || name.starts_with("invalid.device.result."),
             "{name}: no check covers this kind of refusal"
         );
         let sidecar = name.replace(".json", ".expect.json");
@@ -150,36 +146,149 @@ fn every_refusal_fixture_is_covered_by_a_check() {
     }
 }
 
+/// The action of each command fixture, by `command_id`: a result names only its command.
+fn action_by_command_id() -> std::collections::BTreeMap<String, String> {
+    files()
+        .into_iter()
+        .filter(|f| f.starts_with("command."))
+        .map(|name| {
+            let cmd: Value = serde_json::from_slice(&read(&name)).unwrap();
+            (
+                cmd["command_id"].as_str().unwrap().to_string(),
+                cmd["action"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn every_device_message_parses_as_its_kind() {
-    let expect = [
-        ("device.ack.json", "ack"),
-        ("device.outcome_unknown.json", "outcome_unknown"),
-        ("device.result.displays.list.json", "succeeded"),
-        ("device.result.screen.capture.json", "succeeded"),
-        (
-            "device.result.failed.os_permission_missing.json",
-            "os_permission_missing",
-        ),
-        ("device.result.failed.secure_input.json", "secure_input"),
-        ("device.result.failed.wrong_resource.json", "wrong_resource"),
-    ];
+    // The kind comes from the name: device.ack, device.outcome_unknown,
+    // device.result.failed.<code>, and any other device.result.* succeeded.
+    let actions = action_by_command_id();
     let listed: Vec<String> = files()
         .into_iter()
         .filter(|f| f.starts_with("device."))
         .collect();
-    assert_eq!(listed.len(), expect.len());
-    for (name, kind) in expect {
+    assert!(!listed.is_empty());
+    for name in &listed {
         let msg = parse_device_message(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let got = match &msg {
-            DeviceMessage::Ack(_) => "ack".to_string(),
-            DeviceMessage::OutcomeUnknown(_) => "outcome_unknown".to_string(),
+        let kind = name.trim_end_matches(".json");
+        match &msg {
+            DeviceMessage::Ack(_) => assert_eq!(kind, "device.ack"),
+            DeviceMessage::OutcomeUnknown(_) => assert_eq!(kind, "device.outcome_unknown"),
             DeviceMessage::Result(r) => match &r.outcome {
-                Outcome::Succeeded { .. } => "succeeded".to_string(),
-                Outcome::Failed { code } => code.as_str().to_string(),
+                Outcome::Failed { code } => {
+                    assert_eq!(kind, format!("device.result.failed.{}", code.as_str()))
+                }
+                Outcome::Succeeded { output } => {
+                    assert!(!kind.starts_with("device.result.failed."), "{name}");
+                    let action = actions
+                        .get(r.command_id.as_str())
+                        .unwrap_or_else(|| panic!("{name}: no command fixture"));
+                    assert!(
+                        kind.starts_with(&format!("device.result.{action}")),
+                        "{name}"
+                    );
+                    validate_output(action, output).unwrap_or_else(|e| panic!("{name}: {e}"));
+                }
             },
-        };
-        assert_eq!(got, kind, "{name}");
+        }
+    }
+}
+
+#[test]
+fn every_invalid_device_result_is_refused_with_its_code() {
+    let actions = action_by_command_id();
+    let sidecars: Vec<String> = files()
+        .into_iter()
+        .filter(|f| f.starts_with("invalid.device.result.") && f.ends_with(".expect.json"))
+        .collect();
+    assert!(!sidecars.is_empty());
+    for sidecar in &sidecars {
+        let expect: Value = serde_json::from_slice(&read(sidecar)).unwrap();
+        assert_eq!(expect["refused_at"], "parse", "{sidecar}");
+        let fixture = expect["fixture"].as_str().unwrap();
+        let want = expect["code"].as_str().unwrap();
+        // Refused by the message parse, or by the output check against the action of the
+        // command fixture with the same command_id.
+        let got = parse_device_message(&read(fixture)).and_then(|msg| match &msg {
+            DeviceMessage::Result(r) => match &r.outcome {
+                Outcome::Succeeded { output } => {
+                    let action = actions
+                        .get(r.command_id.as_str())
+                        .unwrap_or_else(|| panic!("{fixture}: no command fixture"));
+                    validate_output(action, output)
+                }
+                Outcome::Failed { .. } => Ok(()),
+            },
+            _ => Ok(()),
+        });
+        assert_eq!(got.map_err(|e| e.code.as_str()), Err(want), "{fixture}");
+    }
+}
+
+/// The digest vectors pin the canonical bytes and digest of real command fixtures; this
+/// crate must reproduce both exactly.
+#[test]
+fn the_parameters_digest_matches_every_vector() {
+    let vectors: Vec<String> = files()
+        .into_iter()
+        .filter(|f| f.starts_with("digest.params."))
+        .collect();
+    assert!(!vectors.is_empty());
+    for name in vectors {
+        let v: Value = serde_json::from_slice(&read(&name)).unwrap();
+        assert_eq!(v["v"], 1, "{name}");
+        let cmd = parse_command(&read(v["fixture"].as_str().unwrap())).unwrap();
+        assert_eq!(canonical_params(&cmd.args), v["canonical"], "{name}");
+        assert_eq!(params_digest(&cmd.args), v["params_digest"], "{name}");
+    }
+}
+
+/// The approval fixture carries a digest of other args: it parses, and the check at the
+/// effect refuses it with its sidecar's code. The same command approved for its own args
+/// passes, and so does one without an approval.
+#[test]
+fn an_approval_for_other_args_is_refused_at_the_effect() {
+    let name = "refused.command.approval_mismatch.json";
+    let expect: Value =
+        serde_json::from_slice(&read("refused.command.approval_mismatch.expect.json")).unwrap();
+    let mut cmd = parse_command(&read(name)).unwrap();
+    let code = cmd.verify_approval().unwrap_err();
+    assert_eq!(code.as_str(), expect["code"]);
+    assert_eq!(expect["refused_at"], "execute");
+    assert_eq!(
+        params_digest(&cmd.args),
+        expect["given"]["computed_params_digest"]
+    );
+    let approved: serde_json::Map<String, Value> =
+        serde_json::from_value(expect["given"]["approved_args"].clone()).unwrap();
+    assert_eq!(
+        params_digest(&approved),
+        expect["given"]["approved_params_digest"]
+    );
+    cmd.approval.as_mut().unwrap().params_digest = params_digest(&cmd.args);
+    assert_eq!(cmd.verify_approval(), Ok(()));
+    cmd.approval = None;
+    assert_eq!(cmd.verify_approval(), Ok(()));
+}
+
+#[test]
+fn an_approval_with_a_malformed_id_or_digest_is_refused_at_parse() {
+    let base: Value =
+        serde_json::from_slice(&read("refused.command.approval_mismatch.json")).unwrap();
+    for (id, digest) in [
+        ("", "0".repeat(64)),
+        ("apr 1", "0".repeat(64)),
+        ("apr-1", "ABC".to_string()),
+        ("apr-1", "A".repeat(64)),
+        ("apr-1", "0".repeat(63)),
+    ] {
+        let mut cmd = base.clone();
+        cmd["approval"] = serde_json::json!({ "approval_id": id, "params_digest": digest });
+        let err = parse_command(&serde_json::to_vec(&cmd).unwrap()).unwrap_err();
+        assert_eq!(err.code, FailureCode::InvalidCommand, "{id} {digest}");
     }
 }
 
@@ -187,7 +296,7 @@ fn every_device_message_parses_as_its_kind() {
 fn failure_codes_match_the_contract_list() {
     let list: Value = serde_json::from_slice(&read("failure-codes.json")).unwrap();
     let mut want: Vec<&str> = Vec::new();
-    for key in ["from_dewee_desktop_218", "added_by_adr_038"] {
+    for key in ["from_dewee_desktop_218", "added_by_adr_039"] {
         want.extend(
             list[key]
                 .as_array()
@@ -198,6 +307,46 @@ fn failure_codes_match_the_contract_list() {
     }
     let got: Vec<&str> = FailureCode::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(got, want);
+    let retryable: Vec<&str> = FailureCode::RETRYABLE.iter().map(|c| c.as_str()).collect();
+    assert_eq!(list["retryable"], serde_json::json!(retryable));
+}
+
+/// The attach-proof vector: the message is exactly the bytes this crate builds, and the
+/// signature over it verifies with the vector's key. Any other installation, nonce, key
+/// or signature does not.
+#[test]
+fn the_attach_proof_vector_verifies() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use dewee_device_protocol::{attach_message, DeviceId, KEY_PREFIX};
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    let v: Value = serde_json::from_slice(&read("proof.computer.device.attach.json")).unwrap();
+    let s = |k: &str| v[k].as_str().unwrap();
+    let decode = |text: &str| {
+        STANDARD
+            .decode(text.strip_prefix(KEY_PREFIX).unwrap())
+            .unwrap()
+    };
+    let device = DeviceId::new(s("device_id")).unwrap();
+    let message = attach_message(&device, s("nonce")).unwrap();
+    assert_eq!(STANDARD.encode(&message), s("message_base64"));
+
+    let key = VerifyingKey::from_bytes(&decode(s("public_key")).try_into().unwrap()).unwrap();
+    let signature = Signature::from_slice(&decode(s("signature"))).unwrap();
+    assert!(key.verify(&message, &signature).is_ok());
+
+    let other = DeviceId::new("0193a5b0-7000-4000-8000-0000000000d2").unwrap();
+    for message in [
+        attach_message(&other, s("nonce")).unwrap(),
+        attach_message(&device, "n-000000000000").unwrap(),
+    ] {
+        assert!(key.verify(&message, &signature).is_err());
+    }
+    let mut tampered = signature.to_bytes();
+    tampered[10] ^= 1;
+    assert!(key
+        .verify(&message, &Signature::from_bytes(&tampered))
+        .is_err());
 }
 
 #[test]

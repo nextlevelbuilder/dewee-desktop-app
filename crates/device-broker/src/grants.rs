@@ -1,13 +1,15 @@
 //! Grants and the local authority check at the side effect.
 
+use crate::in_flight::ControlSlot;
 use crate::lease::LeaseTable;
-use crate::stop::{Admission, StopLane};
+use crate::stop::{stop_clock, Admission, StopLane};
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
     PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// The shortest lifetime a grant may have, 60 seconds (contract v1).
@@ -204,6 +206,107 @@ pub struct AuthorityContext {
     pub capability_enabled: bool,
 }
 
+/// How long a minted consent may be used, 5 minutes: long enough for the Gateway to create
+/// the grant and send it back.
+pub const CONSENT_TTL_MS: u64 = 5 * 60 * 1000;
+
+/// The most unexpired consents a store holds. Minting more is refused until some expire.
+pub const MAX_CONSENTS: usize = 32;
+
+/// A consent the person gave in the trusted consent window on this device, minted by
+/// [`GrantStore::mint_consent`]: `cns-` and 128 random bits from the OS, as 32 lowercase
+/// hex digits. The device's grant creation carries it as `consent_id`, and the Gateway
+/// echoes it on the grant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConsentId(String);
+
+impl ConsentId {
+    /// The id as sent in `consent_id`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ConsentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The capability to mint consents for one store. [`GrantStore::consent_window`] hands it
+/// out once, and the host gives it to the trusted native consent window and nothing else.
+/// It cannot be copied, cloned or built outside this crate:
+///
+/// ```compile_fail
+/// fn copy(w: &dewee_device_broker::ConsentWindow) -> dewee_device_broker::ConsentWindow {
+///     w.clone()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// let _ = dewee_device_broker::ConsentWindow { store: 1 };
+/// ```
+#[derive(Debug)]
+pub struct ConsentWindow {
+    store: u64,
+}
+
+/// Exactly what the person consented to: the grant may be no broader. It names the agent,
+/// session and resource, the mode, the actions, and the longest lifetime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentScope {
+    /// The agent the grant is for.
+    pub agent: AgentId,
+    /// The agent session the grant is bound to.
+    pub session: SessionId,
+    /// The resource the grant names.
+    pub resource: ResourceRef,
+    /// The strongest mode the grant may have (see [`mode_covers`]).
+    pub mode: Mode,
+    /// The actions the grant may list; it may list fewer.
+    pub actions: BTreeSet<ActionName>,
+    /// The longest lifetime the grant may have, in milliseconds.
+    pub max_ttl_ms: u64,
+}
+
+/// Why a consent could not be minted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentError {
+    /// The consent window belongs to another store.
+    OtherStore,
+    /// [`MAX_CONSENTS`] unexpired consents are held already.
+    TooMany,
+    /// The OS's secure random source failed, so no id could be drawn.
+    NoRandomness,
+}
+
+impl fmt::Display for ConsentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::OtherStore => "consent window of another store",
+            Self::TooMany => "too many consents pending",
+            Self::NoRandomness => "secure random source failed",
+        })
+    }
+}
+
+impl std::error::Error for ConsentError {}
+
+/// What one consent covers, and when it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Consent {
+    scope: ConsentScope,
+    /// The stop mark when it was minted: stops at or before it came before the consent.
+    minted_at: u64,
+    /// When it can no longer be used, on the broker's clock.
+    expires_at_ms: u64,
+    /// The grant it opened, once used. A consent opens one grant.
+    used_by: Option<GrantId>,
+}
+
+/// Source of store ids, so a consent window works only on the store that issued it.
+static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
+
 /// A grant the store refused to hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantError {
@@ -239,7 +342,7 @@ impl fmt::Display for GrantError {
 impl std::error::Error for GrantError {}
 
 /// The grants this broker holds, their revocations, the lease table, and the stop lanes:
-/// one for the device, and one per session and per agent that holds a grant.
+/// one for the device, and one per session, per agent and per resource that holds a grant.
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs
@@ -250,8 +353,9 @@ impl std::error::Error for GrantError {}
 /// The store keeps revocations, lease generations and stopped lanes in memory only. A
 /// new store forgets them, so the broker must keep one store for its life and persist
 /// that state before any provider can act.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct GrantStore {
+    id: u64,
     grants: HashMap<GrantId, Grant>,
     revoked: HashSet<GrantId>,
     leases: LeaseTable,
@@ -259,6 +363,31 @@ pub struct GrantStore {
     session_lanes: HashMap<SessionId, Arc<StopLane>>,
     agent_lanes: HashMap<AgentId, Arc<StopLane>>,
     resource_lanes: HashMap<ResourceRef, Arc<StopLane>>,
+    control: ControlSlot,
+    consents: HashMap<ConsentId, Consent>,
+    /// The newest broker time seen by the consent checks; consents expire against it, so
+    /// a clock that steps back cannot bring one back.
+    consent_clock_ms: u64,
+    consent_window_issued: bool,
+}
+
+impl Default for GrantStore {
+    fn default() -> Self {
+        Self {
+            id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
+            grants: HashMap::new(),
+            revoked: HashSet::new(),
+            leases: LeaseTable::default(),
+            device_lane: Arc::default(),
+            session_lanes: HashMap::new(),
+            agent_lanes: HashMap::new(),
+            resource_lanes: HashMap::new(),
+            control: ControlSlot::default(),
+            consents: HashMap::new(),
+            consent_clock_ms: 0,
+            consent_window_issued: false,
+        }
+    }
 }
 
 impl GrantStore {
@@ -267,11 +396,28 @@ impl GrantStore {
         Self::default()
     }
 
+    /// The capability to mint consents on this store, once: the host takes it at startup
+    /// and gives it to the trusted consent window. Every later call returns `None`.
+    pub fn consent_window(&mut self) -> Option<ConsentWindow> {
+        if self.consent_window_issued {
+            return None;
+        }
+        self.consent_window_issued = true;
+        Some(ConsentWindow { store: self.id })
+    }
+
     /// The device-wide stop lane. Every effect checks it; stopping it is terminal for this
     /// store, and work resumes only in a new store under new grants. Clone the handle so
     /// the stop control can stop it without taking any lock on the store.
     pub fn device_lane(&self) -> &Arc<StopLane> {
         &self.device_lane
+    }
+
+    /// The installation's control slot: at most one control command is in flight at a
+    /// time, and a second one is refused with the retryable `busy`. Observe commands do not
+    /// take it.
+    pub fn control_slot(&self) -> &ControlSlot {
+        &self.control
     }
 
     /// The stop lane of `session`, once a grant for it was inserted. Every effect for the
@@ -317,8 +463,9 @@ impl GrantStore {
     }
 
     /// Checks that the lanes `cmd` was admitted on are all still running at the epochs it
-    /// was admitted under.
-    pub(crate) fn lanes_running(
+    /// was admitted under: `stopped` or `paused` otherwise. A step that runs long inside an
+    /// effect, such as capturing again, calls it before each step.
+    pub fn lanes_running(
         &self,
         cmd: &CommandEnvelope,
         admission: &Admission,
@@ -350,14 +497,149 @@ impl GrantStore {
     /// generation of its resource. Inserting the same grant again runs the same checks and
     /// changes nothing when they pass.
     ///
-    /// A stopped device, session, agent or resource lane stays stopped for the life of
-    /// the store: a grant for it is accepted but can never be admitted. The broker cannot
-    /// tell from its own lease counter that a grant was issued after the stop. Reopening a
-    /// stopped agent or resource lane lands before the first provider: the trusted consent
-    /// window mints a `consent_id` (a random nonce recorded locally with a monotonic time),
-    /// the device's grant creation carries it, and only a grant whose `consent_id` this
-    /// device minted after the stop opens a new lane.
+    /// A stopped device, session, agent or resource lane stays stopped: a grant for it is
+    /// accepted but can never be admitted. The broker cannot tell from its own lease
+    /// counter that a grant was issued after the stop; only a consent the person gave on
+    /// this device can say so (see [`GrantStore::insert_consented`]).
     pub fn insert(&mut self, grant: Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
+        self.accept(&grant, ctx)?;
+        self.hold(grant);
+        Ok(())
+    }
+
+    /// Records that the person consented, in the trusted consent window on this device,
+    /// to a grant no broader than `scope`, and returns the `consent_id` the device's grant
+    /// creation carries. Only the holder of this store's [`ConsentWindow`] can call it. The
+    /// consent can be used for [`CONSENT_TTL_MS`] from `now_ms`, the broker's clock.
+    pub fn mint_consent(
+        &mut self,
+        window: &ConsentWindow,
+        scope: ConsentScope,
+        now_ms: u64,
+    ) -> Result<ConsentId, ConsentError> {
+        if window.store != self.id {
+            return Err(ConsentError::OtherStore);
+        }
+        self.prune_consents(now_ms);
+        if self.consents.len() >= MAX_CONSENTS {
+            return Err(ConsentError::TooMany);
+        }
+        let mut bits = [0u8; 16];
+        getrandom::getrandom(&mut bits).map_err(|_| ConsentError::NoRandomness)?;
+        let hex: String = bits.iter().map(|b| format!("{b:02x}")).collect();
+        let id = ConsentId(format!("cns-{hex}"));
+        let expires_at_ms = self.consent_clock_ms.saturating_add(CONSENT_TTL_MS);
+        self.consents.insert(
+            id.clone(),
+            Consent {
+                scope,
+                minted_at: stop_clock(),
+                expires_at_ms,
+                used_by: None,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Forgets consents that expired by the newest time seen.
+    fn prune_consents(&mut self, now_ms: u64) {
+        self.consent_clock_ms = self.consent_clock_ms.max(now_ms);
+        let now = self.consent_clock_ms;
+        self.consents.retain(|_, c| c.expires_at_ms > now);
+    }
+
+    /// Accepts a grant the Gateway created from the consent `consent_id`, which this store
+    /// minted, which has not expired and which no other grant used. The grant must be no
+    /// broader than the consent: the same agent, session and resource, a mode the
+    /// consented one covers, only consented actions, and a lifetime, both in total and from
+    /// now, no longer than the consented one. It runs every check of
+    /// [`GrantStore::insert`].
+    ///
+    /// A session, agent or resource lane of the grant whose latest stop came before the
+    /// consent was minted is reopened in place, at a new epoch, and every other grant held
+    /// under it is revoked: nothing from before the stop runs again, and commands admitted
+    /// before the stop stay refused. A lane stopped again after the consent was minted stays
+    /// stopped. The device lane is never reopened.
+    ///
+    /// Reopening is per lane, so it can be partial: when one of the grant's lanes reopens
+    /// and another stays stopped (stopped after the consent, or the device lane), the
+    /// reopened lane runs again and its earlier grants are revoked, but the consented grant
+    /// still cannot run until every one of its lanes runs. A fresh consent is needed for
+    /// the lane that stayed stopped.
+    ///
+    /// An unknown, expired or used consent, or a grant broader than it, is refused as
+    /// invalid.
+    pub fn insert_consented(
+        &mut self,
+        grant: Grant,
+        consent_id: &str,
+        ctx: &AuthorityContext,
+    ) -> Result<(), GrantError> {
+        self.prune_consents(ctx.now_ms);
+        let key = ConsentId(consent_id.to_string());
+        let consent = self
+            .consents
+            .get(&key)
+            .ok_or(GrantError::Invalid("consent unknown or expired"))?;
+        let scope = &consent.scope;
+        if scope.agent != grant.agent_id
+            || scope.session != grant.session_id
+            || scope.resource != grant.resource
+        {
+            return Err(GrantError::Invalid("consent was given for another grant"));
+        }
+        if !mode_covers(scope.mode, grant.mode) || !grant.actions.is_subset(&scope.actions) {
+            return Err(GrantError::Invalid("grant broader than the consent"));
+        }
+        let lifetime = grant.expires_at_ms.saturating_sub(grant.issued_at_ms);
+        let remaining = grant.expires_at_ms.saturating_sub(ctx.now_ms);
+        if lifetime > scope.max_ttl_ms || remaining > scope.max_ttl_ms {
+            return Err(GrantError::Invalid("grant outlives the consent"));
+        }
+        if consent
+            .used_by
+            .as_ref()
+            .is_some_and(|used| *used != grant.grant_id)
+        {
+            return Err(GrantError::Invalid("consent already used"));
+        }
+        let minted_at = consent.minted_at;
+        self.accept(&grant, ctx)?;
+        let reopened =
+            |lane: Option<&Arc<StopLane>>| lane.is_some_and(|l| l.reopen_if_stopped_by(minted_at));
+        if reopened(self.session_lanes.get(&grant.session_id)) {
+            let session = grant.session_id.clone();
+            self.revoke_where(|g| g.session_id == session && g.grant_id != grant.grant_id);
+        }
+        if reopened(self.agent_lanes.get(&grant.agent_id)) {
+            let agent = grant.agent_id.clone();
+            self.revoke_where(|g| g.agent_id == agent && g.grant_id != grant.grant_id);
+        }
+        if reopened(self.resource_lanes.get(&grant.resource)) {
+            let resource = grant.resource.clone();
+            self.revoke_where(|g| g.resource == resource && g.grant_id != grant.grant_id);
+        }
+        if let Some(c) = self.consents.get_mut(&key) {
+            c.used_by = Some(grant.grant_id.clone());
+        }
+        self.hold(grant);
+        Ok(())
+    }
+
+    /// Opens the grant's lanes where none exist yet and holds it.
+    fn hold(&mut self, grant: Grant) {
+        self.session_lanes
+            .entry(grant.session_id.clone())
+            .or_default();
+        self.agent_lanes.entry(grant.agent_id.clone()).or_default();
+        self.resource_lanes
+            .entry(grant.resource.clone())
+            .or_default();
+        self.grants.insert(grant.grant_id.clone(), grant);
+    }
+
+    /// Every check a grant must pass before the store holds it.
+    fn accept(&self, grant: &Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
         grant.validate(ctx.now_ms)?;
         if self.revoked.contains(&grant.grant_id) {
             return Err(GrantError::Refused(FailureCode::GrantRevoked));
@@ -365,7 +647,7 @@ impl GrantStore {
         if self
             .grants
             .get(&grant.grant_id)
-            .is_some_and(|held| *held != grant)
+            .is_some_and(|held| held != grant)
         {
             return Err(GrantError::IdReused);
         }
@@ -396,14 +678,6 @@ impl GrantStore {
         if grant.lease_generation != self.leases.current(&grant.resource) {
             return refuse(FailureCode::StaleGeneration);
         }
-        self.session_lanes
-            .entry(grant.session_id.clone())
-            .or_default();
-        self.agent_lanes.entry(grant.agent_id.clone()).or_default();
-        self.resource_lanes
-            .entry(grant.resource.clone())
-            .or_default();
-        self.grants.insert(grant.grant_id.clone(), grant);
         Ok(())
     }
 
