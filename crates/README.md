@@ -1,6 +1,6 @@
 # Computer Use core crates (proposal)
 
-Status: **proposal, unmerged, pending owner decision.** See [Computer Use](../docs/COMPUTER-USE.md), [ADR 0007](../docs/adr/0007-device-broker.md) and phase 02 of the [Computer Use plan](../plans/261203-1410-computer-use/phase-02-p1-foundation.md) (#16).
+Status: **proposal, dark.** Merged under the [2026-12-05 decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055) that driver-independent #16 code may land dark: nothing in a release build links, runs or switches it on, and it contains no driver. Desktop-control code still waits for the owner. See [Computer Use](../docs/COMPUTER-USE.md), [ADR 0007](../docs/adr/0007-device-broker.md) and phase 02 of the [Computer Use plan](../plans/261203-1410-computer-use/phase-02-p1-foundation.md) (#16).
 
 These crates hold the parts of the Device Broker design that do not depend on the P0 driver choice. They contain no driver, no provider and nothing that observes or controls a desktop, and the desktop host does not link them. Every type and name is a proposal: the upstream Dewee protocol, grant and lease contracts are not written yet, and these shapes change to match them once they are.
 
