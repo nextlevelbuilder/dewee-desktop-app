@@ -7,7 +7,7 @@ These crates hold the parts of the Device Broker design that do not depend on th
 | Crate | Holds |
 | --- | --- |
 | `protocol` (`dewee-device-protocol`) | Versioned command envelope, ACK / result / `outcome_unknown` messages, stable failure codes, and the receipt ledger that refuses to replay an uncertain command |
-| `device-broker` (`dewee-device-broker`) | Grants bound to tenant, principal, device, agent, session, mode, resource, actions, expiry, policy epoch and lease generation; generation fencing, revocation, and the recheck immediately before a side effect; strict, session and adaptive governance across workspace, agent, device, resource, action and risk, with deny overriding, no widening and no self-approval |
+| `device-broker` (`dewee-device-broker`) | Grants bound to tenant, principal, device, agent, session, mode, resource, actions, expiry, policy epoch and lease generation; generation fencing, revocation, and the recheck immediately before a side effect; strict, session and adaptive governance across workspace, agent, device, resource, action and risk, with deny overriding, no widening and no self-approval; approvals used once per command; a `PolicyPass` naming the exact request it allowed |
 
 The desktop action table (which actions exist and what their arguments are) is not in these crates; it lands separately with the provider-neutral action table. Here, actions and resources are opaque validated names.
 

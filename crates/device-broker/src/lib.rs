@@ -22,7 +22,7 @@ pub use lease::LeaseTable;
 pub use policy::{
     decide, evaluate, validate_approval, Approval, ApprovalError, ApproverKind, GovernanceMode,
     Matcher, Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk,
-    UsedApprovals, Verdict,
+    UsedApprovals, Verdict, MAX_APPROVAL_LIFETIME_MS,
 };
 
 #[cfg(test)]
