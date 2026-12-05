@@ -322,6 +322,15 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
+      # The Linux provider on a real X server (Xvfb, no window manager): XTest input into its
+      # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: .github/scripts/apt-install.sh xvfb
+      - if: runner.os == 'Linux'
+        env:
+          DEWEE_SELFTEST: '1'
+        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo run --locked -p dewee-provider-linux --example selftest
 
   # On every desktop OS: a dependency built only for one target (such as windows-sys on
   # Windows) must not need a newer Rust than the declared minimum either.

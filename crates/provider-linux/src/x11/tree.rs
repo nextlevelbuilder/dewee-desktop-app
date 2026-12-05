@@ -1,0 +1,586 @@
+//! Reading the X window tree: which window and which process own a point or the keyboard,
+//! and which windows and displays there are. Only reads; nothing here changes the desktop.
+
+use super::Conn;
+use crate::backend::{Hit, KeyboardFocus, StackedWindow};
+use crate::ids::{linux_app_id, process_start_secs, same_host, window_id, window_xid};
+use dewee_desktop_control::{
+    AppId, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, WindowId, WindowInfo,
+};
+use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::res::{self, ConnectionExt as _};
+use x11rb::protocol::shape::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, GrabMode,
+    GrabStatus, InputFocus, MapState, StackMode, Window, WindowClass,
+};
+use x11rb::{CURRENT_TIME, NONE};
+
+/// `PointerRoot` as `GetInputFocus` reports it.
+const POINTER_ROOT: Window = 1;
+
+/// The process owning a window, identified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    /// Its process id.
+    pub pid: i32,
+    /// When the process started, in Unix seconds.
+    pub start: u64,
+    /// The app it runs.
+    pub app: AppId,
+}
+
+/// A root child that is mapped, with its place on the screen.
+struct TopWindow {
+    id: Window,
+    bounds: Bounds,
+    border: u16,
+    /// An input-only window, which takes input but shows nothing.
+    input_only: bool,
+}
+
+fn read(path: String) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+impl Conn {
+    /// A window property as raw bytes, whatever its type, up to 64 KiB.
+    pub fn property(&self, window: Window, property: u32) -> Option<(u32, Vec<u8>)> {
+        let any = u32::from(AtomEnum::ANY);
+        let reply = self
+            .conn
+            .get_property(false, window, property, any, 0, 16_384)
+            .ok()?
+            .reply()
+            .ok()?;
+        (reply.type_ != NONE).then_some((reply.type_, reply.value))
+    }
+
+    /// A 32-bit property, as values.
+    pub fn property32(&self, window: Window, property: u32) -> Option<Vec<u32>> {
+        let any = u32::from(AtomEnum::ANY);
+        let reply = self
+            .conn
+            .get_property(false, window, property, any, 0, 16_384)
+            .ok()?
+            .reply()
+            .ok()?;
+        let values = reply.value32()?.collect();
+        Some(values)
+    }
+
+    fn has_wm_state(&self, window: Window) -> bool {
+        self.property(window, self.atoms.WM_STATE).is_some()
+    }
+
+    fn children(&self, window: Window) -> Option<(Window, Vec<Window>)> {
+        let tree = self.conn.query_tree(window).ok()?.reply().ok()?;
+        Some((tree.parent, tree.children))
+    }
+
+    /// The client window inside a root child: itself when the window manager manages it
+    /// (it has `WM_STATE`), else the first descendant that has it, within the depth a
+    /// reparenting window manager adds; itself when none has.
+    pub fn client_of(&self, top: Window) -> Window {
+        if self.has_wm_state(top) {
+            return top;
+        }
+        let mut level = vec![top];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for w in level {
+                let Some((_, children)) = self.children(w) else {
+                    continue;
+                };
+                for c in children.into_iter().rev() {
+                    if self.has_wm_state(c) {
+                        return c;
+                    }
+                    next.push(c);
+                }
+            }
+            level = next;
+        }
+        top
+    }
+
+    /// The process owning `window`, when it can be identified: `_NET_WM_PID` set, on this
+    /// machine (`WM_CLIENT_MACHINE`), and, when the server has the X-Resource extension, the
+    /// pid the server itself knows for the window's connection. Without X-Resource, a
+    /// window that does not name its machine is not identified either.
+    pub fn owner(&self, window: Window) -> Option<Owner> {
+        let pid = *self.property32(window, self.atoms._NET_WM_PID)?.first()?;
+        let pid = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+        let machine = self.property(window, u32::from(AtomEnum::WM_CLIENT_MACHINE));
+        if let Some((_, machine)) = &machine {
+            let claimed = String::from_utf8_lossy(machine);
+            if !same_host(&self.hostname, claimed.trim_end_matches('\0')) {
+                return None;
+            }
+        }
+        if self.has_res {
+            if self.server_pid(window)? != pid {
+                return None;
+            }
+        } else if machine.is_none() {
+            return None;
+        }
+        let start = process_start_secs(
+            &read(format!("/proc/{pid}/stat"))?,
+            &read("/proc/stat".into())?,
+        )?;
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .or_else(|| read(format!("/proc/{pid}/comm")).map(|c| c.trim().to_owned()));
+        let app = linux_app_id(&environ, exe.as_deref(), pid, || Some(start))?;
+        Some(Owner { pid, start, app })
+    }
+
+    /// The pid of the local client that created `window`, as the X server knows it.
+    fn server_pid(&self, window: Window) -> Option<i32> {
+        let spec = res::ClientIdSpec {
+            client: window,
+            mask: res::ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        let reply = self.conn.res_query_client_ids(&[spec]).ok()?.reply().ok()?;
+        let pid = *reply.ids.first()?.value.first()?;
+        i32::try_from(pid).ok().filter(|p| *p > 0)
+    }
+
+    /// The id of a client window with an identified owner.
+    pub fn window_id(&self, client: Window, owner: &Owner) -> Option<WindowId> {
+        window_id(client, owner.pid, owner.start)
+    }
+
+    /// True when no other client holds the pointer. Taking and dropping a grab is the only
+    /// way X11 tells.
+    pub fn pointer_free(&self) -> bool {
+        let grabbed = self
+            .conn
+            .grab_pointer(
+                false,
+                self.root,
+                EventMask::NO_EVENT,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                NONE,
+                NONE,
+                CURRENT_TIME,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.status);
+        if grabbed == Some(GrabStatus::SUCCESS) {
+            let _ = self.conn.ungrab_pointer(CURRENT_TIME);
+            let _ = self.conn.flush();
+            return true;
+        }
+        false
+    }
+
+    /// True when no other client holds the keyboard.
+    pub fn keyboard_free(&self) -> bool {
+        let grabbed = self
+            .conn
+            .grab_keyboard(
+                false,
+                self.root,
+                CURRENT_TIME,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.status);
+        if grabbed == Some(GrabStatus::SUCCESS) {
+            let _ = self.conn.ungrab_keyboard(CURRENT_TIME);
+            let _ = self.conn.flush();
+            return true;
+        }
+        false
+    }
+
+    /// The mapped root children, topmost first.
+    fn top_windows(&self) -> Option<Vec<TopWindow>> {
+        let (_, children) = self.children(self.root)?;
+        let cookies: Vec<_> = children
+            .iter()
+            .map(|w| {
+                let attrs = self.conn.get_window_attributes(*w).ok();
+                let geom = self.conn.get_geometry(*w).ok();
+                (*w, attrs, geom)
+            })
+            .collect();
+        let mut tops = Vec::new();
+        for (id, attrs, geom) in cookies {
+            // A window destroyed meanwhile has no reply: it is not on screen.
+            let (Some(Ok(attrs)), Some(Ok(geom))) =
+                (attrs.map(|c| c.reply()), geom.map(|c| c.reply()))
+            else {
+                continue;
+            };
+            if attrs.map_state != MapState::VIEWABLE {
+                continue;
+            }
+            let border = 2 * u32::from(geom.border_width);
+            tops.push(TopWindow {
+                id,
+                bounds: Bounds {
+                    x: i64::from(geom.x),
+                    y: i64::from(geom.y),
+                    width: u32::from(geom.width) + border,
+                    height: u32::from(geom.height) + border,
+                },
+                border: geom.border_width,
+                input_only: attrs.class == WindowClass::INPUT_ONLY,
+            });
+        }
+        tops.reverse();
+        Some(tops)
+    }
+
+    fn input_shape_empty(&self, w: Window) -> Option<bool> {
+        let reply = self
+            .conn
+            .shape_get_rectangles(w, shape::SK::INPUT)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(reply.rectangles.is_empty())
+    }
+
+    /// True when `top` takes pointer input at `at`: inside its input shape, which a
+    /// compositor's overlay or a click-through window leaves empty.
+    fn takes_input(&self, top: &TopWindow, at: OsPoint) -> Option<bool> {
+        if !self.has_shape {
+            return Some(true);
+        }
+        let rects = self
+            .conn
+            .shape_get_rectangles(top.id, shape::SK::INPUT)
+            .ok()?
+            .reply()
+            .ok()?
+            .rectangles;
+        let x = at.x - (top.bounds.x + i64::from(top.border)) as f64;
+        let y = at.y - (top.bounds.y + i64::from(top.border)) as f64;
+        Some(rects.iter().any(|r| {
+            x >= f64::from(r.x)
+                && y >= f64::from(r.y)
+                && x < f64::from(r.x) + f64::from(r.width)
+                && y < f64::from(r.y) + f64::from(r.height)
+        }))
+    }
+
+    /// What a pointer event at `at` lands on: the topmost mapped root child (any kind,
+    /// override-redirect and input-only included) whose input shape holds the point, as
+    /// its client window and owner. `pointer_held` is true while this backend holds a
+    /// button, whose implicit grab is not another client's.
+    pub fn window_at(&self, at: OsPoint, pointer_held: bool) -> Hit {
+        if !pointer_held && !self.pointer_free() {
+            return Hit::Unreadable;
+        }
+        let Some(tops) = self.top_windows() else {
+            return Hit::Unreadable;
+        };
+        for top in &tops {
+            let b = top.bounds;
+            let inside = at.x >= b.x as f64
+                && at.y >= b.y as f64
+                && at.x < b.x as f64 + f64::from(b.width)
+                && at.y < b.y as f64 + f64::from(b.height);
+            if !inside {
+                continue;
+            }
+            match self.takes_input(top, at) {
+                None => return Hit::Unreadable,
+                Some(false) => continue,
+                Some(true) => {}
+            }
+            let client = self.client_of(top.id);
+            let owner = self.owner(client);
+            let id = match &owner {
+                Some(o) => self.window_id(client, o),
+                None => WindowId::new(client.to_string()).ok(),
+            };
+            let Some(id) = id else {
+                return Hit::Unreadable;
+            };
+            return Hit::Window(StackedWindow {
+                id,
+                app: owner.map(|o| o.app),
+                bounds: b,
+            });
+        }
+        Hit::Nothing
+    }
+
+    /// The client window with keyboard focus, read with `GetInputFocus`.
+    fn focus_client(&self) -> Option<Window> {
+        let focus = self.conn.get_input_focus().ok()?.reply().ok()?.focus;
+        if focus == NONE || focus == POINTER_ROOT || focus == self.root {
+            return None;
+        }
+        // Up to the root child holding it, stopping at a managed client.
+        let mut w = focus;
+        loop {
+            if self.has_wm_state(w) {
+                return Some(w);
+            }
+            let (parent, _) = self.children(w)?;
+            if parent == self.root || parent == NONE {
+                return Some(self.client_of(w));
+            }
+            w = parent;
+        }
+    }
+
+    /// Where key events go now. `None` when another client holds the keyboard, as key
+    /// events then go to it, or when the focused window's owner is unknown.
+    pub fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+        if !self.keyboard_free() {
+            return None;
+        }
+        let client = self.focus_client()?;
+        let owner = self.owner(client)?;
+        Some(KeyboardFocus {
+            window: self.window_id(client, &owner),
+            app: owner.app,
+        })
+    }
+
+    /// The managed client windows, frontmost first: `_NET_CLIENT_LIST_STACKING`, or the
+    /// mapped root children without a window manager.
+    fn clients(&self) -> Vec<Window> {
+        if let Some(list) = self.property32(self.root, self.atoms._NET_CLIENT_LIST_STACKING) {
+            return list.into_iter().rev().collect();
+        }
+        self.top_windows()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| self.client_of(t.id))
+            .collect()
+    }
+
+    /// A client's title: `_NET_WM_NAME`, else `WM_NAME`.
+    fn title(&self, w: Window) -> String {
+        self.property(w, self.atoms._NET_WM_NAME)
+            .or_else(|| self.property(w, u32::from(AtomEnum::WM_NAME)))
+            .map(|(_, v)| String::from_utf8_lossy(&v).into_owned())
+            .unwrap_or_default()
+    }
+
+    fn minimized(&self, w: Window) -> bool {
+        self.property32(w, self.atoms._NET_WM_STATE)
+            .is_some_and(|s| s.contains(&self.atoms._NET_WM_STATE_HIDDEN))
+    }
+
+    /// A window's bounds on the root window, without its border.
+    pub fn bounds(&self, w: Window) -> Option<Bounds> {
+        let geom = self.conn.get_geometry(w).ok()?.reply().ok()?;
+        let at = self
+            .conn
+            .translate_coordinates(w, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(Bounds {
+            x: i64::from(at.dst_x),
+            y: i64::from(at.dst_y),
+            width: u32::from(geom.width),
+            height: u32::from(geom.height),
+        })
+    }
+
+    /// The windows of identified apps, frontmost first. A window whose owner is unknown is
+    /// left out: nothing can be granted on it.
+    pub fn windows(&self) -> Vec<WindowInfo> {
+        let displays = self.displays();
+        let focused = self.focus_client();
+        let mut out = Vec::new();
+        for client in self.clients() {
+            let (Some(owner), Some(bounds)) = (self.owner(client), self.bounds(client)) else {
+                continue;
+            };
+            let Some(id) = self.window_id(client, &owner) else {
+                continue;
+            };
+            let display = display_of(&displays, bounds);
+            let Some(display) = display else {
+                continue;
+            };
+            out.push(WindowInfo {
+                id,
+                app: owner.app,
+                title: self.title(client),
+                bounds,
+                display,
+                focused: focused == Some(client),
+                minimized: self.minimized(client),
+            });
+        }
+        out
+    }
+
+    /// The `WM_CLASS` class names of the managed windows on screen.
+    pub fn window_classes(&self) -> Vec<String> {
+        self.clients()
+            .into_iter()
+            .filter(|w| !self.minimized(*w))
+            .filter_map(|w| self.property(w, u32::from(AtomEnum::WM_CLASS)))
+            .flat_map(|(_, v)| {
+                v.split(|b| *b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).into_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The monitors, from RandR, each named by its name atom; the whole root window as one
+    /// display without RandR 1.5.
+    pub fn displays(&self) -> Vec<DisplayInfo> {
+        let monitors = self
+            .conn
+            .randr_get_monitors(self.root, true)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.monitors)
+            .unwrap_or_default();
+        let mut out: Vec<DisplayInfo> = monitors
+            .iter()
+            .filter_map(|m| {
+                Some(DisplayInfo {
+                    id: DisplayId::new(m.name.to_string()).ok()?,
+                    bounds: Bounds {
+                        x: i64::from(m.x),
+                        y: i64::from(m.y),
+                        width: u32::from(m.width),
+                        height: u32::from(m.height),
+                    },
+                    scale_factor: 1.0,
+                    primary: m.primary,
+                })
+            })
+            .collect();
+        if out.is_empty() {
+            let screen = &self.conn.setup().roots[self.screen];
+            out.extend(DisplayId::new("0").ok().map(|id| DisplayInfo {
+                id,
+                bounds: Bounds {
+                    x: 0,
+                    y: 0,
+                    width: u32::from(screen.width_in_pixels),
+                    height: u32::from(screen.height_in_pixels),
+                },
+                scale_factor: 1.0,
+                primary: true,
+            }));
+        }
+        if !out.iter().any(|d| d.primary) {
+            if let Some(first) = out.first_mut() {
+                first.primary = true;
+            }
+        }
+        out
+    }
+
+    /// The mapped root children above `client`'s root child that show something, as
+    /// rectangles: what covers it. Input-only windows show nothing, and neither does a
+    /// compositor's overlay, which spans the whole screen and takes no input.
+    pub fn covering(&self, client: Window) -> Option<Vec<Bounds>> {
+        let mut top = client;
+        loop {
+            let (parent, _) = self.children(top)?;
+            if parent == self.root || parent == NONE {
+                break;
+            }
+            top = parent;
+        }
+        let tops = self.top_windows()?;
+        let below = tops.iter().position(|t| t.id == top)?;
+        let screen = &self.conn.setup().roots[self.screen];
+        let whole = |b: Bounds| {
+            b.x <= 0
+                && b.y <= 0
+                && b.x + i64::from(b.width) >= i64::from(screen.width_in_pixels)
+                && b.y + i64::from(b.height) >= i64::from(screen.height_in_pixels)
+        };
+        let mut out = Vec::new();
+        for t in &tops[..below] {
+            if t.input_only {
+                continue;
+            }
+            if whole(t.bounds) && self.has_shape && self.input_shape_empty(t.id)? {
+                continue;
+            }
+            out.push(t.bounds);
+        }
+        Some(out)
+    }
+}
+
+impl Conn {
+    /// Raises `window` and gives it focus: through the window manager
+    /// (`_NET_ACTIVE_WINDOW`, which also restores a minimised window) when it supports it,
+    /// else directly. [`ProviderError::TargetGone`] when the window is gone or now belongs
+    /// to another process.
+    pub fn raise(&self, window: &WindowInfo) -> Result<(), ProviderError> {
+        let xid = window_xid(&window.id).ok_or(ProviderError::TargetGone)?;
+        let same = self
+            .owner(xid)
+            .and_then(|o| self.window_id(xid, &o))
+            .is_some_and(|id| id == window.id);
+        if !same {
+            return Err(ProviderError::TargetGone);
+        }
+        let failed = |_| ProviderError::FailedAfterStart;
+        let ewmh = self
+            .property32(self.root, self.atoms._NET_SUPPORTED)
+            .is_some_and(|s| s.contains(&self.atoms._NET_ACTIVE_WINDOW));
+        if ewmh {
+            // Source 2: a pager or tool acting for the person, which window managers honour.
+            let event = ClientMessageEvent::new(
+                32,
+                xid,
+                self.atoms._NET_ACTIVE_WINDOW,
+                [2, CURRENT_TIME, 0, 0, 0],
+            );
+            let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+            self.conn
+                .send_event(false, self.root, mask, event)
+                .map_err(failed)?;
+        } else {
+            self.conn
+                .configure_window(xid, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))
+                .map_err(failed)?;
+            self.conn
+                .set_input_focus(InputFocus::PARENT, xid, CURRENT_TIME)
+                .map_err(failed)?;
+        }
+        self.conn.flush().map_err(failed)?;
+        if self.sync() {
+            Ok(())
+        } else {
+            Err(ProviderError::FailedAfterStart)
+        }
+    }
+}
+
+/// The display holding most of `bounds`, or the first one it touches.
+fn display_of(displays: &[DisplayInfo], bounds: Bounds) -> Option<DisplayId> {
+    let overlap = |d: &DisplayInfo| {
+        let x0 = d.bounds.x.max(bounds.x);
+        let y0 = d.bounds.y.max(bounds.y);
+        let x1 = (d.bounds.x + i64::from(d.bounds.width)).min(bounds.x + i64::from(bounds.width));
+        let y1 = (d.bounds.y + i64::from(d.bounds.height)).min(bounds.y + i64::from(bounds.height));
+        (x1 - x0).max(0) * (y1 - y0).max(0)
+    };
+    displays
+        .iter()
+        .max_by_key(|d| overlap(d))
+        .map(|d| d.id.clone())
+}
