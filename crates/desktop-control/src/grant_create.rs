@@ -5,8 +5,8 @@
 use crate::action::DesktopAction;
 use crate::command::resource_names_this_device;
 use dewee_device_protocol::{
-    Access, ActionName, AgentId, DeviceId, FailureCode, Mode, Presence, ResourceRef, SessionId,
-    MAX_MESSAGE_BYTES,
+    strict, Access, ActionName, AgentId, DeviceId, FailureCode, Mode, Presence, ResourceRef,
+    SessionId, MAX_MESSAGE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -101,7 +101,7 @@ pub fn parse_grant_create(bytes: &[u8]) -> Result<GrantCreate, FailureCode> {
     if bytes.len() > MAX_MESSAGE_BYTES {
         return Err(FailureCode::InvalidCommand);
     }
-    let g: GrantCreate = serde_json::from_slice(bytes).map_err(|_| FailureCode::InvalidCommand)?;
+    let g: GrantCreate = strict::from_slice(bytes).map_err(|_| FailureCode::InvalidCommand)?;
     g.check()?;
     Ok(g)
 }

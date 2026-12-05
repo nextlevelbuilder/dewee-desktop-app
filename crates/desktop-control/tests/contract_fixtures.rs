@@ -154,3 +154,82 @@ fn a_capture_taken_under_another_app_is_refused_with_its_code() {
         .unwrap();
     assert!(captures.map(&own, &cmd.resource, &points, now, 0).is_ok());
 }
+
+/// Every path to a JSON object in `v`, outside `skip`, the opaque members whose content
+/// the contract does not shape.
+fn object_paths(v: &Value, path: &mut Vec<String>, skip: &[&str], out: &mut Vec<Vec<String>>) {
+    match v {
+        Value::Object(map) => {
+            out.push(path.clone());
+            for (k, child) in map {
+                if skip.contains(&k.as_str()) {
+                    continue;
+                }
+                path.push(k.clone());
+                object_paths(child, path, skip, out);
+                path.pop();
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                path.push(i.to_string());
+                object_paths(child, path, skip, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `v` with the object at `path` replaced by the array of its values, in order: the form
+/// serde's derived structs would otherwise accept.
+fn as_array_at(v: &Value, path: &[String]) -> Value {
+    let mut out = v.clone();
+    let mut node = &mut out;
+    for key in path {
+        node = match node {
+            Value::Object(map) => map.get_mut(key).unwrap(),
+            Value::Array(items) => &mut items[key.parse::<usize>().unwrap()],
+            _ => unreachable!(),
+        };
+    }
+    let values: Vec<Value> = node.as_object().unwrap().values().cloned().collect();
+    *node = Value::Array(values);
+    out
+}
+
+#[test]
+fn every_struct_in_every_input_refuses_the_array_form() {
+    type Parse = fn(&[u8]) -> bool;
+    let kinds: [(&str, &[&str], Parse); 4] = [
+        ("command.", &[], |b| parse_desktop_command(b).is_ok()),
+        // A result's output is opaque beyond the checks on it; its shape is the action's.
+        ("device.", &["output"], |b| {
+            dewee_device_protocol::parse_device_message(b).is_ok()
+        }),
+        ("request.computer.grant.create", &[], |b| {
+            parse_grant_create(b).is_ok()
+        }),
+        ("event.computer.grant.request", &[], |b| {
+            parse_grant_request(b).is_ok()
+        }),
+    ];
+    let mut checked = 0;
+    for (prefix, skip, parses) in kinds {
+        for name in names(prefix, ".json") {
+            let bytes = read(&name);
+            assert!(parses(&bytes), "{name} parses as it is");
+            let v: Value = serde_json::from_slice(&bytes).unwrap();
+            let mut paths = Vec::new();
+            object_paths(&v, &mut Vec::new(), skip, &mut paths);
+            for path in paths {
+                let bad = serde_json::to_vec(&as_array_at(&v, &path)).unwrap();
+                assert!(!parses(&bad), "{name}: {path:?} as an array");
+                checked += 1;
+            }
+        }
+    }
+    // The envelope, its mode and approval, args with a region or drag points, results,
+    // grant creations and grant requests.
+    assert!(checked > 0);
+}
