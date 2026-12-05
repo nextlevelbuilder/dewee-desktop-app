@@ -9,6 +9,9 @@ name: Desktop escape test
 # The same build then gets the messages Windows sends when a session ends (logging off,
 # shutting down), with and without unsent work: tests/e2e/desktop-end-session/run.mjs.
 #
+# Then the file-drop check: a file dropped outside a drop zone never replaces the app, and
+# the navigation guard keeps the window on it (tests/e2e/desktop-file-drop/run.mjs).
+#
 # Then the density check, on the same build: Settings, Appearance, Comfortable and
 # Compact, by keyboard, kept across a relaunch and applied before the first paint
 # (tests/e2e/desktop-density/run.mjs).
@@ -120,6 +123,24 @@ jobs:
         with:
           name: desktop-density-evidence
           path: ${{ runner.temp }}/desktop-density
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Install the file-drop test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-file-drop
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      # Runs even when the escape test failed (it checks something else on the same build),
+      # but only on a build that succeeded.
+      - name: Run the file-drop test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-file-drop
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-file-drop"
+      - name: Keep the file-drop evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-file-drop-evidence
+          path: ${{ runner.temp }}/desktop-file-drop
           if-no-files-found: warn
           retention-days: 30
       - name: Keep the evidence

@@ -19,6 +19,9 @@ import type { ServerChoice, ServerInfo, SignedInAccount, SignInHint } from "./si
  */
 export type SignedOutNotice = "local-copy-pending" | "local-copy-kept" | "record-unreadable" | "record-unavailable" | "ended-for-safety";
 
+/** What a sign-out left on the device when the secure store refused to delete it. */
+export type LocalCopyNotice = Extract<SignedOutNotice, "local-copy-pending" | "local-copy-kept">;
+
 /** Which OS secure store keeps a native app's sign-in, so messages can name it. */
 export type SecureStoreKind = "keychain" | "credential-manager" | "secret-service";
 
@@ -101,11 +104,14 @@ export interface SignInAdapter {
    * Sign `accountId` out on this device: end the session with the server, delete its
    * credentials from secure storage, purge the account's cached data and close its
    * connections. Resolve only when all of that is done; the UI promises exactly this.
-   * One exception: when the device's secure store refuses the deletion, the session still
-   * ends and this resolves, and the signed-out session carries the `local-copy-pending`
-   * (or, when even that could not be recorded, `local-copy-kept`) notice.
+   * One exception: when the device's secure store refuses the deletion, the account is
+   * still signed out and this resolves with the `local-copy-pending` notice (or, when even
+   * that could not be recorded, `local-copy-kept`); for the active account the signed-out
+   * session carries it too. Resolving says nothing about which account is left: for an
+   * account that was not active, only `listAccounts` no longer listing it proves it gone.
    */
-  signOut(accountId: string, signal: AbortSignal): Promise<void>;
+  // biome-ignore lint/suspicious/noConfusingVoidType: an adapter with nothing to report resolves with no value, as every existing one does
+  signOut(accountId: string, signal: AbortSignal): Promise<LocalCopyNotice | void>;
 }
 
 const SignInAdapterContext = createContext<SignInAdapter | null>(null);

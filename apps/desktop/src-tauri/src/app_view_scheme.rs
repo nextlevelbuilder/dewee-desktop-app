@@ -29,7 +29,7 @@
 
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::plugin::TauriPlugin;
-use tauri::{Runtime, UriSchemeContext, Url};
+use tauri::{Manager, Runtime, UriSchemeContext, Url};
 
 /// The scheme name, registered with the builder in `lib.rs`.
 pub const SCHEME: &str = "dewee-app";
@@ -225,15 +225,47 @@ fn is_view_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https") && host == Some(VIEW_HOST)
 }
 
-/// Refuses every top-level navigation to this scheme, in every window. Tauri counts a
-/// registered scheme as a local origin, so a top-level document served here would hold
-/// the window's commands; the scheme is only ever meant to be framed. On Windows the hook
-/// sees top-level navigations only (WebView2 `NavigationStarting`), so frame loads are
-/// untouched. On macOS and Linux, where views are off, wry's hook may also see frame
-/// navigations; enabling views there needs a frame-aware guard and its own evidence.
+/// Whether `url` is the app's own page: the bundled assets (`tauri://localhost`, or
+/// `http(s)://tauri.localhost` on Windows), the dev server's origin (`dev`, in development
+/// only) or `about:blank`. Hosts are compared without case; a trailing dot is ignored.
+fn is_app_url(url: &Url, dev: Option<&Url>) -> bool {
+    if dev
+        .is_some_and(|dev| matches!(dev.scheme(), "http" | "https") && dev.origin() == url.origin())
+    {
+        return true;
+    }
+    // A custom scheme's host keeps its case after parsing; http(s) hosts are lowercased.
+    let host_is = |want: &str| {
+        url.host_str()
+            .is_some_and(|host| host.trim_end_matches('.').eq_ignore_ascii_case(want))
+    };
+    match url.scheme() {
+        "tauri" => host_is("localhost"),
+        "http" | "https" => host_is("tauri.localhost"),
+        "about" => url.as_str() == "about:blank",
+        _ => false,
+    }
+}
+
+/// Refuses every top-level navigation that leaves the app, in every window: anything but
+/// the app's own origin (`is_app_url`), so a dropped file (`file:`), a link the page did not
+/// send through `open_external` or a redirect never replaces the app, and its unsent work
+/// with it. The app-view scheme is refused too: Tauri counts a registered scheme as a local
+/// origin, so a top-level document served there would hold the window's commands; it is
+/// only ever meant to be framed. On Windows the hook sees top-level navigations only
+/// (WebView2 `NavigationStarting`), so frame loads are untouched. On macOS and Linux, where
+/// views are off and `frame-src` is `'none'`, wry's hook may also see frame navigations;
+/// enabling views there needs a frame-aware guard and its own evidence.
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("app-view-guard")
-        .on_navigation(|_, url| !is_view_url(url))
+        .on_navigation(|webview, url| {
+            let dev = if tauri::is_dev() {
+                webview.app_handle().config().build.dev_url.clone()
+            } else {
+                None
+            };
+            !is_view_url(url) && is_app_url(url, dev.as_ref())
+        })
         .build()
 }
 
@@ -581,6 +613,55 @@ mod tests {
         ] {
             assert!(!is_view_url(&url(allowed)), "{allowed} must stay allowed");
         }
+    }
+
+    #[test]
+    fn the_guard_keeps_every_top_level_page_on_the_app() {
+        let url = |raw: &str| Url::parse(raw).unwrap();
+        let dev = url("http://localhost:1420");
+        for allowed in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/settings",
+            "http://tauri.localhost./chat",
+            "tauri://localhost/",
+            "TAURI://LOCALHOST/inbox",
+            "about:blank",
+        ] {
+            assert!(
+                is_app_url(&url(allowed), None),
+                "{allowed} must stay allowed"
+            );
+            assert!(
+                is_app_url(&url(allowed), Some(&dev)),
+                "{allowed} must stay allowed in development"
+            );
+        }
+        assert!(is_app_url(&url("http://localhost:1420/chat"), Some(&dev)));
+        for refused in [
+            "file:///C:/Users/me/Desktop/report.pdf",
+            "file:///home/me/notes.txt",
+            "https://dewee.sh/",
+            "https://staging.chat.dewee.sh/login",
+            "http://localhost:1420/",
+            "http://localhost:1421/",
+            "http://tauri.localhost.example/",
+            "http://ipc.localhost/",
+            "tauri://example/",
+            "data:text/html,<p>x</p>",
+            "javascript:alert(1)",
+            "about:srcdoc",
+        ] {
+            assert!(
+                !is_app_url(&url(refused), None),
+                "{refused} must be refused"
+            );
+        }
+        // The dev server is the app in development only; another port is not.
+        assert!(!is_app_url(&url("http://localhost:1421/"), Some(&dev)));
+        assert!(!is_app_url(
+            &url("file:///tmp/x"),
+            Some(&url("file:///tmp/"))
+        ));
     }
 
     #[cfg(not(windows))]

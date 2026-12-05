@@ -1,4 +1,4 @@
-import { Avatar, Chip, DemoBadge, Icon, Kbd, StateNotice } from "@dewee/ui";
+import { Avatar, Chip, DemoBadge, formatShortcut, Icon, Kbd, StateNotice } from "@dewee/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { AuthorAvatar } from "../../features/conversation/message-item";
@@ -12,7 +12,6 @@ import "../../features/conversation/conversation.css";
 import { GROUPS, type Scope, type SearchResult, useSearchResults } from "./sources";
 
 const SCOPES: Scope[] = ["all", "messages", "tasks", "files", "people", "apps", "commands"];
-const isMac = () => typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
 
 function Highlighted({ text, query }: { text: string; query: string }) {
   return (
@@ -121,7 +120,7 @@ export default function SearchScreen() {
             style={{ border: 0, outline: 0, background: "transparent", fontSize: 17, color: "inherit", minWidth: 0 }}
           />
           {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
-          <Kbd>esc</Kbd>
+          <Kbd>{formatShortcut("Esc")}</Kbd>
         </div>
         <fieldset
           className="row wrap"
@@ -197,7 +196,7 @@ export default function SearchScreen() {
                               {r.status && <Chip tone={r.status === "running" ? "accent" : "ok"}>{t(r.status)}</Chip>}
                               {r.trust && <span className={r.trust === "official" ? "trust off" : "trust com"}>{t(r.trust)}</span>}
                               {r.meta && <span className="small muted">{r.meta}</span>}
-                              {i === active && <Kbd>↵</Kbd>}
+                              {i === active && <Kbd>{formatShortcut("Enter")}</Kbd>}
                             </Link>
                           </li>
                         );
@@ -215,7 +214,11 @@ export default function SearchScreen() {
         <div className="row wrap small muted" style={{ padding: "10px 18px", borderTop: "1px solid var(--rule)", gap: 16 }}>
           <span>{contentSearch ? t("onlyYours") : t("liveScopeNote")}</span>
           <span style={{ marginLeft: "auto" }}>
-            <Kbd>↑↓</Kbd> {t("move")} <Kbd>↵</Kbd> {t("open")} <Kbd>{isMac() ? "⌘↵" : "Ctrl ↵"}</Kbd> {t("sidePanel")}
+            <Kbd>
+              {formatShortcut("Up")}
+              {formatShortcut("Down")}
+            </Kbd>{" "}
+            {t("move")} <Kbd>{formatShortcut("Enter")}</Kbd> {t("open")} <Kbd>{formatShortcut("Mod+Enter")}</Kbd> {t("sidePanel")}
           </span>
         </div>
       </div>

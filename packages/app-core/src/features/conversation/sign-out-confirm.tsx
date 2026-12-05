@@ -9,7 +9,7 @@ import { unsentCounts, unsentTotal, useDescribeUnsent, useUnsentCounts } from ".
 /**
  * The sign-out confirmation every sign-out path shares (Settings, the avatar menu and its
  * Try again), so what it says about unsent text cannot drift between them. It names the
- * account and, when signing it out would discard unsent messages or drafts, says how many,
+ * account and, when signing it out would discard unsent messages, drafts or attached files, says how many,
  * with the shared count from `unsent.ts`. Cancel is focused first.
  */
 export function SignOutConfirm({

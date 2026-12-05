@@ -62,6 +62,13 @@ function fakeHost(handlers: Record<string, Handler>) {
       };
     },
     channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
+    async invokeBytes<T>(command: string, body: Uint8Array, meta: Record<string, string>, onProgress: (value: unknown) => void) {
+      const args = { meta, bytes: body, onProgress };
+      calls.push({ command, args });
+      const handler = handlers[command];
+      if (!handler) throw new Error(`unexpected command ${command}`);
+      return (await handler(args)) as T;
+    },
   };
   return { bridge, calls, capabilityReads, emit: (payload: unknown) => emit(payload) };
 }
@@ -277,6 +284,7 @@ describe("desktop session", () => {
     ["secure-store", "secure-store"],
     ["account-limit", "account-limit"],
     ["local-check", "local-check"],
+    ["managed-server", "managed-server"],
     ["unreachable", "unreachable"],
     ["something-new", "failed"],
   ])("explains a host failure %s as %s", async (reason, expected) => {
@@ -299,6 +307,20 @@ describe("desktop session", () => {
     await adapter.signOut(LAN.id, new AbortController().signal);
     expect(host.calls.find((c) => c.command === "auth_sign_out")?.args).toEqual({ accountId: LAN.id });
     expect(adapter.getSession()).toEqual({ status: "signed-out" });
+  });
+
+  it.each([
+    ["local-copy-pending", "local-copy-pending"],
+    ["local-copy-kept", "local-copy-kept"],
+    [null, undefined],
+    ["record-unreadable", undefined],
+    [{ notice: "local-copy-kept" }, undefined],
+  ])("resolves a stored account's sign-out with what the host says is left: %j", async (answer, expected) => {
+    const host = fakeHost({ auth_session: () => signedIn(1), auth_sign_out: () => answer });
+    const { adapter } = await createDesktopSession(host.bridge);
+    await expect(adapter.signOut("acc_other", new AbortController().signal)).resolves.toBe(expected);
+    // The active session is not touched by a stored account's sign-out.
+    expect(adapter.getSession()).toEqual({ status: "signed-in", account: LAN });
   });
 
   it("relays typed requests and turns host errors into client errors", async () => {
@@ -401,6 +423,7 @@ describe("desktop session", () => {
     ["agents", "client_agents", (relay, signal) => relay.agents("ws_acme", { signal })],
     ["sessions", "client_sessions", (relay, signal) => relay.sessions({ workspaceId: "ws_acme" }, { signal })],
     ["history", "client_history", (relay, signal) => relay.history({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
+    ["run status", "client_run_status", (relay, signal) => relay.runStatus({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -584,6 +607,83 @@ describe("desktop chat over the relay", () => {
 
   const SEND = { agentId: "lan-bot", sessionKey: "s1", message: "hi" };
 
+  const STORED = { path: "/uploads/u1/notes.txt", filename: "notes.txt", mime_type: "text/plain" };
+
+  it("uploads a chat file's bytes through the host, never a path, and answers the reference", async () => {
+    let progress: (value: unknown) => void = () => {};
+    const host = fakeHost({
+      auth_session: ready(),
+      client_upload: (args) => {
+        progress = args?.onProgress as (value: unknown) => void;
+        progress({ sent: 2, total: 5 });
+        progress({ sent: "x", total: 5 });
+        progress({ sent: 5, total: 5 });
+        return STORED;
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const seen: [number, number][] = [];
+    const file = new Blob(["hello"]);
+    const ref = await transport.request("chat.media.upload", { file, fileName: "notes.txt" }, { onProgress: (s, t) => seen.push([s, t]) });
+    expect(ref).toEqual({ path: STORED.path, filename: STORED.filename, mimeType: "text/plain" });
+    expect(seen).toEqual([
+      [2, 5],
+      [5, 5],
+    ]);
+    const call = host.calls.find((c) => c.command === "client_upload");
+    const meta = call?.args?.meta as Record<string, string>;
+    expect(meta.workspace).toBe("ws_acme");
+    expect(meta.name).toBe("notes.txt");
+    expect(meta.request).toMatch(/\S/);
+    expect(Object.keys(meta).sort()).toEqual(["name", "request", "workspace"]);
+    expect(new TextDecoder().decode(call?.args?.bytes as Uint8Array)).toBe("hello");
+  });
+
+  it("cancels an upload in the host under its request id when its signal aborts", async () => {
+    const host = fakeHost({ auth_session: ready(), client_upload: () => new Promise(() => {}), client_cancel: () => undefined });
+    const { transport } = await createDesktopSession(host.bridge);
+    const controller = new AbortController();
+    const upload = transport.request("chat.media.upload", { file: new Blob(["a"]), fileName: "a.txt" }, { signal: controller.signal });
+    await vi.waitFor(() => expect(host.calls.some((c) => c.command === "client_upload")).toBe(true));
+    controller.abort();
+    await expect(upload).rejects.toMatchObject({ name: "AbortError" });
+    const meta = host.calls.find((c) => c.command === "client_upload")?.args?.meta as Record<string, string>;
+    expect(host.calls.find((c) => c.command === "client_cancel")?.args).toEqual({ requestId: meta.request });
+  });
+
+  it("sends nothing to the host for a file outside the bounds, and explains a refusal", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_upload: reject({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 7000 }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    await expect(transport.request("chat.media.upload", { file: new Blob([]), fileName: "a.txt" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(host.calls.some((c) => c.command === "client_upload")).toBe(false);
+    await expect(transport.request("chat.media.upload", { file: new Blob(["a"]), fileName: "a.txt" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+      retryAfterMs: 7000,
+    });
+  });
+
+  it("names a turn's files in its request, and a plain turn names none", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_stream: (args) => channelArg<unknown>(args, "onEvent").send({ event: "chat.started", data: { run_id: "r1" } }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const ref = { path: STORED.path, filename: STORED.filename, mimeType: "text/plain" };
+    await transport.request("chat.send", { ...SEND, media: [ref] });
+    await transport.request("chat.send", { ...SEND, media: [] });
+    await expect(transport.request("chat.send", { ...SEND, media: [{ path: "/a" }] })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    const requests = host.calls.filter((c) => c.command === "client_stream").map((c) => c.args?.request);
+    expect(requests).toEqual([
+      { workspaceId: "ws_acme", message: "hi", agentKey: "lan-bot", sessionKey: "s1", media: [STORED] },
+      { workspaceId: "ws_acme", message: "hi", agentKey: "lan-bot", sessionKey: "s1" },
+    ]);
+  });
+
   it("turns chat, agents and conversations on only while someone is signed in and the server says so", async () => {
     const host = fakeHost({ auth_session: () => signedOut(1), client_agents: () => ({ agents: [] }) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
@@ -705,6 +805,43 @@ describe("desktop chat over the relay", () => {
     await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     await vi.waitFor(() => expect(host.capabilityReads).toHaveLength(2));
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
+  });
+
+  it("reads a conversation's run status through the host once the server reports the entry", async () => {
+    const key = "agent:super-agent:app:direct:u_1-1";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on", children: { run_status: { state: "on" } } } } }),
+      client_run_status: (args) => {
+        const sessionKey = (args?.request as { sessionKey?: string } | undefined)?.sessionKey;
+        if (sessionKey === key) return { running: true, run_id: "r1" };
+        const relay_code = sessionKey === "old" ? "unsupported" : "not_found";
+        return Promise.reject({ code: "NOT_FOUND", message: "No", details: { relay_code, status: 404 } });
+      },
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("run-status")).toBe("live"));
+    const signal = new AbortController().signal;
+    await expect(transport.request("chat.session.status", { agentId: "lan-bot", sessionKey: key }, { signal })).resolves.toEqual({
+      running: true,
+      run_id: "r1",
+    });
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_run_status",
+      args: { request: { workspaceId: "ws_acme", sessionKey: key }, requestId: expect.any(String) },
+    });
+    for (const [sessionKey, relay_code] of [
+      ["old", "unsupported"],
+      ["gone", "not_found"],
+    ])
+      await expect(transport.request("chat.session.status", { sessionKey }, { signal })).rejects.toMatchObject({
+        details: { relay_code },
+      });
+    // A key that could name another path never reaches the host.
+    const before = host.calls.length;
+    for (const sessionKey of ["a/b", "..", ""])
+      await expect(transport.request("chat.session.status", { sessionKey }, { signal })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
   });
 
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {
@@ -1095,6 +1232,7 @@ describe("a chat turn's end", () => {
         return undefined as T;
       },
       listen: async () => () => {},
+      invokeBytes: () => Promise.reject(new Error("unexpected upload")),
       channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
     };
     return bridge;
@@ -1138,6 +1276,7 @@ describe("a chat turn's end", () => {
           return undefined as T;
         },
         listen: async () => () => {},
+        invokeBytes: () => Promise.reject(new Error("unexpected upload")),
         channel: <T>(onMessage: (value: T) => void) => ({ send: onMessage }),
       };
       const { relay } = await createDesktopSession(bridge);

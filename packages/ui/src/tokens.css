@@ -1168,9 +1168,16 @@ body {
   align-items: center;
   gap: 8px 10px;
 }
+.shortcut-groups {
+  padding-bottom: 8px;
+}
+.shortcut-group {
+  margin: 10px 16px 0;
+  font-weight: 400;
+}
 .shortcut-list {
   margin: 0;
-  padding: 8px 16px 16px;
+  padding: 8px 16px;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 10px 16px;

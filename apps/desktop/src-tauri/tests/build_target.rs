@@ -1,13 +1,23 @@
 //! Where a build signs in and which app it is are fixed when it is built.
 //!
-//! The Dewee Cloud target is read only at compile time, and nothing in the app reads the
-//! environment at run time. The beta overlay changes the app's identity and nothing else.
+//! The Dewee Cloud target is read only at compile time, and the app's identity and Cloud
+//! target never come from the environment at run time. The beta overlay changes the app's
+//! identity and nothing else.
+//!
+//! One exception, pinned below: on Linux, `src/end_session.rs` reads `APPIMAGE`, `HOME`,
+//! `XDG_DATA_HOME` and `XDG_DATA_DIRS`, only to pick the app id it sends with the logout
+//! inhibit (an integrated AppImage's desktop file). Nothing else may read the environment.
+//! clippy.toml refuses `std::env::var`, `var_os`, `vars` and `vars_os` too, however they are
+//! imported; only that function lifts it.
 
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const CLOUD_TARGET: &str = "VITE_DEWEE_CLOUD_ISSUER";
+
+/// What the Linux logout inhibit reads to pick its app id, and nothing else.
+const LINUX_INHIBIT_READS: [&str; 4] = ["APPIMAGE", "HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS"];
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -42,8 +52,48 @@ fn the_cloud_target_is_read_only_when_the_app_is_compiled() {
             .split_whitespace()
             .collect();
         let name = path.display();
-        // No run-time environment read anywhere: `std::env::var`, `var_os` or `vars`.
-        assert!(!text.contains("env::var"), "{name} reads the environment");
+        // No run-time environment read anywhere (`std::env::var`, `var_os` or `vars`),
+        // except the logout inhibit's four, in `src/end_session.rs` itself, each read once.
+        // Nor a way around the check: `std::env` under another name, `var` imported in a
+        // group, or libc's `getenv`.
+        assert!(
+            !text.contains("getenv"),
+            "{name} reads the environment through getenv"
+        );
+        assert!(
+            !text.contains("std::envas") && !text.contains("std::{env"),
+            "{name} names std::env otherwise"
+        );
+        for group in text.split("env::{").skip(1) {
+            let group = group.split('}').next().unwrap_or("");
+            assert!(
+                !group.contains("var"),
+                "{name} imports an environment read in a group"
+            );
+        }
+        if path == manifest_dir().join("src").join("end_session.rs") {
+            assert_eq!(
+                text.matches("env::var").count(),
+                1,
+                "{name} reads the environment beyond `use std::env::var_os;`"
+            );
+            assert_eq!(text.matches("usestd::env::var_os;").count(), 1, "{name}");
+            assert_eq!(
+                text.matches("var_os(").count(),
+                LINUX_INHIBIT_READS.len(),
+                "{name} reads the environment beyond {LINUX_INHIBIT_READS:?}"
+            );
+            for variable in LINUX_INHIBIT_READS {
+                assert_eq!(
+                    text.matches(&format!("var_os(\"{variable}\")")).count(),
+                    1,
+                    "{name} reads {variable} once"
+                );
+            }
+        } else {
+            assert!(!text.contains("env::var"), "{name} reads the environment");
+            assert!(!text.contains("var_os("), "{name} reads the environment");
+        }
         let named = text.matches(CLOUD_TARGET).count();
         let compiled = text
             .matches("option_env!(\"VITE_DEWEE_CLOUD_ISSUER\")")
@@ -55,6 +105,50 @@ fn the_cloud_target_is_read_only_when_the_app_is_compiled() {
         reads += compiled;
     }
     assert!(reads >= 1, "the issuer reads {CLOUD_TARGET}");
+}
+
+/// The first layer: clippy (run with -D warnings) refuses every `std::env` read however it is
+/// imported, and only the logout inhibit's `app_id` (and the pinned HTTP client builder) may
+/// lift that. The source scan above is the second layer.
+#[test]
+fn clippy_refuses_environment_reads_outside_the_logout_inhibit() {
+    let config: String = fs::read_to_string(manifest_dir().join("clippy.toml"))
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    for read in ["var", "var_os", "vars", "vars_os"] {
+        assert!(
+            config.contains(&format!("{{path=\"std::env::{read}\",")),
+            "clippy.toml refuses std::env::{read}"
+        );
+    }
+    let mut allowed = Vec::new();
+    for path in rust_sources(&manifest_dir().join("src")) {
+        let text: String = fs::read_to_string(&path)
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let count = text.matches("clippy::disallowed_methods").count();
+        if count > 0 {
+            let relative = path.strip_prefix(manifest_dir().join("src")).unwrap();
+            allowed.push((relative.to_string_lossy().replace('\\', "/"), count));
+        }
+        if path == manifest_dir().join("src").join("end_session.rs") {
+            assert!(
+                text.contains("#[allow(clippy::disallowed_methods)]fnapp_id("),
+                "the allow sits on app_id"
+            );
+        }
+    }
+    allowed.sort();
+    assert_eq!(
+        allowed,
+        [
+            ("auth/api.rs".to_string(), 1),
+            ("end_session.rs".to_string(), 1)
+        ],
+        "only the HTTP client builder and app_id lift clippy's refusals"
+    );
 }
 
 /// The app code outside its tests: each file up to its first `#[cfg(test)]`, without test files.

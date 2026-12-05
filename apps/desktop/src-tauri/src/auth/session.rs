@@ -19,18 +19,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
-use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
+use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
-use super::managed::ManagedConfig;
+use super::managed::{ManagedConfig, PolicyView};
+use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
+use super::tls_pins::{self, PinStore};
 use super::tombstones::{LoadError, Mark, Tombstones};
 
 /// Refresh this long before the access token's stated expiry.
@@ -160,6 +163,36 @@ pub struct ServerView {
     pub private_ca: bool,
 }
 
+/// The organization's policy as the sign-in screen shows it (`auth_managed_server`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedServerView {
+    #[serde(flatten)]
+    pub policy: PolicyView,
+    /// The server of the account the start did not restore because the policy does not
+    /// allow it, as accounts store it.
+    pub restore_skipped: Option<String>,
+    /// Stored accounts on servers the policy does not allow: listed, never switched to.
+    pub excluded_accounts: Vec<String>,
+    /// The local log file that holds the start-up line, when the app has a log folder.
+    pub log: Option<String>,
+    /// The organization set certificate pins that this build does not enforce.
+    pub pin_not_enforced: bool,
+}
+
+impl ManagedServerView {
+    /// No managed policy: a demo build, or a build that could not start a session.
+    pub fn absent() -> Self {
+        Self {
+            policy: PolicyView::Absent,
+            restore_skipped: None,
+            excluded_accounts: Vec::new(),
+            log: None,
+            pin_not_enforced: false,
+        }
+    }
+}
+
 /// Why a sign-in step failed, as the start screens explain it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -179,6 +212,8 @@ pub enum AuthFailure {
     LocalCheck,
     /// The organization's managed policy allows only its own server on this device.
     ManagedServer,
+    /// The server's chain does not run through the CA pinned for it, so nothing was sent.
+    CertificateChanged,
     Failed,
 }
 
@@ -228,7 +263,7 @@ impl ClientError {
         Self::new("UNAUTHENTICATED", "Sign in to Dewee to continue.")
     }
 
-    fn invalid(message: &str) -> Self {
+    pub(crate) fn invalid(message: &str) -> Self {
         Self::new("INVALID_REQUEST", message)
     }
 
@@ -282,8 +317,19 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         code,
         message,
         retry_after_seconds,
+        reason,
     } = error
     else {
+        if matches!(error, ApiError::CertificateChanged) {
+            // Refused before any request was sent, so the outcome is known: nothing happened.
+            // `certificate_changed` lets a screen say why, instead of "check your connection".
+            let mut refused = ClientError::new(
+                "UNAVAILABLE",
+                "Nothing was sent: the server's certificate does not match the CA pinned for it.",
+            );
+            refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
+            return refused;
+        }
         let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
             (
                 "The server gave an unexpected answer.",
@@ -327,9 +373,19 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         out.retryable = Some(true);
         out.retry_after_ms = retry_after_seconds.map(|s| s.saturating_mul(1000));
     }
-    out.details = Some(json!({ "relay_code": code, "status": status }));
+    if code == MEDIA_TYPE_REFUSED {
+        // The server will not take this kind of file: sending it again cannot help.
+        out.retryable = Some(false);
+    }
+    out.details = Some(match reason {
+        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
+        None => json!({ "relay_code": code, "status": status }),
+    });
     out
 }
+
+/// Relay code of an upload whose file type the server does not take.
+pub const MEDIA_TYPE_REFUSED: &str = "media_type_refused";
 
 /// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";
@@ -364,6 +420,8 @@ pub(crate) async fn unless_cancelled<T>(
 type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type Notifier = Box<dyn Fn(&SessionSnapshot) + Send + Sync>;
 type Resolver = Box<dyn Fn(&str, &str) -> Result<Issuer, String> + Send + Sync>;
+/// Writes one line to the app's local log.
+pub type Logger = Box<dyn Fn(&str) + Send + Sync>;
 
 /// What the session manager needs from its host: a browser, a way to announce
 /// session changes, the secure store and the issuer rules.
@@ -387,6 +445,12 @@ pub struct Host {
     /// The organization's managed policy (`auth::managed`), read once at start. It decides
     /// which servers this device may use: sign in, switch to or restore an account there.
     pub managed: ManagedConfig,
+    /// The person's certificate pins (`auth::tls_pins`).
+    pub pins: PinStore,
+    /// Whether this build applies certificate pins (`tls_pins::BUILD_ALLOWS`).
+    pub pinning: bool,
+    /// The app's local log, for each pin decision.
+    pub log: Logger,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -467,6 +531,11 @@ pub struct SessionManager {
     tombstones_stale: AtomicBool,
     /// Reads the app may cancel, by request id.
     reads: Reads,
+    /// The organization set certificate pins that this build does not enforce.
+    organization_pin_not_enforced: bool,
+    /// The server of the stored active account the start did not restore because the
+    /// managed policy does not allow it.
+    restore_skipped: SyncMutex<Option<String>>,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -481,7 +550,16 @@ impl SessionManager {
             secure_store_entry: Some(host.secure_store_entry),
             ..SessionSnapshot::signed_out()
         };
+        // Pins apply before any request: every client to a pinned origin is built with them.
+        let plan = tls_pins::plan(host.pinning, &host.managed, host.pins.load());
+        for line in &plan.log {
+            (host.log)(line);
+        }
+        for applied in &plan.applied {
+            host.api.set_pins(&applied.origin, &applied.pins);
+        }
         Self {
+            organization_pin_not_enforced: plan.organization_pin_not_enforced,
             host,
             active: Mutex::new(None),
             view: SyncMutex::new(view),
@@ -494,7 +572,88 @@ impl SessionManager {
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
+            restore_skipped: SyncMutex::new(None),
         }
+    }
+
+    /// The managed policy for the sign-in screen, with the account the start did not
+    /// restore and the stored accounts the policy excludes. The secure store is read only
+    /// when the policy can exclude a server; if it cannot be read, no account is named and
+    /// switching to one is still refused.
+    pub async fn managed_server(&self) -> ManagedServerView {
+        let excluded_accounts = if self.host.managed.restricts() {
+            match self.store(|a| a.index()).await {
+                Ok(index) => index
+                    .accounts
+                    .iter()
+                    .filter(|record| !self.is_withheld(record))
+                    .filter(|record| {
+                        (self.host.resolve_issuer)("self-hosted", &record.issuer)
+                            .map_or(true, |issuer| self.check_server(&issuer).is_err())
+                    })
+                    .map(|record| record.id.clone())
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        ManagedServerView {
+            policy: self.host.managed.view(),
+            restore_skipped: lock(&self.restore_skipped).clone(),
+            excluded_accounts,
+            log: None,
+            pin_not_enforced: self.organization_pin_not_enforced,
+        }
+    }
+
+    /// The server turned `tls_server_trust` off for `issuer`: the person's pins for it are
+    /// removed, here and on disk, so its connections are checked by the operating system
+    /// alone. An organization's pins stay until its policy changes.
+    fn server_trust_off(&self, issuer: &Issuer) {
+        if tls_pins::organization_pins_origin(&self.host.managed, issuer) {
+            return;
+        }
+        let stored = match self.host.pins.remove(issuer) {
+            Ok(removed) => removed,
+            Err(problem) => {
+                (self.host.log)(&format!("TLS pins: {problem}"));
+                false
+            }
+        };
+        if stored || self.host.api.is_pinned(issuer) {
+            self.host.api.set_pins(issuer, &[]);
+            (self.host.log)(&format!(
+                "TLS pins: the person's pins for {} removed: the server turned tls_server_trust off",
+                issuer.as_str()
+            ));
+        }
+    }
+
+    /// Before the browser opens for a pinned origin, check that the host still reaches it
+    /// through its pins. The browser's own connection cannot be pinned; this shows only that
+    /// the host saw a pinned CA a moment earlier, and stops sign-in when it did not.
+    async fn pin_preflight(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if !self.host.api.is_pinned(issuer) {
+            return Ok(());
+        }
+        match self.host.api.probe(issuer).await {
+            Probe::Available => Ok(()),
+            Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => {
+                (self.host.log)(&format!(
+                    "TLS pins: sign-in to {} stopped: its certificate does not match its pins",
+                    issuer.as_str()
+                ));
+                Err(AuthFailure::CertificateChanged)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn api(&self) -> &Api {
+        &self.host.api
     }
 
     /// Refuses a server the managed policy does not allow. Accounts there stay listed and
@@ -733,6 +892,7 @@ impl SessionManager {
         // a server the policy does not allow is kept on this device, listed and never used
         // or refreshed, and the person starts at sign-in.
         if self.check_server(&issuer).is_err() {
+            *lock(&self.restore_skipped) = Some(issuer.as_str().to_string());
             return;
         }
         *active = Some(Active {
@@ -794,6 +954,7 @@ impl SessionManager {
             }),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
             Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => Err(AuthFailure::CertificateChanged),
         }
     }
 
@@ -811,6 +972,7 @@ impl SessionManager {
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
         self.check_server(&issuer)?;
+        self.pin_preflight(&issuer).await?;
         // Refuse before the browser opens: a session we could not keep is no session,
         // and a full device is explained before the person consents.
         self.store(|a| a.check_can_add())
@@ -913,6 +1075,7 @@ impl SessionManager {
             .await
             .map_err(|e| match e {
                 ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
+                ApiError::CertificateChanged => AuthFailure::CertificateChanged,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
             })?;
@@ -1105,6 +1268,9 @@ impl SessionManager {
             Err(RefreshError::Other(ApiError::Network | ApiError::Unreadable)) => {
                 Err(AuthFailure::Unreachable)
             }
+            Err(RefreshError::Other(ApiError::CertificateChanged)) => {
+                Err(AuthFailure::CertificateChanged)
+            }
             Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
         }
     }
@@ -1135,14 +1301,22 @@ impl SessionManager {
     /// here first, whatever the secure store does: the app stops using it, tells the
     /// WebView, deletes the stored copy (or marks it for deletion when the store
     /// refuses), then revokes the sign-in on the server with the token it held, within
-    /// a bounded wait. A stored account not in use needs the store to read its token.
-    pub async fn sign_out(&self, id: &str) -> Result<(), AuthFailure> {
+    /// a bounded wait. A stored account not in use needs the store to read its token;
+    /// when it cannot, nothing is signed out and this fails with `SecureStore`.
+    ///
+    /// Resolves with what is left on the device when the store refused the deletion:
+    /// `LocalCopyPending` (marked, never restored) or `LocalCopyKept` (not even marked,
+    /// so a restart may bring it back). The active account's session carries the same
+    /// notice. None when the copy was deleted.
+    pub async fn sign_out(&self, id: &str) -> Result<Option<SignedOutNotice>, AuthFailure> {
         let mut active = self.active.lock().await;
+        let notice;
         let held = if let Some(ended) = active.take_if(|a| a.record.id == id) {
             // Tell the WebView at once; the store call below can block.
             self.publish(&active, None);
-            if let Some(notice) = notice_for(self.remove_stored(&ended.record).await) {
-                self.publish(&active, Some(notice));
+            notice = notice_for(self.remove_stored(&ended.record).await);
+            if notice.is_some() {
+                self.publish(&active, notice);
             }
             Some((ended.issuer, ended.refresh))
         } else {
@@ -1154,15 +1328,16 @@ impl SessionManager {
                 .ok_or(AuthFailure::Failed)?;
             if self.is_marked(&record) {
                 // Already signed out; only the local deletion is waiting for the store.
-                return Ok(());
+                // The mark may exist only in memory (its tombstone write failed): write it
+                // again and say whether a restart could still bring the account back.
+                let removal = if self.save_tombstones() {
+                    Removal::Marked
+                } else {
+                    Removal::Kept
+                };
+                return Ok(notice_for(removal));
             }
-            if self.remove_stored(&record).await != Removal::Deleted {
-                drop(active);
-                if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
-                    self.revoke(&issuer, &refresh).await;
-                }
-                return Err(AuthFailure::SecureStore);
-            }
+            notice = notice_for(self.remove_stored(&record).await);
             (self.host.resolve_issuer)("self-hosted", &record.issuer)
                 .ok()
                 .map(|issuer| (issuer, refresh))
@@ -1171,7 +1346,7 @@ impl SessionManager {
         if let Some((issuer, refresh)) = held {
             self.revoke(&issuer, &refresh).await;
         }
-        Ok(())
+        Ok(notice)
     }
 
     /// Rotate `account`'s tokens. Callers hold the session lock, so refreshes never overlap.
@@ -1359,7 +1534,16 @@ impl SessionManager {
         let answer = self
             .call(Call::Read(read.as_ref()), |issuer, token| {
                 let path = path.clone();
-                async move { api.get_json_if_json(&issuer, &path, &token).await }
+                async move {
+                    let answer = api.get_json_if_json(&issuer, &path, &token).await;
+                    // Only for the server this read went to.
+                    if let Ok(Some(read)) = &answer {
+                        if tls_pins::capability_off(read) {
+                            self.server_trust_off(&issuer);
+                        }
+                    }
+                    answer
+                }
             })
             .await?;
         answer.ok_or_else(|| {
@@ -1405,7 +1589,7 @@ impl SessionManager {
         id: Option<&str>,
     ) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/history")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(cursor) = &request.cursor {
             check_text(cursor, 512, "cursor")?;
@@ -1418,9 +1602,27 @@ impl SessionManager {
         self.post(path, body, Call::Read(read.as_ref())).await
     }
 
+    /// Whether a run is in flight in one conversation: `{running, run_id}`. The session key
+    /// is the one path segment the app supplies, so it is checked and encoded here.
+    pub async fn run_status(
+        &self,
+        request: &RunStatusRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let segment = session_key_segment(&request.session_key)?;
+        let path = workspace_path(&request.workspace_id, &format!("sessions/{segment}/status"))?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let path = path.clone();
+            async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
+    }
+
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(run_id) = &request.run_id {
             check_text(run_id, 256, "run id")?;
@@ -1444,6 +1646,31 @@ impl SessionManager {
         .await
     }
 
+    /// Upload one chat file and answer the server's reference to it. Cancellable under
+    /// `meta.request_id` like a read: its only effect is a stored file that nothing names
+    /// until a turn does, so a stopped upload leaves nothing a person sees. A 401 sends it
+    /// once more with a fresh token, as the same account only; the refused request stored
+    /// nothing.
+    pub async fn upload(
+        &self,
+        meta: &UploadMeta,
+        bytes: Bytes,
+        progress: Progress,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&meta.workspace_id, "chat/media")?;
+        check_file(&bytes).map_err(ClientError::invalid)?;
+        let read = self.start_read(Some(&meta.request_id))?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, bytes, progress) = (path.clone(), bytes.clone(), progress.clone());
+            async move {
+                api.upload(&issuer, &path, meta, bytes, &token, progress)
+                    .await
+            }
+        })
+        .await
+    }
+
     /// Send a chat turn and forward its events. Forwarding stops when the session
     /// changes. Only a 401 before any event is retried, and only while the same account
     /// is active: any other failure leaves the turn's outcome unknown, so it is
@@ -1463,8 +1690,13 @@ impl SessionManager {
             body["agent_key"] = json!(agent_key);
         }
         if let Some(session_key) = &request.session_key {
-            check_text(session_key, 256, "session key")?;
+            check_session_key(session_key)?;
             body["session_key"] = json!(session_key);
+        }
+        // An empty list is no media: a plain turn never names `media`.
+        if let Some(media) = request.media.as_deref().filter(|m| !m.is_empty()) {
+            check_media(media).map_err(ClientError::invalid)?;
+            body["media"] = json!(media);
         }
         let api = &self.host.api;
         let (issuer, token, generation) = self.bearer(None).await?;
@@ -1512,6 +1744,13 @@ pub struct HistoryRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStatusRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AbortRequest {
     pub workspace_id: String,
     pub session_key: String,
@@ -1526,6 +1765,9 @@ pub struct StreamRequest {
     pub message: String,
     pub agent_key: Option<String>,
     pub session_key: Option<String>,
+    /// Files uploaded for this turn, by the references the server answered.
+    #[serde(default)]
+    pub media: Option<Vec<MediaRef>>,
 }
 
 /// The first workspace this member can open now (active or ready), as the web app picks.
@@ -1547,6 +1789,48 @@ fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError>
         return Err(ClientError::invalid("invalid workspace id"));
     }
     Ok(format!("/api/client/v1/workspaces/{workspace_id}/{tail}"))
+}
+
+/// The longest session key taken, in a body or a path, as the web relay takes it.
+const SESSION_KEY_MAX: usize = 512;
+
+/// The one session-key rule, as the web clients and the Worker apply it
+/// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
+/// control character or dot segment; and no `%` that does not begin an escape of two hex
+/// digits. Sending, history, stop and the status read all take a key under it.
+fn check_session_key(key: &str) -> Result<(), ClientError> {
+    let bytes = key.as_bytes();
+    let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {
+        b == b'%'
+            && !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    });
+    if key.is_empty()
+        || key.chars().count() > SESSION_KEY_MAX
+        || key == "."
+        || key == ".."
+        || bare_percent
+        || key.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err(ClientError::invalid("invalid session key"));
+    }
+    Ok(())
+}
+
+/// A session key as one path segment. Keys hold colons, so every byte outside the
+/// unreserved set is percent-encoded; a key outside the rule (`check_session_key`) is refused
+/// rather than escaped, because it could only ever name another path.
+pub(crate) fn session_key_segment(key: &str) -> Result<String, ClientError> {
+    check_session_key(key)?;
+    let mut segment = String::with_capacity(key.len() * 3);
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            segment.push(char::from(byte));
+        } else {
+            segment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(segment)
 }
 
 fn check_text(value: &str, max: usize, what: &str) -> Result<(), ClientError> {

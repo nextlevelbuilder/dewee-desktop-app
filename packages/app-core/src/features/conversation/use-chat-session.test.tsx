@@ -54,7 +54,7 @@ function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionSt
         platform: "web",
         demo: false,
         transport,
-        capabilities: createCapabilities({ chat: "live" }),
+        capabilities: createCapabilities({ chat: "live", "run-status": "live" }),
         preferences: createPreferences(memoryStorage(), "en"),
         openExternal: () => {},
       }}
@@ -199,7 +199,9 @@ describe("useChatSession outbox", () => {
     act(() => result.current.send("xin chào"));
     await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
     const m = result.current.messages.at(-1)!;
-    expect(m.failure).toMatchObject({ retryable: false, reason: "You can't post here" });
+    expect(m.failure).toMatchObject({ retryable: false, refused: "denied" });
+    // Only the kind is kept: the server's words never reach the message.
+    expect(JSON.stringify(m.failure)).not.toContain("You can't post here");
     await act(() => result.current.retry(m.id));
     expect(send).toHaveBeenCalledTimes(1);
   });

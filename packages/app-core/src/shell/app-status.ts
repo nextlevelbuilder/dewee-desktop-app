@@ -311,7 +311,9 @@ function untilSettled<T>(
  * with a `NoAnswerError`, so a read that never answers does not hold a busy Try again or
  * pile up behind the next one. A caller's `signal` cancels a read at any point, including
  * a rate-limit wait, and is never reported as a failure. A side effect gets no deadline:
- * once sent it cannot be withdrawn, and its caller reconciles an unknown outcome.
+ * once sent it cannot be withdrawn, and its caller reconciles an unknown outcome. A
+ * `background` read is tried once and reports nothing but an incompatible server: its caller
+ * decides when to ask again.
  */
 export function withAppStatus(inner: Transport, options: StatusOptions = {}): Transport {
   const dispatch = options.dispatch ?? useAppStatus.getState().dispatch;
@@ -338,13 +340,13 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
       const scope = statusScope;
       const current = () => scope === statusScope;
       const read = isReadMethod(method);
-      const { signal } = options;
+      const { signal, background } = options;
       for (let attempt = 0; ; attempt++) {
         try {
           const result = read
             ? await untilSettled((s) => inner.request<T>(method, params, { ...options, signal: s }), signal, readTimeoutMs, noAnswerInTime)
             : await inner.request<T>(method, params, options);
-          if (current()) dispatch({ type: "request-ok", area, now: now() });
+          if (current() && !background) dispatch({ type: "request-ok", area, now: now() });
           return result;
         } catch (err) {
           const info = errorInfo(err);
@@ -352,6 +354,8 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
           if (signal?.aborted || isAbortError(err)) throw err;
           if (info?.code === UNSUPPORTED_VERSION) {
             dispatch({ type: "server-version", server: null, supported: false });
+          } else if (background) {
+            // The caller's own backoff decides: no retry, and no banner the person did not ask for.
           } else if (!current()) {
             // Started for a previous workspace or principal: nothing to report or retry.
           } else if (info?.code === RATE_LIMITED) {
