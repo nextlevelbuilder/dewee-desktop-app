@@ -14,6 +14,10 @@
 //!
 //! The provider never prompts for a permission and never drives a permission prompt, the
 //! lock screen or secure input: it refuses with the contract's codes instead.
+//!
+//! Limits of this first version: `windows.list` reports on-screen windows only (minimised
+//! ones are left out), and a capture that ScreenCaptureKit fails or does not answer within
+//! 10 seconds is `target_unavailable`, never an unknown outcome, as capture has no effect.
 
 mod backend;
 mod keys;

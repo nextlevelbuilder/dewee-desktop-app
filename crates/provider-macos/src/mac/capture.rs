@@ -35,7 +35,9 @@ fn cg_rect(r: OsRect) -> CGRect {
 }
 
 /// The failure an `NSError` from ScreenCaptureKit stands for. Capture only observes, so a
-/// failure is never an effect: a target that is gone, or a missing permission.
+/// failure is never an effect and never `outcome_unknown`: a declined capture is a missing
+/// permission, and every other error or timeout is `target_unavailable`, since the frozen
+/// contract has no effect-free `provider_failed` variant besides an oversized image.
 fn sck_error(error: *mut NSError) -> ProviderError {
     // SAFETY: ScreenCaptureKit passes a valid NSError or null, alive for the handler call
     // this runs in.

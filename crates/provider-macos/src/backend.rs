@@ -172,7 +172,8 @@ pub trait Backend {
     fn permission_prompt_on_screen(&self) -> bool;
     /// The active displays.
     fn displays(&self) -> Vec<DisplayInfo>;
-    /// The on-screen windows of regular apps, frontmost first.
+    /// The on-screen windows of regular apps, frontmost first. Minimised windows are not
+    /// on screen, so `windows.list` does not report them.
     fn windows(&self) -> Vec<WindowInfo>;
     /// Every on-screen window across every layer, frontmost first, for hit-testing the
     /// pointer. `None` when the list cannot be read.
