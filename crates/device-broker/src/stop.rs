@@ -85,8 +85,9 @@ pub struct StopLane {
     /// The mark of the latest stop; 0 until the first one. It is set before the lane
     /// changes state, so whoever sees a stopped state also sees at least its mark.
     stopped_at: AtomicU64,
-    /// The lane epoch the latest stop moved to, so a ticket from before it is reported as
-    /// stopped rather than paused once the lane is reopened.
+    /// The lane epoch the latest stop moved to, written before the state changes, so a
+    /// ticket from before it is reported as stopped rather than paused, also once the lane
+    /// is reopened.
     stopped_epoch: AtomicU64,
 }
 
@@ -122,16 +123,17 @@ impl StopLane {
         let mut word = self.word.load(Ordering::SeqCst);
         loop {
             let epoch = unpack(word).1.wrapping_add(1);
+            // The stop's epoch before the state, so a command that sees the lane changed
+            // since its admission is told `stopped`, never `paused`. If another change wins
+            // the race, the next try records a later epoch; a stop always lands.
+            self.stopped_epoch.fetch_max(epoch, Ordering::SeqCst);
             match self.word.compare_exchange_weak(
                 word,
                 pack(STOPPED, epoch),
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             ) {
-                Ok(_) => {
-                    self.stopped_epoch.fetch_max(epoch, Ordering::SeqCst);
-                    return;
-                }
+                Ok(_) => return,
                 Err(current) => word = current,
             }
         }
@@ -693,6 +695,26 @@ mod tests {
                 "{what}"
             );
         }
+    }
+
+    #[test]
+    fn a_partial_reopen_runs_nothing_until_every_lane_runs() {
+        let (mut s, w) = windowed();
+        session(&s).stop();
+        let consent = mint(&mut s, &w);
+        let agent = Arc::clone(s.agent_lane(&command().agent_id).unwrap());
+        agent.stop();
+        let (fresh, cmd) = second_grant();
+        s.insert_consented(fresh, &consent, &context()).unwrap();
+        // The session lane reopened; the agent lane, stopped after the consent, did not.
+        assert_eq!(session(&s).state(), LaneState::Running);
+        assert_eq!(agent.state(), LaneState::Stopped);
+        assert_eq!(run_cmd(&s, &cmd), (Err(FailureCode::Stopped), false));
+        // A fresh consent for the same grant reopens the agent lane too.
+        let again = mint(&mut s, &w);
+        let (fresh, _) = second_grant();
+        s.insert_consented(fresh, &again, &context()).unwrap();
+        assert_eq!(run_cmd(&s, &cmd), (Ok(()), true));
     }
 
     #[test]

@@ -561,6 +561,12 @@ impl GrantStore {
     /// before the stop stay refused. A lane stopped again after the consent was minted stays
     /// stopped. The device lane is never reopened.
     ///
+    /// Reopening is per lane, so it can be partial: when one of the grant's lanes reopens
+    /// and another stays stopped (stopped after the consent, or the device lane), the
+    /// reopened lane runs again and its earlier grants are revoked, but the consented grant
+    /// still cannot run until every one of its lanes runs. A fresh consent is needed for
+    /// the lane that stayed stopped.
+    ///
     /// An unknown, expired or used consent, or a grant broader than it, is refused as
     /// invalid.
     pub fn insert_consented(
