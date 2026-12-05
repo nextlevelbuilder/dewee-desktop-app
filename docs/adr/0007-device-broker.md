@@ -34,6 +34,7 @@ Status: **Accepted by the coordinator under the owner's delegation (2026-12-05)*
 **Gates that block each merge:**
 - **Order.** The broker foundation (#218, #220, #221, #223) merges first. A provider is reachable only through the broker's policy path.
 - **Enablement in a public beta.** Using a provider requires both a staging-only server switch and explicit consent on the device. Stop works offline. Nothing is on by default.
+- **Before the first provider** ([coordinator decisions](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7438701072), [stopped lanes](https://github.com/nextlevelbuilder/dewee-desktop-app/pull/223#issuecomment-7438942632)): the broker recomputes the parameters digest (SHA-256 over the RFC 8785 form of `args`) at the effect and refuses a mismatch, and a stopped agent or resource lane reopens only for a grant carrying a `consent_id` this device minted after the stop.
 - **Tests** drive fixture windows, a nested or virtual display (Xvfb or a headless compositor in CI) or an isolated session, never a developer's live foreground.
 - **Evidence.** CI/VM evidence is labelled as such. The owner's MacBook run is the physical macOS evidence. Physical Linux (GNOME and KDE Wayland) stays an open release gate.
 
