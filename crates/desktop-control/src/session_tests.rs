@@ -1277,18 +1277,35 @@ fn a_capture_of_the_desktop_cannot_aim_a_click_granted_on_one_app() {
 fn a_second_control_command_in_flight_is_busy_and_uses_nothing_up() {
     let env = Env::new();
     let mut s = session();
+    // Strict policy: this control command runs only with a human approval.
+    let strict = Policy {
+        epoch: 3,
+        layers: vec![PolicyLayer {
+            mode: Some(GovernanceMode::Strict),
+            ..Default::default()
+        }],
+    };
+    let cmd = key(&["ctrl", "s"]);
+    let approval = approval_for(&cmd);
     let in_flight = CommandId::new("cmd-0").unwrap();
     let held = env.store.control_slot().begin(&in_flight).unwrap();
-    let r = env.run(&mut s, &key(&["ctrl", "s"]));
+    let r = env.run_with(&mut s, &cmd, NOW, &strict, Some(&approval));
     assert_eq!(r, Err(RunError::Refused(FailureCode::Busy)));
+    assert!(FailureCode::Busy.is_retryable());
     assert!(s.provider().performed.is_empty());
     // Observe commands overlap with it.
     let list = command("g-observe", observe(), "displays.list", json!({}));
     assert!(env.run(&mut s, &list).is_ok());
     drop(held);
-    // Retried later, under the same rules, it runs and frees the slot after the effect.
-    env.run(&mut s, &key(&["ctrl", "s"])).unwrap();
+    // The busy refusal used nothing up: the same approval still answers the command, and
+    // the command runs and frees the slot after the effect.
+    env.run_with(&mut s, &cmd, NOW, &strict, Some(&approval))
+        .unwrap();
+    assert_eq!(s.provider().performed, ["displays.list", "keyboard.key"]);
     assert_eq!(env.store.control_slot().holder(), None);
+    // Now it is used.
+    let again = env.run_with(&mut s, &cmd, NOW, &strict, Some(&approval));
+    assert_eq!(again, Err(RunError::Refused(FailureCode::ApprovalRequired)));
 }
 
 #[test]
