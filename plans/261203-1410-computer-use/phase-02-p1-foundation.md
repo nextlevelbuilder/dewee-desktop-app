@@ -17,7 +17,7 @@ Scoped browser and chosen-folder demo on the reference environments, with the ne
 
 ## Dependencies
 
-- Phase 01 accepted by the owner (#16 says it starts "after P0").
+- Phase 01 accepted: done on 2026-12-05 by the coordinator under the owner's delegation ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361)). This foundation merges first; providers come after it and are reachable only through its policy path.
 - Native sign-in and framework prerequisites: desktop sign-in is implemented against the published client OAuth contract and not yet verified against a live server ([desktop sign-in](../../docs/DESKTOP-SIGN-IN.md)); Tauri 2 remains the framework under evaluation.
 - Upstream Dewee contracts, listed per item below. Checked read-only on 2026-12-03 against the head of the upstream default branch: a code search found no Computer Use, desktop grant or lease contract. The upstream protocol design for P0–P2 is an open design gate. Upstream's connected-browser relay already has a command receipt lifecycle (ACK distinct from result, `outcome_unknown`, no replay) that the design names as the reuse point.
 
@@ -43,7 +43,7 @@ Scoped browser and chosen-folder demo on the reference environments, with the ne
 ## What can start before owner P0 acceptance
 
 - **Can start now:** threat model, protocol and fixture proposals as documents, and comments on the upstream design gate. These are documents and add no desktop control.
-- **Owner decision needed:** items 1–3, 5, 7, 8 and 9 are independent of the driver choice and do not control a desktop, so #12's gate does not bar them. #16's own text says the work starts after P0. The two disagree, so this plan does not decide; it asks the owner. If allowed, such code merges dark, default-off and without any provider.
+- **Decided 2026-12-05 ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361)):** items 1–3, 5, 7, 8 and 9, and the envelope part of item 4, are independent of the driver choice and do not control a desktop. They may merge dark, default-off and without any provider, only after a code check that no release build can switch them on (server switch, environment variable, stored setting, build flag) and that no action path exists without a driver, a merge with current `dev`, and fresh independent QA.
 - **Cannot start:** item 11, the desktop part of item 4, and anything that observes or controls a desktop.
 
 ## Acceptance criteria

@@ -2,12 +2,14 @@
 title: "Computer Use P0: pinned comparative report and go/no-go recommendation"
 issue: 15
 status: decided
-decision: "Accepted by the coordinator under the owner's delegation (2026-12-05), narrowed; recorded in ADR 0007 and D11. This report is kept as the 2026-12-03 record."
+decision: "Superseded by the goal and provider decision accepted by the coordinator under the owner's delegation (2026-12-05); recorded in ADR 0007 and D11. This report is kept as the 2026-12-03 record."
 date: 2026-12-03
-review: "Independent security review done on #215 (2026-12-03); both blockers and all nine should-fix items addressed in this revision. The later section \"VM/CI evidence\" and its pointers elsewhere were cleared by the same reviewer on #215 (comment 7377671655); the five fixes and the note it asked for are applied here and not yet re-checked. Not self-reviewed."
+review: "Independent security review done on #215 (2026-12-03); both blockers and all nine should-fix items addressed in this revision. The later section \"VM/CI evidence\" and its pointers elsewhere were cleared by the same reviewer on #215 (comment 7377671655); the five fixes and the note it asked for are applied here and were re-checked and cleared in the reviewer's final re-check on #215 (comment 7377927124). Not self-reviewed."
 ---
 
 # Computer Use P0: comparative report (Proposed)
+
+> Superseded for the decision: on 2026-12-05 the coordinator, under the owner's delegation, accepted a wider goal (whole-computer control through the desktop app, macOS and Linux first on public, consented APIs, Windows after). See ADR 0007 and D11. Cua Driver and computer-use-rs stay NO-GO, and private SPI and self-approved prompts stay forbidden. The body is kept as the 2026-12-03 record.
 
 For [#15](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/15), under [plan phase 01](../261203-1410-computer-use/phase-01-p0-technology-validation.md). This report recommends; it decides nothing. The decision belongs to the owner in D11 / ADR 0007.
 
@@ -240,7 +242,7 @@ Foreground window, cursor position and clipboard sequence number were sampled ar
 
 ## VM/CI evidence (GitHub-hosted runners, not physical)
 
-**Reviewed.** This section and the VM/CI pointers elsewhere in the report (two hard-gate rows, the Summary, the evidence classes, Limitations and owner items 6 and 8) were cleared by the independent security reviewer on #215 (comment 7377671655). The fixes it asked for are applied; they are not yet re-checked. It changes no physical verdict, no score and no recommendation. Every figure in it is **VM/CI**: a GitHub-hosted virtual machine, driven by the workflow `.github/workflows/cu-p0-vm.yml` on the unmerged `spike/computer-use-p0` branch, against fixture windows the spike launched itself. The raw JSON is under `results/vm/` on that branch at `028f91e`, with a table mapping each file to its run id, commit and Cua Driver binary hash.
+**Reviewed.** This section and the VM/CI pointers elsewhere in the report (two hard-gate rows, the Summary, the evidence classes, Limitations and owner items 6 and 8) were cleared by the independent security reviewer on #215 (comment 7377671655). The fixes it asked for are applied and were cleared in the reviewer's final re-check (comment 7377927124). It changes no physical verdict, no score and no recommendation. Every figure in it is **VM/CI**: a GitHub-hosted virtual machine, driven by the workflow `.github/workflows/cu-p0-vm.yml` on the unmerged `spike/computer-use-p0` branch, against fixture windows the spike launched itself. The raw JSON is under `results/vm/` on that branch at `028f91e`, with a table mapping each file to its run id, commit and Cua Driver binary hash.
 
 **Runners and their limits.**
 - **Windows:** `windows-2025`, Windows Server build 26100, one 1024x768 display, 4 logical CPUs, an elevated runner account with an interactive desktop.
