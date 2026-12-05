@@ -603,16 +603,90 @@ fn gate(bytes: &[u8], limit: usize) -> Result<Value, ProtocolError> {
     Ok(value)
 }
 
+/// A command as it arrived, parsed and validated by [`parse_command`], which is the only
+/// way to make one. Its fields are read through [`std::ops::Deref`] and cannot be changed,
+/// so a result built from it ([`crate::OutgoingMessage`]) answers exactly the command that
+/// arrived.
+///
+/// ```
+/// let bytes = br#"{"v":1,"command_id":"cmd-1","trace_id":"trace-1","tenant_id":"ws-1",
+///   "principal_id":"user-1","device_id":"dev-1","target_id":"screen","grant_id":"grant-1",
+///   "agent_id":"agent-1","session_id":"sess-1",
+///   "mode":{"access":"observe","presence":"background"},"resource":"desktop:dev-1",
+///   "action":"displays.list","args":{},"policy_epoch":7,"lease_generation":0,
+///   "issued_at_ms":1000,"deadline_ms":31000}"#;
+/// let cmd = dewee_device_protocol::parse_command(bytes).unwrap();
+/// assert_eq!(cmd.action.as_str(), "displays.list");
+/// ```
+///
+/// It cannot be built, copied or changed outside this crate:
+///
+/// ```compile_fail
+/// fn build(c: dewee_device_protocol::CommandEnvelope) -> dewee_device_protocol::ParsedCommand {
+///     dewee_device_protocol::ParsedCommand { command: c }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn copy(c: &dewee_device_protocol::ParsedCommand) -> dewee_device_protocol::ParsedCommand {
+///     c.clone()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// let c: dewee_device_protocol::ParsedCommand = Default::default();
+/// ```
+///
+/// ```compile_fail
+/// let c: dewee_device_protocol::ParsedCommand = serde_json::from_str("{}").unwrap();
+/// ```
+///
+/// ```compile_fail
+/// fn change(c: &mut dewee_device_protocol::ParsedCommand) {
+///     c.command_id = dewee_device_protocol::CommandId::new("other").unwrap();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn change(c: &mut dewee_device_protocol::ParsedCommand) {
+///     c.command_mut().action = dewee_device_protocol::ActionName::new("files.write").unwrap();
+/// }
+/// ```
+#[derive(Debug, PartialEq)]
+pub struct ParsedCommand {
+    command: CommandEnvelope,
+}
+
+impl ParsedCommand {
+    /// The command.
+    pub fn command(&self) -> &CommandEnvelope {
+        &self.command
+    }
+
+    /// The command as a plain envelope, which no longer builds a result.
+    pub fn into_envelope(self) -> CommandEnvelope {
+        self.command
+    }
+}
+
+impl std::ops::Deref for ParsedCommand {
+    type Target = CommandEnvelope;
+
+    fn deref(&self) -> &CommandEnvelope {
+        &self.command
+    }
+}
+
 /// Parses and validates a command at the system boundary. Use it, not direct
 /// deserialization, for untrusted input: its errors are fixed text, while serde's own
 /// errors may quote the input.
-pub fn parse_command(bytes: &[u8]) -> Result<CommandEnvelope, ProtocolError> {
+pub fn parse_command(bytes: &[u8]) -> Result<ParsedCommand, ProtocolError> {
     gate(bytes, MAX_MESSAGE_BYTES)?;
     // Read the bytes again into the typed shape, which refuses duplicate keys; the
     // generic value read by `gate` keeps only the last of them.
     let raw: RawCommand =
         crate::strict::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
-    CommandEnvelope::try_from(raw)
+    CommandEnvelope::try_from(raw).map(|command| ParsedCommand { command })
 }
 
 /// Parses and validates a device message at the system boundary.
@@ -794,7 +868,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn command() -> CommandEnvelope {
-        parse_command(command_json().to_string().as_bytes()).unwrap()
+        parse_command(command_json().to_string().as_bytes())
+            .unwrap()
+            .into_envelope()
     }
 
     fn with(mut v: Value, key: &str, value: Value) -> Vec<u8> {
@@ -820,7 +896,7 @@ pub(crate) mod tests {
     fn round_trips() {
         let cmd = command();
         let again = parse_command(serde_json::to_string(&cmd).unwrap().as_bytes()).unwrap();
-        assert_eq!(cmd, again);
+        assert_eq!(cmd, *again);
     }
 
     #[test]
@@ -963,7 +1039,7 @@ pub(crate) mod tests {
         );
         let cmd = parse_command(nested.as_bytes()).unwrap();
         let plain: Value = serde_json::from_str(&nested).unwrap();
-        assert_eq!(Value::Object(cmd.args), plain["args"]);
+        assert_eq!(Value::Object(cmd.args.clone()), plain["args"]);
     }
 
     #[test]

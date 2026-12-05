@@ -8,7 +8,7 @@
 //! these constructors and their checks.
 
 use crate::envelope::{
-    Ack, CommandEnvelope, CommandResult, DeviceMessage, Outcome, OutcomeUnknown, UnknownReason,
+    Ack, CommandResult, DeviceMessage, Outcome, OutcomeUnknown, ParsedCommand, UnknownReason,
     MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
 };
 use crate::output::{validate_output, MAX_CLIPBOARD_CHARS};
@@ -41,20 +41,28 @@ impl fmt::Display for FitError {
 impl std::error::Error for FitError {}
 
 /// A device message ready to send, encoded. Only its constructors build one, and nothing
-/// else in this crate encodes a [`DeviceMessage`]:
+/// else in this crate encodes a [`DeviceMessage`]. Each takes the [`ParsedCommand`] it
+/// answers, which only [`crate::parse_command`] makes, so a message names exactly the
+/// command that arrived:
 ///
 /// - [`OutgoingMessage::ack`] and [`OutgoingMessage::outcome_unknown`];
-/// - [`OutgoingMessage::succeeded`], which takes the parsed command, so the checks of the
-///   command's own action always apply: a `clipboard.read` or a list is cut to fit, and
-///   every output is checked with [`validate_output`] and then by
-///   [`parse_device_message`], the Gateway's parser, which holds it to the size limits;
+/// - [`OutgoingMessage::succeeded`]: the checks of the command's own action always apply:
+///   a `clipboard.read` or a list is cut to fit, and every output is checked with
+///   [`validate_output`] and then by [`parse_device_message`], the Gateway's parser, which
+///   holds it to the size limits;
 /// - [`OutgoingMessage::failed`].
 ///
 /// ```
-/// use dewee_device_protocol::{CommandId, FailureCode, OutgoingMessage};
+/// use dewee_device_protocol::{parse_command, FailureCode, OutgoingMessage};
 ///
-/// let id = CommandId::new("0193a5b0-7000-4000-8000-000000000c06").unwrap();
-/// let failed = OutgoingMessage::failed(&id, FailureCode::Stopped);
+/// let bytes = br#"{"v":1,"command_id":"cmd-1","trace_id":"trace-1","tenant_id":"ws-1",
+///   "principal_id":"user-1","device_id":"dev-1","target_id":"screen","grant_id":"grant-1",
+///   "agent_id":"agent-1","session_id":"sess-1",
+///   "mode":{"access":"observe","presence":"background"},"resource":"desktop:dev-1",
+///   "action":"displays.list","args":{},"policy_epoch":7,"lease_generation":0,
+///   "issued_at_ms":1000,"deadline_ms":31000}"#;
+/// let cmd = parse_command(bytes).unwrap();
+/// let failed = OutgoingMessage::failed(&cmd, FailureCode::Stopped);
 /// assert!(!failed.as_bytes().is_empty());
 /// ```
 ///
@@ -89,50 +97,59 @@ pub struct OutgoingMessage {
 }
 
 impl OutgoingMessage {
-    /// The ACK of `command_id`, received at `received_at_ms`.
-    pub fn ack(command_id: &CommandId, received_at_ms: u64) -> Self {
+    /// The ACK of `cmd`, received at `received_at_ms`.
+    pub fn ack(cmd: &ParsedCommand, received_at_ms: u64) -> Self {
         Self::encode(&DeviceMessage::Ack(Ack {
             v: PROTOCOL_VERSION,
-            command_id: command_id.clone(),
+            command_id: cmd.command_id.clone(),
             received_at_ms,
         }))
     }
 
-    /// The `outcome_unknown` message for `command_id`.
-    pub fn outcome_unknown(command_id: &CommandId, reason: UnknownReason) -> Self {
+    /// The `outcome_unknown` message for `cmd`.
+    pub fn outcome_unknown(cmd: &ParsedCommand, reason: UnknownReason) -> Self {
         Self::encode(&DeviceMessage::OutcomeUnknown(OutcomeUnknown {
             v: PROTOCOL_VERSION,
-            command_id: command_id.clone(),
+            command_id: cmd.command_id.clone(),
             reason,
         }))
     }
 
-    /// The failure result for `command_id` with `code`. A failure always fits.
-    pub fn failed(command_id: &CommandId, code: FailureCode) -> Self {
-        Self::encode(&result(command_id, Outcome::Failed { code }))
+    /// The failure result of `cmd` with `code`. A failure always fits.
+    pub fn failed(cmd: &ParsedCommand, code: FailureCode) -> Self {
+        Self::encode(&result(&cmd.command_id, Outcome::Failed { code }))
     }
 
     /// The success result of `cmd`, the parsed command it answers, carrying `output`.
     ///
-    /// For `clipboard.read`, `output` carries the clipboard `text` and nothing else; the
-    /// text is cut at a code-point boundary to at most [`MAX_CLIPBOARD_CHARS`] characters
-    /// and until the result fits. For `displays.list`, `apps.list` and `windows.list`, the
+    /// For `clipboard.read`, `output` carries the clipboard `text`, and `truncated: true`
+    /// if the provider already cut it, and nothing else; the text is cut at a code-point
+    /// boundary to at most [`MAX_CLIPBOARD_CHARS`] characters and until the result fits. For `displays.list`, `apps.list` and `windows.list`, the
     /// array under `displays`, `apps` or `windows` is cut after its last whole entry until
     /// the result fits. Either way a cut output says `truncated: true`. Any other action's
     /// output is sent as it is, or refused when it does not fit.
-    pub fn succeeded(cmd: &CommandEnvelope, output: Map<String, Value>) -> Result<Self, FitError> {
+    pub fn succeeded(cmd: &ParsedCommand, output: Map<String, Value>) -> Result<Self, FitError> {
         let id = &cmd.command_id;
         let action = cmd.action.as_str();
         let output = match action {
             "clipboard.read" => {
-                if output.keys().any(|k| k != "text") {
+                if output.keys().any(|k| k != "text" && k != "truncated") {
                     return Err(FitError::Invalid);
                 }
+                let cut = match output.get("truncated") {
+                    None | Some(Value::Bool(false)) => false,
+                    Some(Value::Bool(true)) => true,
+                    Some(_) => return Err(FitError::Invalid),
+                };
                 let text = output
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or(FitError::Invalid)?;
-                clipboard_read_output(id, text)
+                let mut out = clipboard_read_output(id, text);
+                if cut {
+                    out.insert("truncated".into(), Value::Bool(true));
+                }
+                out
             }
             "displays.list" => list_output(id, output, "displays")?,
             "apps.list" => list_output(id, output, "apps")?,
@@ -310,7 +327,7 @@ mod tests {
     use serde_json::json;
 
     /// A parsed command for `action`.
-    fn cmd(action: &str) -> CommandEnvelope {
+    fn cmd(action: &str) -> ParsedCommand {
         let mut v = command_json();
         v["command_id"] = json!("0193a5b0-7000-4000-8000-000000000c06");
         v["action"] = json!(action);
@@ -319,7 +336,7 @@ mod tests {
     }
 
     fn id() -> CommandId {
-        cmd("windows.list").command_id
+        cmd("windows.list").command_id.clone()
     }
 
     /// The message `m` carries, parsed as the Gateway parses it.
@@ -343,6 +360,10 @@ mod tests {
         let mut out = Map::new();
         out.insert("text".into(), Value::String(text.to_string()));
         out
+    }
+
+    fn read_with(output: Map<String, Value>) -> Map<String, Value> {
+        sent_output(&OutgoingMessage::succeeded(&cmd("clipboard.read"), output).unwrap())
     }
 
     fn read(text: &str) -> Map<String, Value> {
@@ -455,8 +476,18 @@ mod tests {
         );
         let mut truncated = text_output("x");
         truncated.insert("truncated".into(), Value::Bool(true));
+        // A provider that already cut the text says so, and that is kept.
+        assert_eq!(read_with(truncated.clone())["truncated"], true);
+        let mut not_bool = truncated.clone();
+        not_bool.insert("truncated".into(), json!("yes"));
         assert_eq!(
-            OutgoingMessage::succeeded(&cmd("clipboard.read"), truncated.clone()),
+            OutgoingMessage::succeeded(&cmd("clipboard.read"), not_bool),
+            Err(FitError::Invalid)
+        );
+        let mut other = truncated.clone();
+        other.insert("html".into(), json!("<b>x</b>"));
+        assert_eq!(
+            OutgoingMessage::succeeded(&cmd("clipboard.read"), other),
             Err(FitError::Invalid)
         );
         truncated.remove("text");
@@ -479,7 +510,7 @@ mod tests {
     #[test]
     fn every_kind_of_message_is_one_the_gateway_accepts() {
         assert_eq!(
-            sent(&OutgoingMessage::ack(&id(), 5)),
+            sent(&OutgoingMessage::ack(&cmd("windows.list"), 5)),
             DeviceMessage::Ack(Ack {
                 v: PROTOCOL_VERSION,
                 command_id: id(),
@@ -487,7 +518,10 @@ mod tests {
             })
         );
         assert_eq!(
-            sent(&OutgoingMessage::failed(&id(), FailureCode::Stopped)),
+            sent(&OutgoingMessage::failed(
+                &cmd("windows.list"),
+                FailureCode::Stopped
+            )),
             result(
                 &id(),
                 Outcome::Failed {
@@ -497,7 +531,7 @@ mod tests {
         );
         assert_eq!(
             sent(&OutgoingMessage::outcome_unknown(
-                &id(),
+                &cmd("windows.list"),
                 UnknownReason::BrokerRestarted
             )),
             DeviceMessage::OutcomeUnknown(OutcomeUnknown {

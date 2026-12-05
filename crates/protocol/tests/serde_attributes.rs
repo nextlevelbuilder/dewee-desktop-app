@@ -2,7 +2,9 @@
 //! the strict reader (`protocol::strict`), where a struct would accept the array form.
 //!
 //! Every source file is parsed, and every attribute on every item, field and variant, at
-//! any depth, is checked, including one under `cfg_attr` and one spread over lines.
+//! any depth, is checked, including one under `cfg_attr` and one spread over lines. The
+//! tokens of every macro invocation and `macro_rules!` body are scanned too, so a type a
+//! macro defines is held to the same rule.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -71,6 +73,12 @@ fn buffering(source: &str) -> Vec<String> {
         fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
             buffering_in(attr.to_token_stream(), &mut self.0);
         }
+        // Covers `macro_rules!` bodies and every macro call, as items, statements or
+        // expressions: their tokens are not parsed into items.
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            buffering_in(mac.tokens.clone(), &mut self.0);
+            syn::visit::visit_macro(self, mac);
+        }
     }
     let file = syn::parse_file(source).expect("parses");
     let mut attrs = Attrs(Vec::new());
@@ -119,6 +127,14 @@ fn the_check_finds_every_buffering_option_wherever_it_is() {
         ("enum E { A, #[serde(other)] B }", "other"),
         ("mod m { fn f() { #[derive(Deserialize)] #[serde(untagged)] enum E { A } } }", "untagged"),
         ("#[cfg_attr(test, serde(flatten))] struct S;", "flatten"),
+        (
+            "macro_rules! id { ($n:ident) => { #[derive(Deserialize)]
+ #[serde(transparent,
+ untagged)] pub struct $n(String); }; }",
+            "untagged",
+        ),
+        ("id_type! { #[serde(tag = \"k\")] Name }", "tag"),
+        ("fn f() { let _ = make!(#[serde(flatten)] x); }", "flatten"),
     ];
     for (source, want) in cases {
         assert!(buffering(source).iter().any(|f| f == want), "{source}");
