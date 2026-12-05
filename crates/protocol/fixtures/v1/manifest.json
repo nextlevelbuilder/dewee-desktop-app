@@ -52,6 +52,10 @@
       "sha256": "3a462e71be78f9af2ddc33644dd10972c95ca33662231f2f724fec90a268183b"
     },
     {
+      "file": "command.pointer.scroll.bounds.json",
+      "sha256": "33c22305103b4c50ff69e7dad887f62e9a60e6ec7d713eed0710e7e2d4aa25c5"
+    },
+    {
       "file": "command.pointer.scroll.json",
       "sha256": "ffe99491c2f13e0dedfe2102c16e90ad865e4a306a2d57b78373a4dd94441f0f"
     },
@@ -160,6 +164,30 @@
       "sha256": "d4452a1b4b84e7c74b3b2a6c5e138092ba92f9c55b1b2917702a102029f348e5"
     },
     {
+      "file": "invalid.command.coordinate_fractional.expect.json",
+      "sha256": "971749a76a1fba8b7c24f1ed875e6ef1c1fdd07e8a896945ddf1eed29a9b6ea7"
+    },
+    {
+      "file": "invalid.command.coordinate_fractional.json",
+      "sha256": "6dfaf7b99c29abac1f61375b7854e457d2cfc8a809852e5814808a232190891a"
+    },
+    {
+      "file": "invalid.command.coordinate_out_of_range.expect.json",
+      "sha256": "64e15667a7b0ad5b4146db232cd11d77f32639a40c30dae2606d52cf6ac791f6"
+    },
+    {
+      "file": "invalid.command.coordinate_out_of_range.json",
+      "sha256": "bddbe1213a74e4d26047235a7ae653e3a58f760b51e0009c97421e47477a111b"
+    },
+    {
+      "file": "invalid.command.count_not_integer.expect.json",
+      "sha256": "cd1e2f72beac77b0963dd0e9aa5a76cdbc125cb21e1b7b984f81d7871cb4867e"
+    },
+    {
+      "file": "invalid.command.count_not_integer.json",
+      "sha256": "b6583cb2e26a397c4987fd595f4f5b926d3b7351f7357645c8f8cb9f5dfa0ee3"
+    },
+    {
       "file": "invalid.command.deadline_window_too_long.expect.json",
       "sha256": "15f48dc18249eb0516771548c7758b143c7c0b23315764c1d2d98aeb426111ee"
     },
@@ -198,6 +226,22 @@
     {
       "file": "invalid.command.pointer_without_capture.json",
       "sha256": "2f6d87b59f177c79cd478de9038ed1299c91eac72fbdd64b6cc74f0005efd8d7"
+    },
+    {
+      "file": "invalid.command.scroll_out_of_range.expect.json",
+      "sha256": "f61146683284af221592000c241262436fd64e89b5fa05cbc12711f23d78570f"
+    },
+    {
+      "file": "invalid.command.scroll_out_of_range.json",
+      "sha256": "b9b7ff81b5a39ae56f6d5c5a0c929e5775e1153c10773bb9cae8b868d09a71c7"
+    },
+    {
+      "file": "invalid.command.type_control_character.expect.json",
+      "sha256": "1638095ef4c58afaea397dec26d6786e9b78e44ad4385e772600653a688c3f70"
+    },
+    {
+      "file": "invalid.command.type_control_character.json",
+      "sha256": "40e5943a448fcd36ba87567c78ca17624013514da8eca8dfa641677e6c4457f9"
     },
     {
       "file": "invalid.command.unknown_action.expect.json",

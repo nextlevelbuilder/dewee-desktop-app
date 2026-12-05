@@ -32,7 +32,8 @@ fn names(prefix: &str, suffix: &str) -> Vec<String> {
 #[test]
 fn every_command_fixture_parses_into_its_action() {
     let files = names("command.", ".json");
-    assert_eq!(files.len(), 17, "{files:?}");
+    // One per action, plus a region capture and a scroll at its bounds.
+    assert_eq!(files.len(), 18, "{files:?}");
     let mut seen = BTreeSet::new();
     for name in &files {
         let raw: Value = serde_json::from_slice(&read(name)).unwrap();
@@ -70,8 +71,9 @@ fn every_parse_refusal_fixture_is_refused_with_its_code() {
         );
     }
     // Unknown action, pointer without a capture, control action under observe, a
-    // malformed region and malformed drag points.
-    assert_eq!(through_the_table, 5);
+    // malformed region, malformed drag points, a fractional or out-of-range coordinate,
+    // a scroll out of range, a fractional count and a control character in typed text.
+    assert_eq!(through_the_table, 10);
 }
 
 #[test]
