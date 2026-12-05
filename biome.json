@@ -13,6 +13,7 @@
       "!plans",
       "!contracts",
       "!examples",
+      "!crates/protocol/fixtures",
       "!**/assets/**/*.svg"
     ]
   },
