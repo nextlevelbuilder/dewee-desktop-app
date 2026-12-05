@@ -29,8 +29,17 @@ fn files() -> Vec<String> {
         .collect()
 }
 
+/// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
+/// with its manifest line still fails here.
+const MANIFEST_SHA256: &str = "a1741f143523c2448d76b1e16578825287fca54c22411127626b27987ff79af6";
+
 #[test]
 fn every_file_matches_its_manifest_digest() {
+    assert_eq!(
+        format!("{:x}", Sha256::digest(read("manifest.json"))),
+        MANIFEST_SHA256,
+        "manifest.json differs from the vendored contract"
+    );
     let m = manifest();
     assert_eq!(m["contract"], "dewee-computer-use-device");
     assert_eq!(m["v"], 1);
