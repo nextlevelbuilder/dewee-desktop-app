@@ -135,6 +135,7 @@ const READ_METHODS = new Set<ClientMethod>([
   "usage.summary",
   "quota.usage",
   "browser.device.list",
+  "devices.grants.list",
   "run.timeline.get",
 ]);
 
@@ -155,6 +156,7 @@ const AREA_BY_PREFIX: [string, StatusArea][] = [
   ["usage.", "usage"],
   ["quota.", "usage"],
   ["browser.device.", "devices"],
+  ["devices.", "devices"],
   ["tenants.", "workspace"],
 ];
 

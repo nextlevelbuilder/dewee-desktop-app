@@ -95,7 +95,15 @@ describe("method classification", () => {
   it("treats only side-effect-free methods as reads", () => {
     expect(isReadMethod("chat.history")).toBe(true);
     expect(isReadMethod("agents.list")).toBe(true);
-    for (const m of ["chat.send", "chat.abort", "sessions.patch", "exec.approval.approve", "native_task.stop"] as ClientMethod[]) {
+    expect(isReadMethod("devices.grants.list")).toBe(true);
+    for (const m of [
+      "chat.send",
+      "chat.abort",
+      "sessions.patch",
+      "exec.approval.approve",
+      "native_task.stop",
+      "devices.grants.revoke",
+    ] as ClientMethod[]) {
       expect(isReadMethod(m)).toBe(false);
     }
   });
@@ -103,6 +111,8 @@ describe("method classification", () => {
     expect(areaForMethod("chat.send")).toBe("chat");
     expect(areaForMethod("exec.approval.list")).toBe("approvals");
     expect(areaForMethod("quota.usage")).toBe("usage");
+    expect(areaForMethod("devices.grants.list")).toBe("devices");
+    expect(areaForMethod("devices.grants.revoke")).toBe("devices");
   });
 });
 

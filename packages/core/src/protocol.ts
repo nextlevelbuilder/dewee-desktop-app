@@ -81,6 +81,12 @@ export const CLIENT_METHODS = [
   "usage.summary",
   "quota.usage",
   "browser.device.list",
+  // PROPOSAL: the device grants of the open workspace (`GET .../devices/grants`) and
+  // revoking one (`POST .../devices/grants/{id}/revoke`). Revoke params are
+  // `{grantId, idempotencyKey}`; a host sends `idempotencyKey` as the `Idempotency-Key`
+  // header. No host relays either method yet.
+  "devices.grants.list",
+  "devices.grants.revoke",
   "run.timeline.get",
 ] as const;
 
