@@ -112,6 +112,12 @@ export const RUN_RECHECK_MAX_MS = 30_000;
  * run in flight stays the backstop.
  */
 export const OUTBOX_STATUS_WAIT_MS = 5_000;
+/**
+ * How long messages waiting for a connection wait for a run in flight whose status reads all
+ * fail. A run whose status cannot be read is never taken for ended, so without this bound they
+ * would wait as long as the reads keep failing; past it they go out, as with no read at all.
+ */
+export const OUTBOX_RUN_UNKNOWN_MS = 30_000;
 
 /**
  * Answers that say this member cannot have the conversation's run status: the server keeps none
@@ -330,6 +336,28 @@ export function useChatSession(target: ChatTarget | null) {
    * conversation and the run it was asked about; one that arrives after either changed, or that
    * cannot be read, changes nothing.
    */
+  // Messages waiting for a connection are held while a status read asked on opening or on
+  // reconnecting is unanswered, at most `OUTBOX_STATUS_WAIT_MS`, so they are not sent beside a
+  // run the server still has. A ref, so the effect that sends them, declared below, sees a hold
+  // taken in the same commit; the tick re-runs that effect once a hold ends.
+  const outboxHolds = useRef(0);
+  const [outboxTick, outboxReleased] = useReducer((n: number) => n + 1, 0);
+  // Since when every status read of the run in flight has failed (null once one answered), so the
+  // outbox stops waiting for such a run after `OUTBOX_RUN_UNKNOWN_MS`.
+  const readsFailingSince = useRef<number | null>(null);
+  const readsFailingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const readAnswered = useCallback((failed: boolean) => {
+    if (!failed) {
+      readsFailingSince.current = null;
+      clearTimeout(readsFailingTimer.current);
+      return;
+    }
+    if (readsFailingSince.current !== null) return;
+    readsFailingSince.current = Date.now();
+    readsFailingTimer.current = setTimeout(outboxReleased, OUTBOX_RUN_UNKNOWN_MS);
+  }, []);
+  useEffect(() => () => clearTimeout(readsFailingTimer.current), []);
+
   const checkRun = useCallback(
     async (signal?: AbortSignal): Promise<RunCheck> => {
       if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
@@ -350,13 +378,18 @@ export function useChatSession(target: ChatTarget | null) {
         if (classifyError(error).kind === "rate-limited")
           return { waitMs: clampRetryAfter(error instanceof RpcError ? error.retryAfterMs : undefined) };
         // A failed read never ends a run on screen; a followed run is asked about again later.
+        readAnswered(true);
         return "unknown";
       }
       const run = stateRef.current.run;
       if (ownerNow.current !== from || activeRunKey(run) !== asked) return "stale";
       const status = parseRunStatus(raw);
       // Unknown is never idle.
-      if (!status) return "unknown";
+      if (!status) {
+        readAnswered(true);
+        return "unknown";
+      }
+      readAnswered(false);
       if (status.running) {
         if (!run || !isRunActive(run)) dispatch({ type: "resume", runId: status.runId });
         else if (run.resumed && status.runId && run.runId && status.runId !== run.runId) {
@@ -373,7 +406,7 @@ export function useChatSession(target: ChatTarget | null) {
       }
       return "ended";
     },
-    [transport, agentId, sessionKey, base, history.refetch, dropResumed],
+    [transport, agentId, sessionKey, base, history.refetch, dropResumed, readAnswered],
   );
 
   // Once per opening of a conversation, and again once the server reports the status read. A
@@ -386,12 +419,6 @@ export function useChatSession(target: ChatTarget | null) {
   const openPending = useRef(false);
   const online = connection === "connected";
 
-  // Messages waiting for a connection are held while a status read asked on opening or on
-  // reconnecting is unanswered, at most `OUTBOX_STATUS_WAIT_MS`, so they are not sent beside a
-  // run the server still has. A ref, so the effect that sends them, declared below, sees a hold
-  // taken in the same commit; the tick re-runs that effect once a hold ends.
-  const outboxHolds = useRef(0);
-  const [outboxTick, outboxReleased] = useReducer((n: number) => n + 1, 0);
   const holdOutbox = useCallback((answered: Promise<unknown>) => {
     outboxHolds.current += 1;
     let released = false;
@@ -584,13 +611,16 @@ export function useChatSession(target: ChatTarget | null) {
 
   // What never left this device goes out once its conversation is open on a live connection, no
   // status read asked on opening or reconnecting is still unanswered (bounded, see `holdOutbox`)
-  // and no run is in flight: a run the server reports is followed to its end first. Only the
-  // current identity's messages ever reach this transport; a message already being sent is
-  // never sent twice (`dispatchSend`).
+  // and no run is in flight: a run the server reports is followed to its end first, unless every
+  // read of it has failed for `OUTBOX_RUN_UNKNOWN_MS`. Only the current identity's messages ever
+  // reach this transport; a message already being sent is never sent twice (`dispatchSend`).
   const runInFlight = isRunActive(state.run);
   // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends
   useEffect(() => {
-    if (!state.owner || connection !== "connected" || runInFlight || outboxHolds.current > 0) return;
+    if (!runInFlight) readAnswered(false);
+    const failingSince = readsFailingSince.current;
+    const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
+    if (!state.owner || connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
     for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
   }, [state.owner, connection, runInFlight, outboxTick, dispatchSend]);
 

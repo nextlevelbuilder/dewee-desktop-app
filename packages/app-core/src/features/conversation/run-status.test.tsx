@@ -24,6 +24,7 @@ import { type ChatState, chatReducer, initialChatState, type RunState } from "./
 import { discardUnsettled } from "./unsettled";
 import {
   type ChatTarget,
+  OUTBOX_RUN_UNKNOWN_MS,
   OUTBOX_STATUS_WAIT_MS,
   parseRunStatus,
   RUN_RECHECK_FIRST_MS,
@@ -714,6 +715,73 @@ describe("messages waiting for a connection and a run in flight", () => {
       expect(send).toHaveBeenCalledTimes(1);
       unmount();
     }
+  });
+
+  it("holds them on the opening read when that read was cut off by going offline", async () => {
+    let call = 0;
+    // The opening read never answers before the connection drops; once back, it is asked again.
+    const status = vi.fn(() => (call++ === 0 ? new Promise(() => {}) : RUNNING));
+    const send = vi.fn(() => ({ runId: "mine" }));
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => setState("offline"));
+    act(() => result.current.send("hello"));
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("releases a hold once when its bound and a late answer both arrive, so the next reconnect still holds", async () => {
+    let call = 0;
+    const late = (value: unknown, ms: number) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+    const status = vi.fn(() => {
+      call += 1;
+      if (call === 1) return IDLE;
+      if (call === 2) return late(IDLE, OUTBOX_STATUS_WAIT_MS + 1_000);
+      return RUNNING;
+    });
+    const { result, setState, send } = await queuedWhileOffline(status);
+    act(() => setState("connected"));
+    await advance(OUTBOX_STATUS_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+    // The late answer arrives after the bound already released this hold.
+    await advance(1_000);
+    act(() => setState("offline"));
+    act(() => result.current.send("again"));
+    act(() => setState("connected"));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops waiting for a followed run whose status reads all fail, once they have failed for the bound", async () => {
+    const status = answers(IDLE, RUNNING, new Error("socket closed"));
+    const { result, setState, send } = await queuedWhileOffline(status);
+    act(() => setState("connected"));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    // The first follow-up read fails; from then on every read fails.
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(3);
+    await advance(OUTBOX_RUN_UNKNOWN_MS - 1);
+    expect(send).not.toHaveBeenCalled();
+    // The run is still shown as running (an unreadable status never ends it), but the outbox goes.
+    await advance(1);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps waiting for a followed run while its status reads answer, even after a failed one", async () => {
+    const status = answers(IDLE, RUNNING, new Error("socket closed"), RUNNING);
+    const { setState, send } = await queuedWhileOffline(status);
+    act(() => setState("connected"));
+    await advance(0);
+    await advance(RUN_RECHECK_FIRST_MS + 10_000);
+    expect(status).toHaveBeenCalledTimes(4);
+    await advance(OUTBOX_RUN_UNKNOWN_MS * 2);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("holds them for an unanswered read only up to its bound", async () => {
