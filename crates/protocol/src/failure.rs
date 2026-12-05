@@ -26,7 +26,8 @@ pub enum FailureCode {
     CapabilityOff,
     /// The local stop lane is stopped; nothing more dispatches in this session.
     Stopped,
-    /// The local stop lane is paused; nothing dispatches until resumed with fresh authority.
+    /// The local stop lane is paused; nothing dispatches until it is resumed and the command
+    /// is admitted and checked again.
     Paused,
     /// No grant with this id is held.
     GrantUnknown,
@@ -78,6 +79,19 @@ pub enum FailureCode {
     TakenOver,
     /// Gateway side only: no attached socket for the device.
     DeviceOffline,
+    /// The command's args do not hash to the parameters digest of its approval.
+    ApprovalMismatch,
+    /// Retryable: nothing happened. Another control command is in flight on the
+    /// installation, or the Gateway's in-flight cap is reached. Try again later under a new
+    /// `command_id`.
+    Busy,
+    /// The run stopped asking: an observe command, or a control command the broker had not
+    /// acknowledged, ended with no effect. An acknowledged control command ends with an
+    /// unknown outcome instead.
+    Cancelled,
+    /// The broker could not make a change to its own durable state, such as recording an
+    /// approval as used, so it refused before any effect. Not retryable.
+    BrokerStateUnavailable,
 }
 
 impl FailureCode {
@@ -114,7 +128,15 @@ impl FailureCode {
         Self::CaptureStale,
         Self::TakenOver,
         Self::DeviceOffline,
+        Self::ApprovalMismatch,
+        Self::Busy,
+        Self::Cancelled,
+        Self::BrokerStateUnavailable,
     ];
+
+    /// The codes that had no effect and may be retried later as they are, under a new
+    /// `command_id`. Every other failure is final for its command.
+    pub const RETRYABLE: &'static [FailureCode] = &[Self::Busy];
 
     /// The wire name.
     pub const fn as_str(self) -> &'static str {
@@ -150,7 +172,16 @@ impl FailureCode {
             Self::CaptureStale => "capture_stale",
             Self::TakenOver => "taken_over",
             Self::DeviceOffline => "device_offline",
+            Self::ApprovalMismatch => "approval_mismatch",
+            Self::Busy => "busy",
+            Self::Cancelled => "cancelled",
+            Self::BrokerStateUnavailable => "broker_state_unavailable",
         }
+    }
+
+    /// True for a code in [`FailureCode::RETRYABLE`].
+    pub const fn is_retryable(self) -> bool {
+        matches!(self, Self::Busy)
     }
 
     /// True when the provider may have started the action. Only
@@ -208,6 +239,10 @@ mod tests {
                 "capture_stale",
                 "taken_over",
                 "device_offline",
+                "approval_mismatch",
+                "busy",
+                "cancelled",
+                "broker_state_unavailable",
             ]
         );
     }
@@ -229,5 +264,15 @@ mod tests {
             .filter(|c| c.effect_attempted())
             .collect();
         assert_eq!(attempted, [&FailureCode::ProviderFailed]);
+    }
+
+    #[test]
+    fn only_busy_is_retryable() {
+        let retryable: Vec<_> = FailureCode::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.is_retryable())
+            .collect();
+        assert_eq!(retryable, FailureCode::RETRYABLE);
     }
 }

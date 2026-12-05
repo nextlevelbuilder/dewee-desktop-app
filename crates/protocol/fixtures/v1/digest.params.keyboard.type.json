@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "fixture": "command.keyboard.type.json",
+  "canonical": "{\"text\":\"Xin chào, thế giới 👋\"}",
+  "params_digest": "5a627fa774160477640275b1b1a0032100a9d84078956a337acfa5c39cebca6b"
+}

@@ -11,5 +11,6 @@
     "screen.capture",
     "clipboard.read"
   ],
-  "ttl_seconds": 3600
+  "ttl_seconds": 3600,
+  "consent_id": "cns-0193a5b0-7000-4000-8000-0000000000f3"
 }

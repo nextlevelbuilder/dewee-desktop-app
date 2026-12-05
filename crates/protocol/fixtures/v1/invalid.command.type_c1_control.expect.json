@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.type_c1_control.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

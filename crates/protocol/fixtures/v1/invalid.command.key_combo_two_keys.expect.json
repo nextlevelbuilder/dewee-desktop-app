@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.key_combo_two_keys.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

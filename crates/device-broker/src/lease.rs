@@ -30,6 +30,18 @@ impl LeaseTable {
         *g = g.saturating_add(1);
         *g
     }
+
+    /// Raises the generation of `resource` to at least `generation`, one saved before a
+    /// restart.
+    pub(crate) fn restore(&mut self, resource: ResourceRef, generation: u64) {
+        let g = self.generations.entry(resource).or_insert(0);
+        *g = (*g).max(generation);
+    }
+
+    /// Every resource fenced at least once, with its generation.
+    pub(crate) fn fenced(&self) -> impl Iterator<Item = (&ResourceRef, u64)> {
+        self.generations.iter().map(|(r, g)| (r, *g))
+    }
 }
 
 #[cfg(test)]

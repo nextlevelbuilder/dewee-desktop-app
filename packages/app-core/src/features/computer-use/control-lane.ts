@@ -28,7 +28,8 @@ export interface ControlLane {
 /**
  * PROPOSAL: what the trusted consent prompt shows. Display text only: the prompt's answer
  * mints nothing. The Gateway issues any grant, and the broker checks it again before an
- * effect. Names come from the verified request, never from agent-written text.
+ * effect. Names come from the verified request, never from agent-written text; the one
+ * exception is `reason`, which the prompt shows apart, as the agent's own words.
  */
 export interface ConsentRequest {
   agentName: string;
@@ -39,6 +40,13 @@ export interface ConsentRequest {
   access: "observe" | "control";
   presence: "background" | "foreground";
   durationMinutes: number;
+  /**
+   * The agent's own explanation, written by the model and untrusted, if it gave one. The
+   * host passes it only after the broker's `parse_grant_request` accepted it as bounded
+   * plain text (no controls, invisible format characters or line separators). The prompt
+   * shows it as plain text, never markup or links, labelled as the agent's words.
+   */
+  reason?: string;
 }
 
 export type ConsentAnswer = "allow" | "deny";

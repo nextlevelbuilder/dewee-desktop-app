@@ -2,8 +2,8 @@
 
 use crate::failure::FailureCode;
 use crate::ids::{
-    ActionName, AgentId, CommandId, DeviceId, GrantId, PrincipalId, ResourceRef, SessionId,
-    TargetId, TenantId, TraceId,
+    ActionName, AgentId, ApprovalId, CommandId, DeviceId, GrantId, PrincipalId, ResourceRef,
+    SessionId, TargetId, TenantId, TraceId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -105,6 +105,21 @@ pub struct CommandEnvelope {
     pub issued_at_ms: u64,
     /// After this instant (Unix milliseconds) the command must not start.
     pub deadline_ms: u64,
+    /// Present when a person approved this command: binds the approval to the exact args.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<CommandApproval>,
+}
+
+/// The approval a command carries. `params_digest` is [`crate::params_digest`] of the args
+/// the person approved, computed by the Gateway; the broker recomputes it from the args it
+/// is about to execute and refuses a mismatch with `approval_mismatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandApproval {
+    /// The approval.
+    pub approval_id: ApprovalId,
+    /// 64 lowercase hex characters.
+    pub params_digest: String,
 }
 
 /// The wire shape before validation. Every way of deserializing a [`CommandEnvelope`]
@@ -132,6 +147,8 @@ struct RawCommand {
     lease_generation: u64,
     issued_at_ms: u64,
     deadline_ms: u64,
+    #[serde(default)]
+    approval: Option<CommandApproval>,
 }
 
 impl TryFrom<RawCommand> for CommandEnvelope {
@@ -157,6 +174,7 @@ impl TryFrom<RawCommand> for CommandEnvelope {
             lease_generation: r.lease_generation,
             issued_at_ms: r.issued_at_ms,
             deadline_ms: r.deadline_ms,
+            approval: r.approval,
         };
         cmd.check()?;
         Ok(cmd)
@@ -174,9 +192,33 @@ impl CommandEnvelope {
             });
         }
         match self.deadline_ms.checked_sub(self.issued_at_ms) {
-            Some(w) if w > 0 && w <= MAX_DEADLINE_WINDOW_MS => Ok(()),
-            Some(0) | None => Err(ProtocolError::invalid("deadline not after issue time")),
-            Some(_) => Err(ProtocolError::invalid("deadline window too long")),
+            Some(w) if w > 0 && w <= MAX_DEADLINE_WINDOW_MS => {}
+            Some(0) | None => return Err(ProtocolError::invalid("deadline not after issue time")),
+            Some(_) => return Err(ProtocolError::invalid("deadline window too long")),
+        }
+        if let Some(a) = &self.approval {
+            let hex = a.params_digest.len() == 64
+                && a.params_digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if !hex {
+                return Err(ProtocolError::invalid(
+                    "approval digest not 64 lowercase hex",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Recomputes the parameters digest of `args` and compares it with the approval's.
+    /// A command without an approval passes; whether it needed one is policy, not this
+    /// check. Run it at the effect.
+    pub fn verify_approval(&self) -> Result<(), FailureCode> {
+        match &self.approval {
+            Some(a) if a.params_digest != crate::params_digest(&self.args) => {
+                Err(FailureCode::ApprovalMismatch)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -435,7 +477,7 @@ pub struct ProtocolError {
 }
 
 impl ProtocolError {
-    const fn invalid(detail: &'static str) -> Self {
+    pub(crate) const fn invalid(detail: &'static str) -> Self {
         Self {
             code: FailureCode::InvalidCommand,
             detail,
@@ -482,18 +524,21 @@ pub fn parse_command(bytes: &[u8]) -> Result<CommandEnvelope, ProtocolError> {
     // Read the bytes again into the typed shape, which refuses duplicate keys; the
     // generic value read by `gate` keeps only the last of them.
     let raw: RawCommand =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
+        crate::strict::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
     CommandEnvelope::try_from(raw)
 }
 
 /// Parses and validates a device message at the system boundary.
 ///
 /// A message is at most [`MAX_MESSAGE_BYTES`], except a successful result carrying a
-/// capture (`capture_id` and `image.data_base64` in its output), which may be up to
-/// [`MAX_CAPTURE_RESULT_BYTES`] with an image of at most [`MAX_CAPTURE_IMAGE_BYTES`].
+/// capture, which may be up to [`MAX_CAPTURE_RESULT_BYTES`]. A successful output that
+/// names `capture_id` or `image` is a capture and must carry both: `capture_id` and
+/// `image: {mime, data_base64}`, with `mime` `image/png` or `image/jpeg` and
+/// `data_base64` the strict standard base64 of 1 to [`MAX_CAPTURE_IMAGE_BYTES`] bytes.
 pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError> {
     let value = gate(bytes, MAX_CAPTURE_RESULT_BYTES)?;
-    if bytes.len() > MAX_MESSAGE_BYTES && !is_bounded_capture(&value) {
+    let capture = capture_output(&value)?;
+    if bytes.len() > MAX_MESSAGE_BYTES && !capture {
         return Err(ProtocolError::invalid("message too large"));
     }
     // The tag is checked before the variant body, so an unknown kind is never read as a
@@ -504,19 +549,81 @@ pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError
     }
     // Typed read from the bytes, which refuses duplicate keys and other versions.
     let msg: DeviceMessage =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("message shape"))?;
+        crate::strict::from_slice(bytes).map_err(|_| ProtocolError::invalid("message shape"))?;
     debug_assert_eq!(msg.version(), PROTOCOL_VERSION);
     Ok(msg)
 }
 
-/// True for a successful result whose output is a capture with an image within bounds.
-fn is_bounded_capture(value: &Value) -> bool {
-    let output = &value["outcome"]["output"];
-    let encoded = output["image"]["data_base64"].as_str().map(str::len);
-    value["kind"] == "result"
-        && value["outcome"]["status"] == "succeeded"
-        && output["capture_id"].is_string()
-        && encoded.is_some_and(|n| n <= MAX_CAPTURE_IMAGE_BYTES.div_ceil(3) * 4)
+/// Checks a successful result's capture output, if it has one, and reports whether it
+/// does. Anything else is left to the typed read.
+fn capture_output(value: &Value) -> Result<bool, ProtocolError> {
+    if value["kind"] != "result" || value["outcome"]["status"] != "succeeded" {
+        return Ok(false);
+    }
+    let Some(output) = value["outcome"]["output"].as_object() else {
+        return Ok(false);
+    };
+    if !output.contains_key("capture_id") && !output.contains_key("image") {
+        return Ok(false);
+    }
+    let bad = ProtocolError::invalid("capture output needs capture_id and a bounded image");
+    let id = output
+        .get("capture_id")
+        .and_then(Value::as_str)
+        .ok_or(bad)?;
+    if CommandId::new(id).is_err() {
+        return Err(bad);
+    }
+    let image = output.get("image").and_then(Value::as_object).ok_or(bad)?;
+    let mime = image.get("mime").and_then(Value::as_str);
+    let data = image.get("data_base64").and_then(Value::as_str);
+    match (mime, data) {
+        (Some("image/png" | "image/jpeg"), Some(data)) if image.len() == 2 => {
+            match strict_base64_len(data) {
+                Some(n) if (1..=MAX_CAPTURE_IMAGE_BYTES).contains(&n) => Ok(true),
+                _ => Err(bad),
+            }
+        }
+        _ => Err(bad),
+    }
+}
+
+/// The decoded length of `s` if it is strict standard base64 with padding (the unused
+/// bits of the last character zero), else `None`.
+fn strict_base64_len(s: &str) -> Option<usize> {
+    fn value(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let b = s.as_bytes();
+    if b.len() % 4 != 0 {
+        return None;
+    }
+    let pad = b.iter().rev().take_while(|&&c| c == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let body = &b[..b.len() - pad];
+    let mut last = 0;
+    for &c in body {
+        last = value(c)?;
+    }
+    // The bits past the last whole byte must be zero.
+    let unused_mask = match pad {
+        1 => 0b11,
+        2 => 0b1111,
+        _ => 0,
+    };
+    if last & unused_mask != 0 {
+        return None;
+    }
+    Some(b.len() / 4 * 3 - pad)
 }
 
 #[cfg(test)]
@@ -853,5 +960,56 @@ pub(crate) mod tests {
                 .code,
             FailureCode::UnsupportedVersion
         );
+    }
+
+    fn capture_result(output: Value) -> Vec<u8> {
+        json!({
+            "kind": "result",
+            "v": 1,
+            "command_id": "cmd-1",
+            "outcome": { "status": "succeeded", "output": output }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_capture_output_carries_both_its_id_and_a_bounded_image() {
+        let image = |mime: &str, data: &str| json!({ "mime": mime, "data_base64": data });
+        let ok = |out: Value| parse_device_message(&capture_result(out));
+        assert!(
+            ok(json!({ "capture_id": "cap-1", "image": image("image/png", "iVBORw==") })).is_ok()
+        );
+        assert!(ok(json!({ "capture_id": "cap-1", "image": image("image/jpeg", "/9j/") })).is_ok());
+        // Output without a capture is opaque.
+        assert!(ok(json!({ "displays": [] })).is_ok());
+        for bad in [
+            json!({ "image": image("image/png", "iVBORw==") }),
+            json!({ "capture_id": "cap-1" }),
+            json!({ "capture_id": "cap 1", "image": image("image/png", "iVBORw==") }),
+            json!({ "capture_id": 7, "image": image("image/png", "iVBORw==") }),
+            json!({ "capture_id": "cap-1", "image": image("image/gif", "iVBORw==") }),
+            json!({ "capture_id": "cap-1", "image": image("image/png", "") }),
+            json!({ "capture_id": "cap-1", "image": image("image/png", "iVBORw") }),
+            json!({ "capture_id": "cap-1", "image": image("image/png", "iVBORw=x") }),
+            json!({ "capture_id": "cap-1", "image": image("image/png", "iVBORx==") }),
+            json!({ "capture_id": "cap-1", "image": image("image/png", "iVBOR===") }),
+            json!({ "capture_id": "cap-1", "image": { "mime": "image/png", "data_base64": "iVBORw==", "x": 1 } }),
+        ] {
+            let err = ok(bad.clone()).unwrap_err();
+            assert_eq!(err.code, FailureCode::InvalidCommand, "{bad}");
+        }
+    }
+
+    #[test]
+    fn strict_base64_lengths() {
+        assert_eq!(strict_base64_len("TWFu"), Some(3));
+        assert_eq!(strict_base64_len("TWE="), Some(2));
+        assert_eq!(strict_base64_len("TQ=="), Some(1));
+        assert_eq!(strict_base64_len("TR=="), None);
+        assert_eq!(strict_base64_len("TWF="), None);
+        assert_eq!(strict_base64_len("TW-u"), None);
+        assert_eq!(strict_base64_len("T==="), None);
+        assert_eq!(strict_base64_len("=TWE"), None);
     }
 }
