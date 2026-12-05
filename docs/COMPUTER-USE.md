@@ -1,16 +1,16 @@
 # Computer Use and device execution
 
-Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. [ADR 0007](adr/0007-device-broker.md), [Dewee client #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12), an upstream request.
+Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. Goal and provider decision: accepted by the coordinator under the owner's delegation (2026-12-05); see ADR 0007 and the [screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211). Agents control the whole computer through the desktop app; B (delegated foreground) is the main line, macOS and Linux first. Providers merge dark; use needs a staging-only server switch plus on-device consent. [ADR 0007](adr/0007-device-broker.md), [Dewee client #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12), an upstream request.
 
 ## Product modes
 
 | Mode | Scope | Sequence |
 | --- | --- | --- |
-| A Collaborative | Scoped background app/window control; human continues working; verified adaptive concurrency | First |
-| B Delegated | Explicit attended foreground desktop handoff, time-limited, human takeover | After A |
-| C Autonomous | Dedicated isolated desktop/VM, remote broker; user computer may be offline | After A/B and separate infrastructure/budget gate |
+| A Collaborative | Scoped background app/window control; human continues working; verified adaptive concurrency | Later refinement of B |
+| B Delegated | Whole-computer capture plus pointer and keyboard with the person present, time-limited, human takeover | Main line (2026-12-05) |
+| C Autonomous | Step (a): a headless session on the person's Linux machine under the same OS user, with its own display and grant. Step (b): a dedicated isolated desktop/VM with a remote broker; the user's computer may be offline | Step (a), a headless Linux session: after the B macOS and Linux providers (order: coordinator design), with the same gates. Step (b), a VM: after a separate infrastructure/budget gate ([coordinator decision](https://github.com/nextlevelbuilder/dewee-desktop-app/pull/215#issuecomment-7435819040)) |
 
-macOS, Windows and Linux are first Computer Use release targets, capability-based rather than uniform parity. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Never silently switch A to B. C does not authorize unattended personal desktop control. Independently opt-in, default-off, post-core-MVP.
+Order: macOS and Linux first, then Windows. Parity is the tested list in ADR 0007, per OS, never assumed. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Never silently switch A to B. C does not authorize unattended personal desktop control. The one exception is opt-in keep-awake while an agent works under an active grant: it avoids idle sleep and auto-lock and never bypasses a lock. Independently opt-in, default-off, post-core-MVP.
 
 ## Architecture and technology
 
@@ -20,13 +20,13 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | --- | --- |
 | Browser | Reuse Dewee Browser Relay, exact origin/tab scope, no managed fallback |
 | Files | Rust scoped file handles, read/write, safe realpath/symlink/TOCTOU |
-| Desktop | Cua Driver preferred P0 candidate only; supervised private sidecar/embedding |
-| macOS | ScreenCaptureKit, AXUIElement, CoreGraphics; signing/TCC/private API review |
-| Windows | Windows Graphics Capture, UI Automation, SendInput; lock/UIPI/elevation |
-| Linux | AT-SPI, Wayland portals/PipeWire/EIS where supported; X11 separately reviewed |
-| Alternatives | Native OS APIs, computer-use-rs or verified equivalent; DSH lifecycle reference, not runtime |
+| Desktop | Native providers on public OS APIs, reachable only through the broker's policy path. Cua Driver and computer-use-rs NO-GO as bundled dependencies |
+| macOS | ScreenCaptureKit capture, CGEvent input, AX semantics where useful; Screen Recording and Accessibility granted by the person in System Settings; no private SPI or self-approved prompts |
+| Windows | After macOS and Linux, re-scoped then. P0: UI Automation and `PrintWindow` behind the broker guard and a Job Object kill path; classic Win32 limits the semantic path only |
+| Linux | Wayland: xdg-desktop-portal RemoteDesktop and ScreenCast (compositor consent, PipeWire frames). X11: XTest plus capture behind in-app consent. AT-SPI semantics optional |
+| Alternatives | DSH lifecycle reference, not runtime. A Cua sidecar needs the hardening in ADR 0007 and a new owner decision |
 
-Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI, existing Browser Relay, semantic accessibility actions, then selected-surface screenshot/vision fallback; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
+Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI and the existing Browser Relay where they fit; otherwise capture plus pointer and keyboard within the grant, with semantic accessibility actions where useful; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
 
 ## Grant and command contract (proposed)
 
@@ -48,10 +48,12 @@ Conversation initiates request -> trusted native consent/approval -> authorized 
 
 ## Isolated desktop (C)
 
+Order ([screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211)): (a) a headless virtual session on the same Linux machine (Xvfb or a headless Wayland compositor under the same user, its own display, its own grant), under the same OS user by decision, so its isolation is a separate display and its own grant, not a separate trust domain; (b) a cloud or DevBox VM, to which the rules below apply. macOS has no public API for a second hidden desktop, so on a Mac unattended work means the VM path.
+
 Remote broker same typed protocol inside independent guest/VM trust domain. Separate workload identity/grants, lifecycle, egress/secret/storage policy, quota/cost/time budgets, stop/cleanup. Reuse DevBox concepts only after feasibility; gVisor coding sandbox is not automatically desktop VM. No host/personal-desktop fallback, inherited credentials or tenant mixing. Explicit persistent/disposable lifecycle, scheduling and retention. Owner infrastructure/budget acceptance and independent security review before implementation/enablement.
 
 ## Evidence, alternatives and stop criteria
 
-P0 [#15](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/15) compare pinned Cua Driver, native OS APIs and computer-use-rs/verified alternative on physical macOS/Windows/Linux including named Wayland compositors, same tasks/models/fixtures. Measure success, sample sizes, observe/stop latency, CPU/RAM, model tokens/cost, licenses, packaging/private API/IPC risks. Proposed targets: >=99% primitive, >=95% simple workflow, observe p95 <=500 ms under declared workload, local stop p95 <=250 ms for preventing new dispatch, zero unauthorized effects/duplicate effects/leaks in negative tests, no elevated broker. Weights security 25%, background 20%, reliability 20%, concurrency 15%, cross-platform 10%, maintenance 5%, performance 5%; hard safety/license gates outrank score. Targets unmeasured. Test Vietnamese/Unicode, modal, stale handles, DPI/multimonitor, simultaneous human activity, independent/conflicting agents, lock/revoke/crash/disconnect, protected surfaces, screen injection and IPC. Stop/fallback to reviewed native or disable unsafe capability if isolation, stop, signing/licensing or maintainability fails. Independent review and owner dependency decision required.
+P0 [#15](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/15) compare pinned Cua Driver, native OS APIs and computer-use-rs/verified alternative on physical macOS/Windows/Linux including named Wayland compositors, same tasks/models/fixtures. Measure success, sample sizes, observe/stop latency, CPU/RAM, model tokens/cost, licenses, packaging/private API/IPC risks. Proposed targets: >=99% primitive, >=95% simple workflow, observe p95 <=500 ms under declared workload, local stop p95 <=250 ms for preventing new dispatch, zero unauthorized effects/duplicate effects/leaks in negative tests, no elevated broker. Weights security 25%, background 20%, reliability 20%, concurrency 15%, cross-platform 10%, maintenance 5%, performance 5%; hard safety/license gates outrank score. P0 measured them on physical Windows only (see the P0 report linked from ADR 0007); macOS and Linux are physically unmeasured (VM/CI runs only). Test Vietnamese/Unicode, modal, stale handles, DPI/multimonitor, simultaneous human activity, independent/conflicting agents, lock/revoke/crash/disconnect, protected surfaces, screen injection and IPC. Stop/fallback to reviewed native or disable unsafe capability if isolation, stop, signing/licensing or maintainability fails. Independent review and owner dependency decision required.
 
-P1 foundation [#16](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/16), collaborative [#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17), P2 [#18](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/18), P3 [#19](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/19); two upstream requests. Every stage independently demoable, real hardware/negative tests, independent review and default-off gates. C not an A/B or core MVP blocker. See [evidence ledger](../plans/EVIDENCE.md). No runtime or platform support claimed here.
+P1 foundation [#16](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/16), collaborative [#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17), P2 [#18](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/18), P3 [#19](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/19); two upstream requests. Every stage independently demoable, real hardware before release, negative tests, independent review and default-off gates. C not an A/B or core MVP blocker. See [evidence ledger](../plans/EVIDENCE.md). No runtime or platform support claimed here.

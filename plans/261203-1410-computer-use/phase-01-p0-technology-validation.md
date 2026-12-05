@@ -2,7 +2,7 @@
 phase: 1
 title: "P0 technology validation and owner go/no-go"
 issue: 15
-status: in-progress
+status: completed
 ---
 
 # Phase 01: P0 technology validation (#15)
@@ -14,6 +14,8 @@ status: in-progress
 ## Exit gate
 
 The owner explicitly accepts or rejects the recommendation in D11 / ADR 0007, after an independent security review of the comparative report. Until then ADR 0007 stays **Proposed** for provider selection and nothing is bundled.
+
+Met on 2026-12-05: accepted by the coordinator under the owner's delegation ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361)), which supersedes the same-day least-enabling decision and widens the goal to whole-computer control, macOS and Linux first.
 
 ## Dependencies
 
@@ -45,13 +47,13 @@ For each: real repo and pinned commit, licence and transitive licences from the 
 
 ## Acceptance criteria
 
-- [ ] Pinned comparative report in `plans/reports/` with measured and desk-research results kept apart, sample sizes and confidence intervals, and the weighted score (security 25%, background 20%, reliability 20%, concurrency 15%, cross-platform 10%, maintenance 5%, performance 5%) applied only after the hard gates.
-- [ ] Measured on physical Windows where possible: primitive success, simple workflow success, observe p95, stop p95 (time until no further dispatch, separate from process exit), CPU and RAM, Unicode and Vietnamese text, out-of-scope effects. Model tokens and cost are reported as not measured if no model is in the loop.
-- [ ] Proposed targets compared honestly: >=99% primitive, >=95% simple workflow, observe p95 <=500 ms under a declared workload, local stop p95 <=250 ms, zero out-of-scope effects, duplicate effects and leaks in negative tests. With zero failures, the lower bound of a two-sided 95% Wilson interval reaches 99% only from n=381, and 95% only from n=73; smaller samples are reported with their interval, not as meeting the target.
-- [ ] macOS and Linux recorded as BLOCKED by hardware; any runner results labelled VM/CI.
-- [ ] ADR 0007 and D11 updated as **Proposed** with a per-OS go/no-go recommendation, in a separate draft docs PR labelled for owner decision.
-- [ ] Independent security review of the report recorded on #15.
-- [ ] Owner decision recorded in D11 / ADR 0007 (owner only).
+- [x] Pinned comparative report in `plans/reports/` with measured and desk-research results kept apart, sample sizes and confidence intervals, and the weighted score (security 25%, background 20%, reliability 20%, concurrency 15%, cross-platform 10%, maintenance 5%, performance 5%) applied only after the hard gates.
+- [x] Measured on physical Windows where possible: primitive success, simple workflow success, observe p95, stop p95 (time until no further dispatch, separate from process exit), CPU and RAM, Unicode and Vietnamese text, out-of-scope effects. Model tokens and cost are reported as not measured if no model is in the loop.
+- [x] Proposed targets compared honestly: >=99% primitive, >=95% simple workflow, observe p95 <=500 ms under a declared workload, local stop p95 <=250 ms, zero out-of-scope effects, duplicate effects and leaks in negative tests. With zero failures, the lower bound of a two-sided 95% Wilson interval reaches 99% only from n=381, and 95% only from n=73; smaller samples are reported with their interval, not as meeting the target.
+- [x] macOS and Linux recorded as BLOCKED by hardware; any runner results labelled VM/CI.
+- [x] ADR 0007 and D11 updated as **Proposed** with a per-OS go/no-go recommendation, in a separate draft docs PR labelled for owner decision.
+- [x] Independent security review of the report recorded on #15 ([review](../reports/261203-1530-code-reviewer-computer-use-p0-security-review.md); fixes in the revised report).
+- [x] Owner decision recorded in D11 / ADR 0007: accepted by the coordinator under the owner's delegation (2026-12-05) ([decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361)).
 
 ## What can start before owner acceptance
 
