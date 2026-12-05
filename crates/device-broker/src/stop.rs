@@ -82,6 +82,11 @@ impl StopLane {
         Self::default()
     }
 
+    /// The id that tickets from this lane carry.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The current state.
     pub fn state(&self) -> LaneState {
         unpack(self.word.load(Ordering::SeqCst)).0
@@ -261,11 +266,11 @@ fn guarded<T>(
 mod tests {
     use super::*;
     use crate::fixtures::{command, context, grant, target};
-    use crate::grants::Resolved;
+    use crate::grants::{GrantError, Resolved};
     use crate::policy::{
         decide, GovernanceMode, Policy, PolicyLayer, PolicyRequest, Risk, UsedApprovals,
     };
-    use dewee_device_protocol::{ActionName, CommandId, ResourceRef};
+    use dewee_device_protocol::{ActionName, CommandId, GrantId, ResourceRef};
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
@@ -422,6 +427,128 @@ mod tests {
             assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
             assert_eq!(s.device_lane().state(), LaneState::Running);
         }
+    }
+
+    /// The fixture grant under a new id, on the current generation of its resource.
+    fn new_grant(s: &GrantStore, id: &str) -> Grant {
+        let mut g = grant();
+        g.grant_id = GrantId::new(id).unwrap();
+        g.lease_generation = s.generation(&g.resource);
+        g
+    }
+
+    #[test]
+    fn after_a_stop_only_a_grant_issued_since_opens_a_new_lane() {
+        type Lane = fn(&GrantStore) -> Arc<StopLane>;
+        let lanes: [(&str, Lane); 2] = [
+            ("agent", |s| {
+                Arc::clone(s.agent_lane(&command().agent_id).unwrap())
+            }),
+            ("resource", |s| {
+                Arc::clone(s.resource_lane(&command().resource).unwrap())
+            }),
+        ];
+        for (what, lane) in lanes {
+            let mut s = store();
+            let in_flight = s.admit(&command()).unwrap();
+            let old = lane(&s);
+            old.stop();
+
+            // A grant issued before the stop, at the old generation, is refused, and the
+            // lane stays stopped.
+            let early = new_grant(&s, "grant-early");
+            assert_eq!(
+                s.insert(early, &context()),
+                Err(GrantError::Refused(FailureCode::StaleGeneration)),
+                "{what}"
+            );
+            assert_eq!(s.admit(&command()), Err(FailureCode::Stopped), "{what}");
+
+            // A grant issued after the stop, at the advanced generation, opens a new lane.
+            let fresh = new_grant(&s, "grant-2");
+            assert_eq!(fresh.lease_generation, 1, "{what}");
+            s.insert(fresh.clone(), &context()).unwrap();
+            assert_eq!(lane(&s).state(), LaneState::Running, "{what}");
+            assert!(!Arc::ptr_eq(&lane(&s), &old), "{what}");
+            assert_eq!(old.state(), LaneState::Stopped, "{what}");
+
+            // The command admitted before the stop never runs.
+            assert_eq!(
+                run(&s, in_flight),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+            // The old grant is revoked, so a new command under it is refused, and it
+            // cannot be inserted again.
+            let a = s.admit(&command()).unwrap();
+            assert_eq!(
+                run(&s, a),
+                (Err(FailureCode::GrantRevoked), false),
+                "{what}"
+            );
+            assert_eq!(
+                s.insert(grant(), &context()),
+                Err(GrantError::Refused(FailureCode::GrantRevoked)),
+                "{what}"
+            );
+
+            // A command under the new grant runs on the new lane.
+            let mut cmd = command();
+            cmd.grant_id = fresh.grant_id.clone();
+            cmd.lease_generation = fresh.lease_generation;
+            let called = Cell::new(false);
+            let r = execute_guarded(
+                &s,
+                s.admit(&cmd).unwrap(),
+                pass_with(&cmd, |_| {}),
+                &Desktop::steady(),
+                &cmd,
+                &context(),
+                |_| called.set(true),
+            );
+            assert_eq!((r, called.get()), (Ok(()), true), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_grant_for_a_stopped_agent_issued_before_the_stop_stays_refused_after_it_reopens() {
+        let mut s = store();
+        s.agent_lane(&command().agent_id).unwrap().stop();
+        s.insert(new_grant(&s, "grant-early"), &context())
+            .unwrap_err();
+        s.insert(new_grant(&s, "grant-2"), &context()).unwrap();
+        assert_eq!(
+            s.agent_lane(&command().agent_id).unwrap().state(),
+            LaneState::Running
+        );
+        // Issued for another resource before the stop, delivered after the agent's lane
+        // opened again: refused, because that resource is fenced on first sight too.
+        let mut late = new_grant(&s, "grant-late");
+        late.resource = ResourceRef::new("app:com.example.notes").unwrap();
+        late.lease_generation = s.generation(&late.resource);
+        assert_eq!(
+            s.insert(late.clone(), &context()),
+            Err(GrantError::Refused(FailureCode::StaleGeneration))
+        );
+        // One issued after, at the advanced generation, is accepted.
+        late.grant_id = GrantId::new("grant-3").unwrap();
+        late.lease_generation = s.generation(&late.resource);
+        s.insert(late, &context()).unwrap();
+        // A second stop starts over: grants at the current generations are stale again.
+        s.agent_lane(&command().agent_id).unwrap().stop();
+        assert_eq!(
+            s.insert(new_grant(&s, "grant-4"), &context()),
+            Err(GrantError::Refused(FailureCode::StaleGeneration))
+        );
+    }
+
+    #[test]
+    fn a_device_stop_never_opens_again() {
+        let mut s = store();
+        s.stop_device();
+        s.insert(new_grant(&s, "grant-2"), &context()).unwrap();
+        assert_eq!(s.device_lane().state(), LaneState::Stopped);
+        assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
     }
 
     #[test]

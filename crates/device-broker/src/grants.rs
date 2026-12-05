@@ -1,7 +1,7 @@
 //! Grants and the local authority check at the side effect.
 
 use crate::lease::LeaseTable;
-use crate::stop::{Admission, StopLane};
+use crate::stop::{Admission, LaneState, StopLane};
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
     PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
@@ -255,6 +255,17 @@ pub struct GrantStore {
     session_lanes: HashMap<SessionId, Arc<StopLane>>,
     agent_lanes: HashMap<AgentId, Arc<StopLane>>,
     resource_lanes: HashMap<ResourceRef, Arc<StopLane>>,
+    /// For each agent or resource whose lane was ever stopped: the id of the lane stopped
+    /// last, and the resources fenced since that stop. A grant on one of them at the
+    /// current generation was issued after the stop.
+    stops: HashMap<Scope, (u64, HashSet<ResourceRef>)>,
+}
+
+/// An agent or resource whose stop lane a new grant can open again.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Scope {
+    Agent(AgentId),
+    Resource(ResourceRef),
 }
 
 impl GrantStore {
@@ -277,13 +288,16 @@ impl GrantStore {
     }
 
     /// The stop lane of `agent`, once a grant for it was inserted. Every effect for the
-    /// agent checks it.
+    /// agent checks it. Once stopped it stays stopped for every grant held before; a grant
+    /// issued after the stop, at a lease generation advanced since, opens a new lane, so a
+    /// stop control must look the lane up again after a grant is inserted.
     pub fn agent_lane(&self, agent: &AgentId) -> Option<&Arc<StopLane>> {
         self.agent_lanes.get(agent)
     }
 
     /// The stop lane of `resource`, once a grant for it was inserted. Every effect on the
-    /// resource checks it.
+    /// resource checks it. It opens again like an agent lane, see
+    /// [`GrantStore::agent_lane`].
     pub fn resource_lane(&self, resource: &ResourceRef) -> Option<&Arc<StopLane>> {
         self.resource_lanes.get(resource)
     }
@@ -341,6 +355,13 @@ impl GrantStore {
     /// Accepts a grant from the Gateway. It must be well formed, for this device and
     /// connection, unexpired, on the current policy epoch and on the current lease
     /// generation of its resource. Inserting the same grant twice is a no-op.
+    ///
+    /// If its agent or resource lane was stopped, the first grant on its resource since the
+    /// stop advances that resource's generation, so a grant issued before the stop is
+    /// refused as `stale_generation`. The Gateway creates a grant only after fresh consent
+    /// on the device, so a grant at the advanced generation follows new consent: it opens a
+    /// new lane, and every grant held from before the stop is revoked. Nothing admitted
+    /// before the stop runs. The device lane and session lanes never open again.
     pub fn insert(&mut self, grant: Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
         grant.validate(ctx.now_ms)?;
         if self.revoked.contains(&grant.grant_id) {
@@ -377,8 +398,35 @@ impl GrantStore {
         if grant.policy_epoch != ctx.policy_epoch {
             return refuse(FailureCode::StalePolicyEpoch);
         }
+        let stopped = self.stopped_scopes(&grant);
+        for (scope, lane_id) in &stopped {
+            let last = self
+                .stops
+                .entry(scope.clone())
+                .or_insert_with(|| (*lane_id, HashSet::new()));
+            if last.0 != *lane_id {
+                *last = (*lane_id, HashSet::new());
+            }
+        }
+        // The first grant on a resource since its agent or resource was stopped fences it,
+        // so a grant issued before the stop is stale and only one issued after it can
+        // match. This holds after the lane opens again too, so a grant for the agent issued
+        // before the stop and delivered late, on any resource, is still refused.
+        for scope in [
+            Scope::Agent(grant.agent_id.clone()),
+            Scope::Resource(grant.resource.clone()),
+        ] {
+            if let Some((_, fenced)) = self.stops.get_mut(&scope) {
+                if fenced.insert(grant.resource.clone()) {
+                    self.leases.fence(&grant.resource);
+                }
+            }
+        }
         if grant.lease_generation != self.leases.current(&grant.resource) {
             return refuse(FailureCode::StaleGeneration);
+        }
+        for (scope, _) in stopped {
+            self.reopen(scope);
         }
         self.session_lanes
             .entry(grant.session_id.clone())
@@ -389,6 +437,38 @@ impl GrantStore {
             .or_default();
         self.grants.insert(grant.grant_id.clone(), grant);
         Ok(())
+    }
+
+    /// The agent and resource lanes of `grant` that are stopped, with their lane ids.
+    fn stopped_scopes(&self, grant: &Grant) -> Vec<(Scope, u64)> {
+        let stopped = |lane: Option<&Arc<StopLane>>| {
+            lane.filter(|l| l.state() == LaneState::Stopped)
+                .map(|l| l.id())
+        };
+        let mut scopes = Vec::new();
+        if let Some(id) = stopped(self.agent_lanes.get(&grant.agent_id)) {
+            scopes.push((Scope::Agent(grant.agent_id.clone()), id));
+        }
+        if let Some(id) = stopped(self.resource_lanes.get(&grant.resource)) {
+            scopes.push((Scope::Resource(grant.resource.clone()), id));
+        }
+        scopes
+    }
+
+    /// Opens a new lane for a stopped agent or resource, for a grant issued after the stop.
+    /// Every grant held from before the stop is revoked, and commands admitted on the old
+    /// lane stay refused, because their tickets name it.
+    fn reopen(&mut self, scope: Scope) {
+        match scope {
+            Scope::Agent(agent) => {
+                self.revoke_where(|g| g.agent_id == agent);
+                self.agent_lanes.insert(agent, Arc::default());
+            }
+            Scope::Resource(resource) => {
+                self.revoke_where(|g| g.resource == resource);
+                self.resource_lanes.insert(resource, Arc::default());
+            }
+        }
     }
 
     /// Revokes a grant. The id stays revoked even if it was not held, so a grant that
