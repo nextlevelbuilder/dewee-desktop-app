@@ -570,7 +570,11 @@ fn a_stop_that_lands_during_a_compaction_is_not_erased_by_it() {
     // The snapshot is taken before the stop; the stop's record must still come after it.
     s.compact(NOW).unwrap();
     stopper.join().unwrap();
+    // The stop's record comes after the rewrite, so the next load sees it.
     let records = journal.inner.records();
+    let rewrite = records
+        .iter()
+        .rposition(|r| matches!(r, JournalRecord::Running));
     let stopped = records.iter().rposition(|r| {
         matches!(
             r,
@@ -580,5 +584,5 @@ fn a_stop_that_lands_during_a_compaction_is_not_erased_by_it() {
             }
         )
     });
-    assert!(stopped.is_some_and(|at| at > 0), "{records:?}");
+    assert!(stopped > rewrite, "{records:?}");
 }
