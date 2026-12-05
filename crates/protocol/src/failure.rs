@@ -64,18 +64,20 @@ pub enum FailureCode {
     TargetUnavailable,
     /// The provider attempted the action and reported failure.
     ProviderFailed,
-    /// An OS permission the provider needs (for example Screen Recording or Accessibility) is not granted. The person grants it; nothing approves it automatically.
-    PermissionMissing,
-    /// The session is locked or not the active console session. The lock screen is never driven.
+    /// An OS permission is missing: Screen Recording, Accessibility or the portal grant. The person grants it; nothing approves it automatically.
+    OsPermissionMissing,
+    /// The session is locked or the screen saver is active. The lock screen is never driven.
     ScreenLocked,
-    /// Secure input, a permission prompt or another protected surface is in front. It is never driven.
+    /// A secure input field or password prompt has focus. It is never driven.
     SecureInput,
-    /// The display server or compositor offers no supported, consented path for this action.
-    UnsupportedCompositor,
-    /// The provider on this device does not support the action.
-    UnsupportedAction,
-    /// The person used the mouse or keyboard, so the session paused and needs fresh authority to resume.
+    /// The compositor or session type has no supported path for the action.
+    UnsupportedEnvironment,
+    /// The `capture_id` a pointer action names is unknown, expired, or from before a display change.
+    CaptureStale,
+    /// The person moved the mouse or typed; control paused until they hand it back.
     TakenOver,
+    /// Gateway side only: no attached socket for the device.
+    DeviceOffline,
 }
 
 impl FailureCode {
@@ -105,12 +107,13 @@ impl FailureCode {
         Self::DeadlineExceeded,
         Self::TargetUnavailable,
         Self::ProviderFailed,
-        Self::PermissionMissing,
+        Self::OsPermissionMissing,
         Self::ScreenLocked,
         Self::SecureInput,
-        Self::UnsupportedCompositor,
-        Self::UnsupportedAction,
+        Self::UnsupportedEnvironment,
+        Self::CaptureStale,
         Self::TakenOver,
+        Self::DeviceOffline,
     ];
 
     /// The wire name.
@@ -140,12 +143,13 @@ impl FailureCode {
             Self::DeadlineExceeded => "deadline_exceeded",
             Self::TargetUnavailable => "target_unavailable",
             Self::ProviderFailed => "provider_failed",
-            Self::PermissionMissing => "permission_missing",
+            Self::OsPermissionMissing => "os_permission_missing",
             Self::ScreenLocked => "screen_locked",
             Self::SecureInput => "secure_input",
-            Self::UnsupportedCompositor => "unsupported_compositor",
-            Self::UnsupportedAction => "unsupported_action",
+            Self::UnsupportedEnvironment => "unsupported_environment",
+            Self::CaptureStale => "capture_stale",
             Self::TakenOver => "taken_over",
+            Self::DeviceOffline => "device_offline",
         }
     }
 
@@ -197,12 +201,13 @@ mod tests {
                 "deadline_exceeded",
                 "target_unavailable",
                 "provider_failed",
-                "permission_missing",
+                "os_permission_missing",
                 "screen_locked",
                 "secure_input",
-                "unsupported_compositor",
-                "unsupported_action",
+                "unsupported_environment",
+                "capture_stale",
                 "taken_over",
+                "device_offline",
             ]
         );
     }

@@ -204,6 +204,38 @@ describe("ActiveIndicator", () => {
     expect(handled).toBe(false);
   });
 
+  it("stops every visible indicator's lane from one shortcut press", () => {
+    const first = new TestLane();
+    const second = new TestLane();
+    mount(
+      <>
+        <ActiveIndicator lane={first} agentName="Billing Bot" resourceLabel="Reports folder" />
+        <ActiveIndicator lane={second} agentName="Research Bot" resourceLabel="Notes" />
+      </>,
+    );
+    act(() => {
+      fireEvent.keyDown(document.body, { code: "Period", ctrlKey: true, shiftKey: true });
+    });
+    expect(first.state()).toBe("stopped");
+    expect(second.state()).toBe("stopped");
+  });
+
+  it("stops even when something else already marked the key handled", () => {
+    // Registered before the indicator mounts, so it runs first.
+    const earlier = (e: KeyboardEvent) => e.preventDefault();
+    window.addEventListener("keydown", earlier, { capture: true });
+    const lane = new TestLane();
+    indicator(lane);
+    try {
+      act(() => {
+        fireEvent.keyDown(document.body, { code: "Period", ctrlKey: true, shiftKey: true });
+      });
+    } finally {
+      window.removeEventListener("keydown", earlier, { capture: true });
+    }
+    expect(lane.state()).toBe("stopped");
+  });
+
   it("pauses and resumes from the trusted UI", () => {
     const lane = new TestLane();
     indicator(lane);

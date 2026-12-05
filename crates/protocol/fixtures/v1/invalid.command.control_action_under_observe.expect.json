@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.control_action_under_observe.json",
+  "code": "wrong_mode",
+  "refused_at": "parse"
+}

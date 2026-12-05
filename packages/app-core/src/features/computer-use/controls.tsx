@@ -67,7 +67,9 @@ export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; 
 function useLaneStopShortcut(onStop: () => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !matchesShortcut(e, STOP_SHORTCUT)) return;
+      // Never skip on defaultPrevented: another indicator (or anything else) marking the
+      // key handled must not keep this lane running.
+      if (!matchesShortcut(e, STOP_SHORTCUT)) return;
       onStop();
       if (!useDeviceControl.getState().session) e.preventDefault();
     };
