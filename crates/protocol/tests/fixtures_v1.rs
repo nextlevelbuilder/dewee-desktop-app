@@ -31,7 +31,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "2b8fcf9c6981cac2840f9e51df6c9629a19b22b1433366f7017faeb10bcad2a7";
+const MANIFEST_SHA256: &str = "59efafbda19344b9315d5f4fe277357612d34a49f4479e5b654acc57111a7e93";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {
@@ -90,7 +90,7 @@ fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
                 && !f.ends_with(".expect.json")
         })
         .collect();
-    assert_eq!(fixtures.len(), 31);
+    assert_eq!(fixtures.len(), 43);
     let mut envelope_checked = 0;
     for name in fixtures {
         let sidecar = name.replace(".json", ".expect.json");
