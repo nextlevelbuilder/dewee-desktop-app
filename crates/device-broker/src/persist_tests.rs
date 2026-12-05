@@ -270,8 +270,16 @@ fn a_missing_or_corrupt_journal_is_unclean() {
     let (s, consent) = granted(&corrupt);
     let s = restart(s, &corrupt, NOW);
     drop(s);
+    let before = corrupt.records();
     corrupt.corrupt_at(2);
+    // A corrupt journal that cannot be set aside is not written over.
+    corrupt.fail_writes(true);
+    assert!(GrantStore::open(corrupt.clone(), NOW).is_err());
+    assert!(corrupt.set_aside().is_empty());
+    corrupt.fail_writes(false);
     let (mut s, outcome) = open(&corrupt, NOW);
+    // It was kept, unchanged, before the new one was written.
+    assert_eq!(corrupt.set_aside(), [(NOW, before)]);
     assert_eq!(
         outcome,
         LoadOutcome::Corrupt(LoadError::Corrupt { line: 2 })
@@ -548,6 +556,10 @@ impl StoreJournal for GatedJournal {
         }
         self.inner.replace(records)
     }
+
+    fn set_aside_corrupt(&self, now_ms: u64) -> Result<(), crate::journal::JournalError> {
+        self.inner.set_aside_corrupt(now_ms)
+    }
 }
 
 #[test]
@@ -585,4 +597,74 @@ fn a_stop_that_lands_during_a_compaction_is_not_erased_by_it() {
         )
     });
     assert!(stopped > rewrite, "{records:?}");
+}
+
+#[test]
+fn an_unreadable_journal_fails_the_open_and_is_not_written_over() {
+    let journal = clean_journal();
+    let (s, consent) = granted(&journal);
+    let mut s = restart(s, &journal, NOW);
+    s.shutdown(NOW).unwrap();
+    drop(s);
+    let before = journal.records();
+    journal.fail_loads(true);
+    assert!(GrantStore::open(journal.clone(), NOW).is_err());
+    assert_eq!(journal.records(), before);
+    assert!(journal.set_aside().is_empty());
+    // Once it reads again, nothing was lost: the load is clean and the consent kept.
+    journal.fail_loads(false);
+    let (mut s, outcome) = open(&journal, NOW);
+    assert_eq!(outcome, LoadOutcome::Clean);
+    s.insert(grant(), &consent, &context()).unwrap();
+}
+
+#[test]
+fn a_grant_sent_again_keeps_the_expiry_it_was_first_accepted_with() {
+    let journal = clean_journal();
+    let (s, consent) = granted(&journal);
+    let mut s = restart(s, &journal, NOW);
+    let mut longer = grant();
+    longer.expires_at_ms += 1;
+    assert_eq!(
+        s.insert(longer, &consent, &context()),
+        Err(GrantError::IdReused)
+    );
+    let mut shorter = grant();
+    shorter.expires_at_ms -= 1;
+    assert_eq!(
+        s.insert(shorter, &consent, &context()),
+        Err(GrantError::IdReused)
+    );
+    s.insert(grant(), &consent, &context()).unwrap();
+}
+
+#[test]
+fn the_approval_floor_counts_from_the_latest_time_seen_when_the_clock_stepped_back() {
+    // The previous run saw a later time than the clock reads now, and did not shut down
+    // cleanly.
+    let ahead = 600_000;
+    let journal = Arc::new(MemoryJournal::new());
+    journal
+        .replace(&[
+            JournalRecord::Running,
+            JournalRecord::ApprovalClock {
+                latest_ms: NOW + ahead,
+            },
+        ])
+        .unwrap();
+    let (mut s, outcome) = open(&journal, NOW);
+    assert_eq!(outcome, LoadOutcome::NotShutDownCleanly);
+    insert_consented(&mut s, "grant-1").unwrap();
+    let with_id = |id: &str, expires_at_ms| {
+        let mut a = approval(expires_at_ms);
+        a.command_id = CommandId::new(id).unwrap();
+        a
+    };
+    let floor = NOW + ahead + MAX_APPROVAL_LIFETIME_MS;
+    let at = NOW + ahead + 1;
+    assert_eq!(
+        decide(&s, &with_id("cmd-2", floor), at),
+        Err(FailureCode::ApprovalRequired)
+    );
+    decide(&s, &with_id("cmd-3", floor + 1), at).unwrap();
 }
