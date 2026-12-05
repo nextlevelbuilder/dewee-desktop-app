@@ -126,7 +126,7 @@ struct RawCommand {
     mode: Mode,
     resource: ResourceRef,
     action: ActionName,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_object")]
     args: Map<String, Value>,
     policy_epoch: u64,
     lease_generation: u64,
@@ -249,7 +249,7 @@ pub enum Outcome {
     /// The action completed. `output` is opaque and bounded; `Debug` never prints it.
     Succeeded {
         /// Opaque action output.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "unique_object")]
         output: Map<String, Value>,
     },
     /// The action did not complete, for a stable reason.
@@ -353,6 +353,74 @@ fn version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
         Ok(v)
     } else {
         Err(serde::de::Error::custom("unsupported version"))
+    }
+}
+
+/// Reads an opaque object, refusing a key repeated at any depth. A plain `Map` keeps the
+/// last of two equal keys, so a reader that kept the first would see different arguments.
+fn unique_object<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+    match d.deserialize_any(UniqueValue)? {
+        Value::Object(map) => Ok(map),
+        _ => Err(serde::de::Error::custom("expected an object")),
+    }
+}
+
+/// Builds a [`Value`] like serde_json does, but refuses a repeated object key.
+struct UniqueValue;
+
+impl<'de> serde::de::DeserializeSeed<'de> for UniqueValue {
+    type Value = Value;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for UniqueValue {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Value, E> {
+        serde_json::Number::from_f64(v)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("not a finite number"))
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_owned()))
+    }
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(UniqueValue)? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let mut map = Map::new();
+        while let Some(key) = access.next_key::<String>()? {
+            if map.contains_key(&key) {
+                return Err(serde::de::Error::custom("duplicate key"));
+            }
+            let value = access.next_value_seed(UniqueValue)?;
+            map.insert(key, value);
+        }
+        Ok(Value::Object(map))
     }
 }
 
@@ -615,6 +683,41 @@ pub(crate) mod tests {
         );
         let ack = r#"{"kind":"ack","v":1,"command_id":"a","command_id":"b","received_at_ms":1}"#;
         assert!(parse_device_message(ack.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn duplicate_keys_inside_args_and_output_are_refused_at_any_depth() {
+        let base = command_json().to_string();
+        for (from, to) in [
+            (
+                r#""args":{"name":"q4.txt"}"#,
+                r#""args":{"name":"q4.txt","name":"evil.txt"}"#,
+            ),
+            (
+                r#""args":{"name":"q4.txt"}"#,
+                r#""args":{"name":"q4.txt","opts":[{"k":1,"k":2}]}"#,
+            ),
+        ] {
+            let dup = base.replacen(from, to, 1);
+            assert_ne!(dup, base, "test input must contain the duplicate");
+            assert_eq!(
+                parse_command(dup.as_bytes()).unwrap_err().code,
+                FailureCode::InvalidCommand
+            );
+        }
+        let ok = r#"{"kind":"result","v":1,"command_id":"a","outcome":{"status":"succeeded","output":{"x":1}}}"#;
+        assert!(parse_device_message(ok.as_bytes()).is_ok());
+        let dup = ok.replacen(r#"{"x":1}"#, r#"{"x":1,"x":2}"#, 1);
+        assert!(parse_device_message(dup.as_bytes()).is_err());
+        // Values still read as serde_json would read them.
+        let nested = base.replacen(
+            r#""args":{"name":"q4.txt"}"#,
+            r#""args":{"name":"q4.txt","n":-1.5,"big":18446744073709551615,"z":null,"l":[true]}"#,
+            1,
+        );
+        let cmd = parse_command(nested.as_bytes()).unwrap();
+        let plain: Value = serde_json::from_str(&nested).unwrap();
+        assert_eq!(Value::Object(cmd.args), plain["args"]);
     }
 
     #[test]

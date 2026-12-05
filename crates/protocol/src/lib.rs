@@ -1,8 +1,8 @@
 //! PROPOSAL: the versioned, typed command and result envelope between the Dewee Gateway
 //! and the Device Broker (#16, ADR 0007).
 //!
-//! No upstream contract exists yet; every type, field and code name here is a proposal
-//! that changes to match the upstream shape once it is written. The design reuses the
+//! The shapes follow version 1 of the upstream Computer Use device contract, checked
+//! against its vendored fixtures (`fixtures/v1`). The design reuses the
 //! receipt lifecycle of the existing connected-browser relay: an ACK is distinct from a
 //! result, a lost result becomes `outcome_unknown`, and an uncertain command is
 //! reconciled, never replayed.
