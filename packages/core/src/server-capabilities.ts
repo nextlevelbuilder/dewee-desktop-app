@@ -73,9 +73,9 @@ const stateOf = (entry: Record<string, unknown>): ServerCapabilityState =>
 
 /**
  * A group's child entries, named `group.child`. The server's contract (the capability section of
- * `docs/dewee-client-oauth-and-bff.md` in the Dewee repository) defines no child entries yet; this
- * reads the shape the client asked for there, `features.<group>.children.<child>: {state}`. Only
- * this helper knows the shape, so it alone follows the contract once the server defines it.
+ * `docs/dewee-client-oauth-and-bff.md` in the Dewee repository) reports them as
+ * `features.<group>.children.<child>: {state}`, today `chat.run_status` and `chat.attachments`.
+ * Only this helper knows the shape, so it alone changes if the contract does.
  */
 function childEntries(group: string, entry: Record<string, unknown>): [string, ServerCapabilityState][] {
   if (!isRec(entry.children)) return [];
