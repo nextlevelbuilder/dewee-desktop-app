@@ -1,18 +1,17 @@
 //! The macOS provider's logic, over a [`Backend`]: what each action sends, where its input
 //! may land, what it needs first, and what it must release. Nothing here calls the OS.
 
-use crate::backend::{
-    Backend, CaptureRequest, CaptureSource, Flags, InputEvent, KeyboardFocus, MouseButton, OsRect,
-    StackedWindow, MAX_UNICODE_UNITS,
-};
+use crate::backend::{Backend, CaptureRequest, Flags, InputEvent, MouseButton, MAX_UNICODE_UNITS};
 use crate::keys;
 use dewee_desktop_control::{
-    ActionOutput, AppId, Bounds, Button, CaptureTarget, CaptureTransform, DesktopAction,
-    DesktopProvider, DisplayInfo, FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint,
-    Permission, PixelPoint, ProviderError, ProviderInfo, Region, TakeoverSupport, WindowInfo,
+    ActionOutput, AppId, Bounds, Button, CaptureTarget, DesktopAction, DesktopProvider,
+    FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
+    ProviderInfo, Region, TakeoverSupport,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
+pub use dewee_provider_shared::{app_id, is_unbundled, unbundled_app_id};
+use dewee_provider_shared::{cursor_pixel, hit_allowed, keys_allowed, plan_capture, topmost_at};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -493,174 +492,6 @@ fn mouse_button(b: Button) -> MouseButton {
     }
 }
 
-/// A capture worked out from the desktop: what to ask the OS for, and how its pixels map.
-#[derive(Debug, Clone, PartialEq)]
-struct CapturePlan {
-    source: CaptureSource,
-    rect: OsRect,
-    transform: CaptureTransform,
-}
-
-/// Works out a capture the way the session's transform expects: a display or window at its
-/// display's scale, the whole screen at one pixel per point; a region in the target's
-/// full-resolution pixels; then scaled down to `max_width`.
-fn plan_capture(
-    displays: &[DisplayInfo],
-    windows: &[WindowInfo],
-    target: &CaptureTarget,
-    region: Option<Region>,
-    max_width: Option<u32>,
-) -> Result<CapturePlan, ProviderError> {
-    let (source, display, area, scale) = match target {
-        CaptureTarget::Screen => {
-            let area = union(displays).ok_or(ProviderError::TargetGone)?;
-            let parts = displays
-                .iter()
-                .map(|d| Ok((os_id(d.id.as_str())?, rect(d.bounds))))
-                .collect::<Result<Vec<_>, ProviderError>>()?;
-            (CaptureSource::Screen(parts), None, area, 1.0)
-        }
-        CaptureTarget::Display(id) => {
-            let d = displays
-                .iter()
-                .find(|d| d.id == *id)
-                .ok_or(ProviderError::TargetGone)?;
-            let source = CaptureSource::Display(os_id(id.as_str())?);
-            (source, Some(d.id.clone()), d.bounds, d.scale_factor)
-        }
-        CaptureTarget::Window(id) => {
-            let w = windows
-                .iter()
-                .find(|w| w.id == *id)
-                .ok_or(ProviderError::TargetGone)?;
-            let d = displays
-                .iter()
-                .find(|d| d.id == w.display)
-                .ok_or(ProviderError::TargetGone)?;
-            let source = CaptureSource::Window(os_id(id.as_str())?);
-            (source, Some(d.id.clone()), w.bounds, d.scale_factor)
-        }
-    };
-    if !(scale.is_finite() && scale > 0.0) {
-        return Err(ProviderError::TargetGone);
-    }
-    let full_w = px(area.width, scale);
-    let full_h = px(area.height, scale);
-    // The part shown, in the target's full-resolution pixels.
-    let (x, y, w, h) = match region {
-        None => (0, 0, full_w, full_h),
-        Some(r) => {
-            let fits = r.x >= 0
-                && r.y >= 0
-                && r.x + r.width <= i64::from(full_w)
-                && r.y + r.height <= i64::from(full_h);
-            let (Ok(rx), Ok(ry), Ok(rw), Ok(rh), true) = (
-                u32::try_from(r.x),
-                u32::try_from(r.y),
-                u32::try_from(r.width),
-                u32::try_from(r.height),
-                fits,
-            ) else {
-                return Err(ProviderError::TargetGone);
-            };
-            (rx, ry, rw, rh)
-        }
-    };
-    if w == 0 || h == 0 {
-        return Err(ProviderError::TargetGone);
-    }
-    // Relative to the display or window, in points; global for the whole screen.
-    let mut rect = OsRect {
-        x: f64::from(x) / scale,
-        y: f64::from(y) / scale,
-        width: f64::from(w) / scale,
-        height: f64::from(h) / scale,
-    };
-    let origin_x = area.x as f64 + rect.x;
-    let origin_y = area.y as f64 + rect.y;
-    if matches!(target, CaptureTarget::Screen) {
-        rect.x = origin_x;
-        rect.y = origin_y;
-    }
-    let mut transform = CaptureTransform {
-        display,
-        origin_x,
-        origin_y,
-        scale,
-        width: w,
-        height: h,
-    };
-    if let Some(max) = max_width.filter(|max| *max > 0) {
-        if transform.width > max {
-            let k = f64::from(max) / f64::from(transform.width);
-            transform.scale *= k;
-            transform.height = ((f64::from(transform.height) * k).round() as u32).max(1);
-            transform.width = max;
-        }
-    }
-    Ok(CapturePlan {
-        source,
-        rect,
-        transform,
-    })
-}
-
-fn px(points: u32, scale: f64) -> u32 {
-    (f64::from(points) * scale).round() as u32
-}
-
-fn rect(b: Bounds) -> OsRect {
-    OsRect {
-        x: b.x as f64,
-        y: b.y as f64,
-        width: f64::from(b.width),
-        height: f64::from(b.height),
-    }
-}
-
-/// The bounds covering every display.
-fn union(displays: &[DisplayInfo]) -> Option<Bounds> {
-    let x0 = displays.iter().map(|d| d.bounds.x).min()?;
-    let y0 = displays.iter().map(|d| d.bounds.y).min()?;
-    let x1 = displays
-        .iter()
-        .map(|d| d.bounds.x + i64::from(d.bounds.width))
-        .max()?;
-    let y1 = displays
-        .iter()
-        .map(|d| d.bounds.y + i64::from(d.bounds.height))
-        .max()?;
-    Some(Bounds {
-        x: x0,
-        y: y0,
-        width: u32::try_from(x1 - x0).ok()?,
-        height: u32::try_from(y1 - y0).ok()?,
-    })
-}
-
-/// The topmost window of `stack` (frontmost first) containing `at`; a window's bounds
-/// include its left and top edges, not its right and bottom ones.
-fn topmost_at(stack: &[StackedWindow], at: OsPoint) -> Option<&StackedWindow> {
-    stack.iter().find(|w| {
-        let b = w.bounds;
-        let (x0, y0) = (b.x as f64, b.y as f64);
-        at.x >= x0
-            && at.y >= y0
-            && at.x < x0 + f64::from(b.width)
-            && at.y < y0 + f64::from(b.height)
-    })
-}
-
-/// True when key input may go to `to` under `focus`: the constrained window itself, or any
-/// window of the constrained app (a panel or sheet included).
-fn keys_allowed(focus: &FocusConstraint, to: &KeyboardFocus) -> bool {
-    match focus {
-        FocusConstraint::Device => true,
-        FocusConstraint::Window(id) => to.window.as_ref() == Some(id),
-        FocusConstraint::App(app) => to.app == *app,
-    }
-}
-
 /// Why a window to raise could not be told apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowMatch {
@@ -703,68 +534,6 @@ pub fn pick_window(
         [] => Err(WindowMatch::NoMatch),
         many => Err(WindowMatch::Ambiguous(many.len())),
     }
-}
-
-/// True when pointer input may land on `hit` under `focus`: the constrained window, or a
-/// window of the constrained app. Nothing, or a window whose owner is unknown, is allowed
-/// only on the whole computer.
-fn hit_allowed(focus: &FocusConstraint, hit: Option<&StackedWindow>) -> bool {
-    match (focus, hit) {
-        (FocusConstraint::Device, _) => true,
-        (FocusConstraint::Window(id), Some(w)) => w.id == *id,
-        (FocusConstraint::App(app), Some(w)) => w.app.as_ref() == Some(app),
-        (_, None) => false,
-    }
-}
-
-/// The OS id behind a display or window id: the decimal `CGDirectDisplayID` or
-/// `CGWindowID`.
-fn os_id(id: &str) -> Result<u32, ProviderError> {
-    id.parse().map_err(|_| ProviderError::TargetGone)
-}
-
-/// The cursor in a capture's pixels, when it lies inside the image.
-fn cursor_pixel(t: &CaptureTransform, c: OsPoint) -> Option<PixelPoint> {
-    let x = ((c.x - t.origin_x) * t.scale).floor();
-    let y = ((c.y - t.origin_y) * t.scale).floor();
-    let inside = x >= 0.0 && y >= 0.0 && x < f64::from(t.width) && y < f64::from(t.height);
-    inside.then_some(PixelPoint {
-        x: x as i64,
-        y: y as i64,
-    })
-}
-
-/// The id of a running app: its bundle id, or [`unbundled_app_id`] when it has none, when
-/// the bundle id is not a valid contract app id, or when it starts with `pid.` (in any
-/// case), so that no bundle id can pass for, or collide with, a generated id.
-/// `started_at_secs` gives the process's start time, asked only for a generated id; with
-/// none, the app has no id.
-pub fn app_id(
-    bundle: Option<&str>,
-    pid: i32,
-    started_at_secs: impl FnOnce() -> Option<u64>,
-) -> Option<AppId> {
-    let generated_prefix = |b: &str| b.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("pid."));
-    match bundle
-        .filter(|b| !generated_prefix(b))
-        .and_then(|b| AppId::new(b).ok())
-    {
-        Some(id) => Some(id),
-        None if pid > 0 => unbundled_app_id(pid, started_at_secs()?),
-        None => None,
-    }
-}
-
-/// True when `app` is a generated id, which names a process, not an installed app.
-pub fn is_unbundled(app: &AppId) -> bool {
-    app.as_str().starts_with("pid.")
-}
-
-/// The id an app with no bundle id gets: `pid.<pid>.<launch time in Unix seconds>`. It is
-/// valid only while that process lives. A later process that reuses the pid was launched
-/// later, so it gets another id and inherits no grant made for this one.
-pub fn unbundled_app_id(pid: i32, launched_at_secs: u64) -> Option<AppId> {
-    AppId::new(format!("pid.{pid}.{launched_at_secs}")).ok()
 }
 
 /// What an action needs from macOS before it runs.

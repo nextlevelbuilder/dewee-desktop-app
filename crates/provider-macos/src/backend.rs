@@ -2,7 +2,7 @@
 //! real OS; tests implement it in memory, so the provider's logic is checked on every OS.
 
 use dewee_desktop_control::{
-    AppId, AppInfo, Bounds, DisplayInfo, ImageFormat, OsPoint, ProviderError, WindowId, WindowInfo,
+    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, WindowInfo,
 };
 
 /// A mouse button as macOS input events name it.
@@ -101,52 +101,7 @@ pub enum InputEvent {
 /// The most UTF-16 units one Unicode key event carries.
 pub const MAX_UNICODE_UNITS: usize = 20;
 
-/// One window of the full on-screen stack, any layer: app windows, panels, menus, the
-/// Dock, overlays and the system's own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StackedWindow {
-    /// Its id.
-    pub id: WindowId,
-    /// The app owning it, or `None` when its owner cannot be identified as an app.
-    pub app: Option<AppId>,
-    /// Bounds in global points.
-    pub bounds: Bounds,
-}
-
-/// Where keyboard input goes now: the frontmost app, and its focused window when that is
-/// one the window server lists (a panel or sheet with focus may not be).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyboardFocus {
-    /// The app with keyboard focus.
-    pub app: AppId,
-    /// Its focused window, or `None` when it has none or the window cannot be named.
-    pub window: Option<WindowId>,
-}
-
-/// What to capture, in macOS's own ids.
-#[derive(Debug, Clone, PartialEq)]
-pub enum CaptureSource {
-    /// One display.
-    Display(u32),
-    /// One window, on its own.
-    Window(u32),
-    /// Every display, composed into one image at one pixel per point. Each display with its
-    /// bounds in global points.
-    Screen(Vec<(u32, OsRect)>),
-}
-
-/// A rectangle in points.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OsRect {
-    /// Left.
-    pub x: f64,
-    /// Top.
-    pub y: f64,
-    /// Width.
-    pub width: f64,
-    /// Height.
-    pub height: f64,
-}
+pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWindow};
 
 /// One capture: the part of `source` to show, and the image to make of it.
 #[derive(Debug, Clone, PartialEq)]

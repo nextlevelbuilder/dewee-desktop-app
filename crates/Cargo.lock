@@ -150,6 +150,7 @@ dependencies = [
  "dewee-desktop-control",
  "dewee-device-broker",
  "dewee-device-protocol",
+ "dewee-provider-shared",
  "libc",
  "objc2",
  "objc2-app-kit",
@@ -159,6 +160,14 @@ dependencies = [
  "objc2-foundation",
  "objc2-screen-capture-kit",
  "serde_json",
+]
+
+[[package]]
+name = "dewee-provider-shared"
+version = "0.0.0"
+dependencies = [
+ "dewee-desktop-control",
+ "dewee-device-protocol",
 ]
 
 [[package]]

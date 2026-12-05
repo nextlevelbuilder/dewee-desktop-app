@@ -2,8 +2,8 @@
 //! they may land, and what is released.
 
 use super::*;
-use dewee_desktop_control::{DisplayId, KeyCombo, WindowId};
-use dewee_device_protocol::ResourceRef;
+use crate::backend::{CaptureSource, KeyboardFocus, StackedWindow};
+use dewee_desktop_control::{DisplayId, DisplayInfo, KeyCombo, PixelPoint, WindowId, WindowInfo};
 use std::cell::RefCell;
 
 const FIXTURE: &str = "dev.dewee.fixture";
@@ -803,15 +803,6 @@ fn a_wait_sleeps_in_slices_and_ends_early_on_a_stop() {
 }
 
 #[test]
-fn an_unbundled_app_s_id_fits_the_contract_s_app_resource() {
-    let id = unbundled_app_id(4242, 1_765_000_000).unwrap();
-    assert_eq!(id.as_str(), "pid.4242.1765000000");
-    assert!(ResourceRef::new(format!("app:{id}")).is_ok());
-    // The same pid launched later is another app.
-    assert_ne!(unbundled_app_id(4242, 1_765_000_001), Some(id));
-}
-
-#[test]
 fn input_under_an_app_or_window_constraint_goes_to_that_app_s_process_only() {
     let mut p = provider();
     p.perform(&key(&["cmd", "s"]), &[], &on_app(FIXTURE))
@@ -868,26 +859,6 @@ fn a_click_with_a_modifier_needs_keyboard_focus_inside_the_constraint() {
 }
 
 #[test]
-fn a_bundle_id_never_passes_for_a_generated_id() {
-    let id = |b: Option<&str>| app_id(b, 7, || Some(9)).unwrap();
-    assert_eq!(
-        id(Some("com.example.editor")).as_str(),
-        "com.example.editor"
-    );
-    for bundle in [
-        None,
-        Some("pid.7.9"),
-        Some("PID.1.2"),
-        Some("Pid.x"),
-        Some("bad id"),
-    ] {
-        assert_eq!(id(bundle).as_str(), "pid.7.9", "{bundle:?}");
-        assert!(is_unbundled(&id(bundle)));
-    }
-    assert!(!is_unbundled(&id(Some("pidgin.app"))));
-}
-
-#[test]
 fn a_click_under_an_overlay_is_refused_unless_the_overlay_is_the_app_s_own() {
     let mut p = provider();
     let overlay = |app: Option<&str>| StackedWindow {
@@ -928,16 +899,6 @@ fn a_window_stack_that_cannot_be_read_refuses_constrained_pointer_input() {
     assert!(p.backend.posted.is_empty());
     p.perform(&plain, &[IN_FIXTURE], &FocusConstraint::Device)
         .unwrap();
-}
-
-#[test]
-fn a_generated_id_needs_the_process_start_time_and_a_real_pid() {
-    // A bundle id needs neither.
-    let bundled = app_id(Some("com.example.editor"), -1, || panic!("not asked"));
-    assert_eq!(bundled.unwrap().as_str(), "com.example.editor");
-    assert_eq!(app_id(None, 7, || None), None);
-    assert_eq!(app_id(None, -1, || Some(9)), None);
-    assert_eq!(app_id(None, 0, || Some(9)), None);
 }
 
 #[test]

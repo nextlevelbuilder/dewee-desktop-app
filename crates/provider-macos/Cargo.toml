@@ -11,6 +11,7 @@ publish.workspace = true
 dewee-desktop-control = { path = "../desktop-control" }
 dewee-device-broker = { path = "../device-broker" }
 dewee-device-protocol = { path = "../protocol" }
+dewee-provider-shared = { path = "../provider-shared" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6", default-features = false, features = ["std"] }
