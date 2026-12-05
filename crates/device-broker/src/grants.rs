@@ -1,13 +1,14 @@
 //! Grants and the local authority check at the side effect.
 
 use crate::lease::LeaseTable;
-use crate::stop::StopLane;
+use crate::stop::{Admission, StopLane};
 use dewee_device_protocol::{
     Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
     PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// The shortest lifetime a grant may have, 60 seconds (contract v1).
 pub const MIN_GRANT_DURATION_MS: u64 = 60 * 1000;
@@ -237,8 +238,8 @@ impl fmt::Display for GrantError {
 
 impl std::error::Error for GrantError {}
 
-/// The grants this broker holds, their revocations, the lease table and the device-wide
-/// stop lane.
+/// The grants this broker holds, their revocations, the lease table, and the stop lanes:
+/// one for the device, and one per session and per agent that holds a grant.
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs
@@ -250,7 +251,9 @@ pub struct GrantStore {
     grants: HashMap<GrantId, Grant>,
     revoked: HashSet<GrantId>,
     leases: LeaseTable,
-    device_lane: StopLane,
+    device_lane: Arc<StopLane>,
+    session_lanes: HashMap<SessionId, Arc<StopLane>>,
+    agent_lanes: HashMap<AgentId, Arc<StopLane>>,
 }
 
 impl GrantStore {
@@ -260,9 +263,75 @@ impl GrantStore {
     }
 
     /// The device-wide stop lane. Every effect checks it; stopping it is terminal for this
-    /// store, and work resumes only in a new store under new grants.
-    pub fn device_lane(&self) -> &StopLane {
+    /// store, and work resumes only in a new store under new grants. Clone the handle so
+    /// the stop control can stop it without taking any lock on the store.
+    pub fn device_lane(&self) -> &Arc<StopLane> {
         &self.device_lane
+    }
+
+    /// The stop lane of `session`, once a grant for it was inserted. Every effect for the
+    /// session checks it.
+    pub fn session_lane(&self, session: &SessionId) -> Option<&Arc<StopLane>> {
+        self.session_lanes.get(session)
+    }
+
+    /// The stop lane of `agent`, once a grant for it was inserted. Every effect for the
+    /// agent checks it.
+    pub fn agent_lane(&self, agent: &AgentId) -> Option<&Arc<StopLane>> {
+        self.agent_lanes.get(agent)
+    }
+
+    /// Admits `cmd` on the device lane and on its session and agent lanes, all of which
+    /// must be running. The caller cannot leave a lane out.
+    pub fn admit(&self, cmd: &CommandEnvelope) -> Result<Admission, FailureCode> {
+        let session = self
+            .session_lanes
+            .get(&cmd.session_id)
+            .ok_or(FailureCode::GrantUnknown)?;
+        let agent = self
+            .agent_lanes
+            .get(&cmd.agent_id)
+            .ok_or(FailureCode::GrantUnknown)?;
+        Ok(Admission {
+            device: self.device_lane.admit()?,
+            session: session.admit()?,
+            agent: agent.admit()?,
+        })
+    }
+
+    /// Checks that the lanes `cmd` was admitted on are all still running at the epochs it
+    /// was admitted under.
+    pub(crate) fn lanes_running(
+        &self,
+        cmd: &CommandEnvelope,
+        admission: &Admission,
+    ) -> Result<(), FailureCode> {
+        self.device_lane.check(admission.device)?;
+        let session = self
+            .session_lanes
+            .get(&cmd.session_id)
+            .ok_or(FailureCode::Stopped)?;
+        session.check(admission.session)?;
+        let agent = self
+            .agent_lanes
+            .get(&cmd.agent_id)
+            .ok_or(FailureCode::Stopped)?;
+        agent.check(admission.agent)
+    }
+
+    /// The local device stop: stops the device lane, then advances the lease generation of
+    /// every resource a grant was held for, so those grants and any command issued under
+    /// them are stale. The lane stop itself needs no lock: a stop control holding a clone
+    /// of [`GrantStore::device_lane`] stops dispatch first, and this follows when the store
+    /// is available. A store built later starts its own generations, so a host must load
+    /// the current ones into it before it accepts grants.
+    pub fn stop_device(&mut self) {
+        self.device_lane.stop();
+        let resources: HashSet<ResourceRef> =
+            self.grants.values().map(|g| g.resource.clone()).collect();
+        for r in resources {
+            self.leases.fence(&r);
+        }
     }
 
     /// Accepts a grant from the Gateway. It must be well formed, for this device and
@@ -307,6 +376,10 @@ impl GrantStore {
         if grant.lease_generation != self.leases.current(&grant.resource) {
             return refuse(FailureCode::StaleGeneration);
         }
+        self.session_lanes
+            .entry(grant.session_id.clone())
+            .or_default();
+        self.agent_lanes.entry(grant.agent_id.clone()).or_default();
         self.grants.insert(grant.grant_id.clone(), grant);
         Ok(())
     }

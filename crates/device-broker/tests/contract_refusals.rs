@@ -2,8 +2,8 @@
 //! only effect path. Parse-time refusals are checked in the protocol crate.
 
 use dewee_device_broker::{
-    decide, execute_guarded, Admission, AuthorityContext, GovernanceMode, Grant, GrantStore,
-    Policy, PolicyLayer, PolicyRequest, ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
+    decide, execute_guarded, AuthorityContext, GovernanceMode, Grant, GrantStore, Policy,
+    PolicyLayer, PolicyRequest, ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
 };
 use dewee_device_protocol::{parse_command, ActionName, FailureCode, TargetId};
 use serde_json::Value;
@@ -113,19 +113,8 @@ fn a_target_outside_the_granted_app_is_refused_at_execute() {
             now,
         )
         .unwrap();
-        let device = store.device_lane().admit().unwrap();
-        execute_guarded(
-            store,
-            Admission {
-                device,
-                scoped: &[],
-            },
-            pass,
-            desktop,
-            &cmd,
-            ctx,
-            |_| (),
-        )
+        let admission = store.admit(&cmd).unwrap();
+        execute_guarded(store, admission, pass, desktop, &cmd, ctx, |_| ())
     };
     let code = run(&store, &elsewhere, &ctx).unwrap_err();
     assert_eq!(code, FailureCode::WrongResource);

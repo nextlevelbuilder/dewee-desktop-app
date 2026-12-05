@@ -16,7 +16,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
-import { controlEnded, controlStarted } from "../../shell/device-control";
+import { controlEnded, controlStarted, DeviceStopLane } from "../../shell/device-control";
 import { type ConsentRequest, type ControlLane, controlsEnabled, type LaneState } from "./control-lane";
 import { ActiveIndicator, ConsentPrompt } from "./controls";
 
@@ -67,7 +67,7 @@ function mount(node: ReactNode, { availability = "live", platform = "desktop", c
     openExternal: () => {},
   };
   const view = render(<RuntimeProvider runtime={runtime}>{node}</RuntimeProvider>);
-  return { request, view };
+  return { request, view, runtime };
 }
 
 beforeEach(() => {
@@ -202,6 +202,37 @@ describe("ActiveIndicator", () => {
     }
     expect(lane.stop).toHaveBeenCalledTimes(1);
     expect(handled).toBe(false);
+  });
+
+  it("stops its lane before the shell's device stop lane runs, even when the shell listened first", () => {
+    // The shell's lane is mounted first, so its listener is registered before the
+    // indicator's; the indicator still runs first because it listens in the capture phase.
+    const lane = new TestLane();
+    const order: string[] = [];
+    lane.subscribe(() => lane.state() === "stopped" && order.push("lane"));
+    const { view, runtime } = mount(<DeviceStopLane />);
+    controlStarted({
+      id: "s1",
+      agent: "Billing Bot",
+      device: "This Mac",
+      stop: async () => {
+        order.push("shell");
+      },
+    });
+    try {
+      view.rerender(
+        <RuntimeProvider runtime={runtime}>
+          <DeviceStopLane />
+          <ActiveIndicator lane={lane} agentName="Billing Bot" resourceLabel="Reports folder" />
+        </RuntimeProvider>,
+      );
+      act(() => {
+        fireEvent.keyDown(document.body, { code: "Period", ctrlKey: true, shiftKey: true });
+      });
+    } finally {
+      controlEnded("s1");
+    }
+    expect(order).toEqual(["lane", "shell"]);
   });
 
   it("stops every visible indicator's lane from one shortcut press", () => {
