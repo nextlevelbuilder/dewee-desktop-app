@@ -4,7 +4,7 @@
 use crate::grant_create::{GrantCreate, MIN_GRANT_TTL_SECONDS};
 use crate::plain_text::is_plain_text;
 use dewee_device_protocol::{
-    ActionName, AgentId, DeviceId, FailureCode, Mode, RequestId, ResourceRef, SessionId,
+    strict, ActionName, AgentId, DeviceId, FailureCode, Mode, RequestId, ResourceRef, SessionId,
     MAX_MESSAGE_BYTES,
 };
 use serde::Deserialize;
@@ -86,8 +86,7 @@ pub fn parse_grant_request(bytes: &[u8]) -> Result<GrantRequest, FailureCode> {
     if bytes.len() > MAX_MESSAGE_BYTES {
         return Err(FailureCode::InvalidCommand);
     }
-    let mut r: GrantRequest =
-        serde_json::from_slice(bytes).map_err(|_| FailureCode::InvalidCommand)?;
+    let mut r: GrantRequest = strict::from_slice(bytes).map_err(|_| FailureCode::InvalidCommand)?;
     r.check()?;
     if r.reason.as_deref() == Some("") {
         r.reason = None;

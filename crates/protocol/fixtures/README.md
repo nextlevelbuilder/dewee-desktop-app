@@ -1,6 +1,6 @@
 # Computer Use device protocol fixtures
 
-`v1/` is a byte-for-byte copy of the upstream Dewee contract fixtures for the Computer Use device protocol, version 1, taken at upstream commit `1aa26c2af2cf2f615c2930b6d8852d222f43c1fe`. `v1/manifest.json` pins all 140 files by SHA-256. `tests/fixtures_v1.rs` pins the manifest's own digest, checks every file against it, and runs every command, device message, failure-code list and refusal sidecar through this crate, so any drift fails CI. The `event.*` and `request.*` files are checked by digest here; grant requests also run through the broker crate.
+`v1/` is a byte-for-byte copy of the upstream Dewee contract fixtures for the Computer Use device protocol, version 1, taken at upstream commit `5e37227cf8d5bbe48f458761dd9a65a958aa1909`. `v1/manifest.json` pins all 181 files by SHA-256. `tests/fixtures_v1.rs` pins the manifest's own digest, checks every file against it, and runs every command, device message, failure-code list and refusal sidecar through this crate, so any drift fails CI. The `event.*` and `request.*` files are checked by digest here; grant requests also run through the broker crate.
 
 Do not edit these files here. A contract change lands upstream first and is copied in whole, together with its manifest. If a fixture and this crate disagree, report it to the contract owner instead of changing either side alone.
 

@@ -19,7 +19,9 @@ mod digest;
 mod envelope;
 mod failure;
 mod ids;
+mod output;
 mod receipts;
+pub mod strict;
 
 pub use attach::{attach_message, is_valid_nonce, ATTACH_DOMAIN, CHALLENGE_TTL_MS, KEY_PREFIX};
 pub use digest::{canonical_params, params_digest};
@@ -35,4 +37,5 @@ pub use ids::{
     RequestId, ResourceRef, SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN,
     MAX_RESOURCE_LEN,
 };
+pub use output::{validate_output, MAX_CLIPBOARD_CHARS, TRUNCATABLE_ACTIONS};
 pub use receipts::{IssueOutcome, LedgerError, ReceiptLedger, ReceiptState, Report, Transition};

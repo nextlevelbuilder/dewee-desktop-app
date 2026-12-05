@@ -89,6 +89,9 @@ pub enum FailureCode {
     /// acknowledged, ended with no effect. An acknowledged control command ends with an
     /// unknown outcome instead.
     Cancelled,
+    /// The broker could not make a change to its own durable state, such as recording an
+    /// approval as used, so it refused before any effect. Not retryable.
+    BrokerStateUnavailable,
 }
 
 impl FailureCode {
@@ -128,6 +131,7 @@ impl FailureCode {
         Self::ApprovalMismatch,
         Self::Busy,
         Self::Cancelled,
+        Self::BrokerStateUnavailable,
     ];
 
     /// The codes that had no effect and may be retried later as they are, under a new
@@ -171,6 +175,7 @@ impl FailureCode {
             Self::ApprovalMismatch => "approval_mismatch",
             Self::Busy => "busy",
             Self::Cancelled => "cancelled",
+            Self::BrokerStateUnavailable => "broker_state_unavailable",
         }
     }
 
@@ -237,6 +242,7 @@ mod tests {
                 "approval_mismatch",
                 "busy",
                 "cancelled",
+                "broker_state_unavailable",
             ]
         );
     }
