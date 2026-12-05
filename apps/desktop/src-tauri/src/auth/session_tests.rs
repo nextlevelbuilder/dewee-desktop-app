@@ -348,6 +348,18 @@ async fn get(port: u16, target: &str) -> String {
     page
 }
 
+/// A loopback port nothing answers on for as long as the returned socket is kept. The
+/// socket is bound but never listens, so a connection is refused, and a `bind` to port 0
+/// (a `FakeServer` here or in a test running alongside) is never given the port meanwhile.
+/// On Windows a bind to this exact port with `SO_REUSEADDR` could still share it; nothing in
+/// this crate binds that way.
+fn refusing_port() -> (tokio::net::TcpSocket, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
+}
+
 fn code(result: Result<Value, ClientError>) -> &'static str {
     result.expect_err("expected an error").code
 }
@@ -469,11 +481,7 @@ async fn discovery_tells_apart_available_switched_off_and_unreachable() {
         AuthFailure::NotOffered
     );
 
-    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let (_refusing, port) = refusing_port();
     let mut server = FakeServer::start().await;
     server.port = port;
     let gone = Harness::build(
@@ -2231,22 +2239,29 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
 }
 
 #[test]
-fn a_refused_file_type_is_final_and_carries_the_servers_reason() {
-    let refused = ApiError::Status {
+fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
+    let refused = |reason: Option<&str>| ApiError::Status {
         status: 415,
         code: "media_type_refused".to_string(),
         message: "This file type is not allowed.".to_string(),
         retry_after_seconds: None,
-        reason: Some("Executables are not allowed".to_string()),
+        reason: reason.map(str::to_owned),
     };
-    let mapped = map_api_error(&refused, true);
+    let mapped = map_api_error(&refused(Some("content_mismatch")), true);
     assert_eq!(mapped.code, "INVALID_REQUEST");
     assert_eq!(mapped.retryable, Some(false));
     assert_eq!(
         mapped.details,
         Some(
-            json!({ "relay_code": "media_type_refused", "status": 415, "reason": "Executables are not allowed" })
+            json!({ "relay_code": "media_type_refused", "status": 415, "reason": "content_mismatch" })
         )
+    );
+    // An older server gives no reason: the refusal is still final, with the code alone.
+    let bare = map_api_error(&refused(None), true);
+    assert_eq!(bare.retryable, Some(false));
+    assert_eq!(
+        bare.details,
+        Some(json!({ "relay_code": "media_type_refused", "status": 415 }))
     );
 }
 
@@ -2573,12 +2588,7 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() {
     let world = World::new();
-    // A port nothing listens on: bound, then released.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let (_refusing, port) = refusing_port();
     let api = world.api();
     let issuer = Issuer::parse(&format!("https://localhost:{port}")).unwrap();
     api.set_pins(&issuer, &[world.pin()]);

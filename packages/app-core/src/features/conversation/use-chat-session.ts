@@ -21,6 +21,7 @@ import {
   sendsInFlight,
   settleSend,
 } from "./unsettled";
+import { typeRefusal } from "./use-attachments";
 import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
 type HistoryTarget = {
@@ -476,6 +477,11 @@ export function useChatSession(target: ChatTarget | null) {
         // whether the message was refused or its outcome is unknown: neither Retry nor
         // "Check and retry" sends it again before then.
         const wait = f.retryAfterMs === undefined ? {} : { retryAt: Date.now() + clampRetryAfter(f.retryAfterMs) };
+        // The server refused the type of a file the turn names: explained by its reason code,
+        // never in the server's words, and sending again cannot help. It is only final on a live
+        // connection, like any refusal (`sendFailure`). It is said first, before the files-used
+        // reading below, which also matches an invalid request.
+        const fileRefusal = f.delivery === "failed" ? typeRefusal(err) : undefined;
         // A file reference is good for one turn: the server removes the file once a turn used
         // it. Only a resend after an unknown outcome can name files a turn already took, and the
         // server then refuses the turn as an invalid request (it has no code of its own for it):
@@ -483,13 +489,15 @@ export function useChatSession(target: ChatTarget | null) {
         // refusal keeps its usual explanation.
         const filesUsed =
           afterUnknown && f.delivery === "failed" && !!media?.length && err instanceof RpcError && err.code === "INVALID_REQUEST";
-        const failure: ChatMessage["failure"] = filesUsed
-          ? { retryable: false, clientReason: "files-used" }
-          : f.delivery === "failed"
-            ? { retryable: f.retryable, reason: f.reason, clientReason: f.clientReason, ...wait }
-            : "retryAt" in wait
-              ? { retryable: true, ...wait }
-              : undefined;
+        const failure: ChatMessage["failure"] = fileRefusal
+          ? { retryable: false, fileRefusal }
+          : filesUsed
+            ? { retryable: false, clientReason: "files-used" }
+            : f.delivery === "failed"
+              ? { retryable: f.retryable, refused: f.refused, clientReason: f.clientReason, ...wait }
+              : "retryAt" in wait
+                ? { retryable: true, ...wait }
+                : undefined;
         settleSend(from, id, { delivery: f.delivery, failure });
       } finally {
         sendsInFlight.delete(id);

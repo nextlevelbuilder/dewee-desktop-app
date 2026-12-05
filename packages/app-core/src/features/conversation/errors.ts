@@ -46,15 +46,17 @@ export function useFailureReason(): (error: unknown) => string | undefined {
  * ("unsupported") is the web BFF refusing a page older than itself before anything
  * reached the server.
  */
-const NOT_ACCEPTED: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
-  "signed-out",
-  "denied",
-  "not-member",
-  "not-found",
-  "unsupported",
-  "invalid",
-  "rate-limited",
-]);
+const NOT_ACCEPTED_KINDS = ["signed-out", "denied", "not-member", "not-found", "unsupported", "invalid", "rate-limited"] as const;
+const NOT_ACCEPTED: ReadonlySet<ErrorKind> = new Set<ErrorKind>(NOT_ACCEPTED_KINDS);
+const isNotAccepted = (kind: ErrorKind): kind is (typeof NOT_ACCEPTED_KINDS)[number] => NOT_ACCEPTED.has(kind);
+
+/**
+ * Why the server refused a chat turn, as this client explains it in the person's language:
+ * the refusal's kind, or "outdated" for the web BFF refusing a page older than itself
+ * (CLIENT_OUTDATED), whose next step is a reload. The server's own words are never kept,
+ * since they are usually English and may name internals.
+ */
+export type TurnRefusal = (typeof NOT_ACCEPTED_KINDS)[number] | "outdated";
 
 /**
  * A failed `chat.send`, read with the side-effect rules every lane shares
@@ -64,6 +66,7 @@ const NOT_ACCEPTED: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
  * that cannot say the message was not taken) may have been accepted, so it stays
  * "unknown" and must be reconciled against history before it is ever sent again.
  * `retryAfterMs` is the wait a rate limit asked for before the message is sent again.
+ * A refusal says why by `refused` (`TurnRefusal`) or this client's own `clientReason`.
  */
 export function sendFailure(
   error: unknown,
@@ -71,7 +74,7 @@ export function sendFailure(
 ): {
   delivery: "failed" | "unknown";
   retryable: boolean;
-  reason?: string;
+  refused?: TurnRefusal;
   clientReason?: ClientReason;
   retryAfterMs?: number;
 } {
@@ -82,9 +85,11 @@ export function sendFailure(
   // (the web relay never flags one retryable): nothing is sent again before it is over.
   const wait = c.kind === "rate-limited" && error instanceof RpcError ? error.retryAfterMs : undefined;
   const waited = wait === undefined ? {} : { retryAfterMs: wait };
-  if (connection === "connected" && !c.mayHaveRun && NOT_ACCEPTED.has(c.kind)) {
+  if (connection === "connected" && !c.mayHaveRun && isNotAccepted(c.kind)) {
+    // A refusal this client wrote is explained by its own reason; any other by its kind.
     const own = clientReasonOf(error);
-    return { delivery: "failed", retryable: c.retryable, reason: failureReason(error), ...(own ? { clientReason: own } : {}), ...waited };
+    const why = own ? { clientReason: own } : { refused: c.code === "CLIENT_OUTDATED" ? ("outdated" as const) : c.kind };
+    return { delivery: "failed", retryable: c.retryable, ...why, ...waited };
   }
   return { delivery: "unknown", retryable: true, ...waited };
 }

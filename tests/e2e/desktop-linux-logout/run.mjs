@@ -3,7 +3,10 @@
 // Runs inside its own session bus (see linux-logout-e2e.yml):
 //   dbus-run-session -- node run.mjs [--app /usr/bin/dewee-desktop] --out <dir>
 // with DISPLAY set to a running Xvfb for the app. The app is the built .deb, installed, so
-// its desktop file is where GNOME looks for it. For each session the test starts a
+// its desktop file is where GNOME looks for it; or, with --appimage, the built AppImage,
+// integrated the way AppImageLauncher does it: its desktop file copied into the user's
+// applications folder as `appimagekit_<md5 of its URI>-<name>.desktop`, with `Exec`
+// running the AppImage. For each session the test starts a
 // headless GNOME Shell (Wayland, virtual monitor, unsafe mode so it can be read over
 // D-Bus) and `gnome-session` with an empty session on the shell's display. It drives the
 // app's WebView through tauri-driver (W3C WebDriver, WebKitWebDriver underneath), reads the
@@ -13,7 +16,7 @@
 // Checks:
 //   1. Nothing unsent: the app holds nothing, and logouts are not inhibited.
 //   2. A draft: the app holds logouts with its sentence (flag 1, logout), under the id of
-//      its installed desktop file.
+//      its installed (or, for the AppImage, integrated) desktop file.
 //   3. The page reloads: the hold that page took is released.
 //   4. The draft is gone: nothing is held.
 //   5. A draft, then a logout: GNOME's log-out screen lists Dewee and its sentence and
@@ -21,29 +24,28 @@
 //      countdown runs out the session ends anyway (GNOME's own behaviour).
 //   6. A new session, nothing unsent, then a logout: the session ends at once.
 //
-// Usage: node run.mjs [--app <path>] [--out <dir>] [--driver tauri-driver]
+// Usage: node run.mjs [--app <path> | --appimage <path>] [--out <dir>] [--driver tauri-driver]
 
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { endsWithin, killGroups, startGroup, stopGroup, webdriver } from "./processes.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
   options: {
     app: { type: "string", default: "/usr/bin/dewee-desktop" },
+    appimage: { type: "string" },
     out: { type: "string", default: resolve(here, "out") },
     driver: { type: "string", default: "tauri-driver" },
   },
 });
 
-// The hold's app id is the installed desktop file's id: the bundle names that file after
-// the product name (src-tauri/src/end_session.rs, `desktop_id`).
 const config = JSON.parse(readFileSync(resolve(here, "../../../apps/desktop/src-tauri/tauri.conf.json"), "utf8"));
-const APP_ID = config.productName;
-const DESKTOP_FILE = `/usr/share/applications/${APP_ID}.desktop`;
 const DRAFT = "unsent draft from the linux runner";
 const REASONS = ["Dewee has 1 draft that would be lost.", "Dewee còn 1 bản nháp sẽ bị mất."];
 const DRIVER = "http://127.0.0.1:4444";
@@ -54,6 +56,11 @@ const SM = ["org.gnome.SessionManager", "/org/gnome/SessionManager"];
 // gnome-session's AUTOMATIC_ACTION_TIMEOUT; the shell's dialog counts it down.
 const GNOME_COUNTDOWN_MS = 60_000;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// Every teardown step is bounded: ending the WebDriver session at 30 s, and each process
+// group at about 13 s (5 s for its leader, 5 s for the rest, 2 s after KILL, 1 s to see the
+// leader exit). In CI the whole teardown takes well under a second. Past this limit
+// something unbounded is stuck: every group is killed, and the test reports it and fails.
+const TEARDOWN_LIMIT_MS = 3 * 60_000;
 
 mkdirSync(options.out, { recursive: true });
 // The desktop's own folders live outside --out: its runtime folder holds sockets, which
@@ -73,6 +80,40 @@ const desktopEnv = {
   DISPLAY: ":0",
   WAYLAND_DISPLAY: "wayland-0",
 };
+
+/**
+ * Integrates the AppImage as AppImageLauncher does: its own desktop file, copied into the
+ * user's applications folder (which the shell and the app share) under
+ * `appimagekit_<md5 of file://path>-<name>.desktop`, with `Exec` running the AppImage.
+ */
+function integrate(appimage) {
+  const extracted = mkdtempSync(join(tmpdir(), "dewee-appimage-"));
+  // Whole: the desktop file at its root is a link into usr/share/applications.
+  execFileSync(appimage, ["--appimage-extract"], { cwd: extracted, stdio: "ignore" });
+  const root = join(extracted, "squashfs-root");
+  const file = readdirSync(root).find((name) => name.endsWith(".desktop"));
+  if (!file) throw new Error(`${appimage} has no desktop file at its root`);
+  const id = `appimagekit_${createHash("md5").update(`file://${appimage}`).digest("hex")}-${file.slice(0, -".desktop".length)}`;
+  const text = readFileSync(join(root, file), "utf8")
+    .split("\n")
+    .filter((line) => !line.startsWith("TryExec="))
+    .map((line) => (line.startsWith("Exec=") ? `Exec="${appimage}" %U` : line))
+    .join("\n");
+  mkdirSync(join(data, "applications"), { recursive: true });
+  const desktopFile = join(data, "applications", `${id}.desktop`);
+  writeFileSync(desktopFile, text);
+  return { APP: appimage, APP_ID: id, DESKTOP_FILE: desktopFile };
+}
+
+// The app, and the desktop file GNOME finds it by: the hold's app id is that file's id
+// (src-tauri/src/end_session.rs, `desktop_id`). The .deb installs it under the product name.
+const { APP, APP_ID, DESKTOP_FILE } = options.appimage
+  ? integrate(realpathSync(options.appimage))
+  : {
+      APP: options.app,
+      APP_ID: config.productName,
+      DESKTOP_FILE: `/usr/share/applications/${config.productName}.desktop`,
+    };
 
 const results = [];
 function check(name, ok, detail) {
@@ -111,9 +152,23 @@ const ours = () => inhibitors().filter((inhibitor) => inhibitor.app === APP_ID);
 const inhibited = () => sm("org.gnome.SessionManager.IsInhibited", SM[1], "1") === "(true,)";
 const owned = (name) => call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", name).includes("true");
 
-/** The text the shell shows: every label on screen, in order. */
-function shellLabels() {
+/**
+ * The text the shell shows: every label on screen, in order. A read that fails (the stage
+ * changing under it) is tried again.
+ */
+async function shellLabels() {
+  let labels;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    labels = readShellLabels();
+    if (!labels[0]?.startsWith?.("could not read the shell")) return labels;
+    await sleep(1000);
+  }
+  return labels;
+}
+
+function readShellLabels() {
   const file = join(options.out, "shell-labels.json");
+  rmSync(file, { force: true });
   const script = `const St = imports.gi.St; const out = [];
     const walk = (a) => { if (a instanceof St.Label && a.is_mapped() && a.text) out.push(a.text); for (const c of a.get_children()) walk(c); };
     walk(global.stage);
@@ -137,12 +192,13 @@ function shellScreenshot(name) {
   );
 }
 
-function started(child, name) {
-  const log = [];
-  child.stdout.on("data", (chunk) => log.push(chunk));
-  child.stderr.on("data", (chunk) => log.push(chunk));
-  child.ended = new Promise((done) => child.on("exit", (code, signal) => done(signal ?? code)));
-  child.saveLog = () => writeFileSync(join(options.out, `${name}.log`), Buffer.concat(log));
+/** Every GNOME process group the test started, so the teardown can stop what is left. */
+const groups = [];
+
+function started(command, args, name) {
+  const child = startGroup(command, args, { env: desktopEnv });
+  child.saveLog = () => writeFileSync(join(options.out, `${name}.log`), child.output());
+  groups.push(child);
   return child;
 }
 
@@ -157,13 +213,7 @@ async function waitFor(test, ms = 10_000) {
 
 /** A headless GNOME Shell, kept for both sessions. */
 async function startShell() {
-  const shell = started(
-    spawn("gnome-shell", ["--wayland", "--headless", "--unsafe-mode", "--virtual-monitor", "1280x800"], {
-      env: desktopEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
-    "gnome-shell",
-  );
+  const shell = started("gnome-shell", ["--wayland", "--headless", "--unsafe-mode", "--virtual-monitor", "1280x800"], "gnome-shell");
   if (!(await waitFor(() => owned("org.gnome.Shell"), 30_000))) throw new Error("gnome-shell did not start");
   await sleep(3000);
   return shell;
@@ -171,44 +221,27 @@ async function startShell() {
 
 /** gnome-session on the shell's display. */
 async function startSession(name) {
-  const session = started(
-    spawn("gnome-session", ["--session=dewee-test", "--builtin", "--disable-acceleration-check"], {
-      env: desktopEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
-    `gnome-session-${name}`,
-  );
+  const session = started("gnome-session", ["--session=dewee-test", "--builtin", "--disable-acceleration-check"], `gnome-session-${name}`);
   if (!(await waitFor(() => owned(SM[0]), 20_000))) throw new Error("gnome-session did not take its bus name");
   return session;
 }
 
-async function ended(child, ms) {
-  const result = await Promise.race([child.ended, sleep(ms).then(() => "running")]);
-  return result !== "running";
-}
+const ended = endsWithin;
 
+/** Stops a process and the helpers it started, and keeps its log. */
 async function stop(child) {
-  if (child.exitCode === null && child.signalCode === null) child.kill();
-  await ended(child, 5000);
+  const how = await stopGroup(child);
   child.saveLog();
+  return how;
 }
 
 // --- The app, over WebDriver.
 
-async function wd(method, path, body) {
-  const response = await fetch(`${DRIVER}${path}`, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const json = await response.json();
-  if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json.value)}`);
-  return json.value;
-}
+const wd = (method, path, body, ms) => webdriver(DRIVER, method, path, body, ms);
 
 async function launch() {
   const { sessionId } = await wd("POST", "/session", {
-    capabilities: { alwaysMatch: { "tauri:options": { application: options.app } } },
+    capabilities: { alwaysMatch: { "tauri:options": { application: APP } } },
   });
   const base = `/session/${sessionId}`;
   const find = async (xpath, ms = 60_000) => {
@@ -258,8 +291,17 @@ async function launch() {
       const png = await wd("GET", `${base}/screenshot`).catch(() => null);
       if (png) writeFileSync(join(options.out, `${name}.png`), Buffer.from(png, "base64"));
     },
+    /**
+     * Ends the WebDriver session and says how that went. It is not a check: by now the app's
+     * GNOME session may have ended, and the driver may answer at once, fail, or not answer.
+     */
     async quit() {
-      await wd("DELETE", base).catch(() => {});
+      try {
+        await wd("DELETE", base, undefined, 30_000);
+        return "ok";
+      } catch (error) {
+        return error.name === "TimeoutError" ? "no answer within 30 s" : `failed: ${error.message}`;
+      }
     },
   };
   return app;
@@ -267,7 +309,9 @@ async function launch() {
 
 function running() {
   try {
-    execFileSync("pgrep", ["-f", options.app]);
+    // Anchored at the start of the command line: the test's own command line names the app
+    // too (`--app <path>`), and must not count.
+    execFileSync("pgrep", ["-f", `^${APP.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`]);
     return true;
   } catch {
     return false;
@@ -275,16 +319,24 @@ function running() {
 }
 
 async function main() {
-  if (!existsSync(DESKTOP_FILE)) throw new Error(`${DESKTOP_FILE} is not installed; install the built .deb first`);
-  const driverLog = [];
-  const driver = spawn(options.driver, [], { stdio: ["ignore", "pipe", "pipe"] });
-  driver.stdout.on("data", (chunk) => driverLog.push(chunk));
-  driver.stderr.on("data", (chunk) => driverLog.push(chunk));
-  let shell;
+  if (!existsSync(DESKTOP_FILE)) {
+    throw new Error(
+      options.appimage
+        ? `${DESKTOP_FILE} was not written; integrating the AppImage failed`
+        : `${DESKTOP_FILE} is not installed; install the built .deb first`,
+    );
+  }
+  // The app shares the shell's data folder, as on a desktop: an integrated AppImage's
+  // desktop file is there.
+  // tauri-driver starts WebKitWebDriver, which starts the app: one group to stop.
+  const driver = startGroup(options.driver, [], { env: { ...process.env, XDG_DATA_HOME: data } });
+  // The app's current WebDriver session; the teardown ends it first.
+  let app;
   try {
-    shell = await startShell();
+    // The shell is in `groups`; the teardown stops it last.
+    await startShell();
     for (let i = 0; i < 40; i += 1) {
-      const up = await fetch(`${DRIVER}/status`).then(
+      const up = await fetch(`${DRIVER}/status`, { signal: AbortSignal.timeout(2000) }).then(
         (r) => r.ok,
         () => false,
       );
@@ -294,7 +346,7 @@ async function main() {
 
     // Session A: checks 1 to 5.
     let session = await startSession("held");
-    let app = await launch();
+    app = await launch();
     await app.openChat();
     await sleep(2000);
     check("1. nothing unsent: the app holds nothing back", ours().length === 0 && !inhibited(), JSON.stringify(inhibitors()));
@@ -333,7 +385,7 @@ async function main() {
     await waitFor(() => ours().length > 0);
     const logout = sm("org.gnome.SessionManager.Logout", SM[1], "1");
     await sleep(5000);
-    const labels = shellLabels();
+    const labels = await shellLabels();
     shellScreenshot("gnome-logout-dialog");
     const listed = labels.includes(config.productName) && labels.some((label) => REASONS.includes(label));
     const countdown = labels.some((label) => /60 seconds/.test(label));
@@ -345,7 +397,7 @@ async function main() {
       listed && countdown && waitedA && keptDraft && endedA,
       `logout ${logout}; shell shows ${JSON.stringify(labels)}; waited ${waitedA}; draft kept ${keptDraft}; ended after the countdown ${endedA}`,
     );
-    await app.quit();
+    console.log(`session A: end the app's WebDriver session: ${await app.quit()}`);
     await stop(session);
 
     // Session B: check 6.
@@ -361,18 +413,58 @@ async function main() {
       endedB && before.length === 0,
       `logout ${logoutB}; inhibitors before ${JSON.stringify(before)}; session ${endedB ? "ended" : "running"}`,
     );
-    await app.quit();
-    await stop(session);
   } finally {
-    driver.kill();
-    if (shell) await stop(shell);
-    writeFileSync(join(options.out, "tauri-driver.log"), Buffer.concat(driverLog));
+    // The results first: nothing after this can lose them.
     writeFileSync(join(options.out, "results.json"), JSON.stringify(results, null, 2));
+    const watchdog = setTimeout(() => {
+      console.log(`::error::the teardown stalled at "${current}"; open: ${JSON.stringify(openBeyondStdio())}`);
+      // Nothing may outlive the test into the job's next steps: the driver, the app, GNOME.
+      killGroups([driver, ...groups]);
+      process.exit(1);
+    }, TEARDOWN_LIMIT_MS);
+    watchdog.unref();
+    if (app) await step("end the app's WebDriver session", () => app.quit());
+    await step("stop tauri-driver, WebKitWebDriver and the app", () => stopGroup(driver));
+    writeFileSync(join(options.out, "tauri-driver.log"), driver.output());
+    // The sessions (the second one, and any a failed check left running), then the shell.
+    for (const child of groups.reverse()) await step(`stop ${child.spawnargs[0]} (pid ${child.pid})`, () => stop(child));
+    clearTimeout(watchdog);
   }
-  if (results.length !== 6 || results.some((r) => !r.ok)) process.exit(1);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+let current = "the checks";
+/** Runs one teardown step and logs how long it took, so a slow step names itself. */
+async function step(name, run) {
+  current = name;
+  const started = Date.now();
+  const how = await run();
+  console.log(`teardown: ${name}: ${((Date.now() - started) / 1000).toFixed(1)} s${typeof how === "string" ? `, ${how}` : ""}`);
+}
+
+/** 0 when all six checks ran and passed. (A teardown past its limit exits 1 instead.) */
+const verdict = () => (results.length === 6 && results.every((r) => r.ok) ? 0 : 1);
+
+/** What is still open, less this process's own stdout and stderr (never a reason to wait). */
+function openBeyondStdio() {
+  const open = process.getActiveResourcesInfo();
+  for (const stream of [process.stdout, process.stderr]) {
+    const kind = stream._handle?.constructor?.name;
+    const at = kind ? open.indexOf(`${kind}Wrap`) : -1;
+    if (at >= 0) open.splice(at, 1);
+  }
+  return open;
+}
+
+// The exit is explicit: nothing still open (a pipe, a socket, a timer) may keep the job
+// waiting once the checks are done. Anything left is named first.
+main().then(
+  () => {
+    const open = openBeyondStdio();
+    if (open.length > 0) console.log(`teardown: still open at exit: ${open.join(", ")}`);
+    process.exit(verdict());
+  },
+  (error) => {
+    console.error(error);
+    process.exit(1);
+  },
+);

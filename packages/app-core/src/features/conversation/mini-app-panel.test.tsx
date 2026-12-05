@@ -55,6 +55,14 @@ describe("mini-app bottom sheet", () => {
     expect(sheet.contains(document.activeElement)).toBe(true);
   });
 
+  it("names Escape as the close key, in the spec's key name and the shared label", () => {
+    renderSheet();
+    const sheet = screen.getByRole("dialog", { name: "Wiki" });
+    const close = within(sheet).getByRole("button", { name: "Close app (Esc)" });
+    expect(close.getAttribute("aria-keyshortcuts")).toBe("Escape");
+    expect(close.getAttribute("title")).toBe("Close app (Esc)");
+  });
+
   it("returns focus to what opened it when it closes", () => {
     const opener = document.createElement("button");
     document.body.append(opener);

@@ -708,16 +708,21 @@ describe("transport", () => {
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
   });
 
-  it("reads a refused file type as final, passing on only a text reason", () => {
-    const refused = toRpcError(415, {
-      error: { code: "media_type_refused", message: "no", details: { reason: "Executables are not allowed", mime: "x" } },
-    });
-    expect(refused).toMatchObject({ code: "INVALID_REQUEST", retryable: false });
-    expect(refused.details).toEqual({ relayCode: "media_type_refused", reason: "Executables are not allowed" });
-    // No reason, or one that is not text: the code alone.
-    expect(toRpcError(415, { error: { code: "media_type_refused", details: { reason: 7 } } }).details).toEqual({
-      relayCode: "media_type_refused",
-    });
+  it("reads a refused file type as final, passing on only a known reason code", () => {
+    for (const reason of ["type_not_allowed", "declared_type_mismatch", "content_mismatch", "macro_content", "text_encoding_unsupported"]) {
+      const refused = toRpcError(415, { error: { code: "media_type_refused", message: "no", details: { reason, mime: "x" } } });
+      expect(refused.code, reason).toBe("INVALID_REQUEST");
+      // The explicit flag, not the coerced `retryable`, which is false for any error without one.
+      expect(refused.retryableFlag, reason).toBe(false);
+      expect(refused.details, reason).toEqual({ relayCode: "media_type_refused", reason });
+    }
+    // No reason, an unknown code, free text or not text: the code alone, still final.
+    for (const details of [undefined, {}, { reason: 7 }, { reason: "archive_nested" }, { reason: "Executables are not allowed" }]) {
+      const refused = toRpcError(415, { error: { code: "media_type_refused", details } });
+      expect(refused.code, JSON.stringify(details)).toBe("INVALID_REQUEST");
+      expect(refused.retryableFlag, JSON.stringify(details)).toBe(false);
+      expect(refused.details, JSON.stringify(details)).toEqual({ relayCode: "media_type_refused" });
+    }
     expect(toRpcError(400, { error: { code: "invalid_request", details: "x" } }).details).toEqual({ relayCode: "invalid_request" });
   });
 

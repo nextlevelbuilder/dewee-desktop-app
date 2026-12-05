@@ -87,7 +87,7 @@ const CODE_MAP: Record<string, string> = {
   sign_in_unavailable: "UNAVAILABLE",
   invalid_request: "INVALID_REQUEST",
   unsupported_media_type: "INVALID_REQUEST",
-  // The server does not take this kind of file (`details.reason` may say why).
+  // The server does not take this kind of file (`details.reason` says why, as a code).
   media_type_refused: "INVALID_REQUEST",
   request_too_large: "REQUEST_TOO_LARGE",
   method_not_allowed: "METHOD_NOT_FOUND",
@@ -111,6 +111,19 @@ const PERMANENTLY_OFF = new Set([
 export const MIN_RETRY_AFTER_MS = 1_000;
 export const MAX_RETRY_AFTER_MS = 300_000;
 
+/**
+ * The codes a refused file type gives as `details.reason`; anything else is not passed on.
+ * Keep in step with `MEDIA_REFUSAL_REASONS` in the desktop host (apps/desktop/src-tauri/src/auth/api.rs)
+ * and `TYPE_REFUSALS` in app-core (packages/app-core/src/features/conversation/use-attachments.ts).
+ */
+const MEDIA_REFUSAL_REASONS: ReadonlySet<string> = new Set([
+  "type_not_allowed",
+  "declared_type_mismatch",
+  "content_mismatch",
+  "macro_content",
+  "text_encoding_unsupported",
+]);
+
 const boundedWait = (ms: number) => Math.min(Math.max(ms, MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);
 
 /**
@@ -122,8 +135,9 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const e = isRec(body) && isRec(body.error) ? body.error : {};
   const relayCode = str(e.code) ?? "";
   const message = str(e.message) ?? "";
-  // Only a text reason is passed on; the screen decides whether it is fit to show.
-  const reason = isRec(e.details) ? str(e.details.reason) : undefined;
+  // Only a known refusal code is passed on, never the server's text.
+  const given = isRec(e.details) ? str(e.details.reason) : undefined;
+  const reason = given !== undefined && MEDIA_REFUSAL_REASONS.has(given) ? given : undefined;
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
       ? boundedWait(e.retry_after_seconds * 1000)
