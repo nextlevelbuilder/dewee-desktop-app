@@ -8,7 +8,7 @@ use dewee_device_broker::{
     decide, execute_guarded, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
     ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
 };
-use dewee_device_protocol::{params_digest, CommandEnvelope, FailureCode, TargetId};
+use dewee_device_protocol::{params_digest, Access, CommandEnvelope, FailureCode, TargetId};
 use std::cell::{Ref, RefCell};
 
 /// The three conditions that must all hold before any provider is used. The host derives
@@ -97,7 +97,8 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
 /// [`ControlSession::run`] is the only way to reach the provider. In order, it checks:
 /// that the device lane and the command's session, agent and resource lanes are running
 /// (admitting the command on them); enablement; the action table and the command's mode (a control action needs control
-/// access in the foreground); that the provider supports the action; takeover; the
+/// access in the foreground); that the provider supports the action; that no other control
+/// command is in flight on the installation (else the retryable `busy`); takeover; the
 /// provider's preflight (permissions, lock screen, secure input, permission prompts); that
 /// a pointer action's capture is live and its points lie in it; local policy with the
 /// stricter of the Gateway's risk and the local floor, over the digest of the command's
@@ -189,6 +190,12 @@ impl<P: DesktopProvider> ControlSession<P> {
         if !provider.info().actions.contains(&action.name()) {
             return Err(FailureCode::UnsupportedEnvironment.into());
         }
+        // One control command in flight per installation, held until after the effect.
+        // Taken before policy, so a busy refusal uses up no approval.
+        let _control = match action.access() {
+            Access::Control => Some(store.control_slot().begin(&cmd.command_id)?),
+            Access::Observe => None,
+        };
         if action.uses_input() {
             self.check_takeover(store, now)?;
         }

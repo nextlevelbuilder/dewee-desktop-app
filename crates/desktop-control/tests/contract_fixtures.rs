@@ -2,8 +2,10 @@
 //! envelope, action table and mode check. Execute-time refusals are checked in the broker
 //! crate.
 
-use dewee_desktop_control::{parse_desktop_command, DesktopAction};
-use dewee_device_protocol::{parse_command, FailureCode};
+use dewee_desktop_control::{
+    parse_desktop_command, parse_grant_create, CaptureRegistry, CaptureTransform, DesktopAction,
+};
+use dewee_device_protocol::{parse_command, FailureCode, ResourceRef};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,63 @@ fn every_parse_refusal_fixture_is_refused_with_its_code() {
             "{fixture}"
         );
     }
-    // Unknown action, pointer without a capture, control action under observe.
-    assert_eq!(through_the_table, 3);
+    // Unknown action, pointer without a capture, control action under observe, a
+    // malformed region and malformed drag points.
+    assert_eq!(through_the_table, 5);
+}
+
+#[test]
+fn every_grant_request_fixture_parses_or_is_refused_with_its_code() {
+    let valid = names("request.computer.grant.create", ".json");
+    assert_eq!(valid.len(), 2, "{valid:?}");
+    for name in &valid {
+        let g = parse_grant_create(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!g.consent_id.is_empty(), "{name}");
+    }
+    let sidecars = names("invalid.request.computer.grant.create.", ".expect.json");
+    assert_eq!(sidecars.len(), 4, "{sidecars:?}");
+    for sidecar in &sidecars {
+        let expect: Value = serde_json::from_slice(&read(sidecar)).unwrap();
+        assert_eq!(expect["refused_at"], "parse", "{sidecar}");
+        let fixture = expect["fixture"].as_str().expect("fixture name");
+        let want: FailureCode =
+            serde_json::from_value(expect["code"].clone()).expect("contract code");
+        assert_eq!(
+            parse_grant_create(&read(fixture)).map(|_| ()),
+            Err(want),
+            "{fixture}"
+        );
+    }
+}
+
+/// A pointer action's capture must have been taken inside the resource the command acts
+/// on: a live capture taken under another app is refused with the sidecar's code.
+#[test]
+fn a_capture_taken_under_another_app_is_refused_with_its_code() {
+    let name = "refused.command.capture_outside_resource.json";
+    let expect: Value =
+        serde_json::from_slice(&read(&name.replace(".json", ".expect.json"))).unwrap();
+    assert_eq!(expect["refused_at"], "execute");
+    let (cmd, action) = parse_desktop_command(&read(name)).unwrap();
+    let (_, points) = action.capture_points().expect("a pointer action");
+    let captured_app = expect["given"]["captures"][0]["app_id"].as_str().unwrap();
+    let mut captures = CaptureRegistry::new();
+    let transform = CaptureTransform {
+        display: None,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        scale: 1.0,
+        width: 1000,
+        height: 1000,
+    };
+    let now = cmd.issued_at_ms;
+    let other = ResourceRef::new(format!("app:{captured_app}")).unwrap();
+    let id = captures.record(other, transform.clone(), now, 0);
+    let err = captures
+        .map(&id, &cmd.resource, &points, now, 0)
+        .unwrap_err();
+    assert_eq!(err.code().as_str(), expect["code"]);
+    // The same capture taken under the command's own resource maps.
+    let own = captures.record(cmd.resource.clone(), transform, now, 0);
+    assert!(captures.map(&own, &cmd.resource, &points, now, 0).is_ok());
 }

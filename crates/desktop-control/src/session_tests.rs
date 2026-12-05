@@ -555,7 +555,8 @@ fn control_needs_control_access_in_the_foreground() {
         &command("g-control", observe(), "pointer.click", args.clone()),
     );
     assert_eq!(r, Err(RunError::Refused(FailureCode::WrongMode)));
-    // Background control is never escalated to the foreground.
+    // Version 1 issues foreground commands only: a background one is malformed, and is
+    // never escalated to the foreground.
     let background = Mode {
         access: Access::Control,
         presence: Presence::Background,
@@ -564,7 +565,7 @@ fn control_needs_control_access_in_the_foreground() {
         &mut s,
         &command("g-control", background, "pointer.click", args),
     );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::WrongMode)));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::InvalidCommand)));
     assert_eq!(s.provider().performed, ["screen.capture"]);
 }
 
@@ -1270,4 +1271,46 @@ fn a_capture_of_the_desktop_cannot_aim_a_click_granted_on_one_app() {
         Err(RunError::Refused(FailureCode::WrongResource))
     );
     assert_eq!(s.provider().performed, ["screen.capture"]);
+}
+
+#[test]
+fn a_second_control_command_in_flight_is_busy_and_uses_nothing_up() {
+    let env = Env::new();
+    let mut s = session();
+    let in_flight = CommandId::new("cmd-0").unwrap();
+    let held = env.store.control_slot().begin(&in_flight).unwrap();
+    let r = env.run(&mut s, &key(&["ctrl", "s"]));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::Busy)));
+    assert!(s.provider().performed.is_empty());
+    // Observe commands overlap with it.
+    let list = command("g-observe", observe(), "displays.list", json!({}));
+    assert!(env.run(&mut s, &list).is_ok());
+    drop(held);
+    // Retried later, under the same rules, it runs and frees the slot after the effect.
+    env.run(&mut s, &key(&["ctrl", "s"])).unwrap();
+    assert_eq!(env.store.control_slot().holder(), None);
+}
+
+#[test]
+fn a_stop_after_admission_prevents_the_effect_and_releases_held_input() {
+    let cmd = key(&["ctrl", "s"]);
+    let lanes: [fn(&GrantStore, &CommandEnvelope) -> std::sync::Arc<dewee_device_broker::StopLane>;
+        4] = [
+        |st, _| st.device_lane().clone(),
+        |st, c| st.session_lane(&c.session_id).unwrap().clone(),
+        |st, c| st.agent_lane(&c.agent_id).unwrap().clone(),
+        |st, c| st.resource_lane(&c.resource).unwrap().clone(),
+    ];
+    for lane in lanes {
+        let env = Env::new();
+        let mut s = session();
+        s.provider_mut_for_tests().stop_during_preflight = Some(lane(&env.store, &cmd));
+        assert_eq!(
+            env.run(&mut s, &cmd),
+            Err(RunError::Refused(FailureCode::Stopped))
+        );
+        assert!(s.provider().performed.is_empty());
+        assert_eq!(s.provider().releases, 1);
+        assert_eq!(env.store.control_slot().holder(), None);
+    }
 }

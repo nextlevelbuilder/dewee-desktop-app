@@ -1,7 +1,7 @@
 {
   "contract": "dewee-computer-use-device",
   "v": 1,
-  "adr": "docs/adr/adr-038-computer-use-device-protocol.md",
+  "adr": "docs/adr/adr-039-computer-use-device-protocol.md",
   "files": [
     {
       "file": "command.apps.focus.json",
@@ -88,6 +88,14 @@
       "sha256": "4a600026073c3ed80a26214aed226c5a69a3eb48895734035c09b0bb2e7c2f81"
     },
     {
+      "file": "device.result.failed.busy.json",
+      "sha256": "d0ddb4bf838725a63c354965e327c94337fd96a422134b19e83638d1f2210589"
+    },
+    {
+      "file": "device.result.failed.cancelled.json",
+      "sha256": "48173d2c441d46ab861a768088a2a370a6264d4e5be5335336dc31fad231e66b"
+    },
+    {
       "file": "device.result.failed.os_permission_missing.json",
       "sha256": "b5fe140eeb0acb5879e98ace3568c97fc780124243eadf21536bf78e579a0f4e"
     },
@@ -125,7 +133,23 @@
     },
     {
       "file": "failure-codes.json",
-      "sha256": "590301d35db7bc762428e7dc2f18439cf7ec8f21cec03a801c412e094e65f7da"
+      "sha256": "d4452d15334a254e907f2cdae0ba2221a77c0f668a01e42645f05d1d7fea0446"
+    },
+    {
+      "file": "invalid.command.capture_region.expect.json",
+      "sha256": "8ab1b3d58be86bba0b183eafa85fd86e2e69708ba47e08347b0c083ebc4fa56a"
+    },
+    {
+      "file": "invalid.command.capture_region.json",
+      "sha256": "96855a18ecc8d9cfda07172782a4d3d595cf570dcfea82369f21f3882febd15a"
+    },
+    {
+      "file": "invalid.command.case_variant_member.expect.json",
+      "sha256": "65c874b8140a08cf2379aad6ee75f5588397abf577b5e13a3db1d71cde7511f2"
+    },
+    {
+      "file": "invalid.command.case_variant_member.json",
+      "sha256": "ac0eda58bf28b4dba58d297fd3b457d113ecef8bc3d3d999d33978f1087724b6"
     },
     {
       "file": "invalid.command.control_action_under_observe.expect.json",
@@ -144,6 +168,30 @@
       "sha256": "be769d34a32ae026c79b970813b96afa03d463354d212659613fb57bc521936d"
     },
     {
+      "file": "invalid.command.drag_points.expect.json",
+      "sha256": "8c834af59605b121889fb1a992526f2dc336cab5ce09af19db6e93cfc7c0c318"
+    },
+    {
+      "file": "invalid.command.drag_points.json",
+      "sha256": "6ed03a0c5adc8d1ae5e2484a4fc6dd16330116725abf8dfc36c62578d9e51d41"
+    },
+    {
+      "file": "invalid.command.duplicate_arg.expect.json",
+      "sha256": "c461cbf55db73711d5a06405b5fe94d683bd4d3d520e47a99754ad3edccb2c61"
+    },
+    {
+      "file": "invalid.command.duplicate_arg.json",
+      "sha256": "0d3cc3037a0fcfea239dfbeb578ad88e1ba73c1ebf7ea92635e8364e04fe68df"
+    },
+    {
+      "file": "invalid.command.duplicate_member.expect.json",
+      "sha256": "b579f402e6083acd360762e260c5988131a3aa1ae67f485e8b6b22b623dcb961"
+    },
+    {
+      "file": "invalid.command.duplicate_member.json",
+      "sha256": "796ff6e48fdf85198a2955258ace16250e8f455e9a00fa7521e4a0f3729a552b"
+    },
+    {
       "file": "invalid.command.pointer_without_capture.expect.json",
       "sha256": "f2b50dd14353b7f7ff708ac7f1b241c7c19e7a2d18a66f609373a9c8e80ab8f7"
     },
@@ -160,6 +208,14 @@
       "sha256": "c235675dc6dbb5670377589020712cb77cc94ccaff0a4b1de63ae6dc983cafcd"
     },
     {
+      "file": "invalid.command.unpaired_surrogate.expect.json",
+      "sha256": "6d548332c65b310edb3ee9820f6b3e0c5450ec48170a11a37cdd0e56811a1639"
+    },
+    {
+      "file": "invalid.command.unpaired_surrogate.json",
+      "sha256": "dbe16e2a173d508deacd6d64c7dff3f2b7a7ab97c2225dca155ac8aa6faae580"
+    },
+    {
       "file": "invalid.command.unsupported_version.expect.json",
       "sha256": "bad4ec03c047076c50a6d173cc3d2d4cc986c70e32a1bb20cc70f603866dcdec"
     },
@@ -173,7 +229,35 @@
     },
     {
       "file": "invalid.request.computer.grant.create.clipboard_mixed.json",
-      "sha256": "5bc4df4a15180aaeea8f6c5c6864246e11d10d9fee59d5a25c5d4f12c2db673b"
+      "sha256": "a1d67f317fa1f4926ed0dfec46fdea2c3fe5a4c798b162f346d866743cb1d1ed"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.consent_missing.expect.json",
+      "sha256": "dd3c0d151b5d807a777c91073c6141ae7475565e8302da48014f8efc86274d51"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.consent_missing.json",
+      "sha256": "b559db27d68b47879c6a4dfcca69da35d19b3e45df993a7af2e5cbc1b0225015"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.consent_oversized.expect.json",
+      "sha256": "4857d100cb9e641252824853b607173be41d15e85aa333e839a9d4f09cefb87b"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.consent_oversized.json",
+      "sha256": "3ea35bbcbdd1958bba318490ef76e11260d1d2c934a865a9ea3979c994c811bc"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.desktop_other_device.expect.json",
+      "sha256": "f8aacf8070b1824788ae966a2c26717553c8eac4a3e44df15a1a8029830a76bf"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.desktop_other_device.json",
+      "sha256": "545a7050687a8cc9e4bde4b1b12939a8cb8a1570518c66a7ac0c94d88d80d408"
+    },
+    {
+      "file": "proof.computer.device.attach.json",
+      "sha256": "d2c9ea2753a58a800b60d532638584428ea850b9789e4fb679e8880f536b160e"
     },
     {
       "file": "refused.command.approval_mismatch.expect.json",
@@ -182,6 +266,22 @@
     {
       "file": "refused.command.approval_mismatch.json",
       "sha256": "e63d825c2065b2cfd9726480652878a19d38783ce3d5649ef69c4dcac09cfa24"
+    },
+    {
+      "file": "refused.command.busy.expect.json",
+      "sha256": "19755bc17d727b1068f5f8226da2059a2824eab65c4ee861aa3831849ff26cbd"
+    },
+    {
+      "file": "refused.command.busy.json",
+      "sha256": "8c889e1b556f5898e35bcb1fb6929abb6cd1de7c6664dabd60b7fa88fbb9f617"
+    },
+    {
+      "file": "refused.command.capture_outside_resource.expect.json",
+      "sha256": "f4347eab7c37668b7635b98c499d4673b36ab72f4ac0e0d3637767e8ce637937"
+    },
+    {
+      "file": "refused.command.capture_outside_resource.json",
+      "sha256": "e3105d6d079863a2bb2eac4976a52c6d81c97831dea8168d97fb9bbcee438160"
     },
     {
       "file": "refused.command.target_outside_resource.expect.json",
@@ -205,11 +305,11 @@
     },
     {
       "file": "request.computer.grant.create.clipboard.json",
-      "sha256": "1b24909cf103e2e38012ff307700f018ac826bd3df8a884e5db139b096ec0fe8"
+      "sha256": "16dbfb42d94217b56db0e7ddefb10795398e978d4eb7b088cc161f11df944807"
     },
     {
       "file": "request.computer.grant.create.json",
-      "sha256": "b559db27d68b47879c6a4dfcca69da35d19b3e45df993a7af2e5cbc1b0225015"
+      "sha256": "806d4dcf2dbfb6cfe5694dfd1a1f9ce52371110e1b4aee71b4419585fe9b45c2"
     }
   ]
 }

@@ -9,9 +9,10 @@ use crate::provider::{
     ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, Frame, ProviderError,
     ProviderInfo, TakeoverSupport, WindowInfo,
 };
-use dewee_device_broker::{Resolved, TargetState};
+use dewee_device_broker::{Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Something the fake is holding down.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,6 +59,9 @@ pub struct FakeProvider {
     pub takeover: TakeoverSupport,
     /// Display-configuration generation it reports; tests bump it to change displays.
     pub display_generation: u64,
+    /// When set, the next `preflight` stops this lane, once: a stop that lands after the
+    /// command was admitted and before its effect.
+    pub stop_during_preflight: Option<Arc<StopLane>>,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -142,6 +146,7 @@ impl Default for FakeProvider {
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
             display_generation: 0,
+            stop_during_preflight: None,
         }
     }
 }
@@ -287,6 +292,9 @@ impl DesktopProvider for FakeProvider {
     }
 
     fn preflight(&mut self, _action: &DesktopAction) -> Result<(), ProviderError> {
+        if let Some(lane) = self.stop_during_preflight.take() {
+            lane.stop();
+        }
         self.preflight_error.take().map_or(Ok(()), Err)
     }
 

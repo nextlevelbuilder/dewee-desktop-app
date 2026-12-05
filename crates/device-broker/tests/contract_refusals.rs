@@ -6,7 +6,7 @@ use dewee_device_broker::{
     PolicyLayer, PolicyRequest, ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
 };
 use dewee_device_protocol::{
-    params_digest, parse_command, ActionName, CommandEnvelope, FailureCode, TargetId,
+    params_digest, parse_command, ActionName, CommandEnvelope, CommandId, FailureCode, TargetId,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -162,4 +162,25 @@ fn an_approval_for_other_args_is_refused_at_execute() {
     // Approved for these exact args, it runs.
     cmd.approval.as_mut().unwrap().params_digest = params_digest(&cmd.args);
     assert_eq!(run(&store, &screen, &cmd, &ctx), Ok(()));
+}
+
+#[test]
+fn a_control_command_while_another_is_in_flight_is_busy() {
+    let name = "refused.command.busy.json";
+    let want = execute_refusal(name);
+    let expect: Value = serde_json::from_slice(&read("refused.command.busy.expect.json")).unwrap();
+    assert_eq!(expect["retryable"], true);
+    let cmd = parse_command(&read(name)).unwrap();
+    let in_flight = &expect["given"]["in_flight"][0];
+    assert_eq!(in_flight["access"], "control");
+    let other = CommandId::new(in_flight["command_id"].as_str().unwrap()).unwrap();
+    let screen = Desktop(Resolved::Screen);
+    let (store, _ctx) = granted(&cmd, &screen);
+    let held = store.control_slot().begin(&other).unwrap();
+    let code = store.control_slot().begin(&cmd.command_id).unwrap_err();
+    assert_eq!(code, FailureCode::Busy);
+    assert_eq!(code.as_str(), want);
+    assert!(code.is_retryable());
+    drop(held);
+    assert!(store.control_slot().begin(&cmd.command_id).is_ok());
 }

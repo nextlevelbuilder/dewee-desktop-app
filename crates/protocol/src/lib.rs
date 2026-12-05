@@ -14,12 +14,14 @@
 //! This crate performs no I/O, holds no credentials and never observes or controls a
 //! desktop.
 
+mod attach;
 mod digest;
 mod envelope;
 mod failure;
 mod ids;
 mod receipts;
 
+pub use attach::{attach_message, is_valid_nonce, ATTACH_DOMAIN, CHALLENGE_TTL_MS, KEY_PREFIX};
 pub use digest::{canonical_params, params_digest};
 pub use envelope::{
     parse_command, parse_device_message, Access, Ack, CommandApproval, CommandEnvelope,

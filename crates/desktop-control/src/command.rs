@@ -1,16 +1,21 @@
 //! The full parse of a desktop command: the envelope, the action table and the mode check.
 
-use crate::action::DesktopAction;
-use dewee_device_protocol::{parse_command, Access, CommandEnvelope, FailureCode, Presence};
+use crate::action::{AppId, DesktopAction, DisplayId, WindowId};
+use dewee_device_protocol::{
+    parse_command, Access, CommandEnvelope, FailureCode, Presence, ResourceRef, TargetId,
+};
 
 /// Checks a parsed envelope against the action table and its mode, with the contract's
-/// codes:
+/// codes, in the contract's order:
 ///
-/// - an unknown action, bad arguments (including a pointer action without `capture_id`),
-///   or arguments naming another display or window than `target_id` are
+/// - a resource other than `desktop:<device_id>` or `app:<app id>` (including a desktop
+///   of another device), a `target_id` other than `screen`, `display:<id>` or
+///   `window:<id>`, or any presence but foreground (the only one version 1 issues) is
 ///   `invalid_command`;
-/// - a control action under observe access, or under any presence but foreground (the
-///   only one version 1 issues), is `wrong_mode`.
+/// - an unknown action is `invalid_command`;
+/// - a control action under observe access is `wrong_mode`;
+/// - bad arguments (including a pointer action without `capture_id`), or arguments naming
+///   another display or window than `target_id`, are `invalid_command`.
 ///
 /// An observe action under control access passes here: a control grant also covers the
 /// observe actions it lists, and the grant check decides.
@@ -20,17 +25,47 @@ use dewee_device_protocol::{parse_command, Access, CommandEnvelope, FailureCode,
 ///
 /// [`ReceiptLedger::issue`]: dewee_device_protocol::ReceiptLedger::issue
 pub fn check_command(cmd: &CommandEnvelope) -> Result<DesktopAction, FailureCode> {
+    let invalid = Err(FailureCode::InvalidCommand);
+    if !resource_names_this_device(&cmd.resource, cmd.device_id.as_str())
+        || !is_target(&cmd.target_id)
+        || cmd.mode.presence != Presence::Foreground
+    {
+        return invalid;
+    }
+    match DesktopAction::access_of(cmd.action.as_str()) {
+        None => return invalid,
+        Some(Access::Control) if cmd.mode.access != Access::Control => {
+            return Err(FailureCode::WrongMode)
+        }
+        Some(_) => {}
+    }
     let action =
         DesktopAction::parse(&cmd.action, &cmd.args).map_err(|_| FailureCode::InvalidCommand)?;
-    if action.access() == Access::Control
-        && (cmd.mode.access != Access::Control || cmd.mode.presence != Presence::Foreground)
-    {
-        return Err(FailureCode::WrongMode);
-    }
     if !action.target_matches(&cmd.target_id) {
-        return Err(FailureCode::InvalidCommand);
+        return invalid;
     }
     Ok(action)
+}
+
+/// True for `desktop:<device_id>` naming `device_id` itself, or `app:<app id>`.
+pub(crate) fn resource_names_this_device(resource: &ResourceRef, device_id: &str) -> bool {
+    // Both forms name their id in the same alphabet as an app id (no `:`).
+    let r = resource.as_str();
+    match r.strip_prefix("desktop:") {
+        Some(device) => device == device_id && AppId::new(device).is_ok(),
+        None => r
+            .strip_prefix("app:")
+            .is_some_and(|app| AppId::new(app).is_ok()),
+    }
+}
+
+fn is_target(target: &TargetId) -> bool {
+    let t = target.as_str();
+    t == "screen"
+        || t.strip_prefix("display:")
+            .is_some_and(|d| DisplayId::new(d).is_ok())
+        || t.strip_prefix("window:")
+            .is_some_and(|w| WindowId::new(w).is_ok())
 }
 
 /// Parses a command from the wire and checks it with [`check_command`]. Envelope refusals

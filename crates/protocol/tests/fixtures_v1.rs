@@ -31,7 +31,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "17430f454869c126a982fd5c65a91c0a15460b66a7c2d62500ca43936f3cddba";
+const MANIFEST_SHA256: &str = "f495bebddac16d63fb9098ceb340a8e52eaf2467bb00d8d01faa87bab4158d16";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {
@@ -80,14 +80,6 @@ fn every_valid_command_parses() {
     }
 }
 
-/// Parse-time refusals that the action table makes, not the envelope. The action-table
-/// crate checks these against their sidecars.
-const ACTION_TABLE_REFUSALS: [&str; 3] = [
-    "invalid.command.unknown_action.json",
-    "invalid.command.pointer_without_capture.json",
-    "invalid.command.control_action_under_observe.json",
-];
-
 #[test]
 fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
     let names = files();
@@ -98,7 +90,7 @@ fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
                 && !f.ends_with(".expect.json")
         })
         .collect();
-    assert_eq!(fixtures.len(), 7);
+    assert_eq!(fixtures.len(), 15);
     let mut envelope_checked = 0;
     for name in fixtures {
         let sidecar = name.replace(".json", ".expect.json");
@@ -117,15 +109,17 @@ fn every_refusal_fixture_has_a_sidecar_and_the_envelope_cases_match_it() {
                 assert_eq!(err.code.as_str(), code, "{name}");
                 envelope_checked += 1;
             }
-            ("parse", Ok(_)) => assert!(ACTION_TABLE_REFUSALS.contains(&name.as_str()), "{name}"),
+            // A valid envelope the action table refuses; the action-table crate checks
+            // every parse refusal against its sidecar.
+            ("parse", Ok(_)) => {}
             // Refused only when the broker runs it; the envelope itself is valid.
             ("execute", res) => assert!(res.is_ok(), "{name}"),
             (other, _) => panic!("{sidecar}: unknown refused_at {other}"),
         }
     }
     assert_eq!(
-        envelope_checked, 2,
-        "unsupported_version and deadline_window_too_long"
+        envelope_checked, 6,
+        "version, deadline window, repeated or case-variant members, unpaired surrogate"
     );
 }
 
@@ -167,6 +161,8 @@ fn every_device_message_parses_as_its_kind() {
             "device.result.failed.approval_mismatch.json",
             "approval_mismatch",
         ),
+        ("device.result.failed.busy.json", "busy"),
+        ("device.result.failed.cancelled.json", "cancelled"),
     ];
     let listed: Vec<String> = files()
         .into_iter()
@@ -255,7 +251,7 @@ fn an_approval_with_a_malformed_id_or_digest_is_refused_at_parse() {
 fn failure_codes_match_the_contract_list() {
     let list: Value = serde_json::from_slice(&read("failure-codes.json")).unwrap();
     let mut want: Vec<&str> = Vec::new();
-    for key in ["from_dewee_desktop_218", "added_by_adr_038"] {
+    for key in ["from_dewee_desktop_218", "added_by_adr_039"] {
         want.extend(
             list[key]
                 .as_array()
@@ -266,6 +262,46 @@ fn failure_codes_match_the_contract_list() {
     }
     let got: Vec<&str> = FailureCode::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(got, want);
+    let retryable: Vec<&str> = FailureCode::RETRYABLE.iter().map(|c| c.as_str()).collect();
+    assert_eq!(list["retryable"], serde_json::json!(retryable));
+}
+
+/// The attach-proof vector: the message is exactly the bytes this crate builds, and the
+/// signature over it verifies with the vector's key. Any other installation, nonce, key
+/// or signature does not.
+#[test]
+fn the_attach_proof_vector_verifies() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use dewee_device_protocol::{attach_message, DeviceId, KEY_PREFIX};
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    let v: Value = serde_json::from_slice(&read("proof.computer.device.attach.json")).unwrap();
+    let s = |k: &str| v[k].as_str().unwrap();
+    let decode = |text: &str| {
+        STANDARD
+            .decode(text.strip_prefix(KEY_PREFIX).unwrap())
+            .unwrap()
+    };
+    let device = DeviceId::new(s("device_id")).unwrap();
+    let message = attach_message(&device, s("nonce")).unwrap();
+    assert_eq!(STANDARD.encode(&message), s("message_base64"));
+
+    let key = VerifyingKey::from_bytes(&decode(s("public_key")).try_into().unwrap()).unwrap();
+    let signature = Signature::from_slice(&decode(s("signature"))).unwrap();
+    assert!(key.verify(&message, &signature).is_ok());
+
+    let other = DeviceId::new("0193a5b0-7000-4000-8000-0000000000d2").unwrap();
+    for message in [
+        attach_message(&other, s("nonce")).unwrap(),
+        attach_message(&device, "n-000000000000").unwrap(),
+    ] {
+        assert!(key.verify(&message, &signature).is_err());
+    }
+    let mut tampered = signature.to_bytes();
+    tampered[10] ^= 1;
+    assert!(key
+        .verify(&message, &Signature::from_bytes(&tampered))
+        .is_err());
 }
 
 #[test]

@@ -19,8 +19,12 @@ pub const MAX_CLIPBOARD_CHARS: usize = 100_000;
 pub const MAX_KEYS: usize = 6;
 /// Longest `observe.wait`, in milliseconds.
 pub const MAX_WAIT_MS: u64 = 10_000;
-/// Longest display, window, app or capture reference.
-pub const MAX_REF_LEN: usize = 256;
+/// Longest display or window id, as `displays.list` and `windows.list` report them.
+pub const MAX_SURFACE_ID_LEN: usize = 120;
+/// Longest app id: a bundle id or an executable name.
+pub const MAX_APP_ID_LEN: usize = 500;
+/// Longest capture id; captures are named like every other contract id.
+pub const MAX_CAPTURE_ID_LEN: usize = dewee_device_protocol::MAX_ID_LEN;
 /// Largest coordinate or size accepted, in pixels.
 pub const MAX_COORD: i64 = 1 << 20;
 /// Largest scroll step in one action, in lines.
@@ -56,18 +60,23 @@ impl fmt::Display for ActionError {
 impl std::error::Error for ActionError {}
 
 macro_rules! os_ref {
-    ($(#[$doc:meta])* $name:ident) => {
+    ($(#[$doc:meta])* $name:ident, $max:expr, $colon:expr) => {
         $(#[$doc])*
         #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(String);
 
         impl $name {
-            /// Validates a reference: 1 to [`MAX_REF_LEN`] printable ASCII characters.
+            /// Validates a reference: 1 to its maximum length of ASCII letters, digits,
+            /// `.`, `_` and `-` (and `:` in a capture id), as the contract names it.
             pub fn new(s: impl Into<String>) -> Result<Self, ActionError> {
                 let s = s.into();
                 let ok = !s.is_empty()
-                    && s.len() <= MAX_REF_LEN
-                    && s.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
+                    && s.len() <= $max
+                    && s.bytes().all(|b| {
+                        b.is_ascii_alphanumeric()
+                            || matches!(b, b'.' | b'_' | b'-')
+                            || ($colon && b == b':')
+                    });
                 if ok { Ok(Self(s)) } else { Err(ActionError::OutOfBounds) }
             }
 
@@ -100,19 +109,27 @@ macro_rules! os_ref {
 
 os_ref!(
     /// A display, as `displays.list` names it.
-    DisplayId
+    DisplayId,
+    MAX_SURFACE_ID_LEN,
+    false
 );
 os_ref!(
     /// A window, as `windows.list` names it.
-    WindowId
+    WindowId,
+    MAX_SURFACE_ID_LEN,
+    false
 );
 os_ref!(
     /// An application: a bundle id on macOS, a desktop-entry id or executable name elsewhere.
-    AppId
+    AppId,
+    MAX_APP_ID_LEN,
+    false
 );
 os_ref!(
     /// A capture, as `screen.capture` named it. Pointer coordinates are in its pixels.
-    CaptureId
+    CaptureId,
+    MAX_CAPTURE_ID_LEN,
+    true
 );
 
 /// A point in the pixels of one capture, origin at the image's top-left.
@@ -877,14 +894,17 @@ impl DesktopAction {
 
     /// Whether the action only observes or changes state, per the contract's table.
     pub fn access(&self) -> Access {
-        match self {
-            Self::ListDisplays
-            | Self::Capture { .. }
-            | Self::ListApps
-            | Self::ListWindows { .. }
-            | Self::Wait { .. }
-            | Self::ClipboardRead => Access::Observe,
-            _ => Access::Control,
+        Self::access_of(self.name()).unwrap_or(Access::Control)
+    }
+
+    /// The access the table gives the action named `name`, or `None` for a name not in
+    /// the table. Lets the mode be checked before the arguments are read.
+    pub fn access_of(name: &str) -> Option<Access> {
+        match name {
+            "displays.list" | "screen.capture" | "apps.list" | "windows.list" | "observe.wait"
+            | "clipboard.read" => Some(Access::Observe),
+            _ if Self::NAMES.contains(&name) => Some(Access::Control),
+            _ => None,
         }
     }
 
@@ -1192,6 +1212,24 @@ mod tests {
             parse("pointer.move", json!({"capture_id": "", "x": 1, "y": 1})),
             Err(ActionError::BadArgs)
         );
+    }
+
+    #[test]
+    fn references_use_the_contract_id_alphabets() {
+        assert!(DisplayId::new("1").is_ok());
+        assert!(DisplayId::new("a".repeat(MAX_SURFACE_ID_LEN)).is_ok());
+        assert!(DisplayId::new("a".repeat(MAX_SURFACE_ID_LEN + 1)).is_err());
+        assert!(WindowId::new("w-9001").is_ok());
+        assert!(AppId::new("com.apple.Safari").is_ok());
+        assert!(AppId::new("a".repeat(MAX_APP_ID_LEN)).is_ok());
+        assert!(AppId::new("a".repeat(MAX_APP_ID_LEN + 1)).is_err());
+        assert!(CaptureId::new("cap-0193a5b0-0001:2").is_ok());
+        assert!(CaptureId::new("a".repeat(MAX_CAPTURE_ID_LEN + 1)).is_err());
+        for bad in ["my window", "w/1", "w:1", "é", ""] {
+            assert!(WindowId::new(bad).is_err(), "{bad}");
+            assert!(AppId::new(bad).is_err(), "{bad}");
+        }
+        assert!(CaptureId::new("cap 1").is_err());
     }
 
     #[test]

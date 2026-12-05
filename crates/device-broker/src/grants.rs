@@ -1,5 +1,6 @@
 //! Grants and the local authority check at the side effect.
 
+use crate::in_flight::ControlSlot;
 use crate::lease::LeaseTable;
 use crate::stop::{Admission, StopLane};
 use dewee_device_protocol::{
@@ -259,6 +260,7 @@ pub struct GrantStore {
     session_lanes: HashMap<SessionId, Arc<StopLane>>,
     agent_lanes: HashMap<AgentId, Arc<StopLane>>,
     resource_lanes: HashMap<ResourceRef, Arc<StopLane>>,
+    control: ControlSlot,
 }
 
 impl GrantStore {
@@ -272,6 +274,13 @@ impl GrantStore {
     /// the stop control can stop it without taking any lock on the store.
     pub fn device_lane(&self) -> &Arc<StopLane> {
         &self.device_lane
+    }
+
+    /// The installation's control slot: at most one control command is in flight at a
+    /// time, and a second one is refused with the retryable `busy`. Observe commands do not
+    /// take it.
+    pub fn control_slot(&self) -> &ControlSlot {
+        &self.control
     }
 
     /// The stop lane of `session`, once a grant for it was inserted. Every effect for the

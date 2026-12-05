@@ -81,6 +81,14 @@ pub enum FailureCode {
     DeviceOffline,
     /// The command's args do not hash to the parameters digest of its approval.
     ApprovalMismatch,
+    /// Retryable: nothing happened. Another control command is in flight on the
+    /// installation, or the Gateway's in-flight cap is reached. Try again later under a new
+    /// `command_id`.
+    Busy,
+    /// The run stopped asking: an observe command, or a control command the broker had not
+    /// acknowledged, ended with no effect. An acknowledged control command ends with an
+    /// unknown outcome instead.
+    Cancelled,
 }
 
 impl FailureCode {
@@ -118,7 +126,13 @@ impl FailureCode {
         Self::TakenOver,
         Self::DeviceOffline,
         Self::ApprovalMismatch,
+        Self::Busy,
+        Self::Cancelled,
     ];
+
+    /// The codes that had no effect and may be retried later as they are, under a new
+    /// `command_id`. Every other failure is final for its command.
+    pub const RETRYABLE: &'static [FailureCode] = &[Self::Busy];
 
     /// The wire name.
     pub const fn as_str(self) -> &'static str {
@@ -155,7 +169,14 @@ impl FailureCode {
             Self::TakenOver => "taken_over",
             Self::DeviceOffline => "device_offline",
             Self::ApprovalMismatch => "approval_mismatch",
+            Self::Busy => "busy",
+            Self::Cancelled => "cancelled",
         }
+    }
+
+    /// True for a code in [`FailureCode::RETRYABLE`].
+    pub const fn is_retryable(self) -> bool {
+        matches!(self, Self::Busy)
     }
 
     /// True when the provider may have started the action. Only
@@ -214,6 +235,8 @@ mod tests {
                 "taken_over",
                 "device_offline",
                 "approval_mismatch",
+                "busy",
+                "cancelled",
             ]
         );
     }
@@ -235,5 +258,15 @@ mod tests {
             .filter(|c| c.effect_attempted())
             .collect();
         assert_eq!(attempted, [&FailureCode::ProviderFailed]);
+    }
+
+    #[test]
+    fn only_busy_is_retryable() {
+        let retryable: Vec<_> = FailureCode::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.is_retryable())
+            .collect();
+        assert_eq!(retryable, FailureCode::RETRYABLE);
     }
 }
