@@ -254,6 +254,7 @@ pub struct GrantStore {
     device_lane: Arc<StopLane>,
     session_lanes: HashMap<SessionId, Arc<StopLane>>,
     agent_lanes: HashMap<AgentId, Arc<StopLane>>,
+    resource_lanes: HashMap<ResourceRef, Arc<StopLane>>,
 }
 
 impl GrantStore {
@@ -281,21 +282,30 @@ impl GrantStore {
         self.agent_lanes.get(agent)
     }
 
-    /// Admits `cmd` on the device lane and on its session and agent lanes, all of which
-    /// must be running. The caller cannot leave a lane out.
+    /// The stop lane of `resource`, once a grant for it was inserted. Every effect on the
+    /// resource checks it.
+    pub fn resource_lane(&self, resource: &ResourceRef) -> Option<&Arc<StopLane>> {
+        self.resource_lanes.get(resource)
+    }
+
+    /// The session, agent and resource lanes of `cmd`, if grants for all three arrived.
+    fn scoped_lanes(&self, cmd: &CommandEnvelope) -> Option<[&Arc<StopLane>; 3]> {
+        Some([
+            self.session_lanes.get(&cmd.session_id)?,
+            self.agent_lanes.get(&cmd.agent_id)?,
+            self.resource_lanes.get(&cmd.resource)?,
+        ])
+    }
+
+    /// Admits `cmd` on the device lane and on its session, agent and resource lanes, all of
+    /// which must be running. The caller cannot leave a lane out.
     pub fn admit(&self, cmd: &CommandEnvelope) -> Result<Admission, FailureCode> {
-        let session = self
-            .session_lanes
-            .get(&cmd.session_id)
-            .ok_or(FailureCode::GrantUnknown)?;
-        let agent = self
-            .agent_lanes
-            .get(&cmd.agent_id)
-            .ok_or(FailureCode::GrantUnknown)?;
+        let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::GrantUnknown)?;
         Ok(Admission {
             device: self.device_lane.admit()?,
             session: session.admit()?,
             agent: agent.admit()?,
+            resource: resource.admit()?,
         })
     }
 
@@ -307,16 +317,10 @@ impl GrantStore {
         admission: &Admission,
     ) -> Result<(), FailureCode> {
         self.device_lane.check(admission.device)?;
-        let session = self
-            .session_lanes
-            .get(&cmd.session_id)
-            .ok_or(FailureCode::Stopped)?;
+        let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::Stopped)?;
         session.check(admission.session)?;
-        let agent = self
-            .agent_lanes
-            .get(&cmd.agent_id)
-            .ok_or(FailureCode::Stopped)?;
-        agent.check(admission.agent)
+        agent.check(admission.agent)?;
+        resource.check(admission.resource)
     }
 
     /// The local device stop: stops the device lane, then advances the lease generation of
@@ -380,6 +384,9 @@ impl GrantStore {
             .entry(grant.session_id.clone())
             .or_default();
         self.agent_lanes.entry(grant.agent_id.clone()).or_default();
+        self.resource_lanes
+            .entry(grant.resource.clone())
+            .or_default();
         self.grants.insert(grant.grant_id.clone(), grant);
         Ok(())
     }

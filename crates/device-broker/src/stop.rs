@@ -165,19 +165,20 @@ pub trait ResolveTarget {
 }
 
 /// The tickets a command was admitted with, on the store's device lane and on the lanes
-/// of its session and agent. Only [`GrantStore::admit`] makes one.
+/// of its session, agent and resource. Only [`GrantStore::admit`] makes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admission {
     pub(crate) device: LaneTicket,
     pub(crate) session: LaneTicket,
     pub(crate) agent: LaneTicket,
+    pub(crate) resource: LaneTicket,
 }
 
 /// Runs `effect` for `cmd` only if, immediately before the call:
 ///
 /// - `pass` is policy's decision for this exact request: the same command, workspace,
 ///   agent, device, resource and action, under the command's policy epoch;
-/// - the device, session and agent lanes are still running at the epochs `admission` was
+/// - the device, session, agent and resource lanes are still running at the epochs `admission` was
 ///   made under;
 /// - the grant check passes with `ctx`, including the target resolving inside the granted
 ///   resource as resolved when `ctx` was built;
@@ -186,8 +187,12 @@ pub struct Admission {
 ///   lands at any point before the effect prevents it.
 ///
 /// The lanes belong to the store, so a caller can neither leave one out nor substitute a
-/// fresh lane for a stopped one. The pass binds the parameters digest the caller computed
-/// from the command's arguments when it asked policy. A refusal never calls `effect`.
+/// fresh lane for a stopped one. A refusal never calls `effect`.
+///
+/// The pass also names the parameters digest the caller gave policy, but it is not
+/// compared here: contract v1 does not define how a digest is computed from `args`, so
+/// the broker cannot recompute it from the command. Until it does, the caller that asks
+/// policy is trusted to digest this command's `args`.
 pub fn execute_guarded<T>(
     store: &GrantStore,
     admission: Admission,
@@ -401,15 +406,22 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_session_or_agent_lane_cannot_be_left_out() {
+    fn a_stopped_session_agent_or_resource_lane_cannot_be_left_out() {
         let s = store();
         session(&s).stop();
         assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
-        let s = store();
-        let a = s.admit(&command()).unwrap();
-        s.agent_lane(&command().agent_id).unwrap().stop();
-        assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
-        assert_eq!(s.device_lane().state(), LaneState::Running);
+        let stops: [fn(&GrantStore); 2] = [
+            |s| s.agent_lane(&command().agent_id).unwrap().stop(),
+            |s| s.resource_lane(&command().resource).unwrap().stop(),
+        ];
+        for stop in stops {
+            let s = store();
+            let a = s.admit(&command()).unwrap();
+            stop(&s);
+            assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
+            assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
+            assert_eq!(s.device_lane().state(), LaneState::Running);
+        }
     }
 
     #[test]
@@ -454,6 +466,14 @@ mod tests {
             (
                 "agent",
                 Box::new(|r| r.agent = dewee_device_protocol::AgentId::new("agent-2").unwrap()),
+            ),
+            (
+                "workspace",
+                Box::new(|r| r.workspace = dewee_device_protocol::TenantId::new("t-2").unwrap()),
+            ),
+            (
+                "device",
+                Box::new(|r| r.device = dewee_device_protocol::DeviceId::new("dev-2").unwrap()),
             ),
         ];
         for (what, edit) in edits {
