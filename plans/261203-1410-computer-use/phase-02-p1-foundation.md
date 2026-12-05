@@ -9,7 +9,7 @@ status: in-progress
 
 ## Context
 
-[#16](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/16) builds the separately supervised least-privilege Rust Device Broker, trusted native consent and stop, per-install identity, the outbound relay, the shared typed protocol, governance, and the first two providers that do not control a desktop: the existing Dewee Browser Relay and scoped native files. Design: [Computer Use](../../docs/COMPUTER-USE.md), [architecture](../../docs/ARCHITECTURE.md) (`crates/device-broker/` is the planned location; it does not exist yet).
+[#16](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/16) builds the separately supervised least-privilege Rust Device Broker, trusted native consent and stop, per-install identity, the outbound relay, the shared typed protocol, governance, and the first two providers that do not control a desktop: the existing Dewee Browser Relay and scoped native files. Design: [Computer Use](../../docs/COMPUTER-USE.md), [architecture](../../docs/ARCHITECTURE.md) (`crates/device-broker/` holds the broker foundation, merged dark on `dev` since #220).
 
 ## Exit gate
 

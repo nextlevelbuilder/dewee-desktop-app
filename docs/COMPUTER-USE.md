@@ -8,7 +8,7 @@ Status: owner-approved product direction, 2026-11-29. Design only; dependency se
 | --- | --- | --- |
 | A Collaborative | Scoped background app/window control; human continues working; verified adaptive concurrency | Later refinement of B |
 | B Delegated | Whole-computer capture plus pointer and keyboard with the person present, time-limited, human takeover | Main line (2026-12-05) |
-| C Autonomous | Dedicated isolated desktop/VM, remote broker; user computer may be offline | Step (a), a headless Linux session: after the B macOS and Linux providers, with the same gates. Step (b), a VM: after a separate infrastructure/budget gate ([coordinator decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435819040)) |
+| C Autonomous | Dedicated isolated desktop/VM, remote broker; user computer may be offline | Step (a), a headless Linux session: after the B macOS and Linux providers (order: coordinator design), with the same gates. Step (b), a VM: after a separate infrastructure/budget gate ([coordinator decision](https://github.com/nextlevelbuilder/dewee-desktop-app/pull/215#issuecomment-7435819040)) |
 
 Order: macOS and Linux first, then Windows. Parity is the tested list in ADR 0007, per OS, never assumed. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Never silently switch A to B. C does not authorize unattended personal desktop control. The one exception is opt-in keep-awake while an agent works under an active grant: it avoids idle sleep and auto-lock and never bypasses a lock. Independently opt-in, default-off, post-core-MVP.
 

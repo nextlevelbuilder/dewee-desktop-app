@@ -17,7 +17,7 @@ A bare `#N` is an issue or PR in this repository. Upstream Dewee dependencies ar
 
 ## Standing gates (apply to every phase)
 
-- **Providers merge dark, after the broker foundation** (decided 2026-12-05, [decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361)). A provider is reachable only through the broker's policy path. Using it in a public beta needs both a staging-only server switch and explicit consent on the device; stop works offline; nothing is on by default.
+- **Providers merge dark, after the broker foundation** (decided 2026-12-05, [decision on #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361)). A provider is reachable only through the broker's policy path. Using it in a public beta needs both a staging-only server switch and explicit consent on the device; stop works offline; nothing is on by default. Before the first provider merges, the broker must also recompute the parameters digest (SHA-256 over the RFC 8785 form of `args`) at the effect and refuse a mismatch as `approval_mismatch`, and a stopped agent or resource lane may reopen only for a grant carrying a `consent_id` this device minted after the stop ([coordinator decisions](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7438701072), [stopped lanes](https://github.com/nextlevelbuilder/dewee-desktop-app/pull/223#issuecomment-7438942632)).
 - **Physical evidence before any release claim** on macOS (the owner's MacBook run), Windows and Linux (named GNOME and KDE Wayland sessions; an open release gate). Dark merges use fixture windows and virtual displays. Results from CI runners or VMs are labelled VM/CI evidence and never count as physical evidence.
 - **Default-off, no production enablement.** Staging only. Every privileged surface ships dark behind central upstream flags and typed capability negotiation; the kill switch wins.
 - **Independent security review** before any dependency is bundled and before any phase is enabled. The implementing session never reviews its own work.
@@ -29,7 +29,7 @@ A bare `#N` is an issue or PR in this repository. Upstream Dewee dependencies ar
 | Phase | Issue | Exit gate | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | [01 P0 technology validation](phase-01-p0-technology-validation.md) | #15 | Owner accepts or rejects the go/no-go in D11 / ADR 0007 after independent security review | Owner prioritisation (met 2026-12-03) | Done: accepted by the coordinator under the owner's delegation (2026-12-05) |
-| [02 P1 foundation](phase-02-p1-foundation.md) | #16 | Scoped browser and chosen-folder demo plus negative suite on reference environments; independent review | 01 accepted; native sign-in; upstream protocol, grant and relay contracts | In progress (#218, #220, #221, #223, draft) |
+| [02 P1 foundation](phase-02-p1-foundation.md) | #16 | Scoped browser and chosen-folder demo plus negative suite on reference environments; independent review | 01 accepted; native sign-in; upstream protocol, grant and relay contracts | In progress: the broker foundation (#218, #220, #221, #223) merged dark on 2026-12-06; the action table is next |
 | [03 P1 collaborative](phase-03-p1-collaborative.md) | #17 | Collaborative background workflow on each supported OS, concurrency and stop evidence, owner release decision for partial support | 04 shipped dark on macOS and Linux (later refinement) | Blocked |
 | [04 P2 delegated](phase-04-p2-delegated.md) | #18 | Parity list per OS on fixtures and virtual displays, offline stop p95 <=250 ms, independent security review per provider; physical evidence before release | 02 foundation merged | Next (main line), after 02 merges |
 | [05 P3 autonomous](phase-05-p3-autonomous.md) | #19 | (a) Headless Linux session under the same user, gated like phase 04 providers; (b) owner infrastructure and budget acceptance, then isolated VM desktop end-to-end with host isolation evidence | (a) 04 macOS and Linux providers; (b) 04 and 03 evidence, upstream isolated-desktop feasibility, owner budget | Blocked |
@@ -39,10 +39,11 @@ flowchart LR
   P0[01 P0 #15<br/>owner go/no-go] --> F[02 P1 foundation #16]
   F --> B[04 delegated #18<br/>main line]
   B --> A[03 collaborative #17<br/>later refinement]
-  B --> C[05 P3 autonomous #19]
-  A --> C
+  B --> Ca[05 #19 step a<br/>headless Linux session]
+  B --> Cb[05 #19 step b<br/>isolated VM]
+  A --> Cb
   U1[Upstream protocol, grant,<br/>lease and relay contracts] -.-> F
-  U2[Upstream isolated desktop<br/>feasibility + owner budget] -.-> C
+  U2[Upstream isolated desktop<br/>feasibility + owner budget] -.-> Cb
 ```
 
 ## What may start now
@@ -53,7 +54,7 @@ flowchart LR
 | Threat model, protocol proposal and fixture drafts as docs | Yes | Documents, no desktop control |
 | Driver-independent #16 code in `dev`: the broker foundation (#218, #220, #221, #223) and the other driver-independent #16 items | **Yes, dark** (decided 2026-12-05) | After a code check that no release build can switch it on, a merge with current `dev`, and fresh independent QA (conditions carried over from item 5 of the [earlier decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434746055)) |
 | macOS and Linux providers in `dev` | **Yes, dark** (decided 2026-12-05) | After the foundation; staging-only server switch plus on-device consent; independent security review per provider; tests on fixture windows or virtual displays only |
-| #18 delegated foreground on macOS and Linux | **Yes** (main line since 2026-12-05) | #17 background-first becomes a later refinement; #19 step (a) follows the macOS and Linux providers, step (b) waits for the owner's infrastructure decision ([coordinator decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435819040)) |
+| #18 delegated foreground on macOS and Linux | **Yes** (main line since 2026-12-05) | #17 background-first becomes a later refinement; #19 step (a) follows the macOS and Linux providers, step (b) waits for the owner's infrastructure decision ([coordinator decision](https://github.com/nextlevelbuilder/dewee-desktop-app/pull/215#issuecomment-7435819040)) |
 
 ## Acceptance for this plan
 

@@ -186,7 +186,7 @@ Exit: R14–R23, R45 and R47, real terminal and at least one real structured ada
 | C04 (CU-P2 B) | E/S/D | C02 | TBD | #18 main line since 2026-12-05: whole-computer capture plus pointer and keyboard, macOS and Linux first; explicit delegated foreground, global input exclusivity, human takeover and stop. |
 | C05 | D/O | A07,W06 | 3–5 | 10k CCU target, hot room/agent flood, media backlog, DevBox disk quotas and idle reconciler, worker capacity/placement, HA, queue tuning; JetStream decision only if evidence. |
 | C06 | S/E/D/O | C00–C05 | TBD | Fault injection, physical OS matrix, privacy, revocation and concurrency evidence. |
-| C07 (CU-P3 C) | E/D/S/O | C03–C04 accepted, owner budget gate | TBD | #19 / an upstream request for isolated desktop feasibility, isolation, lifecycle and quotas; not A/B or core MVP blocker. |
+| C07 (CU-P3 C) | E/D/S/O | Step (a), a headless Linux session: the C04 macOS and Linux providers, with the same gates. Step (b), a VM: C03–C04 evidence and the owner budget gate | TBD | #19 / an upstream request for isolated desktop feasibility, isolation, lifecycle and quotas; not A/B or core MVP blocker. |
 
 Checklist:
 - [ ] Start with browser and chosen local files, not full desktop control.
@@ -197,7 +197,7 @@ Checklist:
 - [ ] Add enforced disk quota and idle policy for DevBox; test active sessions prevent sleep.
 - [ ] Independent security review before enabling desktop.control.
 
-Exit: R24–R27 gated; First Computer Use release targets macOS and Linux first, Windows after and re-scoped (ADR 0007), with verified capability matrix and owner decision for unsupported cases; sequence B -> A -> C since 2026-12-05 (ADR 0007), independently gated; parity is the tested list, never assumed. Broad DevBox access requires actual quota/isolation/recovery evidence.
+Exit: R24–R27 gated; First Computer Use release targets macOS and Linux first, Windows after and re-scoped (ADR 0007), with verified capability matrix and owner decision for unsupported cases; sequence since 2026-12-05 (ADR 0007): B first; then C step (a), a headless Linux session, gated like the B providers; A later; C step (b), a VM, after the owner budget gate; parity is the tested list, never assumed. Broad DevBox access requires actual quota/isolation/recovery evidence.
 
 ## 7. P4 — Enterprise GA and MCP conformance (16–27 slices)
 
