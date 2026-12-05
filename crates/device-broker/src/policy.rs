@@ -238,6 +238,29 @@ pub enum ApproverKind {
 /// A trusted approval. It answers one `command_id` and is used once (contract v1). It
 /// binds the exact request, the policy epoch and an expiry, and is revalidated at the
 /// effect, after any wait. A retry under a new `command_id` asks again.
+///
+/// The host builds it from the trusted approval UI, so every field is public:
+///
+/// ```
+/// use dewee_device_broker::{Approval, ApproverKind};
+/// use dewee_device_protocol::{
+///     ActionName, AgentId, CommandId, DeviceId, PrincipalId, ResourceRef, TenantId,
+/// };
+/// let _ = Approval {
+///     approver_id: PrincipalId::new("p-1").unwrap(),
+///     approver_kind: ApproverKind::Human,
+///     command_id: CommandId::new("cmd-1").unwrap(),
+///     step_up: false,
+///     workspace: TenantId::new("t-1").unwrap(),
+///     agent: AgentId::new("agent-1").unwrap(),
+///     device: DeviceId::new("dev-1").unwrap(),
+///     resource: ResourceRef::new("desktop:dev-1").unwrap(),
+///     action: ActionName::new("pointer.click").unwrap(),
+///     params_digest: String::new(),
+///     policy_epoch: 7,
+///     expires_at_ms: 1,
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     /// Who approved.
@@ -261,7 +284,7 @@ pub struct Approval {
     /// Exact parameters approved.
     pub params_digest: String,
     /// Policy epoch at approval.
-    policy_epoch: u64,
+    pub policy_epoch: u64,
     /// Expiry, Unix milliseconds; invalid at and after.
     pub expires_at_ms: u64,
 }
