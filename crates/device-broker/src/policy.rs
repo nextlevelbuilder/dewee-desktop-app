@@ -283,6 +283,8 @@ pub enum ApprovalError {
     StepUpRequired,
     /// It was already used.
     AlreadyUsed,
+    /// It stays valid for longer than [`MAX_APPROVAL_LIFETIME_MS`].
+    LifetimeTooLong,
 }
 
 impl fmt::Display for ApprovalError {
@@ -295,6 +297,7 @@ impl fmt::Display for ApprovalError {
             Self::Expired => "approval expired",
             Self::StepUpRequired => "step-up required",
             Self::AlreadyUsed => "approval already used",
+            Self::LifetimeTooLong => "approval valid for too long",
         })
     }
 }
@@ -331,17 +334,27 @@ pub fn validate_approval(
     if now_ms >= approval.expires_at_ms {
         return Err(ApprovalError::Expired);
     }
+    if approval.expires_at_ms - now_ms > MAX_APPROVAL_LIFETIME_MS {
+        return Err(ApprovalError::LifetimeTooLong);
+    }
     if verdict == Verdict::StepUp && !approval.step_up {
         return Err(ApprovalError::StepUpRequired);
     }
     Ok(())
 }
 
+/// The longest an approval may stay valid, 1 hour. It bounds how long a used approval
+/// is remembered.
+pub const MAX_APPROVAL_LIFETIME_MS: u64 = 60 * 60 * 1000;
+
 /// The approvals this broker has used, by `command_id`, so none is used twice. An entry
 /// is kept until its approval expires; an expired approval is refused anyway.
 #[derive(Debug, Default)]
 pub struct UsedApprovals {
     used: HashMap<CommandId, u64>,
+    /// The newest time seen. Entries are pruned against it, and an approval that expired
+    /// by it is refused, so a clock that steps back cannot bring a used approval back.
+    latest_ms: u64,
 }
 
 impl UsedApprovals {
@@ -350,9 +363,15 @@ impl UsedApprovals {
         Self::default()
     }
 
-    /// Records `approval` as used at `now_ms`. Fails when it was used before.
+    /// Records `approval` as used at `now_ms`. Fails when it was used before, or when it
+    /// expired by the newest time this store has seen.
     fn consume(&mut self, approval: &Approval, now_ms: u64) -> Result<(), ApprovalError> {
-        self.used.retain(|_, expires| *expires > now_ms);
+        self.latest_ms = self.latest_ms.max(now_ms);
+        let latest = self.latest_ms;
+        self.used.retain(|_, expires| *expires > latest);
+        if approval.expires_at_ms <= latest {
+            return Err(ApprovalError::Expired);
+        }
         if self.used.contains_key(&approval.command_id) {
             return Err(ApprovalError::AlreadyUsed);
         }
@@ -362,18 +381,46 @@ impl UsedApprovals {
     }
 }
 
-/// Proof that policy allowed one command, made only by [`decide`]. The side-effect path
-/// takes it by value and checks that it names the command it runs, so an effect cannot
-/// run without a decision for that exact command, and one decision runs one effect.
+/// Proof that policy allowed one exact request, made only by [`decide`]. It names the
+/// command, workspace, agent, device, resource, action, parameters digest and policy
+/// epoch it was decided for. The side-effect path takes it by value and checks it against
+/// the command it runs, so an effect cannot run without a decision for that exact
+/// request, and one decision runs one effect.
+///
+/// It cannot be copied, cloned or built outside this crate:
+///
+/// ```compile_fail
+/// fn copy(p: &dewee_device_broker::PolicyPass) -> dewee_device_broker::PolicyPass {
+///     p.clone()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// let _ = dewee_device_broker::PolicyPass {
+///     request: todo!(),
+///     policy_epoch: 7,
+/// };
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct PolicyPass {
-    command_id: CommandId,
+    request: PolicyRequest,
+    policy_epoch: u64,
 }
 
 impl PolicyPass {
     /// The command the decision was for.
     pub fn command_id(&self) -> &CommandId {
-        &self.command_id
+        &self.request.command_id
+    }
+
+    /// The exact request the decision was for.
+    pub fn request(&self) -> &PolicyRequest {
+        &self.request
+    }
+
+    /// The policy epoch the decision was made under.
+    pub fn policy_epoch(&self) -> u64 {
+        self.policy_epoch
     }
 }
 
@@ -398,7 +445,8 @@ pub fn decide(
         }
     }
     Ok(PolicyPass {
-        command_id: req.command_id.clone(),
+        request: req.clone(),
+        policy_epoch: policy.epoch,
     })
 }
 
@@ -922,5 +970,49 @@ mod tests {
         let r = req(Risk::Low);
         let pass = decide(&p, &r, None, &mut UsedApprovals::new(), NOW).unwrap();
         assert_eq!(pass.command_id().as_str(), "cmd-1");
+    }
+
+    #[test]
+    fn a_used_approval_stays_used_when_the_clock_steps_back() {
+        let p = policy(vec![mode(GovernanceMode::Strict)]);
+        let r = req(Risk::Medium);
+        let a = approval(&r);
+        let mut used = UsedApprovals::new();
+        decide(&p, &r, Some(&a), &mut used, NOW).unwrap();
+        // A later decision prunes nothing still valid, and a step back changes nothing.
+        let mut later = r.clone();
+        later.command_id = CommandId::new("cmd-later").unwrap();
+        let mut b = approval(&later);
+        b.expires_at_ms = a.expires_at_ms + 60_000;
+        decide(&p, &later, Some(&b), &mut used, a.expires_at_ms + 10).unwrap();
+        assert_eq!(
+            decide(&p, &r, Some(&a), &mut used, NOW + 5),
+            Err(FailureCode::ApprovalRequired)
+        );
+    }
+
+    #[test]
+    fn an_approval_valid_for_more_than_an_hour_is_refused() {
+        let r = req(Risk::High);
+        let mut a = approval(&r);
+        a.expires_at_ms = NOW + MAX_APPROVAL_LIFETIME_MS + 1;
+        assert_eq!(
+            validate_approval(&a, &r, Verdict::Ask, 7, NOW),
+            Err(ApprovalError::LifetimeTooLong)
+        );
+        a.expires_at_ms = u64::MAX;
+        assert_eq!(
+            validate_approval(&a, &r, Verdict::Ask, 7, NOW),
+            Err(ApprovalError::LifetimeTooLong)
+        );
+    }
+
+    #[test]
+    fn a_pass_names_the_whole_request_and_epoch() {
+        let p = policy(vec![mode(GovernanceMode::Adaptive)]);
+        let r = req(Risk::Low);
+        let pass = decide(&p, &r, None, &mut UsedApprovals::new(), NOW).unwrap();
+        assert_eq!(pass.request(), &r);
+        assert_eq!(pass.policy_epoch(), 7);
     }
 }

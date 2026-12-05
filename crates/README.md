@@ -7,13 +7,13 @@ These crates hold the parts of the Device Broker design that do not depend on th
 | Crate | Holds |
 | --- | --- |
 | `protocol` (`dewee-device-protocol`) | Versioned command envelope, ACK / result / `outcome_unknown` messages, stable failure codes, and the receipt ledger that refuses to replay an uncertain command |
-| `device-broker` (`dewee-device-broker`) | Grants bound to tenant, principal, device, agent, session, mode, resource, actions, expiry, policy epoch and lease generation; generation fencing, revocation, and the recheck immediately before a side effect; strict, session and adaptive governance across workspace, agent, device, resource, action and risk, with deny overriding, no widening and no self-approval; an offline, lock-free stop lane that prevents further dispatch |
+| `device-broker` (`dewee-device-broker`) | Grants bound to tenant, principal, device, agent, session, mode, resource, actions, expiry, policy epoch and lease generation; generation fencing, revocation, and the recheck immediately before a side effect; strict, session and adaptive governance across workspace, agent, device, resource, action and risk, with deny overriding, no widening and no self-approval; approvals used once per command; a `PolicyPass` naming the exact request it allowed; device, session and agent stop lanes held by the store that stop dispatch offline and without a lock |
 
 The desktop action table (which actions exist and what their arguments are) is not in these crates; it lands separately with the provider-neutral action table. Here, actions and resources are opaque validated names.
 
 ## Checks
 
-CI (`crates` and `crates-msrv` in `.github/workflows/ci.yml`) runs these on Linux, macOS and Windows with stable Rust whenever `crates/` or a workflow changes, and builds and tests the workspace with its declared `rust-version` (1.80). Locally:
+CI (`crates` and `crates-msrv` in `.github/workflows/ci.yml`) runs `cargo fmt --check` on Linux and clippy and tests on Linux, macOS and Windows with stable Rust whenever `crates/` or a workflow changes, and builds and tests the workspace with its declared `rust-version` (1.80). Locally:
 
 ```sh
 cd crates

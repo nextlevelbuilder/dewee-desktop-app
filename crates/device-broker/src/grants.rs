@@ -156,15 +156,24 @@ impl TargetState {
         if !shape_ok {
             return false;
         }
-        let r = resource.as_str();
-        if let Some(d) = r.strip_prefix("desktop:") {
-            return d == device.as_str();
+        if !resource_on_device(resource, device) {
+            return false;
         }
-        if let Some(app) = r.strip_prefix("app:") {
-            return matches!(&self.resolved, Resolved::Window { app_id } if app_id == app);
+        match resource.as_str().strip_prefix("app:") {
+            Some(app) => matches!(&self.resolved, Resolved::Window { app_id } if app_id == app),
+            None => true,
         }
-        false
     }
+}
+
+/// True for a v1 resource this device can hold: `desktop:<this device>`, or `app:<id>`
+/// with a non-empty id. Every other shape is refused.
+fn resource_on_device(resource: &ResourceRef, device: &DeviceId) -> bool {
+    let r = resource.as_str();
+    if let Some(d) = r.strip_prefix("desktop:") {
+        return d == device.as_str();
+    }
+    r.strip_prefix("app:").is_some_and(|app| !app.is_empty())
 }
 
 /// PROPOSAL: what the broker knows to be true at the moment of a check, from its own
@@ -173,15 +182,15 @@ impl TargetState {
 /// for every check; never reuse one from an earlier step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorityContext {
-    /// Tenant of the verified connection.
+    /// Tenant of the verified connection, never the command.
     pub tenant_id: TenantId,
-    /// Principal of the verified connection.
+    /// Principal of the verified connection, never the command.
     pub principal_id: PrincipalId,
-    /// This installation.
+    /// This installation, from its own install identity.
     pub device_id: DeviceId,
-    /// The current policy epoch.
+    /// The current policy epoch, from the latest policy the broker holds.
     pub policy_epoch: u64,
-    /// Now, Unix milliseconds.
+    /// Now, Unix milliseconds, from the broker's own clock.
     pub now_ms: u64,
     /// When this broker received the command, on its own clock. The command's deadline is
     /// this plus the command's window; the Gateway's absolute times are never compared with
@@ -264,13 +273,15 @@ impl GrantStore {
         if self.revoked.contains(&grant.grant_id) {
             return Err(GrantError::Refused(FailureCode::GrantRevoked));
         }
-        if let Some(held) = self.grants.get(&grant.grant_id) {
-            return if *held == grant {
-                Ok(())
-            } else {
-                Err(GrantError::IdReused)
-            };
+        if self
+            .grants
+            .get(&grant.grant_id)
+            .is_some_and(|held| *held != grant)
+        {
+            return Err(GrantError::IdReused);
         }
+        // An identical grant inserted again passes the same checks as a new one, so a
+        // repeat after expiry, an epoch change or with the capability off is refused.
         let refuse = |code| Err(GrantError::Refused(code));
         if !ctx.capability_enabled {
             return refuse(FailureCode::CapabilityOff);
@@ -283,6 +294,9 @@ impl GrantStore {
         }
         if grant.device_id != ctx.device_id {
             return refuse(FailureCode::WrongDevice);
+        }
+        if !resource_on_device(&grant.resource, &ctx.device_id) {
+            return refuse(FailureCode::WrongResource);
         }
         if ctx.now_ms >= grant.expires_at_ms {
             return refuse(FailureCode::GrantExpired);
@@ -343,7 +357,11 @@ impl GrantStore {
         self.leases.current(resource)
     }
 
-    /// Checks that `cmd` is authorised right now: the capability is on, its grant is held,
+    /// Checks that `cmd` is authorised right now. It trusts the command's mode to match its
+    /// action: the action table refuses a control action under observe access
+    /// (`wrong_mode`) before this check, and no provider may run without it.
+    ///
+    /// It checks: the capability is on, its grant is held,
     /// unrevoked and unexpired, every bound field matches exactly, the grant's mode covers
     /// the command's (see [`mode_covers`]), the target resolves inside the granted resource,
     /// the policy epoch and the lease generation are the current ones, and the local
@@ -755,6 +773,16 @@ mod tests {
     fn insert_is_idempotent_and_refuses_a_reused_id() {
         let mut s = store();
         assert_eq!(s.insert(grant(), &context()), Ok(()));
+        // A repeat is checked like a new grant.
+        let mut off = context();
+        off.capability_enabled = false;
+        assert_eq!(
+            s.insert(grant(), &off),
+            Err(GrantError::Refused(FailureCode::CapabilityOff))
+        );
+        let mut late = context();
+        late.now_ms = grant().expires_at_ms;
+        assert!(s.insert(grant(), &late).is_err());
         let mut changed = grant();
         changed.expires_at_ms = NOW + 120_000;
         assert_eq!(s.insert(changed, &context()), Err(GrantError::IdReused));
@@ -908,5 +936,55 @@ mod tests {
         assert_eq!(run(&s, &cmd, &ctx), (Ok(()), true));
         ctx.now_ms = cmd.local_deadline_ms(ctx.received_at_ms) + 1;
         assert_eq!(run(&s, &cmd, &ctx).0, Err(FailureCode::DeadlineExceeded));
+    }
+
+    #[test]
+    fn a_grant_for_another_device_or_an_empty_app_is_refused_at_insert() {
+        for resource in ["desktop:dev-2", "app:", "folder:reports"] {
+            let mut g = grant();
+            g.resource = ResourceRef::new(resource).unwrap();
+            assert_eq!(
+                GrantStore::new().insert(g, &context()),
+                Err(GrantError::Refused(FailureCode::WrongResource)),
+                "{resource}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_target_under_the_whole_desktop_is_refused() {
+        let s = store();
+        let mut ctx = context();
+        ctx.target.resolved = Resolved::Missing;
+        assert_eq!(
+            run(&s, &command(), &ctx),
+            (Err(FailureCode::WrongResource), false)
+        );
+    }
+
+    #[test]
+    fn a_screen_or_display_is_never_inside_an_app() {
+        let mut s = GrantStore::new();
+        let mut app = grant();
+        app.resource = ResourceRef::new("app:com.example.editor").unwrap();
+        s.insert(app.clone(), &context()).unwrap();
+        for (id, resolved) in [
+            ("screen", Resolved::Screen),
+            ("display:1", Resolved::Display),
+        ] {
+            let mut cmd = command();
+            cmd.resource = app.resource.clone();
+            cmd.target_id = TargetId::new(id).unwrap();
+            let mut ctx = context();
+            ctx.target = TargetState {
+                target_id: cmd.target_id.clone(),
+                resolved,
+            };
+            assert_eq!(
+                run(&s, &cmd, &ctx),
+                (Err(FailureCode::WrongResource), false),
+                "{id}"
+            );
+        }
     }
 }
