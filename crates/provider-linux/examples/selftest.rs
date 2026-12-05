@@ -73,8 +73,6 @@ mod linux {
         "pointer.click",
         "keyboard.type",
         "keyboard.key",
-        "clipboard.read",
-        "clipboard.write",
         "observe.wait",
     ];
 
@@ -107,14 +105,14 @@ mod linux {
 
     impl Fixture {
         /// Opens a window at `(x, y)`. `owned` names this process as its owner; without it
-        /// the window has no `_NET_WM_PID` and is override-redirect, like a foreign popup.
-        fn open(x: i16, y: i16, owned: bool) -> Result<Self, String> {
+        /// the window has no `_NET_WM_PID`. A `popup` is override-redirect, like a menu.
+        fn open(x: i16, y: i16, owned: bool, popup: bool) -> Result<Self, String> {
             let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
             let s = &conn.setup().roots[screen];
             let window = conn.generate_id().map_err(|e| e.to_string())?;
             let aux = CreateWindowAux::new()
                 .background_pixel(s.white_pixel)
-                .override_redirect(u32::from(!owned))
+                .override_redirect(u32::from(popup))
                 .event_mask(
                     EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::STRUCTURE_NOTIFY,
                 );
@@ -191,6 +189,44 @@ mod linux {
             // Let the server map it.
             std::thread::sleep(Duration::from_millis(300));
             Ok(Self { conn, window, got })
+        }
+
+        /// Takes the pointer and keyboard, as an open menu does, reporting events on this
+        /// client's own windows as usual.
+        fn grab(&self) -> Result<(), String> {
+            use x11rb::protocol::xproto::{GrabMode, GrabStatus};
+            let p = self
+                .conn
+                .grab_pointer(
+                    true,
+                    self.window,
+                    EventMask::BUTTON_PRESS,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    x11rb::NONE,
+                    x11rb::NONE,
+                    CURRENT_TIME,
+                )
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            let k = self
+                .conn
+                .grab_keyboard(
+                    true,
+                    self.window,
+                    CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            if p.status == GrabStatus::SUCCESS && k.status == GrabStatus::SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("grab refused: {:?} {:?}", p.status, k.status))
+            }
         }
 
         fn take(&self) -> Vec<Got> {
@@ -443,7 +479,7 @@ mod linux {
             Outcome::Pass(format!("{:?}", system.takeover_support())),
         ));
 
-        let fixture = match Fixture::open(100, 100, true) {
+        let fixture = match Fixture::open(100, 100, true, false) {
             Ok(f) => f,
             Err(e) => {
                 out.push(("fixture", Outcome::Fail(e)));
@@ -556,7 +592,7 @@ mod linux {
 
             // A window of unknown owner over the fixture: the click is refused, and nothing
             // reaches either window.
-            match Fixture::open(200, 150, false) {
+            match Fixture::open(200, 150, false, true) {
                 Ok(cover) => {
                     let click = r.run(
                         "pointer.click",
@@ -579,6 +615,74 @@ mod linux {
                     ));
                 }
                 Err(e) => out.push(("click under a window of unknown owner", Outcome::Fail(e))),
+            }
+
+            // The fixture's own menu holds the pointer and keyboard: input under the
+            // window's constraint goes to it.
+            let step = "menu of the granted window holding a grab";
+            match Fixture::open(150, 150, true, true).and_then(|m| m.grab().map(|()| m)) {
+                Ok(menu) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let click = r.run(
+                        "pointer.click",
+                        json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                                "button": "left", "count": 1 }),
+                    );
+                    let typed = r.run("keyboard.type", json!({ "text": "ok" }));
+                    std::thread::sleep(Duration::from_millis(200));
+                    let got = menu.take();
+                    let clicked = got.iter().any(|g| matches!(g, Got::Button));
+                    let keys = got.iter().filter(|g| matches!(g, Got::Key { .. })).count();
+                    out.push((
+                        step,
+                        match (click, typed) {
+                            (Ok(_), Ok(_)) if clicked && keys == 2 => {
+                                Outcome::Pass("the menu received the click and both keys".into())
+                            }
+                            (c, t) => Outcome::Fail(format!(
+                                "click {:?}, type {:?}, menu got {got:?}",
+                                c.map_err(describe),
+                                t.map_err(describe)
+                            )),
+                        },
+                    ));
+                }
+                Err(e) => out.push((step, Outcome::Fail(e))),
+            }
+            fixture.take();
+
+            // A popup of unknown owner holds the grab: refused, nothing sent.
+            let step = "grab by a popup of unknown owner";
+            match Fixture::open(150, 150, false, true).and_then(|m| m.grab().map(|()| m)) {
+                Ok(popup) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let click = r.run(
+                        "pointer.click",
+                        json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                                "button": "left", "count": 1 }),
+                    );
+                    let typed = r.run("keyboard.type", json!({ "text": "no" }));
+                    std::thread::sleep(Duration::from_millis(200));
+                    let reached = !popup.take().is_empty() || !fixture.take().is_empty();
+                    out.push((
+                        step,
+                        match (click, typed) {
+                            (
+                                Err(RunError::Refused(FailureCode::TargetUnavailable)),
+                                Err(RunError::Refused(FailureCode::SecureInput)),
+                            ) if !reached => Outcome::Pass(
+                                "click target_unavailable, typing secure_input, nothing sent"
+                                    .into(),
+                            ),
+                            (c, t) => Outcome::Fail(format!(
+                                "click {:?}, type {:?}, an event reached a window: {reached}",
+                                c.map_err(describe),
+                                t.map_err(describe)
+                            )),
+                        },
+                    ));
+                }
+                Err(e) => out.push((step, Outcome::Fail(e))),
             }
         } else {
             out.push((
@@ -616,28 +720,24 @@ mod linux {
             },
         ));
 
-        let wrote = r.run(
-            "clipboard.write",
-            json!({ "text": "dewee selftest clipboard" }),
-        );
-        let read = r.run("clipboard.read", json!({}));
-        out.push((
-            "clipboard",
-            match (wrote, read) {
-                (Ok(_), Ok(ActionOutput::Text(t))) if t == "dewee selftest clipboard" => {
-                    Outcome::Pass("written and read back".into())
-                }
-                (w, rd) => Outcome::Fail(format!(
-                    "write {:?}, read {:?}",
-                    w.map_err(describe),
-                    rd.map_err(describe)
-                )),
-            },
-        ));
-
         // A second backend cannot take the hotkey, so it refuses input.
         match X11System::connect(|| {}) {
-            Ok(second) => {
+            Ok(mut second) => {
+                // The clipboard, which a grant never mixes with other actions, through the
+                // backend directly.
+                let text = "dewee selftest clipboard";
+                let wrote = second.set_clipboard_text(text);
+                std::thread::sleep(Duration::from_millis(100));
+                let read = second.clipboard_text();
+                out.push((
+                    "clipboard",
+                    match (wrote, read) {
+                        (Ok(()), Ok(Some(t))) if t == text => {
+                            Outcome::Pass("written and read back".into())
+                        }
+                        other => Outcome::Fail(format!("{other:?}")),
+                    },
+                ));
                 let mut p = LinuxProvider::new(second);
                 let typing = DesktopAction::TypeText { text: "x".into() };
                 out.push((

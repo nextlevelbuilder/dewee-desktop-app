@@ -5,7 +5,8 @@
 pub use dewee_provider_shared::{CaptureSource, KeyboardFocus, OsRect, StackedWindow};
 
 use dewee_desktop_control::{
-    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
+    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowId,
+    WindowInfo,
 };
 
 /// The kind of graphical session the provider runs in.
@@ -129,10 +130,22 @@ pub struct CaptureRequest {
     pub quality: u8,
 }
 
+/// The identified owner of the popup that most likely holds a grab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrabOwner {
+    /// The popup window; its id names its owner process and start time.
+    pub window: WindowId,
+    /// The app owning it.
+    pub app: AppId,
+    /// It is a lock screen, an authentication or passphrase prompt, or covers the whole
+    /// screen: input never goes to it.
+    pub secure: bool,
+}
+
 /// What lies under a point, as a pointer event there would find it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hit {
-    /// The window tree could not be read, or another client holds the pointer.
+    /// The window tree could not be read.
     Unreadable,
     /// No window: the root window (the desktop background) gets the event.
     Nothing,
@@ -158,9 +171,15 @@ pub trait Backend {
     fn input_granted(&self) -> bool;
     /// The session is locked or a screen saver is active. True when it cannot be told.
     fn screen_locked(&self) -> bool;
-    /// Another client holds the keyboard (a password or authentication prompt grabs it),
-    /// so key events would go there whatever has focus.
-    fn secure_input(&self) -> bool;
+    /// Another client holds the keyboard: key events go to it, whatever has focus.
+    fn keyboard_grabbed(&self) -> bool;
+    /// Another client holds the pointer: pointer events go to it, whatever is under the
+    /// point. A button this backend holds is not another client's grab.
+    fn pointer_grabbed(&self) -> bool;
+    /// Who most likely holds a grab: the owner of the topmost mapped override-redirect
+    /// window (the open popup menu), when it is identified. `None` when there is no such
+    /// window or its owner is unknown.
+    fn grab_owner(&self) -> Option<GrabOwner>;
     /// An authentication prompt (a polkit agent) is on screen.
     fn permission_prompt_on_screen(&self) -> bool;
     /// The displays: every monitor on X11, the ones the person chose to share on Wayland.
@@ -169,8 +188,8 @@ pub trait Backend {
     fn windows(&self) -> Vec<WindowInfo>;
     /// What a pointer event at `at` would land on, read from the OS now.
     fn window_at(&self, at: OsPoint) -> Hit;
-    /// Where key events go now, read from the OS. `None` when it cannot be read, when
-    /// another client holds the keyboard, or when the focused window's owner is unknown.
+    /// Where key events go now, read from the OS. `None` when it cannot be read or the
+    /// focused window's owner is unknown.
     fn keyboard_focus(&self) -> Option<KeyboardFocus>;
     /// The running apps with a window.
     fn apps(&self) -> Vec<AppInfo>;

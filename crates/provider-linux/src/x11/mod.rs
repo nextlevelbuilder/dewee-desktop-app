@@ -17,7 +17,8 @@ pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 pub use tree::Owner;
 
 use crate::backend::{
-    Backend, CaptureRequest, Hit, InputEvent, KeyboardFocus, Keysym, MouseButton, SessionKind,
+    Backend, CaptureRequest, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym, MouseButton,
+    SessionKind,
 };
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
@@ -141,18 +142,37 @@ impl Conn {
     }
 }
 
-/// Class names of authentication prompts: polkit agents, keyring and passphrase prompts.
-const PROMPT_CLASSES: [&str; 10] = [
+/// Lock screens and authentication or passphrase prompts, by window class or instance or
+/// by app id (an entry ending in `*` is a prefix). Input never goes to their windows, nor
+/// to a popup of theirs holding a grab, and input is refused while one of their managed
+/// windows is on screen. The list cannot name every locker or agent: add one with
+/// [`X11System::with_secure_owner`].
+pub const SECURE_OWNERS: &[&str] = &[
+    // Authentication agents and keyring prompts.
     "polkit-gnome-authentication-agent-1",
-    "Polkit-gnome-authentication-agent-1",
     "polkit-kde-authentication-agent-1",
     "polkit-mate-authentication-agent-1",
     "lxpolkit",
-    "Lxpolkit",
+    "lxqt-policykit-agent",
     "xfce-polkit",
-    "Gcr-prompter",
-    "Pinentry",
-    "ssh-askpass",
+    "gcr-prompter",
+    "pinentry*",
+    "ssh-askpass*",
+    "x11-ssh-askpass",
+    "ksshaskpass",
+    // Lock screens.
+    "i3lock*",
+    "slock",
+    "xsecurelock",
+    "xscreensaver*",
+    "light-locker",
+    "xlock*",
+    "physlock",
+    "gnome-screensaver*",
+    "cinnamon-screensaver*",
+    "mate-screensaver*",
+    "xfce4-screensaver*",
+    "kscreenlocker_greet",
 ];
 
 /// The X11 backend. Build it with [`X11System::connect`], which also registers the stop
@@ -167,6 +187,8 @@ pub struct X11System {
     keys_down: BTreeMap<Keysym, (u8, bool)>,
     /// Buttons this backend pressed.
     buttons_down: BTreeSet<MouseButton>,
+    /// [`SECURE_OWNERS`] and those added.
+    secure_owners: Vec<String>,
 }
 
 impl X11System {
@@ -183,7 +205,15 @@ impl X11System {
             takeover,
             keys_down: BTreeMap::new(),
             buttons_down: BTreeSet::new(),
+            secure_owners: SECURE_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
         })
+    }
+
+    /// Also treats windows of class, instance or app `name` (a prefix when it ends in `*`)
+    /// as a lock screen or an authentication prompt.
+    pub fn with_secure_owner(mut self, name: impl Into<String>) -> Self {
+        self.secure_owners.push(name.into());
+        self
     }
 
     /// Why the stop hotkey is not active, or `None` when it is.
@@ -244,15 +274,22 @@ impl Backend for X11System {
         }
     }
 
-    fn secure_input(&self) -> bool {
+    fn keyboard_grabbed(&self) -> bool {
         !self.conn.keyboard_free()
     }
 
+    fn pointer_grabbed(&self) -> bool {
+        // A button this backend holds makes an implicit grab of its own, not another
+        // client's.
+        self.buttons_down.is_empty() && !self.conn.pointer_free()
+    }
+
+    fn grab_owner(&self) -> Option<GrabOwner> {
+        self.conn.grab_owner(&self.secure_owners)
+    }
+
     fn permission_prompt_on_screen(&self) -> bool {
-        self.conn
-            .window_classes()
-            .iter()
-            .any(|c| PROMPT_CLASSES.contains(&c.as_str()))
+        self.conn.prompt_on_screen(&self.secure_owners)
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {
@@ -264,7 +301,7 @@ impl Backend for X11System {
     }
 
     fn window_at(&self, at: OsPoint) -> Hit {
-        self.conn.window_at(at, !self.buttons_down.is_empty())
+        self.conn.window_at(at)
     }
 
     fn keyboard_focus(&self) -> Option<KeyboardFocus> {

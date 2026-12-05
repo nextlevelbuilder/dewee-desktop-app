@@ -2,7 +2,7 @@
 //! and which windows and displays there are. Only reads; nothing here changes the desktop.
 
 use super::Conn;
-use crate::backend::{Hit, KeyboardFocus, StackedWindow};
+use crate::backend::{GrabOwner, Hit, KeyboardFocus, StackedWindow};
 use crate::ids::{linux_app_id, process_start_secs, same_host, window_id, window_xid};
 use dewee_desktop_control::{
     AppId, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, WindowId, WindowInfo,
@@ -38,6 +38,8 @@ struct TopWindow {
     border: u16,
     /// An input-only window, which takes input but shows nothing.
     input_only: bool,
+    /// Not managed by the window manager: a popup menu, tooltip or lock screen.
+    override_redirect: bool,
 }
 
 fn read(path: String) -> Option<String> {
@@ -236,6 +238,7 @@ impl Conn {
                 },
                 border: geom.border_width,
                 input_only: attrs.class == WindowClass::INPUT_ONLY,
+                override_redirect: attrs.override_redirect,
             });
         }
         tops.reverse();
@@ -275,14 +278,10 @@ impl Conn {
         }))
     }
 
-    /// What a pointer event at `at` lands on: the topmost mapped root child (any kind,
-    /// override-redirect and input-only included) whose input shape holds the point, as
-    /// its client window and owner. `pointer_held` is true while this backend holds a
-    /// button, whose implicit grab is not another client's.
-    pub fn window_at(&self, at: OsPoint, pointer_held: bool) -> Hit {
-        if !pointer_held && !self.pointer_free() {
-            return Hit::Unreadable;
-        }
+    /// What a pointer event at `at` lands on when no client holds the pointer: the topmost
+    /// mapped root child (any kind, override-redirect and input-only included) whose input
+    /// shape holds the point, as its client window and owner.
+    pub fn window_at(&self, at: OsPoint) -> Hit {
         let Some(tops) = self.top_windows() else {
             return Hit::Unreadable;
         };
@@ -338,18 +337,52 @@ impl Conn {
         }
     }
 
-    /// Where key events go now. `None` when another client holds the keyboard, as key
-    /// events then go to it, or when the focused window's owner is unknown.
+    /// Where key events go now, when no client holds the keyboard. `None` when the
+    /// focused window's owner is unknown.
     pub fn keyboard_focus(&self) -> Option<KeyboardFocus> {
-        if !self.keyboard_free() {
-            return None;
-        }
         let client = self.focus_client()?;
         let owner = self.owner(client)?;
         Some(KeyboardFocus {
             window: self.window_id(client, &owner),
             app: owner.app,
         })
+    }
+
+    /// The owner of the topmost mapped override-redirect window that shows something: the
+    /// popup most likely holding a grab. `secure` names whether input must never go to it:
+    /// its class, instance or app is in `secure_names` (an entry ending in `*` is a prefix),
+    /// or it covers the whole screen, as a lock screen does.
+    pub fn grab_owner(&self, secure_names: &[String]) -> Option<GrabOwner> {
+        let tops = self.top_windows()?;
+        let popup = tops.iter().find(|t| t.override_redirect && !t.input_only)?;
+        let owner = self.owner(popup.id)?;
+        let window = self.window_id(popup.id, &owner)?;
+        let screen = &self.conn.setup().roots[self.screen];
+        let b = popup.bounds;
+        let whole = b.x <= 0
+            && b.y <= 0
+            && b.x + i64::from(b.width) >= i64::from(screen.width_in_pixels)
+            && b.y + i64::from(b.height) >= i64::from(screen.height_in_pixels);
+        let mut names = self.classes(popup.id);
+        names.push(owner.app.as_str().to_owned());
+        let secure = whole || names.iter().any(|n| names_match(secure_names, n));
+        Some(GrabOwner {
+            window,
+            app: owner.app,
+            secure,
+        })
+    }
+
+    /// The `WM_CLASS` instance and class names of a window.
+    fn classes(&self, w: Window) -> Vec<String> {
+        self.property(w, u32::from(AtomEnum::WM_CLASS))
+            .map(|(_, v)| {
+                v.split(|b| *b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The managed client windows, frontmost first: `_NET_CLIENT_LIST_STACKING`, or the
@@ -425,19 +458,12 @@ impl Conn {
         out
     }
 
-    /// The `WM_CLASS` class names of the managed windows on screen.
-    pub fn window_classes(&self) -> Vec<String> {
+    /// True when a managed window on screen has a class or instance in `names`.
+    pub fn prompt_on_screen(&self, names: &[String]) -> bool {
         self.clients()
             .into_iter()
             .filter(|w| !self.minimized(*w))
-            .filter_map(|w| self.property(w, u32::from(AtomEnum::WM_CLASS)))
-            .flat_map(|(_, v)| {
-                v.split(|b| *b == 0)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+            .any(|w| self.classes(w).iter().any(|c| names_match(names, c)))
     }
 
     /// The monitors, from RandR, each named by its name atom; the whole root window as one
@@ -570,6 +596,19 @@ impl Conn {
     }
 }
 
+/// True when `name` is one of `names`, ignoring case; an entry ending in `*` matches every
+/// name it starts.
+pub fn names_match(names: &[String], name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    names.iter().any(|n| {
+        let n = n.to_ascii_lowercase();
+        match n.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == n,
+        }
+    })
+}
+
 /// The display holding most of `bounds`, or the first one it touches.
 fn display_of(displays: &[DisplayInfo], bounds: Bounds) -> Option<DisplayId> {
     let overlap = |d: &DisplayInfo| {
@@ -583,4 +622,21 @@ fn display_of(displays: &[DisplayInfo], bounds: Bounds) -> Option<DisplayId> {
         .iter()
         .max_by_key(|d| overlap(d))
         .map(|d| d.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secure_names_match_ignoring_case_and_by_prefix() {
+        let names: Vec<String> = ["pinentry*", "slock"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(names_match(&names, "Pinentry-gtk-2"));
+        assert!(names_match(&names, "SLOCK"));
+        assert!(!names_match(&names, "slocker"));
+        assert!(!names_match(&names, "gedit"));
+    }
 }

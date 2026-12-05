@@ -24,6 +24,13 @@ pub fn window_xid(id: &WindowId) -> Option<u32> {
     (parts.next().is_none() && pid > 0).then_some(xid)
 }
 
+/// The owner process and its start time inside a [`window_id`].
+pub fn window_owner(id: &WindowId) -> Option<(i32, u64)> {
+    window_xid(id)?;
+    let mut parts = id.as_str().split('.').skip(1);
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
 /// The id of the app a process runs, from its environment (`/proc/<pid>/environ`, NUL
 /// separated) and executable name, as the contract names Linux apps:
 ///
@@ -112,6 +119,7 @@ mod tests {
         let first = window_id(0x0420_0007, 1234, 1_765_000_000).unwrap();
         assert_eq!(first.as_str(), "69206023.1234.1765000000");
         assert_eq!(window_xid(&first), Some(0x0420_0007));
+        assert_eq!(window_owner(&first), Some((1234, 1_765_000_000)));
         // The X server hands the same id to a window of another process, or of a later
         // process with the same pid.
         assert_ne!(
@@ -123,6 +131,7 @@ mod tests {
         assert_eq!(window_id(7, 0, 1), None);
         for bad in ["7", "7.1", "7.0.1", "7.1.2.3", "x.1.2"] {
             assert_eq!(window_xid(&WindowId::new(bad).unwrap()), None, "{bad}");
+            assert_eq!(window_owner(&WindowId::new(bad).unwrap()), None, "{bad}");
         }
     }
 

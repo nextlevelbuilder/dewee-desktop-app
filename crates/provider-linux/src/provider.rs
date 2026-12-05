@@ -2,7 +2,7 @@
 //! may land, what it needs first, and what it must release. Nothing here calls the OS.
 
 use crate::backend::{Backend, CaptureRequest, Hit, InputEvent, Keysym, MouseButton, SessionKind};
-use crate::ids::window_xid;
+use crate::ids::{window_owner, window_xid};
 use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, Button, CaptureTarget, DesktopAction, DesktopProvider, FocusConstraint,
@@ -125,9 +125,32 @@ impl<B: Backend> LinuxProvider<B> {
         progress.fail()
     }
 
-    /// Before a key event: the focused window allowed, and, for a key press, no other
-    /// client grabbed that key with the held modifiers on the whole screen.
+    /// While another client holds the keyboard or pointer, input goes to it: allowed only
+    /// when its popup's owner is identified, not a secure prompt, and, under `app:`, that
+    /// app, or under `window:`, the very process owning the window.
+    fn grab_ok(&self, focus: &FocusConstraint) -> bool {
+        let Some(owner) = self.backend.grab_owner() else {
+            return false;
+        };
+        if owner.secure {
+            return false;
+        }
+        match focus {
+            FocusConstraint::Device => true,
+            FocusConstraint::App(app) => owner.app == *app,
+            FocusConstraint::Window(id) => {
+                window_owner(id).is_some() && window_owner(id) == window_owner(&owner.window)
+            }
+        }
+    }
+
+    /// Before a key event: under a keyboard grab, the grab's owner allowed; else the
+    /// focused window allowed, and, for a key press, no other client grabbed that key with
+    /// the held modifiers on the whole screen.
     fn keys_ok(&self, focus: &FocusConstraint, event: &InputEvent) -> bool {
+        if self.backend.keyboard_grabbed() {
+            return self.grab_ok(focus);
+        }
         if *focus == FocusConstraint::Device {
             return true;
         }
@@ -147,7 +170,12 @@ impl<B: Backend> LinuxProvider<B> {
             .is_some_and(|f| keys_allowed(focus, &f))
     }
 
+    /// Before a pointer event at `at`: under a pointer grab, the grab's owner allowed; else
+    /// the topmost window under it allowed.
     fn point_ok(&self, focus: &FocusConstraint, at: OsPoint) -> bool {
+        if self.backend.pointer_grabbed() {
+            return self.grab_ok(focus);
+        }
         match focus {
             FocusConstraint::Device => true,
             _ => match self.backend.window_at(at) {
@@ -528,7 +556,8 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
                 action,
                 DesktopAction::TypeText { .. } | DesktopAction::KeyPress { .. }
             );
-            if keyboard && self.backend.secure_input() {
+            let safe_grab = || self.backend.grab_owner().is_some_and(|o| !o.secure);
+            if keyboard && self.backend.keyboard_grabbed() && !safe_grab() {
                 return Err(ProviderError::SecureInput);
             }
         }
