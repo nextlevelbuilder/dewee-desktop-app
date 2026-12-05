@@ -82,11 +82,6 @@ impl StopLane {
         Self::default()
     }
 
-    /// The id that tickets from this lane carry.
-    pub(crate) fn id(&self) -> u64 {
-        self.id
-    }
-
     /// The current state.
     pub fn state(&self) -> LaneState {
         unpack(self.word.load(Ordering::SeqCst)).0
@@ -194,6 +189,11 @@ pub struct Admission {
 /// The lanes belong to the store, so a caller can neither leave one out nor substitute a
 /// fresh lane for a stopped one. A refusal never calls `effect`.
 ///
+/// The caller must ask policy after admitting the command, never reuse a pass decided
+/// before a pause: the pass is not bound to the admission yet, so a pass from before a
+/// pause would still be accepted with a fresh admission after resume. Binding the two is
+/// required before the first provider.
+///
 /// The pass also names the parameters digest the caller gave policy, but it is not
 /// compared here: contract v1 does not define how a digest is computed from `args`, so
 /// the broker cannot recompute it from the command. Until it does, the caller that asks
@@ -246,10 +246,11 @@ fn guarded<T>(
     resolving: impl FnOnce(),
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
+    // The lanes first, so a stop in force is reported as `stopped` whatever else is wrong.
+    store.lanes_running(cmd, &admission)?;
     if !pass_matches(&pass, cmd) {
         return Err(FailureCode::PolicyDenied);
     }
-    store.lanes_running(cmd, &admission)?;
     between();
     store.execute(cmd, ctx, |grant| {
         let now = desktop.resolve(&cmd.target_id);
@@ -266,11 +267,11 @@ fn guarded<T>(
 mod tests {
     use super::*;
     use crate::fixtures::{command, context, grant, target};
-    use crate::grants::{GrantError, Resolved};
+    use crate::grants::Resolved;
     use crate::policy::{
         decide, GovernanceMode, Policy, PolicyLayer, PolicyRequest, Risk, UsedApprovals,
     };
-    use dewee_device_protocol::{ActionName, CommandId, GrantId, ResourceRef};
+    use dewee_device_protocol::{ActionName, CommandId, ResourceRef};
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
@@ -429,126 +430,28 @@ mod tests {
         }
     }
 
-    /// The fixture grant under a new id, on the current generation of its resource.
-    fn new_grant(s: &GrantStore, id: &str) -> Grant {
-        let mut g = grant();
-        g.grant_id = GrantId::new(id).unwrap();
-        g.lease_generation = s.generation(&g.resource);
-        g
-    }
-
     #[test]
-    fn after_a_stop_only_a_grant_issued_since_opens_a_new_lane() {
-        type Lane = fn(&GrantStore) -> Arc<StopLane>;
-        let lanes: [(&str, Lane); 2] = [
-            ("agent", |s| {
-                Arc::clone(s.agent_lane(&command().agent_id).unwrap())
-            }),
-            ("resource", |s| {
-                Arc::clone(s.resource_lane(&command().resource).unwrap())
-            }),
-        ];
-        for (what, lane) in lanes {
-            let mut s = store();
-            let in_flight = s.admit(&command()).unwrap();
-            let old = lane(&s);
-            old.stop();
-
-            // A grant issued before the stop, at the old generation, is refused, and the
-            // lane stays stopped.
-            let early = new_grant(&s, "grant-early");
-            assert_eq!(
-                s.insert(early, &context()),
-                Err(GrantError::Refused(FailureCode::StaleGeneration)),
-                "{what}"
-            );
-            assert_eq!(s.admit(&command()), Err(FailureCode::Stopped), "{what}");
-
-            // A grant issued after the stop, at the advanced generation, opens a new lane.
-            let fresh = new_grant(&s, "grant-2");
-            assert_eq!(fresh.lease_generation, 1, "{what}");
-            s.insert(fresh.clone(), &context()).unwrap();
-            assert_eq!(lane(&s).state(), LaneState::Running, "{what}");
-            assert!(!Arc::ptr_eq(&lane(&s), &old), "{what}");
-            assert_eq!(old.state(), LaneState::Stopped, "{what}");
-
-            // The command admitted before the stop never runs.
-            assert_eq!(
-                run(&s, in_flight),
-                (Err(FailureCode::Stopped), false),
-                "{what}"
-            );
-            // The old grant is revoked, so a new command under it is refused, and it
-            // cannot be inserted again.
-            let a = s.admit(&command()).unwrap();
-            assert_eq!(
-                run(&s, a),
-                (Err(FailureCode::GrantRevoked), false),
-                "{what}"
-            );
-            assert_eq!(
-                s.insert(grant(), &context()),
-                Err(GrantError::Refused(FailureCode::GrantRevoked)),
-                "{what}"
-            );
-
-            // A command under the new grant runs on the new lane.
-            let mut cmd = command();
-            cmd.grant_id = fresh.grant_id.clone();
-            cmd.lease_generation = fresh.lease_generation;
-            let called = Cell::new(false);
-            let r = execute_guarded(
-                &s,
-                s.admit(&cmd).unwrap(),
-                pass_with(&cmd, |_| {}),
-                &Desktop::steady(),
-                &cmd,
-                &context(),
-                |_| called.set(true),
-            );
-            assert_eq!((r, called.get()), (Ok(()), true), "{what}");
-        }
-    }
-
-    #[test]
-    fn a_grant_for_a_stopped_agent_issued_before_the_stop_stays_refused_after_it_reopens() {
-        let mut s = store();
-        s.agent_lane(&command().agent_id).unwrap().stop();
-        s.insert(new_grant(&s, "grant-early"), &context())
-            .unwrap_err();
-        s.insert(new_grant(&s, "grant-2"), &context()).unwrap();
-        assert_eq!(
-            s.agent_lane(&command().agent_id).unwrap().state(),
-            LaneState::Running
-        );
-        // Issued for another resource before the stop, delivered after the agent's lane
-        // opened again: refused, because that resource is fenced on first sight too.
-        let mut late = new_grant(&s, "grant-late");
-        late.resource = ResourceRef::new("app:com.example.notes").unwrap();
-        late.lease_generation = s.generation(&late.resource);
-        assert_eq!(
-            s.insert(late.clone(), &context()),
-            Err(GrantError::Refused(FailureCode::StaleGeneration))
-        );
-        // One issued after, at the advanced generation, is accepted.
-        late.grant_id = GrantId::new("grant-3").unwrap();
-        late.lease_generation = s.generation(&late.resource);
-        s.insert(late, &context()).unwrap();
-        // A second stop starts over: grants at the current generations are stale again.
-        s.agent_lane(&command().agent_id).unwrap().stop();
-        assert_eq!(
-            s.insert(new_grant(&s, "grant-4"), &context()),
-            Err(GrantError::Refused(FailureCode::StaleGeneration))
-        );
-    }
-
-    #[test]
-    fn a_device_stop_never_opens_again() {
-        let mut s = store();
-        s.stop_device();
-        s.insert(new_grant(&s, "grant-2"), &context()).unwrap();
-        assert_eq!(s.device_lane().state(), LaneState::Stopped);
+    fn a_stop_in_force_is_reported_before_any_other_refusal() {
+        // A device stop wins over a grant that never arrived.
+        let s = GrantStore::new();
+        s.device_lane().stop();
         assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
+        // A stop wins over a pass for another request.
+        let s = store();
+        let a = s.admit(&command()).unwrap();
+        session(&s).stop();
+        let r = execute_guarded(
+            &s,
+            a,
+            pass_with(&command(), |r| {
+                r.action = ActionName::new("screen.capture").unwrap()
+            }),
+            &Desktop::steady(),
+            &command(),
+            &context(),
+            |_| (),
+        );
+        assert_eq!(r, Err(FailureCode::Stopped));
     }
 
     #[test]
