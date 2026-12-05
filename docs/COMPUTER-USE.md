@@ -1,6 +1,6 @@
 # Computer Use and device execution
 
-Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. Goal and provider decision: accepted by the coordinator under the owner's delegation (2026-12-05); see ADR 0007. Agents control the whole computer through the desktop app; B (delegated foreground) is the main line, macOS and Linux first. Providers merge dark; use needs a staging-only server switch plus on-device consent. [ADR 0007](adr/0007-device-broker.md), [Dewee client #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12), an upstream request.
+Status: owner-approved product direction, 2026-11-29. Design only; dependency selection and releases require evidence. Goal and provider decision: accepted by the coordinator under the owner's delegation (2026-12-05); see ADR 0007 and the [screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211). Agents control the whole computer through the desktop app; B (delegated foreground) is the main line, macOS and Linux first. Providers merge dark; use needs a staging-only server switch plus on-device consent. [ADR 0007](adr/0007-device-broker.md), [Dewee client #12](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12), an upstream request.
 
 ## Product modes
 
@@ -47,6 +47,8 @@ Strict (each effectful action), session-based (within task/resource/time grant),
 Conversation initiates request -> trusted native consent/approval -> authorized outcome in original context, private results only to requester. Device panel shows capability, grant, agent, target/mode, activity, countdown, queue/reason. Read-only default, explicit control grant, pause/takeover/revoke/stop, release held keys/buttons, resume with fresh authority. Offline/unsupported/denied/expired/protected/unknown states. No hidden background activation. Sensitive screenshot/tree bounded encrypted ephemeral data, no recording by default, minimize/redact and deny unsafe surfaces; no perfect secret detection claim. Redacted trace metadata/hash/outcome. Optional live view separate read grant, not input.
 
 ## Isolated desktop (C)
+
+Order ([screen-lock decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7435306211)): (a) a headless virtual session on the same Linux machine (Xvfb or a headless Wayland compositor under the same user, its own display, its own grant), under the same OS user by decision, so its isolation is a separate display and its own grant, not a separate trust domain; (b) a cloud or DevBox VM, to which the rules below apply. macOS has no public API for a second hidden desktop, so on a Mac unattended work means the VM path.
 
 Remote broker same typed protocol inside independent guest/VM trust domain. Separate workload identity/grants, lifecycle, egress/secret/storage policy, quota/cost/time budgets, stop/cleanup. Reuse DevBox concepts only after feasibility; gVisor coding sandbox is not automatically desktop VM. No host/personal-desktop fallback, inherited credentials or tenant mixing. Explicit persistent/disposable lifecycle, scheduling and retention. Owner infrastructure/budget acceptance and independent security review before implementation/enablement.
 

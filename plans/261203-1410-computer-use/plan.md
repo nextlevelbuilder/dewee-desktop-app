@@ -32,7 +32,7 @@ A bare `#N` is an issue or PR in this repository. Upstream Dewee dependencies ar
 | [02 P1 foundation](phase-02-p1-foundation.md) | #16 | Scoped browser and chosen-folder demo plus negative suite on reference environments; independent review | 01 accepted; native sign-in; upstream protocol, grant and relay contracts | In progress (#218, #220, #221, #223, draft) |
 | [03 P1 collaborative](phase-03-p1-collaborative.md) | #17 | Collaborative background workflow on each supported OS, concurrency and stop evidence, owner release decision for partial support | 04 shipped dark on macOS and Linux (later refinement) | Blocked |
 | [04 P2 delegated](phase-04-p2-delegated.md) | #18 | Parity list per OS on fixtures and virtual displays, offline stop p95 <=250 ms, independent security review per provider; physical evidence before release | 02 foundation merged | Next (main line), after 02 merges |
-| [05 P3 autonomous](phase-05-p3-autonomous.md) | #19 | Owner infrastructure and budget acceptance, then isolated desktop end-to-end with host isolation evidence | 04 and 03 evidence; upstream isolated-desktop feasibility; owner budget | Blocked |
+| [05 P3 autonomous](phase-05-p3-autonomous.md) | #19 | (a) Headless Linux session under the same user, gated like phase 04 providers; (b) owner infrastructure and budget acceptance, then isolated VM desktop end-to-end with host isolation evidence | (a) 04 macOS and Linux providers; (b) 04 and 03 evidence, upstream isolated-desktop feasibility, owner budget | Blocked |
 
 ```mermaid
 flowchart LR
