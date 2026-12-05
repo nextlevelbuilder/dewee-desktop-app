@@ -169,6 +169,27 @@ describe("re-attaching to a run in flight", () => {
     expect(status).toHaveBeenCalledTimes(7);
   });
 
+  it("reads the followed run's answer from history at once when the server reports another run, and follows that one", async () => {
+    const status = answers(RUNNING, { running: true, run_id: "r2" }, IDLE);
+    const history = vi.fn(() => ({ messages: [] }));
+    const send = vi.fn(() => ({ runId: "x" }));
+    const { result } = harness({ "chat.history": history, "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running", resumed: true });
+    const reads = history.mock.calls.length;
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(2);
+    // r1 ended: its answer is read now, not only once r2 ends, and the placeholder follows r2.
+    expect(history.mock.calls.length).toBe(reads + 1);
+    expect(result.current.run).toMatchObject({ runId: "r2", status: "running", resumed: true });
+    // r2 is followed from a fresh backoff, and its end clears the run like any other.
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(result.current.run).toBeNull();
+    expect(history.mock.calls.length).toBe(reads + 2);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["unsupported", notFound("unsupported")],
     ["not_found", notFound("not_found")],
