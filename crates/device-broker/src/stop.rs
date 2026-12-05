@@ -59,8 +59,9 @@ pub struct LaneTicket {
 /// remote message can restart a stopped lane. Work resumes only on a new lane, under new
 /// grants. Pause is separate: [`StopLane::resume`] clears it, and it must be called only
 /// from the trusted local UI, never from the relay or an agent. Resuming advances the lane
-/// epoch, so commands admitted before the pause never run after it; they must be issued
-/// again and pass every check with fresh authority.
+/// epoch, so commands admitted before the pause never run after it; they must be admitted
+/// again and pass every lane and grant check again. A policy pass is not bound to the
+/// admission yet, so the caller must ask policy again too (see [`execute_guarded`]).
 #[derive(Debug)]
 pub struct StopLane {
     id: u64,
@@ -164,71 +165,101 @@ pub trait ResolveTarget {
     fn resolve(&self, target: &TargetId) -> TargetState;
 }
 
-/// The tickets a command was admitted with: on the store's device-wide lane, always, and
-/// on any session, agent or resource lanes that also apply.
-#[derive(Debug, Clone, Copy)]
-pub struct Admission<'a> {
-    /// Ticket from [`GrantStore::device_lane`].
-    pub device: LaneTicket,
-    /// Narrower lanes and their tickets.
-    pub scoped: &'a [(&'a StopLane, LaneTicket)],
+/// The tickets a command was admitted with, on the store's device lane and on the lanes
+/// of its session, agent and resource. Only [`GrantStore::admit`] makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admission {
+    pub(crate) device: LaneTicket,
+    pub(crate) session: LaneTicket,
+    pub(crate) agent: LaneTicket,
+    pub(crate) resource: LaneTicket,
 }
 
 /// Runs `effect` for `cmd` only if, immediately before the call:
 ///
-/// - `pass` is policy's decision for this exact command;
-/// - the store's device-wide lane and every scoped lane are still running at the epoch
-///   their tickets were admitted under (checked before the grant check and again inside
-///   it, so a stop that lands at any point before the effect prevents it);
+/// - `pass` is policy's decision for this exact request: the same command, workspace,
+///   agent, device, resource and action, under the command's policy epoch;
+/// - the device, session, agent and resource lanes are still running at the epochs `admission` was
+///   made under;
 /// - the grant check passes with `ctx`, including the target resolving inside the granted
 ///   resource as resolved when `ctx` was built;
-/// - and the target, resolved again through `desktop`, still lies inside that resource.
+/// - the target, resolved again through `desktop`, still lies inside that resource;
+/// - and, last of all, after that resolution, the lanes are checked again, so a stop that
+///   lands at any point before the effect prevents it.
 ///
-/// The device lane belongs to the store, so a caller cannot substitute a fresh lane for a
-/// stopped one. A refusal never calls `effect`.
+/// The lanes belong to the store, so a caller can neither leave one out nor substitute a
+/// fresh lane for a stopped one. A refusal never calls `effect`.
+///
+/// The caller must ask policy after admitting the command, never reuse a pass decided
+/// before a pause: the pass is not bound to the admission yet, so a pass from before a
+/// pause would still be accepted with a fresh admission after resume. Binding the two is
+/// required before the first provider.
+///
+/// The pass also names the parameters digest the caller gave policy, but it is not
+/// compared here: contract v1 does not define how a digest is computed from `args`, so
+/// the broker cannot recompute it from the command. Until it does, the caller that asks
+/// policy is trusted to digest this command's `args`.
 pub fn execute_guarded<T>(
     store: &GrantStore,
-    admission: Admission<'_>,
+    admission: Admission,
     pass: PolicyPass,
     desktop: &dyn ResolveTarget,
     cmd: &CommandEnvelope,
     ctx: &AuthorityContext,
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
-    guarded(store, admission, pass, desktop, cmd, ctx, || {}, effect)
+    guarded(
+        store,
+        admission,
+        pass,
+        desktop,
+        cmd,
+        ctx,
+        || {},
+        || {},
+        effect,
+    )
 }
 
-/// [`execute_guarded`] with `between`, called after the first lane check and before the
-/// grant check, so tests can land a stop in that window.
+/// True when `pass` was decided for exactly this command.
+fn pass_matches(pass: &PolicyPass, cmd: &CommandEnvelope) -> bool {
+    let r = pass.request();
+    r.command_id == cmd.command_id
+        && r.workspace == cmd.tenant_id
+        && r.agent == cmd.agent_id
+        && r.device == cmd.device_id
+        && r.resource == cmd.resource
+        && r.action == cmd.action
+        && pass.policy_epoch() == cmd.policy_epoch
+}
+
+/// [`execute_guarded`] with two test hooks: `between`, after the first lane check and
+/// before the grant check, and `resolving`, while the target is resolved again.
 #[allow(clippy::too_many_arguments)]
 fn guarded<T>(
     store: &GrantStore,
-    admission: Admission<'_>,
+    admission: Admission,
     pass: PolicyPass,
     desktop: &dyn ResolveTarget,
     cmd: &CommandEnvelope,
     ctx: &AuthorityContext,
     between: impl FnOnce(),
+    resolving: impl FnOnce(),
     effect: impl FnOnce(&Grant) -> T,
 ) -> Result<T, FailureCode> {
-    if pass.command_id() != &cmd.command_id {
+    // The lanes first, so a stop in force is reported as `stopped` whatever else is wrong.
+    store.lanes_running(cmd, &admission)?;
+    if !pass_matches(&pass, cmd) {
         return Err(FailureCode::PolicyDenied);
     }
-    let all_running = || {
-        store.device_lane().check(admission.device)?;
-        admission
-            .scoped
-            .iter()
-            .try_for_each(|(lane, ticket)| lane.check(*ticket))
-    };
-    all_running()?;
     between();
     store.execute(cmd, ctx, |grant| {
-        all_running()?;
         let now = desktop.resolve(&cmd.target_id);
+        resolving();
         if !now.inside(&cmd.target_id, &grant.resource, &ctx.device_id) {
             return Err(FailureCode::WrongResource);
         }
+        store.lanes_running(cmd, &admission)?;
         Ok(effect(grant))
     })?
 }
@@ -241,7 +272,7 @@ mod tests {
     use crate::policy::{
         decide, GovernanceMode, Policy, PolicyLayer, PolicyRequest, Risk, UsedApprovals,
     };
-    use dewee_device_protocol::CommandId;
+    use dewee_device_protocol::{ActionName, CommandId, GrantId, ResourceRef};
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
@@ -266,45 +297,40 @@ mod tests {
         s
     }
 
-    /// A real policy decision allowing `command_id`.
-    fn pass_for(command_id: &CommandId) -> PolicyPass {
+    /// A real policy decision for `cmd`, changed by `edit` before deciding.
+    fn pass_with(cmd: &CommandEnvelope, edit: impl FnOnce(&mut PolicyRequest)) -> PolicyPass {
         let policy = Policy {
-            epoch: 7,
+            epoch: cmd.policy_epoch,
             layers: vec![PolicyLayer {
                 mode: Some(GovernanceMode::Adaptive),
                 ..Default::default()
             }],
         };
-        let cmd = command();
-        let req = PolicyRequest {
-            command_id: command_id.clone(),
-            workspace: cmd.tenant_id,
-            agent: cmd.agent_id,
-            device: cmd.device_id,
-            resource: cmd.resource,
-            action: cmd.action,
+        let mut req = PolicyRequest {
+            command_id: cmd.command_id.clone(),
+            workspace: cmd.tenant_id.clone(),
+            agent: cmd.agent_id.clone(),
+            device: cmd.device_id.clone(),
+            resource: cmd.resource.clone(),
+            action: cmd.action.clone(),
             risk: Risk::Low,
             params_digest: "d".into(),
             within_session_grant: false,
         };
+        edit(&mut req);
         decide(&policy, &req, None, &mut UsedApprovals::new(), 0).unwrap()
     }
 
     fn pass() -> PolicyPass {
-        pass_for(&command().command_id)
+        pass_with(&command(), |_| {})
     }
 
-    /// Runs the fixture command on the store's device lane plus `scoped`, and reports
-    /// whether the effect was called.
-    fn run(
-        s: &GrantStore,
-        device: LaneTicket,
-        scoped: &[(&StopLane, LaneTicket)],
-    ) -> (Result<(), FailureCode>, bool) {
+    /// Runs the fixture command and reports whether the effect was called.
+    fn run(s: &GrantStore, admission: Admission) -> (Result<(), FailureCode>, bool) {
         let called = Cell::new(false);
         let r = execute_guarded(
             s,
-            Admission { device, scoped },
+            admission,
             pass(),
             &Desktop::steady(),
             &command(),
@@ -314,76 +340,165 @@ mod tests {
         (r, called.get())
     }
 
+    /// Runs the fixture command with both hooks.
+    fn run_hooked(
+        s: &GrantStore,
+        between: impl FnOnce(),
+        resolving: impl FnOnce(),
+    ) -> (Result<(), FailureCode>, bool) {
+        let admission = s.admit(&command()).unwrap();
+        let called = Cell::new(false);
+        let r = guarded(
+            s,
+            admission,
+            pass(),
+            &Desktop::steady(),
+            &command(),
+            &context(),
+            between,
+            resolving,
+            |_| called.set(true),
+        );
+        (r, called.get())
+    }
+
+    fn session(s: &GrantStore) -> Arc<StopLane> {
+        Arc::clone(s.session_lane(&command().session_id).unwrap())
+    }
+
     #[test]
     fn happy_path_runs_while_running() {
         let s = store();
-        let t = s.device_lane().admit().unwrap();
-        assert_eq!(run(&s, t, &[]), (Ok(()), true));
+        let a = s.admit(&command()).unwrap();
+        assert_eq!(run(&s, a), (Ok(()), true));
     }
 
     #[test]
     fn stop_after_admission_prevents_the_effect() {
         let s = store();
-        let t = s.device_lane().admit().unwrap();
+        let a = s.admit(&command()).unwrap();
         s.device_lane().stop();
-        assert_eq!(run(&s, t, &[]), (Err(FailureCode::Stopped), false));
-        assert_eq!(s.device_lane().admit(), Err(FailureCode::Stopped));
+        assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
+        assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
     }
 
     #[test]
     fn a_stop_between_the_lane_check_and_the_grant_check_is_honoured() {
-        // Only the recheck inside the grant check can see this stop.
         let s = store();
-        let t = s.device_lane().admit().unwrap();
-        let called = Cell::new(false);
-        let r = guarded(
-            &s,
-            Admission {
-                device: t,
-                scoped: &[],
-            },
-            pass(),
-            &Desktop::steady(),
-            &command(),
-            &context(),
-            || s.device_lane().stop(),
-            |_| called.set(true),
+        assert_eq!(
+            run_hooked(&s, || s.device_lane().stop(), || {}),
+            (Err(FailureCode::Stopped), false)
         );
-        assert_eq!(r, Err(FailureCode::Stopped));
-        assert!(!called.get());
+        let s = store();
+        let lane = session(&s);
+        assert_eq!(
+            run_hooked(&s, || lane.stop(), || {}),
+            (Err(FailureCode::Stopped), false)
+        );
     }
 
     #[test]
-    fn a_scoped_stop_between_the_lane_check_and_the_grant_check_is_honoured() {
+    fn a_stop_while_the_target_is_resolved_again_is_honoured() {
         let s = store();
-        let session = StopLane::new();
-        let (td, ts) = (s.device_lane().admit().unwrap(), session.admit().unwrap());
-        let called = Cell::new(false);
-        let r = guarded(
-            &s,
-            Admission {
-                device: td,
-                scoped: &[(&session, ts)],
-            },
-            pass(),
-            &Desktop::steady(),
-            &command(),
-            &context(),
-            || session.stop(),
-            |_| called.set(true),
+        assert_eq!(
+            run_hooked(&s, || {}, || s.device_lane().stop()),
+            (Err(FailureCode::Stopped), false)
         );
-        assert_eq!(r, Err(FailureCode::Stopped));
-        assert!(!called.get());
+        let s = store();
+        let lane = session(&s);
+        assert_eq!(
+            run_hooked(&s, || {}, || lane.stop()),
+            (Err(FailureCode::Stopped), false)
+        );
     }
 
     #[test]
-    fn a_fresh_lane_cannot_stand_in_for_the_stopped_device_lane() {
+    fn a_stopped_session_agent_or_resource_lane_cannot_be_left_out() {
         let s = store();
+        session(&s).stop();
+        assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
+        let stops: [fn(&GrantStore); 2] = [
+            |s| s.agent_lane(&command().agent_id).unwrap().stop(),
+            |s| s.resource_lane(&command().resource).unwrap().stop(),
+        ];
+        for stop in stops {
+            let s = store();
+            let a = s.admit(&command()).unwrap();
+            stop(&s);
+            assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
+            assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
+            assert_eq!(s.device_lane().state(), LaneState::Running);
+        }
+    }
+
+    #[test]
+    fn a_stopped_lane_stays_stopped_when_a_new_grant_arrives() {
+        type Lane = fn(&GrantStore) -> Arc<StopLane>;
+        let lanes: [(&str, Lane); 4] = [
+            ("device", |s| Arc::clone(s.device_lane())),
+            ("session", session),
+            ("agent", |s| {
+                Arc::clone(s.agent_lane(&command().agent_id).unwrap())
+            }),
+            ("resource", |s| {
+                Arc::clone(s.resource_lane(&command().resource).unwrap())
+            }),
+        ];
+        for (what, lane) in lanes {
+            let mut s = store();
+            let in_flight = s.admit(&command()).unwrap();
+            lane(&s).stop();
+            let mut fresh = grant();
+            fresh.grant_id = GrantId::new("grant-2").unwrap();
+            s.insert(fresh.clone(), &context()).unwrap();
+            assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
+            let mut cmd = command();
+            cmd.grant_id = fresh.grant_id;
+            assert_eq!(s.admit(&cmd), Err(FailureCode::Stopped), "{what}");
+            assert_eq!(
+                run(&s, in_flight),
+                (Err(FailureCode::Stopped), false),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_in_force_is_reported_before_any_other_refusal() {
+        // A device stop wins over a grant that never arrived.
+        let s = GrantStore::new();
         s.device_lane().stop();
-        let fresh = StopLane::new();
-        let t = fresh.admit().unwrap();
-        // The ticket names the fresh lane, and the store checks its own lane.
-        assert_eq!(run(&s, t, &[]), (Err(FailureCode::Stopped), false));
+        assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
+        // A stop wins over a pass for another request.
+        let s = store();
+        let a = s.admit(&command()).unwrap();
+        session(&s).stop();
+        let r = execute_guarded(
+            &s,
+            a,
+            pass_with(&command(), |r| {
+                r.action = ActionName::new("screen.capture").unwrap()
+            }),
+            &Desktop::steady(),
+            &command(),
+            &context(),
+            |_| (),
+        );
+        assert_eq!(r, Err(FailureCode::Stopped));
+    }
+
+    #[test]
+    fn no_lanes_without_a_grant_for_the_session_and_agent() {
+        let s = GrantStore::new();
+        assert_eq!(s.admit(&command()), Err(FailureCode::GrantUnknown));
+    }
+
+    #[test]
+    fn admission_from_another_store_is_refused() {
+        let s = store();
+        let other = store();
+        let foreign = other.admit(&command()).unwrap();
+        assert_eq!(run(&s, foreign), (Err(FailureCode::Stopped), false));
     }
 
     #[test]
@@ -393,43 +508,75 @@ mod tests {
         let ta = a.admit().unwrap();
         assert_eq!(b.check(ta), Err(FailureCode::Stopped));
         assert_eq!(a.check(ta), Ok(()));
-        // On the effect path: a running session lane's ticket does not open another lane.
-        let s = store();
-        let td = s.device_lane().admit().unwrap();
-        let stopped = StopLane::new();
-        stopped.stop();
-        assert_eq!(
-            run(&s, td, &[(&stopped, ta)]),
-            (Err(FailureCode::Stopped), false)
-        );
     }
 
     #[test]
-    fn a_policy_pass_for_another_command_is_refused() {
+    fn a_pass_for_another_request_is_refused() {
+        type Edit = Box<dyn Fn(&mut PolicyRequest)>;
+        let edits: Vec<(&str, Edit)> = vec![
+            (
+                "command",
+                Box::new(|r| r.command_id = CommandId::new("cmd-other").unwrap()),
+            ),
+            (
+                "action",
+                Box::new(|r| r.action = ActionName::new("screen.capture").unwrap()),
+            ),
+            (
+                "resource",
+                Box::new(|r| r.resource = ResourceRef::new("app:com.example.x").unwrap()),
+            ),
+            (
+                "agent",
+                Box::new(|r| r.agent = dewee_device_protocol::AgentId::new("agent-2").unwrap()),
+            ),
+            (
+                "workspace",
+                Box::new(|r| r.workspace = dewee_device_protocol::TenantId::new("t-2").unwrap()),
+            ),
+            (
+                "device",
+                Box::new(|r| r.device = dewee_device_protocol::DeviceId::new("dev-2").unwrap()),
+            ),
+        ];
+        for (what, edit) in edits {
+            let s = store();
+            let a = s.admit(&command()).unwrap();
+            let called = Cell::new(false);
+            let r = execute_guarded(
+                &s,
+                a,
+                pass_with(&command(), |req| edit(req)),
+                &Desktop::steady(),
+                &command(),
+                &context(),
+                |_| called.set(true),
+            );
+            assert_eq!(r, Err(FailureCode::PolicyDenied), "{what}");
+            assert!(!called.get());
+        }
+        // A pass decided under another policy epoch.
         let s = store();
-        let t = s.device_lane().admit().unwrap();
-        let called = Cell::new(false);
+        let a = s.admit(&command()).unwrap();
+        let mut moved = command();
+        moved.policy_epoch += 1;
         let r = execute_guarded(
             &s,
-            Admission {
-                device: t,
-                scoped: &[],
-            },
-            pass_for(&CommandId::new("cmd-other").unwrap()),
+            a,
+            pass_with(&moved, |_| {}),
             &Desktop::steady(),
             &command(),
             &context(),
-            |_| called.set(true),
+            |_| (),
         );
         assert_eq!(r, Err(FailureCode::PolicyDenied));
-        assert!(!called.get());
     }
 
     #[test]
     fn the_target_is_resolved_again_just_before_the_effect() {
         let mut s = GrantStore::new();
         let mut app = grant();
-        app.resource = dewee_device_protocol::ResourceRef::new("app:com.example.editor").unwrap();
+        app.resource = ResourceRef::new("app:com.example.editor").unwrap();
         s.insert(app.clone(), &context()).unwrap();
         let mut cmd = command();
         cmd.resource = app.resource;
@@ -442,17 +589,12 @@ mod tests {
         };
         let mut ctx = context();
         ctx.target = editor.clone();
-        let t = s.device_lane().admit().unwrap();
-        let ok = Desktop(RefCell::new(editor));
         let run_with = |desktop: &Desktop| {
             let called = Cell::new(false);
             let r = execute_guarded(
                 &s,
-                Admission {
-                    device: t,
-                    scoped: &[],
-                },
-                pass(),
+                s.admit(&cmd).unwrap(),
+                pass_with(&cmd, |_| {}),
                 desktop,
                 &cmd,
                 &ctx,
@@ -460,7 +602,7 @@ mod tests {
             );
             (r, called.get())
         };
-        assert_eq!(run_with(&ok), (Ok(()), true));
+        assert_eq!(run_with(&Desktop(RefCell::new(editor))), (Ok(()), true));
         // At execute time the window was the editor's; by the effect it belongs to another
         // app (the id was reused) or is gone.
         for moved in [
@@ -478,6 +620,29 @@ mod tests {
     }
 
     #[test]
+    fn stopped_wins_over_a_grant_refusal() {
+        let mut s = store();
+        let a = s.admit(&command()).unwrap();
+        s.revoke(&grant().grant_id);
+        s.device_lane().stop();
+        assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
+    }
+
+    #[test]
+    fn the_device_stop_advances_the_lease_generation() {
+        let mut s = store();
+        let before = s.generation(&grant().resource);
+        s.stop_device();
+        assert_eq!(s.device_lane().state(), LaneState::Stopped);
+        assert_eq!(s.generation(&grant().resource), before + 1);
+        // The old grant is stale even in a store that has not seen the stop, once that
+        // store loads the advanced generation.
+        let mut fresh = GrantStore::new();
+        fresh.fence(&grant().resource);
+        assert!(fresh.insert(grant(), &context()).is_err());
+    }
+
+    #[test]
     fn stopped_is_terminal() {
         let lane = StopLane::new();
         lane.stop();
@@ -491,16 +656,16 @@ mod tests {
     fn pause_blocks_and_resume_requires_fresh_admission() {
         let s = store();
         let lane = s.device_lane();
-        let before = lane.admit().unwrap();
+        let before = s.admit(&command()).unwrap();
         assert!(lane.pause());
         assert!(!lane.pause());
-        assert_eq!(lane.admit(), Err(FailureCode::Paused));
-        assert_eq!(run(&s, before, &[]), (Err(FailureCode::Paused), false));
+        assert_eq!(s.admit(&command()), Err(FailureCode::Paused));
+        assert_eq!(run(&s, before), (Err(FailureCode::Paused), false));
         assert!(lane.resume());
         // Admitted before the pause: never runs after it.
-        assert_eq!(run(&s, before, &[]), (Err(FailureCode::Paused), false));
-        let after = lane.admit().unwrap();
-        assert_eq!(run(&s, after, &[]), (Ok(()), true));
+        assert_eq!(run(&s, before), (Err(FailureCode::Paused), false));
+        let after = s.admit(&command()).unwrap();
+        assert_eq!(run(&s, after), (Ok(()), true));
         // Stop wins over pause.
         assert!(lane.pause());
         lane.stop();
@@ -510,48 +675,29 @@ mod tests {
     #[test]
     fn device_wide_stop_overrides_a_running_session_lane() {
         let s = store();
-        let session = StopLane::new();
-        let (td, ts) = (s.device_lane().admit().unwrap(), session.admit().unwrap());
+        let a = s.admit(&command()).unwrap();
         s.device_lane().stop();
-        assert_eq!(
-            run(&s, td, &[(&session, ts)]),
-            (Err(FailureCode::Stopped), false)
-        );
-        assert_eq!(session.state(), LaneState::Running);
+        assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
+        assert_eq!(session(&s).state(), LaneState::Running);
     }
 
     #[test]
-    fn offline_stop_needs_no_network_and_wins_over_a_valid_grant() {
-        // The lane holds no connection: stopping it from another thread with the relay
-        // unreachable still blocks dispatch, and the grant (valid throughout) does not help.
-        let s = Arc::new(store());
-        let t = s.device_lane().admit().unwrap();
-        let remote = Arc::clone(&s);
-        std::thread::spawn(move || remote.device_lane().stop())
-            .join()
-            .unwrap();
-        assert!(s.check(&command(), &context()).is_ok(), "grant still valid");
-        assert_eq!(run(&s, t, &[]), (Err(FailureCode::Stopped), false));
-    }
-
-    #[test]
-    fn a_stopped_scoped_lane_blocks_while_the_device_lane_runs() {
+    fn offline_stop_needs_no_lock_or_network_and_wins_over_a_valid_grant() {
+        // The stop control holds its own handle: stopping from another thread takes no
+        // lock on the store and needs no connection, and the valid grant does not help.
         let s = store();
-        let session = StopLane::new();
-        let (td, ts) = (s.device_lane().admit().unwrap(), session.admit().unwrap());
-        session.stop();
-        assert_eq!(
-            run(&s, td, &[(&session, ts)]),
-            (Err(FailureCode::Stopped), false)
-        );
-        assert_eq!(s.device_lane().state(), LaneState::Running);
+        let a = s.admit(&command()).unwrap();
+        let handle = Arc::clone(s.device_lane());
+        std::thread::spawn(move || handle.stop()).join().unwrap();
+        assert!(s.check(&command(), &context()).is_ok(), "grant still valid");
+        assert_eq!(run(&s, a), (Err(FailureCode::Stopped), false));
     }
 
     #[test]
     fn grant_refusals_still_apply_on_a_running_lane() {
         let mut s = store();
+        let a = s.admit(&command()).unwrap();
         s.revoke(&grant().grant_id);
-        let t = s.device_lane().admit().unwrap();
-        assert_eq!(run(&s, t, &[]), (Err(FailureCode::GrantRevoked), false));
+        assert_eq!(run(&s, a), (Err(FailureCode::GrantRevoked), false));
     }
 }

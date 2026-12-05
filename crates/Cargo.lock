@@ -37,16 +37,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dewee-desktop-control"
-version = "0.0.0"
-dependencies = [
- "dewee-device-broker",
- "dewee-device-protocol",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "dewee-device-broker"
 version = "0.0.0"
 dependencies = [

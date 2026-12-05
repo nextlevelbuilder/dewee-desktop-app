@@ -7,14 +7,14 @@ These crates hold the parts of the Device Broker design that do not depend on th
 | Crate | Holds |
 | --- | --- |
 | `protocol` (`dewee-device-protocol`) | Versioned command envelope, ACK / result / `outcome_unknown` messages, stable failure codes, and the receipt ledger that refuses to replay an uncertain command |
-| `device-broker` (`dewee-device-broker`) | Grants bound to tenant, principal, device, agent, session, mode, resource, actions, expiry, policy epoch and lease generation; generation fencing, revocation, and the recheck immediately before a side effect; strict, session and adaptive governance across workspace, agent, device, resource, action and risk, with deny overriding, no widening and no self-approval; an offline, lock-free stop lane that prevents further dispatch |
+| `device-broker` (`dewee-device-broker`) | Grants bound to tenant, principal, device, agent, session, mode, resource, actions, expiry, policy epoch and lease generation; generation fencing, revocation, and the recheck immediately before a side effect; strict, session and adaptive governance across workspace, agent, device, resource, action and risk, with deny overriding, no widening and no self-approval; approvals used once per command; a `PolicyPass` naming the exact request it allowed; device, session and agent stop lanes held by the store that stop dispatch offline and without a lock |
 | `desktop-control` (`dewee-desktop-control`) | The contract's action table (16 actions, bounded arguments, key names and their per-OS modifier mapping, risk floor), the full command parse with the contract's refusal codes, the capture coordinate registry that maps capture pixels to OS points and refuses stale captures, the provider trait with its contract failure codes, and the control session that runs a command through enablement, policy, takeover, preflight, the stop lanes, the grant recheck and target resolution. The `fake` feature adds an in-memory provider; no OS provider is included |
 
 `protocol` and `device-broker` treat actions and resources as opaque validated names; `desktop-control` holds the action table and checks it against the same fixtures.
 
 ## Checks
 
-CI (`crates` and `crates-msrv` in `.github/workflows/ci.yml`) runs these on Linux, macOS and Windows with stable Rust whenever `crates/` or a workflow changes, and builds and tests the workspace with its declared `rust-version` (1.80). Locally:
+CI (`crates` and `crates-msrv` in `.github/workflows/ci.yml`) runs `cargo fmt --check` on Linux and clippy and tests on Linux, macOS and Windows with stable Rust whenever `crates/` or a workflow changes, and builds and tests the workspace with its declared `rust-version` (1.80). Locally:
 
 ```sh
 cd crates
