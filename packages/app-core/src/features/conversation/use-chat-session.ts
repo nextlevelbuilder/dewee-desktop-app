@@ -106,6 +106,12 @@ export function parseRunStatus(v: unknown): { running: true; runId?: string } | 
 /** The first re-check of a run this page did not start; each later one waits twice as long, up to the cap. */
 export const RUN_RECHECK_FIRST_MS = 5_000;
 export const RUN_RECHECK_MAX_MS = 30_000;
+/**
+ * How long messages waiting for a connection are held for the run-status read that a reconnect
+ * or an opening asks. Past it they go out as before, and the server's refusal of a turn beside a
+ * run in flight stays the backstop.
+ */
+export const OUTBOX_STATUS_WAIT_MS = 5_000;
 
 /**
  * Answers that say this member cannot have the conversation's run status: the server keeps none
@@ -379,6 +385,27 @@ export function useChatSession(target: ChatTarget | null) {
   /** The opening read is still to be answered: coming back online leaves the asking to it. */
   const openPending = useRef(false);
   const online = connection === "connected";
+
+  // Messages waiting for a connection are held while a status read asked on opening or on
+  // reconnecting is unanswered, at most `OUTBOX_STATUS_WAIT_MS`, so they are not sent beside a
+  // run the server still has. A ref, so the effect that sends them, declared below, sees a hold
+  // taken in the same commit; the tick re-runs that effect once a hold ends.
+  const outboxHolds = useRef(0);
+  const [outboxTick, outboxReleased] = useReducer((n: number) => n + 1, 0);
+  const holdOutbox = useCallback((answered: Promise<unknown>) => {
+    outboxHolds.current += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(timer);
+      outboxHolds.current -= 1;
+      outboxReleased();
+    };
+    const timer = setTimeout(release, OUTBOX_STATUS_WAIT_MS);
+    void answered.finally(release);
+  }, []);
+
   useEffect(() => {
     if (!statusOn) openedFor.current = null;
     if (!current || !statusOn || !online || !base || openedFor.current === base) return;
@@ -387,8 +414,13 @@ export function useChatSession(target: ChatTarget | null) {
     const reads = new AbortController();
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let first = true;
     const ask = async (delay: number) => {
-      const result = await checkRun(reads.signal);
+      const answer = checkRun(reads.signal);
+      // Only the first answer holds the outbox: a read asked again later is the backoff's business.
+      if (first) holdOutbox(answer);
+      first = false;
+      const result = await answer;
       if (reads.signal.aborted) return;
       const again = result === "unknown" || result === "stale" || typeof result === "object";
       if (!again || isRunActive(stateRef.current.run)) {
@@ -406,7 +438,7 @@ export function useChatSession(target: ChatTarget | null) {
       // Cut short (the owner was retagged, the connection dropped): this conversation asks again.
       if (!settled) openedFor.current = null;
     };
-  }, [current, statusOn, online, base, checkRun]);
+  }, [current, statusOn, online, base, checkRun, holdOutbox]);
 
   // A run this page did not start sends it no events, so the status read is asked again until
   // it ends: 5 s, then twice as long each time, at most 30 s apart, also after an answer that
@@ -533,27 +565,34 @@ export function useChatSession(target: ChatTarget | null) {
     [transport, agentId, me?.name, dispatchSend, routing],
   );
 
-  // Kept messages that were waiting for a connection go out once their conversation reopens
-  // while connected; only the current identity's messages ever reach this transport.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the restored conversation changes
-  useEffect(() => {
-    if (!state.owner || transport.state() !== "connected") return;
-    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
-  }, [state.owner]);
-
   // Back online: re-check the run, refresh history, then send what never left this device.
   const wasConnected = useRef(connection === "connected");
   useEffect(() => {
     const now = connection === "connected";
     if (now && !wasConnected.current) {
-      // Unless the opening read, paused while offline, is asking again now.
-      if (!openPending.current) void checkRun();
+      // Unless the opening read, paused while offline, is asking again now. Messages waiting for
+      // the connection wait for this answer too (see the effect below), when there is one to ask.
+      if (!openPending.current) {
+        const read = base && statusOnRef.current && !statusRefused.current.has(base);
+        const answer = checkRun();
+        if (read) holdOutbox(answer);
+      }
       void history.refetch();
-      const s = stateRef.current;
-      for (const m of s.local) if (m.delivery === "queued") void dispatchSend(s.owner, m.id, m.text, m.toAgentId, m.media);
     }
     wasConnected.current = now;
-  }, [connection, history.refetch, dispatchSend, checkRun]);
+  }, [connection, history.refetch, checkRun, base, holdOutbox]);
+
+  // What never left this device goes out once its conversation is open on a live connection, no
+  // status read asked on opening or reconnecting is still unanswered (bounded, see `holdOutbox`)
+  // and no run is in flight: a run the server reports is followed to its end first. Only the
+  // current identity's messages ever reach this transport; a message already being sent is
+  // never sent twice (`dispatchSend`).
+  const runInFlight = isRunActive(state.run);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends
+  useEffect(() => {
+    if (!state.owner || connection !== "connected" || runInFlight || outboxHolds.current > 0) return;
+    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
+  }, [state.owner, connection, runInFlight, outboxTick, dispatchSend]);
 
   /**
    * "Retry" for a refused message, "Check and retry" for one whose outcome is unknown.

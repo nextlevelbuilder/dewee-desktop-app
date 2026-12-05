@@ -22,7 +22,14 @@ import { type SignInAdapter, SignInAdapterProvider } from "../start/sign-in-adap
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { type ChatState, chatReducer, initialChatState, type RunState } from "./chat-reducer";
 import { discardUnsettled } from "./unsettled";
-import { type ChatTarget, parseRunStatus, RUN_RECHECK_FIRST_MS, RUN_RECHECK_MAX_MS, useChatSession } from "./use-chat-session";
+import {
+  type ChatTarget,
+  OUTBOX_STATUS_WAIT_MS,
+  parseRunStatus,
+  RUN_RECHECK_FIRST_MS,
+  RUN_RECHECK_MAX_MS,
+  useChatSession,
+} from "./use-chat-session";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -644,6 +651,80 @@ describe("re-attaching to a run in flight", () => {
     // The retry already due goes out once; nothing follows it.
     expect(status).toHaveBeenCalledTimes(2);
     expect(result.current.run).toMatchObject({ runId: "mine", status: "running" });
+  });
+});
+
+describe("messages waiting for a connection and a run in flight", () => {
+  /** Opens connected and idle, then queues one message while offline. */
+  async function queuedWhileOffline(status: FixtureHandler, caps?: Partial<Record<FeatureId, Availability>>) {
+    const send = vi.fn(() => ({ runId: "mine" }));
+    const rendered = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send }, caps);
+    await advance(0);
+    act(() => rendered.setState("offline"));
+    act(() => rendered.result.current.send("hello"));
+    expect(rendered.result.current.messages.at(-1)?.delivery).toBe("queued");
+    return { ...rendered, send };
+  }
+
+  it("holds them on reconnect while the server reports a run, and sends each once after it ends", async () => {
+    const status = answers(IDLE, RUNNING, RUNNING, IDLE);
+    const { result, setState, send } = await queuedWhileOffline(status);
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    expect(send).not.toHaveBeenCalled();
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(send).not.toHaveBeenCalled();
+    await advance(RUN_RECHECK_FIRST_MS * 2);
+    expect(status).toHaveBeenCalledTimes(4);
+    expect(result.current.run).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages.at(-1)?.delivery).toBe("sent");
+    await advance(RUN_RECHECK_MAX_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends them once the reconnect read reports no run", async () => {
+    const status = answers(IDLE, IDLE);
+    const { setState, send } = await queuedWhileOffline(status);
+    act(() => setState("connected"));
+    expect(send).not.toHaveBeenCalled();
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends them at once when the status read is not reported", async () => {
+    const status = answers(IDLE);
+    const { setState, send } = await queuedWhileOffline(status, { chat: "live" });
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends them at once when the reconnect read is refused or fails", async () => {
+    for (const answer of [notFound("unsupported"), new Error("socket closed")]) {
+      const status = answers(IDLE, answer);
+      const { setState, send, unmount } = await queuedWhileOffline(status);
+      act(() => setState("connected"));
+      await advance(0);
+      expect(send).toHaveBeenCalledTimes(1);
+      unmount();
+    }
+  });
+
+  it("holds them for an unanswered read only up to its bound", async () => {
+    let call = 0;
+    const status = vi.fn(() => (call++ === 0 ? IDLE : new Promise(() => {})));
+    const { setState, send } = await queuedWhileOffline(status);
+    act(() => setState("connected"));
+    await advance(OUTBOX_STATUS_WAIT_MS - 1);
+    expect(send).not.toHaveBeenCalled();
+    await advance(1);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });
 
