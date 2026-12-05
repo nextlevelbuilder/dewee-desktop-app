@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.grant.create.consent_oversized.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

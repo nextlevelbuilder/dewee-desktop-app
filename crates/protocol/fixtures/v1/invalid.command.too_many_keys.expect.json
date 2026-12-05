@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.too_many_keys.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

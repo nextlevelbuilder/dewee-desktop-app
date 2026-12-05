@@ -22,6 +22,7 @@ function useEnabled(): boolean {
 export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; onAnswer: (answer: ConsentAnswer) => void }) {
   const t = useT(computerUseMessages);
   const titleId = useId();
+  const reasonId = useId();
   const enabled = useEnabled();
   if (!enabled) return null;
   const vars = { agent: request.agentName, resource: request.resourceLabel };
@@ -45,6 +46,30 @@ export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; 
       )}
       <div className="s13">{t(request.presence === "foreground" ? "consentForeground" : "consentBackground")}</div>
       <div className="s13 sub">{t("consentDuration", { minutes: request.durationMinutes })}</div>
+      {request.reason?.trim() && (
+        // Untrusted, agent-written text: kept apart from the trusted fields above, rendered
+        // as a text node only (never markup or links), and bidi-isolated so it cannot
+        // reorder the text around it.
+        <figure className="col" aria-labelledby={reasonId} style={{ gap: 4, margin: 0 }}>
+          <figcaption id={reasonId} className="s13 sub">
+            {t("consentReasonLabel")}
+          </figcaption>
+          <blockquote
+            dir="auto"
+            className="s13"
+            style={{
+              margin: 0,
+              padding: "6px 10px",
+              borderInlineStart: "3px solid currentColor",
+              unicodeBidi: "isolate",
+              overflowWrap: "anywhere",
+            }}
+          >
+            {request.reason}
+          </blockquote>
+          <span className="small muted">{t("consentReasonNote")}</span>
+        </figure>
+      )}
       <div className="small muted">{t("consentCheck")}</div>
       <div className="row">
         <Button className="grow" style={{ justifyContent: "center" }} onClick={() => onAnswer("deny")}>

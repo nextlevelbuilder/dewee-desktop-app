@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.drag_points.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

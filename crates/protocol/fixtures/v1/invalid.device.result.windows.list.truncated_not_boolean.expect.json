@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.device.result.windows.list.truncated_not_boolean.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

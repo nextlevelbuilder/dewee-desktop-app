@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.format_unknown.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

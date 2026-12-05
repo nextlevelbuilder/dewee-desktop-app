@@ -1,5 +1,6 @@
 //! Grants and the local authority check at the side effect.
 
+use crate::in_flight::ControlSlot;
 use crate::lease::LeaseTable;
 use crate::stop::{Admission, StopLane};
 use dewee_device_protocol::{
@@ -239,7 +240,7 @@ impl fmt::Display for GrantError {
 impl std::error::Error for GrantError {}
 
 /// The grants this broker holds, their revocations, the lease table, and the stop lanes:
-/// one for the device, and one per session and per agent that holds a grant.
+/// one for the device, and one per session, per agent and per resource that holds a grant.
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs
@@ -259,6 +260,7 @@ pub struct GrantStore {
     session_lanes: HashMap<SessionId, Arc<StopLane>>,
     agent_lanes: HashMap<AgentId, Arc<StopLane>>,
     resource_lanes: HashMap<ResourceRef, Arc<StopLane>>,
+    control: ControlSlot,
 }
 
 impl GrantStore {
@@ -272,6 +274,13 @@ impl GrantStore {
     /// the stop control can stop it without taking any lock on the store.
     pub fn device_lane(&self) -> &Arc<StopLane> {
         &self.device_lane
+    }
+
+    /// The installation's control slot: at most one control command is in flight at a
+    /// time, and a second one is refused with the retryable `busy`. Observe commands do not
+    /// take it.
+    pub fn control_slot(&self) -> &ControlSlot {
+        &self.control
     }
 
     /// The stop lane of `session`, once a grant for it was inserted. Every effect for the
@@ -317,8 +326,9 @@ impl GrantStore {
     }
 
     /// Checks that the lanes `cmd` was admitted on are all still running at the epochs it
-    /// was admitted under.
-    pub(crate) fn lanes_running(
+    /// was admitted under: `stopped` or `paused` otherwise. A step that runs long inside an
+    /// effect, such as capturing again, calls it before each step.
+    pub fn lanes_running(
         &self,
         cmd: &CommandEnvelope,
         admission: &Admission,
