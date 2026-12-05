@@ -9,16 +9,17 @@ status: pending
 
 ## Context
 
-[#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17) is mode A: scoped background control of an app or window while the person keeps working, on macOS, Windows and Linux, with capability discovery and adaptive concurrency. Only providers proven in P0 are used. Design: [Computer Use, adaptive concurrency](../../docs/COMPUTER-USE.md#adaptive-concurrency).
+[#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17) is mode A: scoped background control of an app or window while the person keeps working, on macOS, Windows and Linux, with capability discovery and adaptive concurrency. Since the [2026-12-05 decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361) it is a later refinement of mode B (#18), which is the main line. Only providers proven in P0 are used. Design: [Computer Use, adaptive concurrency](../../docs/COMPUTER-USE.md#adaptive-concurrency).
 
 ## Exit gate
 
-On named physical macOS, Windows and Linux configurations: a minimal useful collaborative workflow on each supported platform, simultaneous user activity preserved, independent sessions verified and conflicting sessions queued, revoke and stop under load p95 <=250 ms, redacted evidence, independent review. Where a platform lacks safe background control, only verified scoped capabilities are exposed and the owner records a release decision. Mode B is never used silently.
+On named physical macOS, Windows and Linux configurations: a minimal useful collaborative workflow on each supported platform, simultaneous user activity preserved, independent sessions verified and conflicting sessions queued, revoke and stop under load p95 <=250 ms, redacted evidence, independent review. Where a platform lacks safe background control, only verified scoped capabilities are exposed and the owner records a release decision. Mode B is never used silently as a fallback for a background grant.
 
 ## Dependencies
 
 - Phase 01 accepted (provider per OS).
 - Phase 02 gate (broker, grants, consent, stop, protocol).
+- Phase 04 (#18) providers shipped dark on macOS and Linux; this phase refines them.
 - Upstream: store-backed lease with a fencing token for exclusive global input, resource-aware admission and queues, and capability vocabulary for desktop observe and control. None exists upstream as of 2026-12-03.
 - Physical hardware for all three OS families, including GNOME and KDE Wayland.
 

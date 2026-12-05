@@ -6,11 +6,11 @@ Status: owner-approved product direction, 2026-11-29. Design only; dependency se
 
 | Mode | Scope | Sequence |
 | --- | --- | --- |
-| A Collaborative | Scoped background app/window control; human continues working; verified adaptive concurrency | First |
-| B Delegated | Explicit attended foreground desktop handoff, time-limited, human takeover | After A |
-| C Autonomous | Dedicated isolated desktop/VM, remote broker; user computer may be offline | After A/B and separate infrastructure/budget gate |
+| A Collaborative | Scoped background app/window control; human continues working; verified adaptive concurrency | Later refinement of B |
+| B Delegated | Whole-computer capture plus pointer and keyboard with the person present, time-limited, human takeover | Main line (2026-12-05) |
+| C Autonomous | Dedicated isolated desktop/VM, remote broker; user computer may be offline | After B and A, and a separate infrastructure/budget gate |
 
-macOS, Windows and Linux are first Computer Use release targets, capability-based rather than uniform parity. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Never silently switch A to B. C does not authorize unattended personal desktop control. Independently opt-in, default-off, post-core-MVP.
+Order: macOS and Linux first, then Windows. Parity is the tested list in ADR 0007, per OS, never assumed. Record physically tested OS/app/compositor combinations and unsupported actions; owner release decision for partial support. Never silently switch A to B. C does not authorize unattended personal desktop control. Independently opt-in, default-off, post-core-MVP.
 
 ## Architecture and technology
 
@@ -26,7 +26,7 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | Linux | Wayland: xdg-desktop-portal RemoteDesktop and ScreenCast (compositor consent, PipeWire frames). X11: XTest plus capture behind in-app consent. AT-SPI semantics optional |
 | Alternatives | DSH lifecycle reference, not runtime. A Cua sidecar needs the hardening in ADR 0007 and a new owner decision |
 
-Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI, existing Browser Relay, semantic accessibility actions, then selected-surface screenshot/vision fallback; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
+Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI and the existing Browser Relay where they fit; otherwise capture plus pointer and keyboard within the grant, with semantic accessibility actions where useful; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
 
 ## Grant and command contract (proposed)
 

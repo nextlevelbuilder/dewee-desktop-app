@@ -2,24 +2,24 @@
 phase: 4
 title: "P2 delegated attended foreground control and human takeover"
 issue: 18
-status: pending
+status: in-progress
 ---
 
 # Phase 04: P2 delegated (#18)
 
 ## Context
 
-[#18](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/18) is mode B: an explicit, time-limited, attended foreground grant for a selected desktop or session, with global input arbitration and human takeover. An app or window grant never upgrades to it automatically.
+[#18](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/18) is mode B: an explicit, time-limited, attended foreground grant for a selected desktop or session, with global input arbitration and human takeover. An app or window grant never upgrades to it automatically. Since the [2026-12-05 decision](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/12#issuecomment-7434881361) it is the main line: whole-computer capture plus pointer and keyboard, macOS and Linux first, then Windows. The testable parity list is in [ADR 0007](../../docs/adr/0007-device-broker.md).
 
 ## Exit gate
 
-Physical macOS, Windows and Linux supported-capability matrix; foreground demo; takeover during drag and key-down; disconnect, lock, permission revoke, replay and uncertain-effect cases; conflict queue; independent offline stop p95 <=250 ms; approval policies with no silent escalation; independent review and a release gate per OS capability.
+Dark merges: the parity list on fixture windows and virtual displays per provider, with an independent security review per provider. Release: the physical supported-capability matrix (the owner's MacBook run for macOS; physical GNOME and KDE Wayland for Linux; Windows later); foreground demo; takeover during drag and key-down; disconnect, lock, permission revoke, replay and uncertain-effect cases; conflict queue; independent offline stop p95 <=250 ms; approval policies with no silent escalation; independent review and a release gate per OS capability.
 
 ## Dependencies
 
-- Phase 03 gate (#17 accepted).
-- Upstream: a fresh-grant rule for foreground sessions with a defined freshness window, mode carried on every command so a lower-mode grant cannot drive a foreground session, and the exclusive-input lease from phase 03. None exists upstream as of 2026-12-03.
-- Physical hardware for all three OS families.
+- Phase 02 broker foundation merged (#218, #220, #221, #223). Phase 03 is no longer a prerequisite; it refines this phase later.
+- Upstream: a fresh-grant rule for foreground sessions with a defined freshness window, mode carried on every command so a lower-mode grant cannot drive a foreground session, and the exclusive-input lease from phase 03. None exists upstream as of 2026-12-03. The device relay, install identity and command contract are owned upstream; until they land, the owner's MacBook run uses a dark self-test panel on fixture windows.
+- Physical hardware before any release claim: the owner's MacBook for macOS; physical Linux GNOME and KDE Wayland is an open release gate.
 
 ## Acceptance criteria
 
@@ -30,9 +30,9 @@ Physical macOS, Windows and Linux supported-capability matrix; foreground demo; 
 - [ ] Offline stop p95 <=250 ms, measured independently.
 - [ ] Web/PWA may request a session through the Gateway; consent, takeover and stop stay trusted at the device.
 
-## What can start before owner P0 acceptance
+## What can start now
 
-Nothing in code. Takeover and stop test scenarios may be drafted as documents.
+The provider-neutral action table, provider trait and fake provider, then the macOS provider, then the Linux provider, each dark, reachable only through the broker's policy path, and usable only with a staging-only `computer_use` server switch plus on-device consent.
 
 ## Risks
 
