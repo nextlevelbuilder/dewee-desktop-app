@@ -67,14 +67,15 @@ pub enum JournalRecord {
         expires_at_ms: u64,
     },
     /// A consent was used by a grant, which is the only grant it opens. It is kept until
-    /// that grant expires, so the Gateway can send the grant again after a restart.
+    /// that grant expires, so the Gateway can send the grant again after a restart, with
+    /// the same expiry and never a later one.
     ConsentUsed {
         /// The consent.
         consent_id: String,
         /// The grant it opened.
         grant_id: GrantId,
-        /// When that grant expires.
-        keep_until_ms: u64,
+        /// When that grant expires, as it was first accepted.
+        grant_expires_at_ms: u64,
     },
     /// Every approval expiring at or before `at_or_before_ms` is refused, after an unclean
     /// load lost the record of which approvals were used.
@@ -172,6 +173,11 @@ pub trait StoreJournal: Send + Sync + fmt::Debug {
     /// Replaces every record with `records` in one step: after a crash, either the old
     /// records or the new ones are there, never a mix.
     fn replace(&self, records: &[JournalRecord]) -> Result<(), JournalError>;
+    /// Keeps a journal that [`StoreJournal::load`] found corrupt aside, unread and
+    /// unchanged, so it can be inspected, before the store writes a new one in its place.
+    /// `now_ms` names the copy. Fails if it could not be kept; the store then does not
+    /// open.
+    fn set_aside_corrupt(&self, now_ms: u64) -> Result<(), JournalError>;
 }
 
 /// How the store's durable state was loaded. The host logs anything but `Clean`.
@@ -278,6 +284,11 @@ impl JournalLink {
         self.journal.load()
     }
 
+    pub(crate) fn set_aside_corrupt(&self, now_ms: u64) -> Result<(), JournalError> {
+        let _writing = self.lock();
+        self.journal.set_aside_corrupt(now_ms)
+    }
+
     pub(crate) fn poisoned(&self) -> bool {
         self.poisoned.load(Ordering::SeqCst)
     }
@@ -294,7 +305,9 @@ pub struct MemoryJournal {
 struct MemoryState {
     records: Option<Vec<JournalRecord>>,
     fail_writes: bool,
+    fail_loads: bool,
     corrupt_at: Option<usize>,
+    set_aside: Vec<(u64, Vec<JournalRecord>)>,
 }
 
 impl MemoryJournal {
@@ -308,9 +321,20 @@ impl MemoryJournal {
         self.lock().fail_writes = fail;
     }
 
-    /// Makes the next loads report line `line` corrupt.
+    /// Makes the next loads report line `line` corrupt, until a replace.
     pub fn corrupt_at(&self, line: usize) {
         self.lock().corrupt_at = Some(line);
+    }
+
+    /// Makes every later load fail to read (`true`), as a transient I/O error would, or
+    /// read again (`false`).
+    pub fn fail_loads(&self, fail: bool) {
+        self.lock().fail_loads = fail;
+    }
+
+    /// The corrupt journals set aside so far, each with the time that names it.
+    pub fn set_aside(&self) -> Vec<(u64, Vec<JournalRecord>)> {
+        self.lock().set_aside.clone()
     }
 
     /// The records written so far.
@@ -327,6 +351,9 @@ impl MemoryJournal {
 impl StoreJournal for MemoryJournal {
     fn load(&self) -> Result<Vec<JournalRecord>, LoadError> {
         let s = self.lock();
+        if s.fail_loads {
+            return Err(LoadError::Io("injected failure".into()));
+        }
         if let Some(line) = s.corrupt_at {
             return Err(LoadError::Corrupt { line });
         }
@@ -349,6 +376,16 @@ impl StoreJournal for MemoryJournal {
         }
         s.records = Some(records.to_vec());
         s.corrupt_at = None;
+        Ok(())
+    }
+
+    fn set_aside_corrupt(&self, now_ms: u64) -> Result<(), JournalError> {
+        let mut s = self.lock();
+        if s.fail_writes {
+            return Err(JournalError("injected failure".into()));
+        }
+        let records = s.records.take().unwrap_or_default();
+        s.set_aside.push((now_ms, records));
         Ok(())
     }
 }

@@ -156,6 +156,14 @@ impl StopLane {
     /// Records the lane's state in the store's journal, if it has one. The change already
     /// holds in memory; a write that fails poisons the journal. The state is read under the
     /// journal's write lock, so the last record of the lane is its latest state.
+    ///
+    /// Recording after the change is safe for every change, not only the ones that block:
+    /// - a stop or pause blocks at once, before any write could;
+    /// - a reopen or resume lets commands run again, but if its record fails the journal is
+    ///   poisoned, and every command is refused until a compaction writes the running state.
+    ///   A restart before then loads the older, stopped or paused, record: a lost record of
+    ///   a reopen or resume only makes the next load stricter. The revocations a reopen
+    ///   depends on are recorded before it (see [`crate::GrantStore::insert`]).
     fn record(&self) {
         if let Some((link, scope)) = &self.journal {
             // A failure is kept in the link, which refuses every later command.

@@ -453,11 +453,14 @@ impl GrantStore {
     /// the record of an approval it used. Every consent is forgotten, so no grant from
     /// before the load is accepted again until the person consents again (every grant
     /// needs a consent, see [`GrantStore::insert`]), and every approval that could have
-    /// been used before now is refused. A corrupt journal is not read at all.
+    /// been used before now is refused. A corrupt journal is not read at all: it is set
+    /// aside unchanged ([`StoreJournal::set_aside_corrupt`]) before a new one is written.
     ///
     /// The journal is then rewritten from the loaded state, marked as running, so a crash
-    /// before [`GrantStore::shutdown`] makes the next load unclean. Fails if that write
-    /// fails: the broker must not run without its journal.
+    /// before [`GrantStore::shutdown`] makes the next load unclean. Fails, writing
+    /// nothing, when the journal could not be read (an I/O error, which may pass: the host
+    /// retries or reports it) or a corrupt one could not be set aside; and fails when the
+    /// rewrite fails: the broker must not run without its journal.
     pub fn open(
         journal: Arc<dyn StoreJournal>,
         now_ms: u64,
@@ -466,7 +469,14 @@ impl GrantStore {
         let (records, mut outcome) = match link.load() {
             Ok(records) => (records, LoadOutcome::Clean),
             Err(LoadError::Missing) => (Vec::new(), LoadOutcome::Missing),
-            Err(e) => (Vec::new(), LoadOutcome::Corrupt(e)),
+            // A read that failed may work next time: nothing is rewritten over it.
+            Err(LoadError::Io(e)) => {
+                return Err(JournalError(format!("journal unreadable: {e}")));
+            }
+            Err(e @ LoadError::Corrupt { .. }) => {
+                link.set_aside_corrupt(now_ms)?;
+                (Vec::new(), LoadOutcome::Corrupt(e))
+            }
         };
         let mut store = Self {
             device_lane: Arc::new(StopLane::journaled(
@@ -509,12 +519,12 @@ impl GrantStore {
                 JournalRecord::ConsentUsed {
                     consent_id,
                     grant_id,
-                    keep_until_ms,
+                    grant_expires_at_ms,
                 } => {
                     // A use without its consent cannot open anything; it is dropped.
                     if let Some(c) = consents.get_mut(&ConsentId(consent_id)) {
                         c.used_by = Some(grant_id);
-                        c.keep_until_ms = keep_until_ms;
+                        c.keep_until_ms = grant_expires_at_ms;
                     }
                 }
                 JournalRecord::ApprovalsRefusedUntil { at_or_before_ms } => {
@@ -703,7 +713,7 @@ impl GrantStore {
                 records.push(JournalRecord::ConsentUsed {
                     consent_id: id.0.clone(),
                     grant_id: grant_id.clone(),
-                    keep_until_ms: c.keep_until_ms,
+                    grant_expires_at_ms: c.keep_until_ms,
                 });
             }
         }
@@ -1018,7 +1028,9 @@ impl GrantStore {
     /// every grant needs a consent the person gave on this device.
     ///
     /// The consent must be one this store minted, unexpired and unused, or already used by
-    /// this same grant (the Gateway sending it again, also after a restart). The grant must
+    /// this same grant (the Gateway sending it again, also after a restart). A grant sent
+    /// again must expire exactly when it did when first accepted; a later expiry under the
+    /// same id is refused as a reused id. The grant must
     /// be no broader than it: the same agent, session and resource, a mode the consented
     /// one covers, only consented actions, and a lifetime, both in total and from now, no
     /// longer than the consented one. An unknown, expired or used consent, or a grant
@@ -1059,6 +1071,11 @@ impl GrantStore {
                 None => c.expires_at_ms > now,
             })
             .ok_or(GrantError::Invalid("consent unknown, expired or used"))?;
+        // The grant a used consent opened comes back only as it was: a later expiry under
+        // the same id would extend it past what was accepted.
+        if consent.used_by.is_some() && consent.keep_until_ms != grant.expires_at_ms {
+            return Err(GrantError::IdReused);
+        }
         let scope = &consent.scope;
         if scope.agent != grant.agent_id
             || scope.session != grant.session_id
@@ -1104,7 +1121,7 @@ impl GrantStore {
                 link.append(&JournalRecord::ConsentUsed {
                     consent_id: key.0.clone(),
                     grant_id: grant.grant_id.clone(),
-                    keep_until_ms: grant.expires_at_ms,
+                    grant_expires_at_ms: grant.expires_at_ms,
                 })
                 .map_err(|_| GrantError::Refused(FailureCode::BrokerStateUnavailable))?;
             }
