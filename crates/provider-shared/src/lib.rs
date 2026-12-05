@@ -236,7 +236,7 @@ pub fn keys_allowed(focus: &FocusConstraint, to: &KeyboardFocus) -> bool {
 pub fn hit_allowed(focus: &FocusConstraint, hit: Option<&StackedWindow>) -> bool {
     match (focus, hit) {
         (FocusConstraint::Device, _) => true,
-        (FocusConstraint::Window(id), Some(w)) => w.id == *id,
+        (FocusConstraint::Window(id), Some(w)) => w.id == *id && w.app.is_some(),
         (FocusConstraint::App(app), Some(w)) => w.app.as_ref() == Some(app),
         (_, None) => false,
     }

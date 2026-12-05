@@ -39,3 +39,33 @@ fn a_generated_id_needs_the_process_start_time_and_a_real_pid() {
     assert_eq!(app_id(None, -1, || Some(9)), None);
     assert_eq!(app_id(None, 0, || Some(9)), None);
 }
+
+#[test]
+fn a_pointer_hit_under_a_window_constraint_needs_that_window_and_a_known_owner() {
+    let id = WindowId::new("42").unwrap();
+    let app = AppId::new("com.example.editor").unwrap();
+    let hit = |id: &str, app: Option<&AppId>| StackedWindow {
+        id: WindowId::new(id).unwrap(),
+        app: app.cloned(),
+        bounds: Bounds {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+        },
+    };
+    let on_window = FocusConstraint::Window(id);
+    // The constrained window with a known owner is allowed.
+    assert!(hit_allowed(&on_window, Some(&hit("42", Some(&app)))));
+    // The constrained window whose owner cannot be identified is refused.
+    assert!(!hit_allowed(&on_window, Some(&hit("42", None))));
+    // Another window, or nothing, is refused.
+    assert!(!hit_allowed(&on_window, Some(&hit("43", Some(&app)))));
+    assert!(!hit_allowed(&on_window, None));
+    // The whole computer allows any of them.
+    assert!(hit_allowed(
+        &FocusConstraint::Device,
+        Some(&hit("42", None))
+    ));
+    assert!(hit_allowed(&FocusConstraint::Device, None));
+}
