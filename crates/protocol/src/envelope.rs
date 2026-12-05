@@ -285,13 +285,15 @@ pub struct Ack {
 }
 
 /// PROPOSAL: the definite outcome of a command.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+///
+/// Read by hand, not by a derive: serde buffers an internally tagged enum's content
+/// past [`crate::strict`] and accepts it in array form.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
     /// The action completed. `output` is opaque and bounded; `Debug` never prints it.
     Succeeded {
         /// Opaque action output.
-        #[serde(default, deserialize_with = "unique_object")]
         output: Map<String, Value>,
     },
     /// The action did not complete, for a stable reason.
@@ -357,7 +359,9 @@ pub struct OutcomeUnknown {
 
 /// PROPOSAL: a message from a device about a command. Three distinct kinds; an ACK is
 /// never a result, and an unknown outcome is never a failure.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Read by hand, not by a derive, like [`Outcome`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeviceMessage {
     /// Received, not yet settled.
@@ -383,6 +387,77 @@ impl DeviceMessage {
             Self::Ack(m) => m.v,
             Self::Result(m) => m.v,
             Self::OutcomeUnknown(m) => m.v,
+        }
+    }
+}
+
+/// Reads an internally tagged enum: a JSON object, with no key repeated at any depth, whose
+/// `tag` names the variant. Returns the variant name and the other fields, which the caller
+/// reads through [`content`], so the variant's content refuses the array form at any depth
+/// as everything read through [`crate::strict`] does.
+fn tagged<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    tag: &'static str,
+) -> Result<(String, Map<String, Value>), D::Error> {
+    let mut map = unique_object(d)?;
+    match map.remove(tag) {
+        Some(Value::String(name)) => Ok((name, map)),
+        Some(_) => Err(serde::de::Error::custom(format_args!(
+            "{tag} is not a string"
+        ))),
+        None => Err(serde::de::Error::missing_field(tag)),
+    }
+}
+
+/// Reads a tagged variant's content strictly.
+fn content<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+    fields: Map<String, Value>,
+) -> Result<T, E> {
+    crate::strict::from_value(Value::Object(fields)).map_err(E::custom)
+}
+
+/// The content of [`Outcome::Succeeded`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Succeeded {
+    #[serde(default, deserialize_with = "unique_object")]
+    output: Map<String, Value>,
+}
+
+/// The content of [`Outcome::Failed`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Failed {
+    code: FailureCode,
+}
+
+impl<'de> Deserialize<'de> for Outcome {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (status, fields) = tagged(d, "status")?;
+        match status.as_str() {
+            "succeeded" => {
+                content::<Succeeded, _>(fields).map(|s| Self::Succeeded { output: s.output })
+            }
+            "failed" => content::<Failed, _>(fields).map(|f| Self::Failed { code: f.code }),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["succeeded", "failed"],
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DeviceMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (kind, fields) = tagged(d, "kind")?;
+        match kind.as_str() {
+            "ack" => content(fields).map(Self::Ack),
+            "result" => content(fields).map(Self::Result),
+            "outcome_unknown" => content(fields).map(Self::OutcomeUnknown),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["ack", "result", "outcome_unknown"],
+            )),
         }
     }
 }
@@ -630,6 +705,46 @@ fn strict_base64_len(s: &str) -> Option<usize> {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tagged_messages_and_their_content_refuse_the_array_form() {
+        let id = "0193a5b0-7000-4000-8000-000000000c06";
+        let parse = |v: Value| parse_device_message(v.to_string().as_bytes());
+        let ok = json!({"kind": "result", "v": 1, "command_id": id,
+            "outcome": {"status": "succeeded", "output": {"text": "x"}}});
+        assert!(parse(ok).is_ok());
+        for bad in [
+            // The outcome as an array, tag first.
+            json!({"kind": "result", "v": 1, "command_id": id,
+                "outcome": ["succeeded", {"text": "x"}]}),
+            json!({"kind": "result", "v": 1, "command_id": id, "outcome": ["failed", "stopped"]}),
+            // The whole message as an array, tag first.
+            json!(["result", 1, id, {"status": "failed", "code": "stopped"}]),
+            json!(["ack", 1, id, 5]),
+            json!(["outcome_unknown", 1, id, "result_lost"]),
+            // A tagged message whose content is a struct in array form.
+            json!({"kind": "ack", "v": 1, "command_id": id, "received_at_ms": [5]}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+        // Read directly, not only at the boundary.
+        let outcome: Result<Outcome, _> = crate::strict::from_value(json!(["failed", "stopped"]));
+        assert!(outcome.is_err());
+        let msg: Result<DeviceMessage, _> = crate::strict::from_value(json!(["ack", 1, id, 5]));
+        assert!(msg.is_err());
+        let msg: Result<DeviceMessage, _> = crate::strict::from_value(json!({"kind": "result",
+            "v": 1, "command_id": id, "outcome": ["failed", "stopped"]}));
+        assert!(msg.is_err());
+        // A tag given twice is refused, as before.
+        let twice = format!(
+            r#"{{"kind":"ack","kind":"ack","v":1,"command_id":"{id}","received_at_ms":5}}"#
+        );
+        assert!(parse_device_message(twice.as_bytes()).is_err());
+        let twice = format!(
+            r#"{{"kind":"result","v":1,"command_id":"{id}","outcome":{{"status":"failed","status":"failed","code":"stopped"}}}}"#
+        );
+        assert!(parse_device_message(twice.as_bytes()).is_err());
+    }
 
     pub(crate) fn command_json() -> Value {
         json!({
