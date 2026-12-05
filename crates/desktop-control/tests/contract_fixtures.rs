@@ -45,7 +45,7 @@ fn every_command_fixture_parses_into_its_action() {
 
 #[test]
 fn every_parse_refusal_fixture_is_refused_with_its_code() {
-    let sidecars = names("invalid.", ".expect.json");
+    let sidecars = names("invalid.command.", ".expect.json");
     assert!(!sidecars.is_empty());
     let mut through_the_table = 0;
     for sidecar in &sidecars {
