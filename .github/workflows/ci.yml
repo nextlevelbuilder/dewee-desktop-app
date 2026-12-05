@@ -26,6 +26,7 @@ jobs:
     outputs:
       js: ${{ steps.f.outputs.js }}
       rust: ${{ steps.f.outputs.rust }}
+      crates: ${{ steps.f.outputs.crates }}
       escape: ${{ steps.f.outputs.escape }}
       workflows: ${{ steps.f.outputs.workflows }}
     steps:
@@ -49,6 +50,9 @@ jobs:
               - 'apps/desktop/src-tauri/**'
               # The desktop host embeds the view proxy and checks its origin rules against the shared vectors.
               - 'contracts/**'
+            # The shared Rust crates (their own Cargo workspace, not linked by the host).
+            crates:
+              - 'crates/**'
             # What the desktop escape test exercises: the app, the view proxy contract and
             # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
             # (it pins the Tauri packages), and the tests and their workflows.
@@ -286,6 +290,63 @@ jobs:
           sudo sed -i 's/}$/, "LockSever": true}/' /etc/dewee/desktop-policy.json
           policy this_machine_reports_an_unknown_setting
 
+  # The shared crates under crates/ are a separate Cargo workspace. They are
+  # checked on every desktop OS with stable Rust, and built and tested with the
+  # workspace's declared minimum (rust-version) so that claim stays true.
+  crates:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: crates-${{ matrix.os }}
+      - if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  crates-msrv:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Read the declared minimum Rust version
+        id: msrv
+        # Fails here, before any toolchain is installed, if the version is missing.
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test -n "$version" || { echo "crates/Cargo.toml declares no rust-version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - name: Build and test with the minimum version
+        run: |
+          rustc --version
+          cargo test --locked
+
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
   # exercises changes. A known gap, open or closed, is a warning here, not a failure.
   escape:
@@ -295,7 +356,7 @@ jobs:
 
   ci-ok:
     if: ${{ !cancelled() }}
-    needs: [changes, js, rust, escape]
+    needs: [changes, js, rust, crates, crates-msrv, escape]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

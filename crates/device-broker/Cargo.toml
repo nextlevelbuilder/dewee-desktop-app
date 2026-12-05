@@ -1,0 +1,17 @@
+[package]
+name = "dewee-device-broker"
+version = "0.0.0"
+description = "Grant, lease, policy and stop checks for the Dewee Device Broker"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dewee-device-protocol = { path = "../protocol" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = "1"

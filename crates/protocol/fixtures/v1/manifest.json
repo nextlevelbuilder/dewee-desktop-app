@@ -1,0 +1,195 @@
+{
+  "contract": "dewee-computer-use-device",
+  "v": 1,
+  "adr": "docs/adr/adr-038-computer-use-device-protocol.md",
+  "files": [
+    {
+      "file": "command.apps.focus.json",
+      "sha256": "532ddec56aaf0d201be7db468cf71012d8be29d87d55266dd5245b60106953da"
+    },
+    {
+      "file": "command.apps.list.json",
+      "sha256": "e50af673e2718c80aadddad0194e5da788c8dbb6baf6bbbd7870c3519cb1bdac"
+    },
+    {
+      "file": "command.apps.open.json",
+      "sha256": "2b18fc86d56fb93f997d5c05fbf287669671f3c091b20f6c0eddf3b57c223c90"
+    },
+    {
+      "file": "command.clipboard.read.json",
+      "sha256": "aa2538dd1467b47c684b13af630edde3fffdcdbe3cbfe8e61e078e073d2dc39b"
+    },
+    {
+      "file": "command.clipboard.write.json",
+      "sha256": "4fbb5ea1e1c11d2675dcfca2f1900be856a40dc126a8b42348c37acad5a49728"
+    },
+    {
+      "file": "command.displays.list.json",
+      "sha256": "2b4d57691e9adeed4ecfdfac25d617891316356d51f9d7ccd20ec22bbac17b45"
+    },
+    {
+      "file": "command.keyboard.key.json",
+      "sha256": "dd77534647fe22d2f6d32216cce4d799be3388d1e1b59b9e5b3b6562ded7a29d"
+    },
+    {
+      "file": "command.keyboard.type.json",
+      "sha256": "3e96b8c6ac83f4eb403b10af29dfba5204b90f3fbe53dcc2f14de5975a7d88c4"
+    },
+    {
+      "file": "command.observe.wait.json",
+      "sha256": "f0aac62b3538418432d8984c85674618823af1ee5a33de08199fe071e60eff72"
+    },
+    {
+      "file": "command.pointer.click.json",
+      "sha256": "48313cc889c68efac3dd4d4b812b14739f055065ac7a0c95c0b271f0b628087c"
+    },
+    {
+      "file": "command.pointer.drag.json",
+      "sha256": "7ef620bcd4c2d50ef0c80043a25e9986d91b739df150b1248ae19336f89966d3"
+    },
+    {
+      "file": "command.pointer.move.json",
+      "sha256": "3a462e71be78f9af2ddc33644dd10972c95ca33662231f2f724fec90a268183b"
+    },
+    {
+      "file": "command.pointer.scroll.json",
+      "sha256": "ffe99491c2f13e0dedfe2102c16e90ad865e4a306a2d57b78373a4dd94441f0f"
+    },
+    {
+      "file": "command.screen.capture.json",
+      "sha256": "ba71c8f7987abea0cb396f554794083059a7465b92b820c024edd6ec3fde817a"
+    },
+    {
+      "file": "command.screen.capture.region.json",
+      "sha256": "0fdd9e9021ffbe23a0c4abc2efd33c14fb315eca851de223e811834833b1d66d"
+    },
+    {
+      "file": "command.windows.focus.json",
+      "sha256": "1143115252bec8569847439ad45b2a984a30cdefc976b5d5ff994deed3edfaab"
+    },
+    {
+      "file": "command.windows.list.json",
+      "sha256": "22c78f917cba3303a4c8203ff36fff72afcb48066b283836840a32e3e22d47f6"
+    },
+    {
+      "file": "device.ack.json",
+      "sha256": "21da7558d199af844f57e59a18b893d169b48242c1c2cbfd676b984aa7f8ee9c"
+    },
+    {
+      "file": "device.outcome_unknown.json",
+      "sha256": "0b392c758cb76f5b2b0ce6d1c65d5b214cbc26e4300b643a868d31bd77e09389"
+    },
+    {
+      "file": "device.result.displays.list.json",
+      "sha256": "caea13caf4a8c799e4c644a745bb90e70621a5ac6ce2178c7a6e8e549ec9d6a8"
+    },
+    {
+      "file": "device.result.failed.os_permission_missing.json",
+      "sha256": "b5fe140eeb0acb5879e98ace3568c97fc780124243eadf21536bf78e579a0f4e"
+    },
+    {
+      "file": "device.result.failed.secure_input.json",
+      "sha256": "1a4e7eb931f068b37d80fdee9eff2473b8e413ee26a4641ae2af1edcc28dbbe8"
+    },
+    {
+      "file": "device.result.failed.wrong_resource.json",
+      "sha256": "ecae82459f0a11e9b220d03c0f62dd919de44a2245670de0eaa88b8b3ebd8cb2"
+    },
+    {
+      "file": "device.result.screen.capture.json",
+      "sha256": "e1587f24ba4dbc89ab2ecc6e90e211e12923c8aad6c343b798bb05779988e7fe"
+    },
+    {
+      "file": "event.computer.command.cancel.json",
+      "sha256": "9c9b537487c138bb5f125116b1fdc81b84862f9546e219cb1756d20a8b1343ac"
+    },
+    {
+      "file": "event.computer.grant.request.json",
+      "sha256": "83e156c052b67ecf584aa6e482aa2080f408f34f5738d8202989dd4dc0c5e2a6"
+    },
+    {
+      "file": "event.computer.lease.fenced.json",
+      "sha256": "fa7996205dfde037811f11acb79dc0543ca0a4393244da7aeadc15ce823cf76d"
+    },
+    {
+      "file": "failure-codes.json",
+      "sha256": "90b3645e0a1f7188bfe016eb6d672b73caf4da7a8b029dd6b0e5c88918b58f71"
+    },
+    {
+      "file": "invalid.command.control_action_under_observe.expect.json",
+      "sha256": "7b7476cd78d5ccda0a4bd2add5967377a875ed4c4f9c42c6908a145726b51bad"
+    },
+    {
+      "file": "invalid.command.control_action_under_observe.json",
+      "sha256": "d4452a1b4b84e7c74b3b2a6c5e138092ba92f9c55b1b2917702a102029f348e5"
+    },
+    {
+      "file": "invalid.command.deadline_window_too_long.expect.json",
+      "sha256": "15f48dc18249eb0516771548c7758b143c7c0b23315764c1d2d98aeb426111ee"
+    },
+    {
+      "file": "invalid.command.deadline_window_too_long.json",
+      "sha256": "be769d34a32ae026c79b970813b96afa03d463354d212659613fb57bc521936d"
+    },
+    {
+      "file": "invalid.command.pointer_without_capture.expect.json",
+      "sha256": "f2b50dd14353b7f7ff708ac7f1b241c7c19e7a2d18a66f609373a9c8e80ab8f7"
+    },
+    {
+      "file": "invalid.command.pointer_without_capture.json",
+      "sha256": "2f6d87b59f177c79cd478de9038ed1299c91eac72fbdd64b6cc74f0005efd8d7"
+    },
+    {
+      "file": "invalid.command.unknown_action.expect.json",
+      "sha256": "c2cb20d0a4dde862745bb047d64e64ba9e5549173e9fa470d26d07b335a8689f"
+    },
+    {
+      "file": "invalid.command.unknown_action.json",
+      "sha256": "c235675dc6dbb5670377589020712cb77cc94ccaff0a4b1de63ae6dc983cafcd"
+    },
+    {
+      "file": "invalid.command.unsupported_version.expect.json",
+      "sha256": "bad4ec03c047076c50a6d173cc3d2d4cc986c70e32a1bb20cc70f603866dcdec"
+    },
+    {
+      "file": "invalid.command.unsupported_version.json",
+      "sha256": "659552dbc2630101b7418dbb3793d7f2fe3a32345c09c22bade37c4cf672957c"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.clipboard_mixed.expect.json",
+      "sha256": "f6de17049258db3a4ea5d03d739ab10b97101028114ac5913ef7a85358c04d44"
+    },
+    {
+      "file": "invalid.request.computer.grant.create.clipboard_mixed.json",
+      "sha256": "5bc4df4a15180aaeea8f6c5c6864246e11d10d9fee59d5a25c5d4f12c2db673b"
+    },
+    {
+      "file": "refused.command.target_outside_resource.expect.json",
+      "sha256": "b9dc6312666c75c3189ab7cee5c007df13ea331a9c1f824ecef6922c1e4832fa"
+    },
+    {
+      "file": "refused.command.target_outside_resource.json",
+      "sha256": "2cd9cae91f662435ea24bdc0db7078b103e665126c56619958610ea11498c751"
+    },
+    {
+      "file": "request.computer.control.state.json",
+      "sha256": "fc31e0ee30073ffafcada26b4d73e8538e972cdac6b7f2c8630875705334c1c9"
+    },
+    {
+      "file": "request.computer.device.attach.json",
+      "sha256": "04967559bdebcb26f68cf196fb76eb0009fd8a131b13ca8ca81b982acfd9c94c"
+    },
+    {
+      "file": "request.computer.device.challenge.json",
+      "sha256": "ef3f1d0a7916eb7408785eced752c003e8426e8edb61378d68ba896119b28e9d"
+    },
+    {
+      "file": "request.computer.grant.create.clipboard.json",
+      "sha256": "1b24909cf103e2e38012ff307700f018ac826bd3df8a884e5db139b096ec0fe8"
+    },
+    {
+      "file": "request.computer.grant.create.json",
+      "sha256": "b559db27d68b47879c6a4dfcca69da35d19b3e45df993a7af2e5cbc1b0225015"
+    }
+  ]
+}

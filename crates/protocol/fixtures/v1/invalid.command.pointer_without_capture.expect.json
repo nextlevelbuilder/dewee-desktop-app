@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.pointer_without_capture.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

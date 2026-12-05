@@ -1,0 +1,1119 @@
+//! Grants and the local authority check at the side effect.
+
+use crate::lease::LeaseTable;
+use crate::stop::{Admission, StopLane};
+use dewee_device_protocol::{
+    Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
+    PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+/// The shortest lifetime a grant may have, 60 seconds (contract v1).
+pub const MIN_GRANT_DURATION_MS: u64 = 60 * 1000;
+
+/// The longest lifetime a grant may have, 8 hours (contract v1).
+pub const MAX_GRANT_DURATION_MS: u64 = 8 * 60 * 60 * 1000;
+
+/// The longest lifetime of a foreground control grant, 1 hour (contract v1).
+pub const MAX_FOREGROUND_CONTROL_MS: u64 = 60 * 60 * 1000;
+
+/// True for the clipboard actions, which a grant may only list on their own.
+fn is_clipboard_action(name: &ActionName) -> bool {
+    matches!(name.as_str(), "clipboard.read" | "clipboard.write")
+}
+
+/// True when a grant of mode `grant` covers a command of mode `cmd`. Presence must match.
+/// A control grant also covers the observe actions it lists by name; an observe grant never
+/// covers control.
+pub fn mode_covers(grant: Mode, cmd: Mode) -> bool {
+    grant.presence == cmd.presence
+        && (grant.access == cmd.access
+            || (grant.access == Access::Control && cmd.access == Access::Observe))
+}
+
+/// A grant (contract v1). The device creates it only after the person consents in the
+/// native dialog; the Gateway records it. A command matches it only when every bound field
+/// below is equal, except that the mode follows [`mode_covers`]. `target_id` is not bound:
+/// the check resolves it inside `resource` instead. Enrollment of a device creates no grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    /// Grant id.
+    pub grant_id: GrantId,
+    /// Workspace.
+    pub tenant_id: TenantId,
+    /// Verified requester.
+    pub principal_id: PrincipalId,
+    /// The installation or isolated target it is valid on.
+    pub device_id: DeviceId,
+    /// The agent it is issued to.
+    pub agent_id: AgentId,
+    /// The agent session it is bound to.
+    pub session_id: SessionId,
+    /// Exact mode (observe or control, background or foreground).
+    pub mode: Mode,
+    /// Exact resource.
+    pub resource: ResourceRef,
+    /// Permitted action names from the action table. Never empty. A grant that lists a
+    /// clipboard action lists only clipboard actions.
+    pub actions: BTreeSet<ActionName>,
+    /// Issue time, Unix milliseconds.
+    pub issued_at_ms: u64,
+    /// Expiry, Unix milliseconds; the grant is expired at and after this instant.
+    pub expires_at_ms: u64,
+    /// Policy epoch it was evaluated under.
+    pub policy_epoch: u64,
+    /// Lease generation of `resource` it was issued under.
+    pub lease_generation: u64,
+}
+
+impl Grant {
+    /// The longest lifetime this grant's mode allows.
+    fn max_lifetime_ms(&self) -> u64 {
+        if self.mode.access == Access::Control && self.mode.presence == Presence::Foreground {
+            MAX_FOREGROUND_CONTROL_MS
+        } else {
+            MAX_GRANT_DURATION_MS
+        }
+    }
+
+    /// Checks the grant's own shape, and its lifetime against the broker's clock: the
+    /// remaining lifetime is capped from `now_ms`, so a grant stamped with a future issue
+    /// time cannot stretch past the cap.
+    fn validate(&self, now_ms: u64) -> Result<(), GrantError> {
+        if self.actions.is_empty() {
+            return Err(GrantError::Invalid("no actions"));
+        }
+        let clipboard = self
+            .actions
+            .iter()
+            .filter(|a| is_clipboard_action(a))
+            .count();
+        if clipboard > 0 && clipboard < self.actions.len() {
+            return Err(GrantError::Invalid("clipboard actions mixed with others"));
+        }
+        if self.expires_at_ms <= self.issued_at_ms {
+            return Err(GrantError::Invalid("expiry not after issue time"));
+        }
+        let lifetime = self.expires_at_ms - self.issued_at_ms;
+        if lifetime < MIN_GRANT_DURATION_MS {
+            return Err(GrantError::Invalid("lifetime too short"));
+        }
+        let max = self.max_lifetime_ms();
+        if lifetime > max || self.expires_at_ms.saturating_sub(now_ms) > max {
+            return Err(GrantError::Invalid("lifetime too long"));
+        }
+        Ok(())
+    }
+}
+
+/// What the broker's own view of the desktop says a command's `target_id` is right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolved {
+    /// The whole screen (`screen`).
+    Screen,
+    /// A display that exists (`display:<id>`).
+    Display,
+    /// A window that exists (`window:<id>`) and the app that owns it.
+    Window {
+        /// The owning app's id, as used in an `app:<id>` resource.
+        app_id: String,
+    },
+    /// The target does not exist, or the broker could not resolve it.
+    Missing,
+}
+
+/// The resolution of one target, made by the broker from the desktop at the moment of a
+/// check. A resolution for a different `target_id` than the command's never matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetState {
+    /// The target that was resolved.
+    pub target_id: TargetId,
+    /// What it resolved to.
+    pub resolved: Resolved,
+}
+
+impl TargetState {
+    /// True when `target_id` names what was resolved and lies inside `resource` on
+    /// `device`: any existing target for `desktop:<device>`, and only a window of the app
+    /// for `app:<id>`. Every other resource kind is refused.
+    pub(crate) fn inside(
+        &self,
+        target_id: &TargetId,
+        resource: &ResourceRef,
+        device: &DeviceId,
+    ) -> bool {
+        if self.target_id != *target_id {
+            return false;
+        }
+        let id = target_id.as_str();
+        let shape_ok = match &self.resolved {
+            Resolved::Screen => id == "screen",
+            Resolved::Display => id.strip_prefix("display:").is_some_and(|d| !d.is_empty()),
+            Resolved::Window { .. } => id.strip_prefix("window:").is_some_and(|w| !w.is_empty()),
+            Resolved::Missing => false,
+        };
+        if !shape_ok {
+            return false;
+        }
+        if !resource_on_device(resource, device) {
+            return false;
+        }
+        match resource.as_str().strip_prefix("app:") {
+            Some(app) => matches!(&self.resolved, Resolved::Window { app_id } if app_id == app),
+            None => true,
+        }
+    }
+}
+
+/// True for a v1 resource this device can hold: `desktop:<this device>`, or `app:<id>`
+/// with a non-empty id. Every other shape is refused.
+fn resource_on_device(resource: &ResourceRef, device: &DeviceId) -> bool {
+    let r = resource.as_str();
+    if let Some(d) = r.strip_prefix("desktop:") {
+        return d == device.as_str();
+    }
+    r.strip_prefix("app:").is_some_and(|app| !app.is_empty())
+}
+
+/// PROPOSAL: what the broker knows to be true at the moment of a check, from its own
+/// sources: the verified connection (tenant and principal), its own installation identity,
+/// the latest policy epoch, its clock, and the current capability flag. Build a fresh one
+/// for every check; never reuse one from an earlier step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorityContext {
+    /// Tenant of the verified connection, never the command.
+    pub tenant_id: TenantId,
+    /// Principal of the verified connection, never the command.
+    pub principal_id: PrincipalId,
+    /// This installation, from its own install identity.
+    pub device_id: DeviceId,
+    /// The current policy epoch, from the latest policy the broker holds.
+    pub policy_epoch: u64,
+    /// Now, Unix milliseconds, from the broker's own clock.
+    pub now_ms: u64,
+    /// When this broker received the command, on its own clock. The command's deadline is
+    /// this plus the command's window; the Gateway's absolute times are never compared with
+    /// the device clock.
+    pub received_at_ms: u64,
+    /// The command's `target_id` as resolved from the desktop at the moment of the check.
+    pub target: TargetState,
+    /// The Computer Use capability as currently negotiated. False when the flag is off,
+    /// the kill switch is on, or the tenant narrowed it away.
+    pub capability_enabled: bool,
+}
+
+/// A grant the store refused to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantError {
+    /// The grant is malformed.
+    Invalid(&'static str),
+    /// A different grant was already held under this id.
+    IdReused,
+    /// The grant is not valid here and now, for a stable reason.
+    Refused(FailureCode),
+}
+
+impl GrantError {
+    /// The stable failure code to report: a malformed grant or a reused id is an invalid
+    /// request; a refusal carries its own code.
+    pub fn code(&self) -> FailureCode {
+        match self {
+            Self::Invalid(_) | Self::IdReused => FailureCode::InvalidCommand,
+            Self::Refused(code) => *code,
+        }
+    }
+}
+
+impl fmt::Display for GrantError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(why) => write!(f, "invalid grant: {why}"),
+            Self::IdReused => f.write_str("grant id reused"),
+            Self::Refused(code) => write!(f, "grant refused: {code}"),
+        }
+    }
+}
+
+impl std::error::Error for GrantError {}
+
+/// The grants this broker holds, their revocations, the lease table, and the stop lanes:
+/// one for the device, and one per session and per agent that holds a grant.
+///
+/// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
+/// resource makes every grant issued under an earlier generation stale. A side effect runs
+/// only through [`crate::execute_guarded`], which checks the stop lanes and then the
+/// grant immediately before calling it. That is the only public effect path: the grant-only
+/// path is private to this crate, so no caller can skip the lanes.
+///
+/// The store keeps revocations, lease generations and stopped lanes in memory only. A
+/// new store forgets them, so the broker must keep one store for its life and persist
+/// that state before any provider can act.
+#[derive(Debug, Default)]
+pub struct GrantStore {
+    grants: HashMap<GrantId, Grant>,
+    revoked: HashSet<GrantId>,
+    leases: LeaseTable,
+    device_lane: Arc<StopLane>,
+    session_lanes: HashMap<SessionId, Arc<StopLane>>,
+    agent_lanes: HashMap<AgentId, Arc<StopLane>>,
+    resource_lanes: HashMap<ResourceRef, Arc<StopLane>>,
+}
+
+impl GrantStore {
+    /// An empty store with a running device lane.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The device-wide stop lane. Every effect checks it; stopping it is terminal for this
+    /// store, and work resumes only in a new store under new grants. Clone the handle so
+    /// the stop control can stop it without taking any lock on the store.
+    pub fn device_lane(&self) -> &Arc<StopLane> {
+        &self.device_lane
+    }
+
+    /// The stop lane of `session`, once a grant for it was inserted. Every effect for the
+    /// session checks it.
+    pub fn session_lane(&self, session: &SessionId) -> Option<&Arc<StopLane>> {
+        self.session_lanes.get(session)
+    }
+
+    /// The stop lane of `agent`, once a grant for it was inserted. Every effect for the
+    /// agent checks it.
+    pub fn agent_lane(&self, agent: &AgentId) -> Option<&Arc<StopLane>> {
+        self.agent_lanes.get(agent)
+    }
+
+    /// The stop lane of `resource`, once a grant for it was inserted. Every effect on the
+    /// resource checks it.
+    pub fn resource_lane(&self, resource: &ResourceRef) -> Option<&Arc<StopLane>> {
+        self.resource_lanes.get(resource)
+    }
+
+    /// The session, agent and resource lanes of `cmd`, if grants for all three arrived.
+    fn scoped_lanes(&self, cmd: &CommandEnvelope) -> Option<[&Arc<StopLane>; 3]> {
+        Some([
+            self.session_lanes.get(&cmd.session_id)?,
+            self.agent_lanes.get(&cmd.agent_id)?,
+            self.resource_lanes.get(&cmd.resource)?,
+        ])
+    }
+
+    /// Admits `cmd` on the device lane and on its session, agent and resource lanes, all of
+    /// which must be running. The caller cannot leave a lane out.
+    pub fn admit(&self, cmd: &CommandEnvelope) -> Result<Admission, FailureCode> {
+        // The device lane first, so a device stop is reported as such even for a command
+        // whose grant never arrived.
+        let device = self.device_lane.admit()?;
+        let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::GrantUnknown)?;
+        Ok(Admission {
+            device,
+            session: session.admit()?,
+            agent: agent.admit()?,
+            resource: resource.admit()?,
+        })
+    }
+
+    /// Checks that the lanes `cmd` was admitted on are all still running at the epochs it
+    /// was admitted under.
+    pub(crate) fn lanes_running(
+        &self,
+        cmd: &CommandEnvelope,
+        admission: &Admission,
+    ) -> Result<(), FailureCode> {
+        self.device_lane.check(admission.device)?;
+        let [session, agent, resource] = self.scoped_lanes(cmd).ok_or(FailureCode::Stopped)?;
+        session.check(admission.session)?;
+        agent.check(admission.agent)?;
+        resource.check(admission.resource)
+    }
+
+    /// The local device stop: stops the device lane, then advances the lease generation of
+    /// every resource a grant was held for, so those grants and any command issued under
+    /// them are stale. The lane stop itself needs no lock: a stop control holding a clone
+    /// of [`GrantStore::device_lane`] stops dispatch first, and this follows when the store
+    /// is available. A store built later starts its own generations, so a host must load
+    /// the current ones into it before it accepts grants.
+    pub fn stop_device(&mut self) {
+        self.device_lane.stop();
+        let resources: HashSet<ResourceRef> =
+            self.grants.values().map(|g| g.resource.clone()).collect();
+        for r in resources {
+            self.leases.fence(&r);
+        }
+    }
+
+    /// Accepts a grant from the Gateway. It must be well formed, for this device and
+    /// connection, unexpired, on the current policy epoch and on the current lease
+    /// generation of its resource. Inserting the same grant again runs the same checks and
+    /// changes nothing when they pass.
+    ///
+    /// A stopped device, session, agent or resource lane stays stopped for the life of
+    /// the store: a grant for it is accepted but can never be admitted. The broker cannot
+    /// tell from its own lease counter that a grant was issued after the stop. Reopening a
+    /// stopped agent or resource lane lands before the first provider: the trusted consent
+    /// window mints a `consent_id` (a random nonce recorded locally with a monotonic time),
+    /// the device's grant creation carries it, and only a grant whose `consent_id` this
+    /// device minted after the stop opens a new lane.
+    pub fn insert(&mut self, grant: Grant, ctx: &AuthorityContext) -> Result<(), GrantError> {
+        grant.validate(ctx.now_ms)?;
+        if self.revoked.contains(&grant.grant_id) {
+            return Err(GrantError::Refused(FailureCode::GrantRevoked));
+        }
+        if self
+            .grants
+            .get(&grant.grant_id)
+            .is_some_and(|held| *held != grant)
+        {
+            return Err(GrantError::IdReused);
+        }
+        // An identical grant inserted again passes the same checks as a new one, so a
+        // repeat after expiry, an epoch change or with the capability off is refused.
+        let refuse = |code| Err(GrantError::Refused(code));
+        if !ctx.capability_enabled {
+            return refuse(FailureCode::CapabilityOff);
+        }
+        if grant.tenant_id != ctx.tenant_id {
+            return refuse(FailureCode::WrongTenant);
+        }
+        if grant.principal_id != ctx.principal_id {
+            return refuse(FailureCode::WrongPrincipal);
+        }
+        if grant.device_id != ctx.device_id {
+            return refuse(FailureCode::WrongDevice);
+        }
+        if !resource_on_device(&grant.resource, &ctx.device_id) {
+            return refuse(FailureCode::WrongResource);
+        }
+        if ctx.now_ms >= grant.expires_at_ms {
+            return refuse(FailureCode::GrantExpired);
+        }
+        if grant.policy_epoch != ctx.policy_epoch {
+            return refuse(FailureCode::StalePolicyEpoch);
+        }
+        if grant.lease_generation != self.leases.current(&grant.resource) {
+            return refuse(FailureCode::StaleGeneration);
+        }
+        self.session_lanes
+            .entry(grant.session_id.clone())
+            .or_default();
+        self.agent_lanes.entry(grant.agent_id.clone()).or_default();
+        self.resource_lanes
+            .entry(grant.resource.clone())
+            .or_default();
+        self.grants.insert(grant.grant_id.clone(), grant);
+        Ok(())
+    }
+
+    /// Revokes a grant. The id stays revoked even if it was not held, so a grant that
+    /// arrives after its revocation is refused. Returns whether it was held.
+    pub fn revoke(&mut self, id: &GrantId) -> bool {
+        self.revoked.insert(id.clone());
+        self.grants.remove(id).is_some()
+    }
+
+    /// Revokes every grant of a session. Returns how many were held.
+    pub fn revoke_session(&mut self, session: &SessionId) -> usize {
+        self.revoke_where(|g| g.session_id == *session)
+    }
+
+    /// Revokes every grant of an agent. Returns how many were held.
+    pub fn revoke_agent(&mut self, agent: &AgentId) -> usize {
+        self.revoke_where(|g| g.agent_id == *agent)
+    }
+
+    /// Revokes every grant. Returns how many were held.
+    pub fn revoke_all(&mut self) -> usize {
+        self.revoke_where(|_| true)
+    }
+
+    fn revoke_where(&mut self, pick: impl Fn(&Grant) -> bool) -> usize {
+        let ids: Vec<GrantId> = self
+            .grants
+            .values()
+            .filter(|g| pick(g))
+            .map(|g| g.grant_id.clone())
+            .collect();
+        for id in &ids {
+            self.revoke(id);
+        }
+        ids.len()
+    }
+
+    /// Advances the lease generation of `resource`, fencing every grant and queued command
+    /// issued under an earlier one. Returns the new generation.
+    pub fn fence(&mut self, resource: &ResourceRef) -> u64 {
+        self.leases.fence(resource)
+    }
+
+    /// The current lease generation of `resource`.
+    pub fn generation(&self, resource: &ResourceRef) -> u64 {
+        self.leases.current(resource)
+    }
+
+    /// Checks that `cmd` is authorised right now. It trusts the command's mode to match its
+    /// action: the action table refuses a control action under observe access
+    /// (`wrong_mode`) before this check, and no provider may run without it.
+    ///
+    /// It checks: the capability is on, the command obeys the envelope rules again
+    /// (including a deadline window over 0 and at most 120 s), its grant is held,
+    /// unrevoked and unexpired, every bound field matches exactly, the grant's mode covers
+    /// the command's (see [`mode_covers`]), the target resolves inside the granted resource,
+    /// the policy epoch and the lease generation are the current ones, and the local
+    /// deadline has not passed. The first failing check gives the code.
+    pub fn check(
+        &self,
+        cmd: &CommandEnvelope,
+        ctx: &AuthorityContext,
+    ) -> Result<&Grant, FailureCode> {
+        use FailureCode as F;
+        if !ctx.capability_enabled {
+            return Err(F::CapabilityOff);
+        }
+        // A command built in code never passed the parser, so its window is checked here.
+        cmd.check().map_err(|e| e.code)?;
+        if self.revoked.contains(&cmd.grant_id) {
+            return Err(F::GrantRevoked);
+        }
+        let grant = self.grants.get(&cmd.grant_id).ok_or(F::GrantUnknown)?;
+        if ctx.now_ms >= grant.expires_at_ms {
+            return Err(F::GrantExpired);
+        }
+        let checks = [
+            (
+                grant.tenant_id == ctx.tenant_id && cmd.tenant_id == ctx.tenant_id,
+                F::WrongTenant,
+            ),
+            (
+                grant.principal_id == ctx.principal_id && cmd.principal_id == ctx.principal_id,
+                F::WrongPrincipal,
+            ),
+            (
+                grant.device_id == ctx.device_id && cmd.device_id == ctx.device_id,
+                F::WrongDevice,
+            ),
+            (cmd.agent_id == grant.agent_id, F::WrongAgent),
+            (cmd.session_id == grant.session_id, F::WrongSession),
+            (mode_covers(grant.mode, cmd.mode), F::WrongMode),
+            (cmd.resource == grant.resource, F::WrongResource),
+            (
+                ctx.target
+                    .inside(&cmd.target_id, &grant.resource, &ctx.device_id),
+                F::WrongResource,
+            ),
+            (grant.actions.contains(&cmd.action), F::ActionNotGranted),
+            (
+                grant.policy_epoch == ctx.policy_epoch && cmd.policy_epoch == grant.policy_epoch,
+                F::StalePolicyEpoch,
+            ),
+            (
+                grant.lease_generation == self.leases.current(&grant.resource)
+                    && cmd.lease_generation == grant.lease_generation,
+                F::StaleGeneration,
+            ),
+            (
+                ctx.now_ms <= cmd.local_deadline_ms(ctx.received_at_ms),
+                F::DeadlineExceeded,
+            ),
+        ];
+        match checks.into_iter().find(|(ok, _)| !ok) {
+            Some((_, code)) => Err(code),
+            None => Ok(grant),
+        }
+    }
+
+    /// Runs `effect` only if [`GrantStore::check`] passes with `ctx`, immediately before
+    /// the call. `ctx` must be built at this moment, after any queueing, approval or
+    /// resume, never carried over from dispatch. A refusal never calls `effect`.
+    ///
+    /// Crate-private: it skips the stop lanes, so callers outside this crate use
+    /// [`crate::execute_guarded`].
+    pub(crate) fn execute<T>(
+        &self,
+        cmd: &CommandEnvelope,
+        ctx: &AuthorityContext,
+        effect: impl FnOnce(&Grant) -> T,
+    ) -> Result<T, FailureCode> {
+        let grant = self.check(cmd, ctx)?;
+        Ok(effect(grant))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{command, context, grant, NOW};
+    use std::cell::Cell;
+
+    fn store() -> GrantStore {
+        let mut s = GrantStore::new();
+        s.insert(grant(), &context()).unwrap();
+        s
+    }
+
+    /// Runs the command through `execute` and reports whether the effect was called.
+    fn run(
+        s: &GrantStore,
+        cmd: &CommandEnvelope,
+        ctx: &AuthorityContext,
+    ) -> (Result<(), FailureCode>, bool) {
+        let called = Cell::new(false);
+        let r = s.execute(cmd, ctx, |_| called.set(true));
+        (r, called.get())
+    }
+
+    #[test]
+    fn happy_path_runs_the_effect_once() {
+        let s = store();
+        let calls = Cell::new(0);
+        let out = s.execute(&command(), &context(), |g| {
+            calls.set(calls.get() + 1);
+            g.grant_id.to_string()
+        });
+        assert_eq!(out, Ok("grant-1".to_string()));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn each_bound_field_mismatch_has_its_own_code() {
+        let s = store();
+        type Case = (
+            FailureCode,
+            Box<dyn Fn(&mut CommandEnvelope, &mut AuthorityContext)>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                FailureCode::WrongTenant,
+                Box::new(|c, _| c.tenant_id = TenantId::new("ws-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongTenant,
+                Box::new(|_, x| x.tenant_id = TenantId::new("ws-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongPrincipal,
+                Box::new(|c, _| c.principal_id = PrincipalId::new("user-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongPrincipal,
+                Box::new(|_, x| x.principal_id = PrincipalId::new("user-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongDevice,
+                Box::new(|c, _| c.device_id = DeviceId::new("dev-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongDevice,
+                Box::new(|_, x| x.device_id = DeviceId::new("dev-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongAgent,
+                Box::new(|c, _| c.agent_id = AgentId::new("agent-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongSession,
+                Box::new(|c, _| c.session_id = SessionId::new("sess-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongMode,
+                Box::new(|c, _| c.mode.presence = Presence::Background),
+            ),
+            (
+                FailureCode::WrongResource,
+                Box::new(|c, _| c.resource = ResourceRef::new("desktop:dev-2").unwrap()),
+            ),
+            (
+                FailureCode::WrongResource,
+                Box::new(|c, _| c.target_id = TargetId::new("window:w-2").unwrap()),
+            ),
+            (
+                FailureCode::ActionNotGranted,
+                Box::new(|c, _| c.action = ActionName::new("keyboard.type").unwrap()),
+            ),
+            (
+                FailureCode::GrantUnknown,
+                Box::new(|c, _| c.grant_id = GrantId::new("grant-9").unwrap()),
+            ),
+            (
+                FailureCode::CapabilityOff,
+                Box::new(|_, x| x.capability_enabled = false),
+            ),
+            (
+                FailureCode::DeadlineExceeded,
+                Box::new(|c, x| x.now_ms = c.local_deadline_ms(x.received_at_ms) + 1),
+            ),
+        ];
+        for (code, mutate) in cases {
+            let (mut cmd, mut ctx) = (command(), context());
+            mutate(&mut cmd, &mut ctx);
+            assert_eq!(run(&s, &cmd, &ctx), (Err(code), false), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_policy_epoch_or_generation_other_than_current_is_stale_either_way() {
+        let s = store();
+        for epoch in [6, 8] {
+            let mut cmd = command();
+            cmd.policy_epoch = epoch;
+            assert_eq!(
+                run(&s, &cmd, &context()).0,
+                Err(FailureCode::StalePolicyEpoch)
+            );
+            let mut ctx = context();
+            ctx.policy_epoch = epoch;
+            assert_eq!(
+                run(&s, &command(), &ctx).0,
+                Err(FailureCode::StalePolicyEpoch)
+            );
+        }
+        let mut newer = command();
+        newer.lease_generation = 1;
+        assert_eq!(
+            run(&s, &newer, &context()).0,
+            Err(FailureCode::StaleGeneration)
+        );
+    }
+
+    #[test]
+    fn expired_grant_is_refused_at_and_after_expiry() {
+        let s = store();
+        let mut ctx = context();
+        ctx.now_ms = grant().expires_at_ms;
+        let mut cmd = command();
+        cmd.deadline_ms = cmd.issued_at_ms + 120_000;
+        ctx.received_at_ms = ctx.now_ms;
+        assert_eq!(run(&s, &cmd, &ctx), (Err(FailureCode::GrantExpired), false));
+        ctx.now_ms -= 1;
+        assert_eq!(run(&s, &cmd, &ctx), (Ok(()), true));
+    }
+
+    #[test]
+    fn revoked_between_dispatch_and_effect_never_runs() {
+        let mut s = store();
+        let cmd = command();
+        assert!(s.check(&cmd, &context()).is_ok(), "valid at dispatch");
+        assert!(s.revoke(&cmd.grant_id));
+        assert_eq!(
+            run(&s, &cmd, &context()),
+            (Err(FailureCode::GrantRevoked), false)
+        );
+    }
+
+    #[test]
+    fn expired_between_dispatch_and_effect_never_runs() {
+        let s = store();
+        let cmd = command();
+        assert!(s.check(&cmd, &context()).is_ok());
+        let mut later = context();
+        later.now_ms = grant().expires_at_ms + 1;
+        assert_eq!(
+            run(&s, &cmd, &later),
+            (Err(FailureCode::GrantExpired), false)
+        );
+    }
+
+    #[test]
+    fn fenced_between_dispatch_and_effect_never_runs() {
+        let mut s = store();
+        let cmd = command();
+        assert!(s.check(&cmd, &context()).is_ok());
+        assert_eq!(s.fence(&cmd.resource), 1);
+        assert_eq!(
+            run(&s, &cmd, &context()),
+            (Err(FailureCode::StaleGeneration), false)
+        );
+        // Even a command claiming the new generation fails: its grant is still the old one.
+        let mut claims_new = cmd.clone();
+        claims_new.lease_generation = 1;
+        assert_eq!(
+            run(&s, &claims_new, &context()),
+            (Err(FailureCode::StaleGeneration), false)
+        );
+    }
+
+    #[test]
+    fn epoch_moved_between_dispatch_and_effect_never_runs() {
+        let s = store();
+        let cmd = command();
+        assert!(s.check(&cmd, &context()).is_ok());
+        let mut moved = context();
+        moved.policy_epoch = 8;
+        assert_eq!(
+            run(&s, &cmd, &moved),
+            (Err(FailureCode::StalePolicyEpoch), false)
+        );
+    }
+
+    #[test]
+    fn capability_turned_off_between_dispatch_and_effect_never_runs() {
+        let s = store();
+        let cmd = command();
+        assert!(s.check(&cmd, &context()).is_ok());
+        let mut off = context();
+        off.capability_enabled = false;
+        assert_eq!(
+            run(&s, &cmd, &off),
+            (Err(FailureCode::CapabilityOff), false)
+        );
+    }
+
+    #[test]
+    fn revocation_is_permanent_and_precedes_arrival() {
+        let mut s = GrantStore::new();
+        assert!(!s.revoke(&grant().grant_id), "not held yet");
+        assert_eq!(
+            s.insert(grant(), &context()),
+            Err(GrantError::Refused(FailureCode::GrantRevoked))
+        );
+        assert_eq!(
+            run(&s, &command(), &context()).0,
+            Err(FailureCode::GrantRevoked)
+        );
+    }
+
+    #[test]
+    fn bulk_revocation_by_session_agent_and_all() {
+        let mut s = store();
+        let mut other = grant();
+        other.grant_id = GrantId::new("grant-2").unwrap();
+        other.session_id = SessionId::new("sess-2").unwrap();
+        s.insert(other.clone(), &context()).unwrap();
+        assert_eq!(s.revoke_session(&grant().session_id), 1);
+        assert!(s.check(&command(), &context()).is_err());
+        assert_eq!(s.revoke_agent(&AgentId::new("agent-9").unwrap()), 0);
+        assert_eq!(s.revoke_all(), 1);
+        let mut cmd2 = command();
+        cmd2.grant_id = other.grant_id;
+        cmd2.session_id = other.session_id;
+        assert_eq!(run(&s, &cmd2, &context()).0, Err(FailureCode::GrantRevoked));
+    }
+
+    #[test]
+    fn insert_refuses_grants_not_valid_here_and_now() {
+        type Case = (GrantError, Box<dyn Fn(&mut Grant, &mut AuthorityContext)>);
+        let cases: Vec<Case> = vec![
+            (
+                GrantError::Invalid("no actions"),
+                Box::new(|g, _| g.actions.clear()),
+            ),
+            (
+                GrantError::Invalid("expiry not after issue time"),
+                Box::new(|g, _| g.expires_at_ms = g.issued_at_ms),
+            ),
+            (
+                GrantError::Invalid("lifetime too short"),
+                Box::new(|g, _| g.expires_at_ms = g.issued_at_ms + MIN_GRANT_DURATION_MS - 1),
+            ),
+            (
+                GrantError::Invalid("lifetime too long"),
+                Box::new(|g, _| g.expires_at_ms = g.issued_at_ms + MAX_FOREGROUND_CONTROL_MS + 1),
+            ),
+            (
+                GrantError::Invalid("lifetime too long"),
+                Box::new(|g, _| {
+                    g.mode.access = Access::Observe;
+                    g.expires_at_ms = g.issued_at_ms + MAX_GRANT_DURATION_MS + 1
+                }),
+            ),
+            (
+                GrantError::Invalid("lifetime too long"),
+                Box::new(|g, x| {
+                    // Stamped in the future: the span looks fine, the time left does not.
+                    g.issued_at_ms = x.now_ms + MAX_FOREGROUND_CONTROL_MS;
+                    g.expires_at_ms = g.issued_at_ms + MIN_GRANT_DURATION_MS;
+                }),
+            ),
+            (
+                GrantError::Invalid("clipboard actions mixed with others"),
+                Box::new(|g, _| {
+                    g.actions.insert(ActionName::new("clipboard.read").unwrap());
+                }),
+            ),
+            (
+                GrantError::Refused(FailureCode::CapabilityOff),
+                Box::new(|_, x| x.capability_enabled = false),
+            ),
+            (
+                GrantError::Refused(FailureCode::WrongTenant),
+                Box::new(|g, _| g.tenant_id = TenantId::new("ws-2").unwrap()),
+            ),
+            (
+                GrantError::Refused(FailureCode::WrongPrincipal),
+                Box::new(|g, _| g.principal_id = PrincipalId::new("user-2").unwrap()),
+            ),
+            (
+                GrantError::Refused(FailureCode::WrongDevice),
+                Box::new(|g, _| g.device_id = DeviceId::new("dev-2").unwrap()),
+            ),
+            (
+                GrantError::Refused(FailureCode::GrantExpired),
+                Box::new(|g, x| x.now_ms = g.expires_at_ms),
+            ),
+            (
+                GrantError::Refused(FailureCode::StalePolicyEpoch),
+                Box::new(|g, _| g.policy_epoch = 6),
+            ),
+            (
+                GrantError::Refused(FailureCode::StaleGeneration),
+                Box::new(|g, _| g.lease_generation = 1),
+            ),
+        ];
+        for (want, mutate) in cases {
+            let (mut g, mut ctx) = (grant(), context());
+            mutate(&mut g, &mut ctx);
+            assert_eq!(GrantStore::new().insert(g, &ctx), Err(want), "{want}");
+        }
+    }
+
+    #[test]
+    fn insert_is_idempotent_and_refuses_a_reused_id() {
+        let mut s = store();
+        assert_eq!(s.insert(grant(), &context()), Ok(()));
+        // A repeat is checked like a new grant.
+        let mut off = context();
+        off.capability_enabled = false;
+        assert_eq!(
+            s.insert(grant(), &off),
+            Err(GrantError::Refused(FailureCode::CapabilityOff))
+        );
+        let mut late = context();
+        late.now_ms = grant().expires_at_ms;
+        assert!(s.insert(grant(), &late).is_err());
+        let mut moved = context();
+        moved.policy_epoch += 1;
+        assert_eq!(
+            s.insert(grant(), &moved),
+            Err(GrantError::Refused(FailureCode::StalePolicyEpoch))
+        );
+        let mut changed = grant();
+        changed.expires_at_ms = NOW + 120_000;
+        assert_eq!(s.insert(changed, &context()), Err(GrantError::IdReused));
+        s.fence(&grant().resource);
+        assert_eq!(
+            s.insert(grant(), &context()),
+            Err(GrantError::Refused(FailureCode::StaleGeneration))
+        );
+    }
+
+    #[test]
+    fn a_command_whose_window_breaks_the_envelope_rules_is_refused() {
+        let s = store();
+        for deadline in [
+            command().issued_at_ms + 120_001,
+            u64::MAX,
+            command().issued_at_ms,
+            command().issued_at_ms - 1,
+        ] {
+            let mut cmd = command();
+            cmd.deadline_ms = deadline;
+            assert_eq!(
+                run(&s, &cmd, &context()),
+                (Err(FailureCode::InvalidCommand), false),
+                "{deadline}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grant_issued_before_a_fence_is_refused_on_insert() {
+        let mut s = GrantStore::new();
+        s.fence(&grant().resource);
+        assert_eq!(
+            s.insert(grant(), &context()),
+            Err(GrantError::Refused(FailureCode::StaleGeneration))
+        );
+        let mut current = grant();
+        current.lease_generation = s.generation(&current.resource);
+        assert_eq!(s.insert(current, &context()), Ok(()));
+    }
+
+    #[test]
+    fn a_control_grant_covers_the_observe_actions_it_lists_and_not_the_reverse() {
+        let s = store();
+        let mut observe = command();
+        observe.mode.access = Access::Observe;
+        observe.action = ActionName::new("screen.capture").unwrap();
+        assert_eq!(run(&s, &observe, &context()), (Ok(()), true));
+
+        let mut s = GrantStore::new();
+        let mut watch = grant();
+        watch.mode.access = Access::Observe;
+        s.insert(watch, &context()).unwrap();
+        assert_eq!(
+            run(&s, &command(), &context()),
+            (Err(FailureCode::WrongMode), false)
+        );
+        assert!(!mode_covers(
+            Mode {
+                access: Access::Control,
+                presence: Presence::Foreground
+            },
+            Mode {
+                access: Access::Observe,
+                presence: Presence::Background
+            }
+        ));
+    }
+
+    #[test]
+    fn a_clipboard_only_grant_is_held_next_to_a_control_grant() {
+        let mut s = store();
+        let mut clip = grant();
+        clip.grant_id = GrantId::new("grant-clip").unwrap();
+        clip.actions = BTreeSet::from([
+            ActionName::new("clipboard.read").unwrap(),
+            ActionName::new("clipboard.write").unwrap(),
+        ]);
+        s.insert(clip, &context()).unwrap();
+        let mut read = command();
+        read.grant_id = GrantId::new("grant-clip").unwrap();
+        read.action = ActionName::new("clipboard.read").unwrap();
+        assert_eq!(run(&s, &read, &context()), (Ok(()), true));
+        // Each command needs a grant that lists its action.
+        let mut via_control = read.clone();
+        via_control.grant_id = grant().grant_id;
+        assert_eq!(
+            run(&s, &via_control, &context()),
+            (Err(FailureCode::ActionNotGranted), false)
+        );
+    }
+
+    #[test]
+    fn the_target_must_resolve_inside_the_granted_resource() {
+        let mut s = GrantStore::new();
+        let mut app = grant();
+        app.resource = ResourceRef::new("app:com.example.editor").unwrap();
+        s.insert(app.clone(), &context()).unwrap();
+        let mut cmd = command();
+        cmd.resource = app.resource.clone();
+        cmd.target_id = TargetId::new("window:w-1").unwrap();
+        let at = |resolved: Resolved| {
+            let mut ctx = context();
+            ctx.target = TargetState {
+                target_id: TargetId::new("window:w-1").unwrap(),
+                resolved,
+            };
+            ctx
+        };
+        let editor = Resolved::Window {
+            app_id: "com.example.editor".into(),
+        };
+        assert_eq!(run(&s, &cmd, &at(editor.clone())), (Ok(()), true));
+        for outside in [
+            Resolved::Window {
+                app_id: "com.example.browser".into(),
+            },
+            Resolved::Missing,
+            Resolved::Screen,
+            Resolved::Display,
+        ] {
+            assert_eq!(
+                run(&s, &cmd, &at(outside.clone())),
+                (Err(FailureCode::WrongResource), false),
+                "{outside:?}"
+            );
+        }
+        // A resolution made for another target never stands in for this one.
+        let mut other = at(editor);
+        other.target.target_id = TargetId::new("window:w-2").unwrap();
+        assert_eq!(
+            run(&s, &cmd, &other),
+            (Err(FailureCode::WrongResource), false)
+        );
+        // The whole desktop covers any existing target on this device only.
+        let s = store();
+        for (id, resolved) in [
+            ("screen", Resolved::Screen),
+            ("display:1", Resolved::Display),
+            (
+                "window:w-9",
+                Resolved::Window {
+                    app_id: "any".into(),
+                },
+            ),
+        ] {
+            let mut cmd = command();
+            cmd.target_id = TargetId::new(id).unwrap();
+            let mut ctx = context();
+            ctx.target = TargetState {
+                target_id: cmd.target_id.clone(),
+                resolved,
+            };
+            assert_eq!(run(&s, &cmd, &ctx), (Ok(()), true), "{id}");
+        }
+        let mut cmd = command();
+        cmd.target_id = TargetId::new("display:").unwrap();
+        let mut ctx = context();
+        ctx.target = TargetState {
+            target_id: cmd.target_id.clone(),
+            resolved: Resolved::Display,
+        };
+        assert_eq!(run(&s, &cmd, &ctx).0, Err(FailureCode::WrongResource));
+    }
+
+    #[test]
+    fn the_deadline_is_local_receive_time_plus_the_window() {
+        let s = store();
+        let mut cmd = command();
+        // A Gateway clock far ahead of the device's changes nothing.
+        cmd.issued_at_ms += 10_000_000;
+        cmd.deadline_ms += 10_000_000;
+        let mut ctx = context();
+        assert_eq!(run(&s, &cmd, &ctx), (Ok(()), true));
+        ctx.now_ms = cmd.local_deadline_ms(ctx.received_at_ms) + 1;
+        assert_eq!(run(&s, &cmd, &ctx).0, Err(FailureCode::DeadlineExceeded));
+    }
+
+    #[test]
+    fn a_grant_for_another_device_or_an_empty_app_is_refused_at_insert() {
+        for resource in ["desktop:dev-2", "app:", "folder:reports"] {
+            let mut g = grant();
+            g.resource = ResourceRef::new(resource).unwrap();
+            assert_eq!(
+                GrantStore::new().insert(g, &context()),
+                Err(GrantError::Refused(FailureCode::WrongResource)),
+                "{resource}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_target_under_the_whole_desktop_is_refused() {
+        let s = store();
+        let mut ctx = context();
+        ctx.target.resolved = Resolved::Missing;
+        assert_eq!(
+            run(&s, &command(), &ctx),
+            (Err(FailureCode::WrongResource), false)
+        );
+    }
+
+    #[test]
+    fn a_screen_or_display_is_never_inside_an_app() {
+        let mut s = GrantStore::new();
+        let mut app = grant();
+        app.resource = ResourceRef::new("app:com.example.editor").unwrap();
+        s.insert(app.clone(), &context()).unwrap();
+        for (id, resolved) in [
+            ("screen", Resolved::Screen),
+            ("display:1", Resolved::Display),
+        ] {
+            let mut cmd = command();
+            cmd.resource = app.resource.clone();
+            cmd.target_id = TargetId::new(id).unwrap();
+            let mut ctx = context();
+            ctx.target = TargetState {
+                target_id: cmd.target_id.clone(),
+                resolved,
+            };
+            assert_eq!(
+                run(&s, &cmd, &ctx),
+                (Err(FailureCode::WrongResource), false),
+                "{id}"
+            );
+        }
+    }
+}

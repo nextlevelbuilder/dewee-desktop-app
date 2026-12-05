@@ -1,0 +1,857 @@
+//! The command envelope and the three device messages: ACK, result and outcome unknown.
+
+use crate::failure::FailureCode;
+use crate::ids::{
+    ActionName, AgentId, CommandId, DeviceId, GrantId, PrincipalId, ResourceRef, SessionId,
+    TargetId, TenantId, TraceId,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::fmt;
+
+/// PROPOSAL: the only protocol version this crate speaks. Any other version is refused
+/// with [`FailureCode::UnsupportedVersion`], never read as the nearest known one.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Largest serialized message accepted, in bytes. Larger input is refused before parsing,
+/// except a capture result (see [`MAX_CAPTURE_RESULT_BYTES`]).
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// Largest result message carrying a capture, in bytes (v1 contract: 6 MiB on a desktop
+/// socket).
+pub const MAX_CAPTURE_RESULT_BYTES: usize = 6 * 1024 * 1024;
+
+/// Largest captured image in a result, in bytes before base64 encoding (4 MiB).
+pub const MAX_CAPTURE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Longest command window (`deadline_ms - issued_at_ms`) accepted, in milliseconds.
+pub const MAX_DEADLINE_WINDOW_MS: u64 = 120_000;
+
+/// Whether a grant or command observes or changes state. A foreground control grant also
+/// covers the observe actions it lists by name; an observe grant never covers control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Read-only observation.
+    Observe,
+    /// State-changing control.
+    Control,
+}
+
+/// PROPOSAL: whether the work runs in the background next to the person, or holds the
+/// attended foreground. Foreground needs its own grant; background never escalates to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    /// Collaborative, background-first work (mode A).
+    Background,
+    /// Explicit attended foreground handoff (mode B).
+    Foreground,
+}
+
+/// The mode a grant covers and a command asks for. The broker compares it with the
+/// grant's mode under the rule on [`Access`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mode {
+    /// Observe or control.
+    pub access: Access,
+    /// Background or foreground.
+    pub presence: Presence,
+}
+
+/// PROPOSAL: one command from the Gateway to a device.
+///
+/// Every authority field is repeated here so the broker can recheck it against the grant
+/// it holds at the moment of the side effect. `args` is opaque until the action table
+/// exists; `Debug` never prints it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawCommand")]
+pub struct CommandEnvelope {
+    /// Protocol version; always [`PROTOCOL_VERSION`].
+    pub v: u32,
+    /// Deduplication key.
+    pub command_id: CommandId,
+    /// Trace correlation.
+    pub trace_id: TraceId,
+    /// Workspace.
+    pub tenant_id: TenantId,
+    /// Verified requester.
+    pub principal_id: PrincipalId,
+    /// Executing installation or isolated target.
+    pub device_id: DeviceId,
+    /// Target handle inside the device.
+    pub target_id: TargetId,
+    /// Authorising grant.
+    pub grant_id: GrantId,
+    /// Acting agent.
+    pub agent_id: AgentId,
+    /// Agent session.
+    pub session_id: SessionId,
+    /// Requested mode.
+    pub mode: Mode,
+    /// Exact resource.
+    pub resource: ResourceRef,
+    /// Opaque action name.
+    pub action: ActionName,
+    /// Opaque, bounded action arguments.
+    #[serde(default)]
+    pub args: Map<String, Value>,
+    /// Policy epoch the Gateway evaluated against.
+    pub policy_epoch: u64,
+    /// Lease generation the grant was issued under.
+    pub lease_generation: u64,
+    /// When the Gateway issued the command, Unix milliseconds.
+    pub issued_at_ms: u64,
+    /// After this instant (Unix milliseconds) the command must not start.
+    pub deadline_ms: u64,
+}
+
+/// The wire shape before validation. Every way of deserializing a [`CommandEnvelope`]
+/// goes through [`CommandEnvelope::try_from`], so the version and deadline checks cannot
+/// be skipped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCommand {
+    v: u32,
+    command_id: CommandId,
+    trace_id: TraceId,
+    tenant_id: TenantId,
+    principal_id: PrincipalId,
+    device_id: DeviceId,
+    target_id: TargetId,
+    grant_id: GrantId,
+    agent_id: AgentId,
+    session_id: SessionId,
+    mode: Mode,
+    resource: ResourceRef,
+    action: ActionName,
+    #[serde(default, deserialize_with = "unique_object")]
+    args: Map<String, Value>,
+    policy_epoch: u64,
+    lease_generation: u64,
+    issued_at_ms: u64,
+    deadline_ms: u64,
+}
+
+impl TryFrom<RawCommand> for CommandEnvelope {
+    type Error = ProtocolError;
+
+    fn try_from(r: RawCommand) -> Result<Self, ProtocolError> {
+        let cmd = Self {
+            v: r.v,
+            command_id: r.command_id,
+            trace_id: r.trace_id,
+            tenant_id: r.tenant_id,
+            principal_id: r.principal_id,
+            device_id: r.device_id,
+            target_id: r.target_id,
+            grant_id: r.grant_id,
+            agent_id: r.agent_id,
+            session_id: r.session_id,
+            mode: r.mode,
+            resource: r.resource,
+            action: r.action,
+            args: r.args,
+            policy_epoch: r.policy_epoch,
+            lease_generation: r.lease_generation,
+            issued_at_ms: r.issued_at_ms,
+            deadline_ms: r.deadline_ms,
+        };
+        cmd.check()?;
+        Ok(cmd)
+    }
+}
+
+impl CommandEnvelope {
+    /// Checks the envelope rules (version and deadline window). Parsing runs it; run it
+    /// again on a command built in code before trusting it.
+    pub fn check(&self) -> Result<(), ProtocolError> {
+        if self.v != PROTOCOL_VERSION {
+            return Err(ProtocolError {
+                code: FailureCode::UnsupportedVersion,
+                detail: "unsupported version",
+            });
+        }
+        match self.deadline_ms.checked_sub(self.issued_at_ms) {
+            Some(w) if w > 0 && w <= MAX_DEADLINE_WINDOW_MS => Ok(()),
+            Some(0) | None => Err(ProtocolError::invalid("deadline not after issue time")),
+            Some(_) => Err(ProtocolError::invalid("deadline window too long")),
+        }
+    }
+
+    /// How long the command may wait before it starts, by the Gateway's own clock. Zero
+    /// for a deadline at or before the issue time, which [`CommandEnvelope::check`]
+    /// refuses.
+    pub fn window_ms(&self) -> u64 {
+        self.deadline_ms.saturating_sub(self.issued_at_ms)
+    }
+
+    /// The local deadline: the device's receive time plus the command's window. The
+    /// absolute Gateway timestamps are never compared with the device clock.
+    pub fn local_deadline_ms(&self, received_at_ms: u64) -> u64 {
+        received_at_ms.saturating_add(self.window_ms())
+    }
+}
+
+impl fmt::Debug for CommandEnvelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandEnvelope")
+            .field("v", &self.v)
+            .field("command_id", &self.command_id)
+            .field("trace_id", &self.trace_id)
+            .field("tenant_id", &self.tenant_id)
+            .field("principal_id", &self.principal_id)
+            .field("device_id", &self.device_id)
+            .field("target_id", &self.target_id)
+            .field("grant_id", &self.grant_id)
+            .field("agent_id", &self.agent_id)
+            .field("session_id", &self.session_id)
+            .field("mode", &self.mode)
+            .field("resource", &self.resource)
+            .field("action", &self.action)
+            .field("args", &Redacted(self.args.len()))
+            .field("policy_epoch", &self.policy_epoch)
+            .field("lease_generation", &self.lease_generation)
+            .field("issued_at_ms", &self.issued_at_ms)
+            .field("deadline_ms", &self.deadline_ms)
+            .finish()
+    }
+}
+
+/// Prints only how many fields were withheld.
+struct Redacted(usize);
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[redacted; {} fields]", self.0)
+    }
+}
+
+/// PROPOSAL: the device received and accepted a command for processing. An ACK says
+/// nothing about the result, and a missing result after an ACK is an unknown outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ack {
+    /// Protocol version.
+    #[serde(deserialize_with = "version")]
+    pub v: u32,
+    /// The acknowledged command.
+    pub command_id: CommandId,
+    /// When the device received it, Unix milliseconds.
+    pub received_at_ms: u64,
+}
+
+/// PROPOSAL: the definite outcome of a command.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Outcome {
+    /// The action completed. `output` is opaque and bounded; `Debug` never prints it.
+    Succeeded {
+        /// Opaque action output.
+        #[serde(default, deserialize_with = "unique_object")]
+        output: Map<String, Value>,
+    },
+    /// The action did not complete, for a stable reason.
+    Failed {
+        /// Why.
+        code: FailureCode,
+    },
+}
+
+impl fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Succeeded { output } => f
+                .debug_struct("Succeeded")
+                .field("output", &Redacted(output.len()))
+                .finish(),
+            Self::Failed { code } => f.debug_struct("Failed").field("code", code).finish(),
+        }
+    }
+}
+
+/// PROPOSAL: the definite result of a command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandResult {
+    /// Protocol version.
+    #[serde(deserialize_with = "version")]
+    pub v: u32,
+    /// The command this settles.
+    pub command_id: CommandId,
+    /// What happened.
+    pub outcome: Outcome,
+}
+
+/// PROPOSAL: why an outcome is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownReason {
+    /// A result was expected but never arrived.
+    ResultLost,
+    /// The deadline passed with no result.
+    DeadlinePassed,
+    /// The connection dropped while the command was in flight.
+    ConnectionLost,
+    /// The broker restarted while the command was in flight.
+    BrokerRestarted,
+}
+
+/// PROPOSAL: nobody can say whether the command took effect. It must be reconciled
+/// against the target before anything on the same resource runs again, and it is never
+/// replayed automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutcomeUnknown {
+    /// Protocol version.
+    #[serde(deserialize_with = "version")]
+    pub v: u32,
+    /// The uncertain command.
+    pub command_id: CommandId,
+    /// Why the outcome is unknown.
+    pub reason: UnknownReason,
+}
+
+/// PROPOSAL: a message from a device about a command. Three distinct kinds; an ACK is
+/// never a result, and an unknown outcome is never a failure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeviceMessage {
+    /// Received, not yet settled.
+    Ack(Ack),
+    /// Settled.
+    Result(CommandResult),
+    /// Uncertain; reconcile, do not replay.
+    OutcomeUnknown(OutcomeUnknown),
+}
+
+impl DeviceMessage {
+    /// The command the message is about.
+    pub fn command_id(&self) -> &CommandId {
+        match self {
+            Self::Ack(m) => &m.command_id,
+            Self::Result(m) => &m.command_id,
+            Self::OutcomeUnknown(m) => &m.command_id,
+        }
+    }
+
+    fn version(&self) -> u32 {
+        match self {
+            Self::Ack(m) => m.v,
+            Self::Result(m) => m.v,
+            Self::OutcomeUnknown(m) => m.v,
+        }
+    }
+}
+
+/// Reads a protocol version and refuses any other, so a device message deserialized
+/// directly is held to the same version rule as one parsed at the boundary.
+fn version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = u32::deserialize(d)?;
+    if v == PROTOCOL_VERSION {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom("unsupported version"))
+    }
+}
+
+/// Reads an opaque object, refusing a key repeated at any depth. A plain `Map` keeps the
+/// last of two equal keys, so a reader that kept the first would see different arguments.
+fn unique_object<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+    match d.deserialize_any(UniqueValue)? {
+        Value::Object(map) => Ok(map),
+        _ => Err(serde::de::Error::custom("expected an object")),
+    }
+}
+
+/// Builds a [`Value`] like serde_json does, but refuses a repeated object key.
+struct UniqueValue;
+
+impl<'de> serde::de::DeserializeSeed<'de> for UniqueValue {
+    type Value = Value;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for UniqueValue {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Value, E> {
+        serde_json::Number::from_f64(v)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("not a finite number"))
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_owned()))
+    }
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(UniqueValue)? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let mut map = Map::new();
+        while let Some(key) = access.next_key::<String>()? {
+            if map.contains_key(&key) {
+                return Err(serde::de::Error::custom("duplicate key"));
+            }
+            let value = access.next_value_seed(UniqueValue)?;
+            map.insert(key, value);
+        }
+        Ok(Value::Object(map))
+    }
+}
+
+/// A refused message. Carries a stable code and a fixed description, never the input,
+/// so it is safe to log and trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtocolError {
+    /// [`FailureCode::UnsupportedVersion`] or [`FailureCode::InvalidCommand`].
+    pub code: FailureCode,
+    /// A fixed description of the check that failed.
+    pub detail: &'static str,
+}
+
+impl ProtocolError {
+    const fn invalid(detail: &'static str) -> Self {
+        Self {
+            code: FailureCode::InvalidCommand,
+            detail,
+        }
+    }
+}
+
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.detail)
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+/// Size and version gate shared by both parsers: refuses oversized input before parsing,
+/// and reads the version before the shape so an unknown version is reported as such.
+fn gate(bytes: &[u8], limit: usize) -> Result<Value, ProtocolError> {
+    if bytes.len() > limit {
+        return Err(ProtocolError::invalid("message too large"));
+    }
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("not JSON"))?;
+    let version = value
+        .as_object()
+        .ok_or(ProtocolError::invalid("not an object"))?
+        .get("v")
+        .and_then(Value::as_u64)
+        .ok_or(ProtocolError::invalid("missing version"))?;
+    if version != u64::from(PROTOCOL_VERSION) {
+        return Err(ProtocolError {
+            code: FailureCode::UnsupportedVersion,
+            detail: "unsupported version",
+        });
+    }
+    Ok(value)
+}
+
+/// Parses and validates a command at the system boundary. Use it, not direct
+/// deserialization, for untrusted input: its errors are fixed text, while serde's own
+/// errors may quote the input.
+pub fn parse_command(bytes: &[u8]) -> Result<CommandEnvelope, ProtocolError> {
+    gate(bytes, MAX_MESSAGE_BYTES)?;
+    // Read the bytes again into the typed shape, which refuses duplicate keys; the
+    // generic value read by `gate` keeps only the last of them.
+    let raw: RawCommand =
+        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
+    CommandEnvelope::try_from(raw)
+}
+
+/// Parses and validates a device message at the system boundary.
+///
+/// A message is at most [`MAX_MESSAGE_BYTES`], except a successful result carrying a
+/// capture (`capture_id` and `image.data_base64` in its output), which may be up to
+/// [`MAX_CAPTURE_RESULT_BYTES`] with an image of at most [`MAX_CAPTURE_IMAGE_BYTES`].
+pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError> {
+    let value = gate(bytes, MAX_CAPTURE_RESULT_BYTES)?;
+    if bytes.len() > MAX_MESSAGE_BYTES && !is_bounded_capture(&value) {
+        return Err(ProtocolError::invalid("message too large"));
+    }
+    // The tag is checked before the variant body, so an unknown kind is never read as a
+    // known one.
+    match value.get("kind").and_then(Value::as_str) {
+        Some("ack" | "result" | "outcome_unknown") => {}
+        _ => return Err(ProtocolError::invalid("unknown message kind")),
+    }
+    // Typed read from the bytes, which refuses duplicate keys and other versions.
+    let msg: DeviceMessage =
+        serde_json::from_slice(bytes).map_err(|_| ProtocolError::invalid("message shape"))?;
+    debug_assert_eq!(msg.version(), PROTOCOL_VERSION);
+    Ok(msg)
+}
+
+/// True for a successful result whose output is a capture with an image within bounds.
+fn is_bounded_capture(value: &Value) -> bool {
+    let output = &value["outcome"]["output"];
+    let encoded = output["image"]["data_base64"].as_str().map(str::len);
+    value["kind"] == "result"
+        && value["outcome"]["status"] == "succeeded"
+        && output["capture_id"].is_string()
+        && encoded.is_some_and(|n| n <= MAX_CAPTURE_IMAGE_BYTES.div_ceil(3) * 4)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use serde_json::json;
+
+    pub(crate) fn command_json() -> Value {
+        json!({
+            "v": 1,
+            "command_id": "cmd-1",
+            "trace_id": "trace-1",
+            "tenant_id": "ws-1",
+            "principal_id": "user-1",
+            "device_id": "dev-1",
+            "target_id": "target-1",
+            "grant_id": "grant-1",
+            "agent_id": "agent-1",
+            "session_id": "sess-1",
+            "mode": { "access": "control", "presence": "background" },
+            "resource": "folder:reports",
+            "action": "files.write",
+            "args": { "name": "q4.txt" },
+            "policy_epoch": 7,
+            "lease_generation": 3,
+            "issued_at_ms": 1_000,
+            "deadline_ms": 31_000
+        })
+    }
+
+    pub(crate) fn command() -> CommandEnvelope {
+        parse_command(command_json().to_string().as_bytes()).unwrap()
+    }
+
+    fn with(mut v: Value, key: &str, value: Value) -> Vec<u8> {
+        v[key] = value;
+        v.to_string().into_bytes()
+    }
+
+    #[test]
+    fn parses_a_valid_command() {
+        let cmd = command();
+        assert_eq!(cmd.command_id.as_str(), "cmd-1");
+        assert_eq!(
+            cmd.mode,
+            Mode {
+                access: Access::Control,
+                presence: Presence::Background
+            }
+        );
+        assert_eq!(cmd.lease_generation, 3);
+    }
+
+    #[test]
+    fn round_trips() {
+        let cmd = command();
+        let again = parse_command(serde_json::to_string(&cmd).unwrap().as_bytes()).unwrap();
+        assert_eq!(cmd, again);
+    }
+
+    #[test]
+    fn refuses_other_versions_as_unsupported() {
+        for v in [json!(0), json!(2), json!(u64::MAX)] {
+            let err = parse_command(&with(command_json(), "v", v)).unwrap_err();
+            assert_eq!(err.code, FailureCode::UnsupportedVersion);
+        }
+    }
+
+    #[test]
+    fn refuses_a_missing_or_malformed_version_as_invalid() {
+        let mut v = command_json();
+        v.as_object_mut().unwrap().remove("v");
+        assert_eq!(
+            parse_command(v.to_string().as_bytes()).unwrap_err().code,
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(
+            parse_command(&with(command_json(), "v", json!("1")))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(
+            parse_command(b"[1]").unwrap_err().code,
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(
+            parse_command(b"not json").unwrap_err().code,
+            FailureCode::InvalidCommand
+        );
+    }
+
+    #[test]
+    fn refuses_unknown_fields_and_bad_names() {
+        assert_eq!(
+            parse_command(&with(command_json(), "extra", json!(1)))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(
+            parse_command(&with(command_json(), "agent_id", json!("a b")))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(
+            parse_command(&with(command_json(), "action", json!("Click")))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidCommand
+        );
+        let bad_mode = json!({ "access": "control", "presence": "background", "elevated": true });
+        assert_eq!(
+            parse_command(&with(command_json(), "mode", bad_mode))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidCommand
+        );
+        assert_eq!(
+            parse_command(&with(command_json(), "args", json!([1])))
+                .unwrap_err()
+                .code,
+            FailureCode::InvalidCommand
+        );
+    }
+
+    #[test]
+    fn refuses_a_deadline_not_after_issue() {
+        let err = parse_command(&with(command_json(), "deadline_ms", json!(1_000))).unwrap_err();
+        assert_eq!(err, ProtocolError::invalid("deadline not after issue time"));
+    }
+
+    #[test]
+    fn refuses_a_deadline_window_over_two_minutes() {
+        let ok = with(
+            command_json(),
+            "deadline_ms",
+            json!(1_000 + MAX_DEADLINE_WINDOW_MS),
+        );
+        assert_eq!(
+            parse_command(&ok).unwrap().window_ms(),
+            MAX_DEADLINE_WINDOW_MS
+        );
+        let long = with(
+            command_json(),
+            "deadline_ms",
+            json!(1_001 + MAX_DEADLINE_WINDOW_MS),
+        );
+        assert_eq!(
+            parse_command(&long).unwrap_err(),
+            ProtocolError::invalid("deadline window too long")
+        );
+    }
+
+    #[test]
+    fn duplicate_keys_are_refused() {
+        let base = command_json().to_string();
+        let dup = base.replacen("\"v\":1}", "\"v\":2,\"v\":1}", 1);
+        assert_ne!(dup, base, "test input must contain the duplicate");
+        assert_eq!(
+            parse_command(dup.as_bytes()).unwrap_err().code,
+            FailureCode::InvalidCommand
+        );
+        let ack = r#"{"kind":"ack","v":1,"command_id":"a","command_id":"b","received_at_ms":1}"#;
+        assert!(parse_device_message(ack.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn duplicate_keys_inside_args_and_output_are_refused_at_any_depth() {
+        let base = command_json().to_string();
+        for (from, to) in [
+            (
+                r#""args":{"name":"q4.txt"}"#,
+                r#""args":{"name":"q4.txt","name":"evil.txt"}"#,
+            ),
+            (
+                r#""args":{"name":"q4.txt"}"#,
+                r#""args":{"name":"q4.txt","opts":[{"k":1,"k":2}]}"#,
+            ),
+        ] {
+            let dup = base.replacen(from, to, 1);
+            assert_ne!(dup, base, "test input must contain the duplicate");
+            assert_eq!(
+                parse_command(dup.as_bytes()).unwrap_err().code,
+                FailureCode::InvalidCommand
+            );
+        }
+        let ok = r#"{"kind":"result","v":1,"command_id":"a","outcome":{"status":"succeeded","output":{"x":1}}}"#;
+        assert!(parse_device_message(ok.as_bytes()).is_ok());
+        let dup = ok.replacen(r#"{"x":1}"#, r#"{"x":1,"x":2}"#, 1);
+        assert!(parse_device_message(dup.as_bytes()).is_err());
+        // Values still read as serde_json would read them.
+        let nested = base.replacen(
+            r#""args":{"name":"q4.txt"}"#,
+            r#""args":{"name":"q4.txt","n":-1.5,"big":18446744073709551615,"z":null,"l":[true]}"#,
+            1,
+        );
+        let cmd = parse_command(nested.as_bytes()).unwrap();
+        let plain: Value = serde_json::from_str(&nested).unwrap();
+        assert_eq!(Value::Object(cmd.args), plain["args"]);
+    }
+
+    #[test]
+    fn a_device_message_deserialized_directly_must_be_version_1() {
+        let ack = r#"{"kind":"ack","v":99,"command_id":"a","received_at_ms":1}"#;
+        assert!(serde_json::from_str::<DeviceMessage>(ack).is_err());
+        let ok = r#"{"kind":"ack","v":1,"command_id":"a","received_at_ms":1}"#;
+        assert!(serde_json::from_str::<DeviceMessage>(ok).is_ok());
+    }
+
+    #[test]
+    fn the_window_of_a_backwards_command_is_zero_not_a_wraparound() {
+        let mut cmd = command();
+        cmd.deadline_ms = cmd.issued_at_ms - 1;
+        assert_eq!(cmd.window_ms(), 0);
+        assert!(cmd.check().is_err());
+    }
+
+    #[test]
+    fn direct_deserialization_runs_the_same_checks() {
+        let bad_version = with(command_json(), "v", json!(2));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&bad_version).is_err());
+        let no_window = with(command_json(), "deadline_ms", json!(1_000));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&no_window).is_err());
+        let long = with(command_json(), "deadline_ms", json!(500_000));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&long).is_err());
+        let extra = with(command_json(), "extra", json!(1));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&extra).is_err());
+        let good = serde_json::to_vec(&command_json()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<CommandEnvelope>(&good).unwrap(),
+            command()
+        );
+    }
+
+    #[test]
+    fn the_local_deadline_uses_the_window_not_the_sender_clock() {
+        let cmd = command();
+        assert_eq!(cmd.window_ms(), 30_000);
+        assert_eq!(cmd.local_deadline_ms(5_000_000), 5_030_000);
+    }
+
+    #[test]
+    fn refuses_oversized_input_before_parsing() {
+        let big = with(
+            command_json(),
+            "args",
+            json!({ "blob": "x".repeat(MAX_MESSAGE_BYTES) }),
+        );
+        assert_eq!(parse_command(&big).unwrap_err().detail, "message too large");
+    }
+
+    #[test]
+    fn errors_and_debug_never_echo_input() {
+        let secret = "[redacted-test-value]";
+        let err = parse_command(&with(command_json(), "agent_id", json!(secret))).unwrap_err();
+        assert!(!err.to_string().contains(secret));
+        let cmd = parse_command(&with(command_json(), "args", json!({ "text": secret }))).unwrap();
+        let debug = format!("{cmd:?}");
+        assert!(!debug.contains(secret));
+        assert!(debug.contains("[redacted; 1 fields]"));
+        let out = Outcome::Succeeded {
+            output: json!({ "text": secret }).as_object().unwrap().clone(),
+        };
+        assert!(!format!("{out:?}").contains(secret));
+    }
+
+    #[test]
+    fn ack_result_and_unknown_are_distinct_kinds() {
+        let ack = parse_device_message(
+            json!({ "kind": "ack", "v": 1, "command_id": "cmd-1", "received_at_ms": 5 })
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(ack, DeviceMessage::Ack(_)));
+
+        let ok = json!({ "kind": "result", "v": 1, "command_id": "cmd-1", "outcome": { "status": "succeeded", "output": {} } });
+        assert!(matches!(
+            parse_device_message(ok.to_string().as_bytes()).unwrap(),
+            DeviceMessage::Result(CommandResult {
+                outcome: Outcome::Succeeded { .. },
+                ..
+            })
+        ));
+
+        let failed = json!({ "kind": "result", "v": 1, "command_id": "cmd-1", "outcome": { "status": "failed", "code": "grant_revoked" } });
+        assert!(matches!(
+            parse_device_message(failed.to_string().as_bytes()).unwrap(),
+            DeviceMessage::Result(CommandResult {
+                outcome: Outcome::Failed {
+                    code: FailureCode::GrantRevoked
+                },
+                ..
+            })
+        ));
+
+        let unknown = json!({ "kind": "outcome_unknown", "v": 1, "command_id": "cmd-1", "reason": "connection_lost" });
+        let msg = parse_device_message(unknown.to_string().as_bytes()).unwrap();
+        assert!(matches!(
+            msg,
+            DeviceMessage::OutcomeUnknown(OutcomeUnknown {
+                reason: UnknownReason::ConnectionLost,
+                ..
+            })
+        ));
+        assert_eq!(msg.command_id().as_str(), "cmd-1");
+    }
+
+    #[test]
+    fn refuses_unknown_kinds_codes_and_fields_in_device_messages() {
+        let cases = [
+            json!({ "kind": "done", "v": 1, "command_id": "cmd-1" }),
+            json!({ "v": 1, "command_id": "cmd-1", "received_at_ms": 5 }),
+            json!({ "kind": "ack", "v": 1, "command_id": "cmd-1", "received_at_ms": 5, "result": "ok" }),
+            json!({ "kind": "result", "v": 1, "command_id": "cmd-1", "outcome": { "status": "failed", "code": "made_up" } }),
+            json!({ "kind": "result", "v": 1, "command_id": "cmd-1", "outcome": { "status": "maybe" } }),
+            json!({ "kind": "outcome_unknown", "v": 1, "command_id": "cmd-1", "reason": "shrug" }),
+        ];
+        for case in cases {
+            assert_eq!(
+                parse_device_message(case.to_string().as_bytes())
+                    .unwrap_err()
+                    .code,
+                FailureCode::InvalidCommand,
+                "{case}"
+            );
+        }
+        let v2 = json!({ "kind": "ack", "v": 2, "command_id": "cmd-1", "received_at_ms": 5 });
+        assert_eq!(
+            parse_device_message(v2.to_string().as_bytes())
+                .unwrap_err()
+                .code,
+            FailureCode::UnsupportedVersion
+        );
+    }
+}
