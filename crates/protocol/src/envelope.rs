@@ -13,11 +13,22 @@ use std::fmt;
 /// with [`FailureCode::UnsupportedVersion`], never read as the nearest known one.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Largest serialized message accepted, in bytes. Larger input is refused before parsing.
+/// Largest serialized message accepted, in bytes. Larger input is refused before parsing,
+/// except a capture result (see [`MAX_CAPTURE_RESULT_BYTES`]).
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
-/// PROPOSAL: whether a grant or command observes or changes state. Observe and control
-/// are separate grants; one never implies the other.
+/// Largest result message carrying a capture, in bytes (v1 contract: 6 MiB on a desktop
+/// socket).
+pub const MAX_CAPTURE_RESULT_BYTES: usize = 6 * 1024 * 1024;
+
+/// Largest captured image in a result, in bytes before base64 encoding (4 MiB).
+pub const MAX_CAPTURE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Longest command window (`deadline_ms - issued_at_ms`) accepted, in milliseconds.
+pub const MAX_DEADLINE_WINDOW_MS: u64 = 120_000;
+
+/// Whether a grant or command observes or changes state. A foreground control grant also
+/// covers the observe actions it lists by name; an observe grant never covers control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
@@ -38,7 +49,8 @@ pub enum Presence {
     Foreground,
 }
 
-/// PROPOSAL: the mode a grant covers and a command asks for. Compared exactly.
+/// The mode a grant covers and a command asks for. The broker compares it with the
+/// grant's mode under the rule on [`Access`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mode {
@@ -54,7 +66,7 @@ pub struct Mode {
 /// it holds at the moment of the side effect. `args` is opaque until the action table
 /// exists; `Debug` never prints it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawCommand")]
 pub struct CommandEnvelope {
     /// Protocol version; always [`PROTOCOL_VERSION`].
     pub v: u32,
@@ -93,6 +105,89 @@ pub struct CommandEnvelope {
     pub issued_at_ms: u64,
     /// After this instant (Unix milliseconds) the command must not start.
     pub deadline_ms: u64,
+}
+
+/// The wire shape before validation. Every way of deserializing a [`CommandEnvelope`]
+/// goes through [`CommandEnvelope::try_from`], so the version and deadline checks cannot
+/// be skipped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCommand {
+    v: u32,
+    command_id: CommandId,
+    trace_id: TraceId,
+    tenant_id: TenantId,
+    principal_id: PrincipalId,
+    device_id: DeviceId,
+    target_id: TargetId,
+    grant_id: GrantId,
+    agent_id: AgentId,
+    session_id: SessionId,
+    mode: Mode,
+    resource: ResourceRef,
+    action: ActionName,
+    #[serde(default)]
+    args: Map<String, Value>,
+    policy_epoch: u64,
+    lease_generation: u64,
+    issued_at_ms: u64,
+    deadline_ms: u64,
+}
+
+impl TryFrom<RawCommand> for CommandEnvelope {
+    type Error = ProtocolError;
+
+    fn try_from(r: RawCommand) -> Result<Self, ProtocolError> {
+        let cmd = Self {
+            v: r.v,
+            command_id: r.command_id,
+            trace_id: r.trace_id,
+            tenant_id: r.tenant_id,
+            principal_id: r.principal_id,
+            device_id: r.device_id,
+            target_id: r.target_id,
+            grant_id: r.grant_id,
+            agent_id: r.agent_id,
+            session_id: r.session_id,
+            mode: r.mode,
+            resource: r.resource,
+            action: r.action,
+            args: r.args,
+            policy_epoch: r.policy_epoch,
+            lease_generation: r.lease_generation,
+            issued_at_ms: r.issued_at_ms,
+            deadline_ms: r.deadline_ms,
+        };
+        cmd.validate()?;
+        Ok(cmd)
+    }
+}
+
+impl CommandEnvelope {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.v != PROTOCOL_VERSION {
+            return Err(ProtocolError {
+                code: FailureCode::UnsupportedVersion,
+                detail: "unsupported version",
+            });
+        }
+        match self.deadline_ms.checked_sub(self.issued_at_ms) {
+            Some(w) if w > 0 && w <= MAX_DEADLINE_WINDOW_MS => Ok(()),
+            Some(0) | None => Err(ProtocolError::invalid("deadline not after issue time")),
+            Some(_) => Err(ProtocolError::invalid("deadline window too long")),
+        }
+    }
+
+    /// How long the command may wait before it starts, by the Gateway's own clock.
+    pub fn window_ms(&self) -> u64 {
+        self.deadline_ms - self.issued_at_ms
+    }
+
+    /// The local deadline: the device's receive time plus the command's window. The
+    /// absolute Gateway timestamps are never compared with the device clock.
+    pub fn local_deadline_ms(&self, received_at_ms: u64) -> u64 {
+        received_at_ms.saturating_add(self.window_ms())
+    }
 }
 
 impl fmt::Debug for CommandEnvelope {
@@ -272,8 +367,8 @@ impl std::error::Error for ProtocolError {}
 
 /// Size and version gate shared by both parsers: refuses oversized input before parsing,
 /// and reads the version before the shape so an unknown version is reported as such.
-fn gate(bytes: &[u8]) -> Result<Value, ProtocolError> {
-    if bytes.len() > MAX_MESSAGE_BYTES {
+fn gate(bytes: &[u8], limit: usize) -> Result<Value, ProtocolError> {
+    if bytes.len() > limit {
         return Err(ProtocolError::invalid("message too large"));
     }
     let value: Value =
@@ -295,17 +390,24 @@ fn gate(bytes: &[u8]) -> Result<Value, ProtocolError> {
 
 /// Parses and validates a command at the system boundary.
 pub fn parse_command(bytes: &[u8]) -> Result<CommandEnvelope, ProtocolError> {
-    let cmd: CommandEnvelope = serde_json::from_value(gate(bytes)?)
-        .map_err(|_| ProtocolError::invalid("command shape"))?;
-    if cmd.deadline_ms <= cmd.issued_at_ms {
-        return Err(ProtocolError::invalid("deadline not after issue time"));
+    if bytes.len() > MAX_MESSAGE_BYTES {
+        return Err(ProtocolError::invalid("message too large"));
     }
-    Ok(cmd)
+    let raw: RawCommand = serde_json::from_value(gate(bytes, MAX_MESSAGE_BYTES)?)
+        .map_err(|_| ProtocolError::invalid("command shape"))?;
+    CommandEnvelope::try_from(raw)
 }
 
 /// Parses and validates a device message at the system boundary.
+///
+/// A message is at most [`MAX_MESSAGE_BYTES`], except a successful result carrying a
+/// capture (`capture_id` and `image.data_base64` in its output), which may be up to
+/// [`MAX_CAPTURE_RESULT_BYTES`] with an image of at most [`MAX_CAPTURE_IMAGE_BYTES`].
 pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError> {
-    let value = gate(bytes)?;
+    let value = gate(bytes, MAX_CAPTURE_RESULT_BYTES)?;
+    if bytes.len() > MAX_MESSAGE_BYTES && !is_bounded_capture(&value) {
+        return Err(ProtocolError::invalid("message too large"));
+    }
     // The tag is checked before the variant body, so an unknown kind is never read as a
     // known one.
     match value.get("kind").and_then(Value::as_str) {
@@ -316,6 +418,16 @@ pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError
         serde_json::from_value(value).map_err(|_| ProtocolError::invalid("message shape"))?;
     debug_assert_eq!(msg.version(), PROTOCOL_VERSION);
     Ok(msg)
+}
+
+/// True for a successful result whose output is a capture with an image within bounds.
+fn is_bounded_capture(value: &Value) -> bool {
+    let output = &value["outcome"]["output"];
+    let encoded = output["image"]["data_base64"].as_str().map(str::len);
+    value["kind"] == "result"
+        && value["outcome"]["status"] == "succeeded"
+        && output["capture_id"].is_string()
+        && encoded.is_some_and(|n| n <= MAX_CAPTURE_IMAGE_BYTES.div_ceil(3) * 4)
 }
 
 #[cfg(test)]
@@ -447,6 +559,52 @@ pub(crate) mod tests {
     fn refuses_a_deadline_not_after_issue() {
         let err = parse_command(&with(command_json(), "deadline_ms", json!(1_000))).unwrap_err();
         assert_eq!(err, ProtocolError::invalid("deadline not after issue time"));
+    }
+
+    #[test]
+    fn refuses_a_deadline_window_over_two_minutes() {
+        let ok = with(
+            command_json(),
+            "deadline_ms",
+            json!(1_000 + MAX_DEADLINE_WINDOW_MS),
+        );
+        assert_eq!(
+            parse_command(&ok).unwrap().window_ms(),
+            MAX_DEADLINE_WINDOW_MS
+        );
+        let long = with(
+            command_json(),
+            "deadline_ms",
+            json!(1_001 + MAX_DEADLINE_WINDOW_MS),
+        );
+        assert_eq!(
+            parse_command(&long).unwrap_err(),
+            ProtocolError::invalid("deadline window too long")
+        );
+    }
+
+    #[test]
+    fn direct_deserialization_runs_the_same_checks() {
+        let bad_version = with(command_json(), "v", json!(2));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&bad_version).is_err());
+        let no_window = with(command_json(), "deadline_ms", json!(1_000));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&no_window).is_err());
+        let long = with(command_json(), "deadline_ms", json!(500_000));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&long).is_err());
+        let extra = with(command_json(), "extra", json!(1));
+        assert!(serde_json::from_slice::<CommandEnvelope>(&extra).is_err());
+        let good = serde_json::to_vec(&command_json()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<CommandEnvelope>(&good).unwrap(),
+            command()
+        );
+    }
+
+    #[test]
+    fn the_local_deadline_uses_the_window_not_the_sender_clock() {
+        let cmd = command();
+        assert_eq!(cmd.window_ms(), 30_000);
+        assert_eq!(cmd.local_deadline_ms(5_000_000), 5_030_000);
     }
 
     #[test]

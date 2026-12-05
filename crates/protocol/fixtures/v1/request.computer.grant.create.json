@@ -1,0 +1,17 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "mode": {
+    "access": "control",
+    "presence": "foreground"
+  },
+  "resource": "desktop:0193a5b0-7000-4000-8000-0000000000d1",
+  "actions": [
+    "screen.capture",
+    "displays.list",
+    "pointer.click",
+    "keyboard.type"
+  ],
+  "ttl_seconds": 3600
+}

@@ -64,6 +64,20 @@ pub enum FailureCode {
     TargetUnavailable,
     /// The provider attempted the action and reported failure.
     ProviderFailed,
+    /// An OS permission is missing: Screen Recording, Accessibility or the portal grant. The person grants it; nothing approves it automatically.
+    OsPermissionMissing,
+    /// The session is locked or the screen saver is active. The lock screen is never driven.
+    ScreenLocked,
+    /// A secure input field or password prompt has focus. It is never driven.
+    SecureInput,
+    /// The compositor or session type has no supported path for the action.
+    UnsupportedEnvironment,
+    /// The `capture_id` a pointer action names is unknown, expired, or from before a display change.
+    CaptureStale,
+    /// The person moved the mouse or typed; control paused until they hand it back.
+    TakenOver,
+    /// Gateway side only: no attached socket for the device.
+    DeviceOffline,
 }
 
 impl FailureCode {
@@ -93,6 +107,13 @@ impl FailureCode {
         Self::DeadlineExceeded,
         Self::TargetUnavailable,
         Self::ProviderFailed,
+        Self::OsPermissionMissing,
+        Self::ScreenLocked,
+        Self::SecureInput,
+        Self::UnsupportedEnvironment,
+        Self::CaptureStale,
+        Self::TakenOver,
+        Self::DeviceOffline,
     ];
 
     /// The wire name.
@@ -122,6 +143,13 @@ impl FailureCode {
             Self::DeadlineExceeded => "deadline_exceeded",
             Self::TargetUnavailable => "target_unavailable",
             Self::ProviderFailed => "provider_failed",
+            Self::OsPermissionMissing => "os_permission_missing",
+            Self::ScreenLocked => "screen_locked",
+            Self::SecureInput => "secure_input",
+            Self::UnsupportedEnvironment => "unsupported_environment",
+            Self::CaptureStale => "capture_stale",
+            Self::TakenOver => "taken_over",
+            Self::DeviceOffline => "device_offline",
         }
     }
 
@@ -173,6 +201,13 @@ mod tests {
                 "deadline_exceeded",
                 "target_unavailable",
                 "provider_failed",
+                "os_permission_missing",
+                "screen_locked",
+                "secure_input",
+                "unsupported_environment",
+                "capture_stale",
+                "taken_over",
+                "device_offline",
             ]
         );
     }
