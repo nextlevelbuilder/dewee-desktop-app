@@ -10,6 +10,10 @@ use std::sync::{Mutex, MutexGuard};
 /// The store's journal in a local file. The host puts it where only the broker's user can
 /// write, such as the app's data directory.
 ///
+/// - **Format**: a first line naming the format version, `{"v":1}`, then one JSON record
+///   per line. A journal naming another version fails the load as
+///   [`LoadError::UnsupportedVersion`]: it was written by a newer broker, and it is neither
+///   read nor written over. A first line that is not a version line is corruption.
 /// - **Append**: one line per record, then `fsync`. A crash mid-write leaves at most a cut
 ///   off last line; [`StoreJournal::load`] drops it and truncates the file to the last
 ///   whole record, so the next append starts on a clean line.
@@ -95,6 +99,20 @@ impl FileJournal {
     }
 }
 
+/// The format version this journal writes and reads.
+const VERSION: u64 = 1;
+
+/// The journal's first line.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    v: u64,
+}
+
+fn header() -> Vec<u8> {
+    format!("{{\"v\":{VERSION}}}\n").into_bytes()
+}
+
 /// `path` with `suffix` added to its file name.
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -142,9 +160,17 @@ impl StoreJournal for FileJournal {
                 // The last line, cut off by a crash mid-write.
                 break;
             }
-            let record = dewee_device_protocol::strict::from_slice(&chunk[..chunk.len() - 1])
-                .map_err(|_| LoadError::Corrupt { line: index + 1 })?;
-            records.push(record);
+            let body = &chunk[..chunk.len() - 1];
+            let corrupt = LoadError::Corrupt { line: index + 1 };
+            if index == 0 {
+                let Header { v } =
+                    dewee_device_protocol::strict::from_slice(body).map_err(|_| corrupt)?;
+                if v != VERSION {
+                    return Err(LoadError::UnsupportedVersion { version: v });
+                }
+            } else {
+                records.push(dewee_device_protocol::strict::from_slice(body).map_err(|_| corrupt)?);
+            }
             whole += chunk.len();
         }
         if whole < bytes.len() {
@@ -187,7 +213,18 @@ impl StoreJournal for FileJournal {
         let Some(file) = state.append.as_mut() else {
             return Err(JournalError("no append handle".into()));
         };
-        let written = file.write_all(&bytes).and_then(|()| file.sync_data());
+        // A new or emptied file starts with its version line, in the same write.
+        let written = file
+            .metadata()
+            .and_then(|m| {
+                let bytes = if m.len() == 0 {
+                    [header(), bytes].concat()
+                } else {
+                    bytes
+                };
+                file.write_all(&bytes)
+            })
+            .and_then(|()| file.sync_data());
         if let Err(e) = written {
             state.broken = true;
             state.append = None;
@@ -197,7 +234,7 @@ impl StoreJournal for FileJournal {
     }
 
     fn replace(&self, records: &[JournalRecord]) -> Result<(), JournalError> {
-        let mut bytes = Vec::new();
+        let mut bytes = header();
         for record in records {
             bytes.extend(line(record)?);
         }
@@ -332,14 +369,14 @@ mod tests {
         let dir = Dir::new("corrupt");
         std::fs::write(
             dir.journal(),
-            b"\"running\"\n{\"revoked\":{\"grant_id\":\"bad id\",\"keep_until_ms\":9}}\n\"clean_shutdown\"\n",
+            b"{\"v\":1}\n\"running\"\n{\"revoked\":{\"grant_id\":\"bad id\",\"keep_until_ms\":9}}\n\"clean_shutdown\"\n",
         )
         .unwrap();
         let j = FileJournal::open(dir.journal()).unwrap();
-        assert_eq!(j.load(), Err(LoadError::Corrupt { line: 2 }));
+        assert_eq!(j.load(), Err(LoadError::Corrupt { line: 3 }));
         // A whole last line that is not a record is corruption too, not a cut-off write.
-        std::fs::write(dir.journal(), b"\"running\"\n{\"nope\":1}\n").unwrap();
-        assert_eq!(j.load(), Err(LoadError::Corrupt { line: 2 }));
+        std::fs::write(dir.journal(), b"{\"v\":1}\n\"running\"\n{\"nope\":1}\n").unwrap();
+        assert_eq!(j.load(), Err(LoadError::Corrupt { line: 3 }));
     }
 
     #[test]
@@ -355,17 +392,70 @@ mod tests {
             br#"{"fenced":["app:x",1]}"#,
         ];
         for line in bad {
-            let mut bytes = b"\"running\"\n".to_vec();
+            let mut bytes = b"{\"v\":1}\n\"running\"\n".to_vec();
             bytes.extend_from_slice(line);
             bytes.push(b'\n');
             std::fs::write(dir.journal(), &bytes).unwrap();
             assert_eq!(
                 j.load(),
-                Err(LoadError::Corrupt { line: 2 }),
+                Err(LoadError::Corrupt { line: 3 }),
                 "{}",
                 String::from_utf8_lossy(line)
             );
         }
+    }
+
+    #[test]
+    fn the_journal_starts_with_its_format_version() {
+        let dir = Dir::new("version");
+        let j = FileJournal::open(dir.journal()).unwrap();
+        j.append(&JournalRecord::Running).unwrap();
+        j.append(&stopped()).unwrap();
+        let bytes = std::fs::read(dir.journal()).unwrap();
+        assert!(bytes.starts_with(b"{\"v\":1}\n\"running\"\n"));
+        assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 3);
+        j.replace(&[JournalRecord::Running]).unwrap();
+        assert_eq!(
+            std::fs::read(dir.journal()).unwrap(),
+            b"{\"v\":1}\n\"running\"\n"
+        );
+        // A version line cut off by a crash is dropped, and the next write starts over.
+        std::fs::write(dir.journal(), b"{\"v\"").unwrap();
+        assert_eq!(j.load().unwrap(), []);
+        j.append(&JournalRecord::Running).unwrap();
+        assert_eq!(j.load().unwrap(), [JournalRecord::Running]);
+    }
+
+    #[test]
+    fn a_journal_without_a_known_version_line_is_not_read() {
+        let dir = Dir::new("unversioned");
+        let j = FileJournal::open(dir.journal()).unwrap();
+        // No version line: corruption at its first line.
+        for first in [
+            &b"\"running\"\n"[..],
+            b"{\"v\":\"1\"}\n",
+            b"{\"v\":1,\"w\":2}\n",
+        ] {
+            std::fs::write(dir.journal(), first).unwrap();
+            assert_eq!(j.load(), Err(LoadError::Corrupt { line: 1 }));
+        }
+        // Another version: a newer broker's journal.
+        std::fs::write(dir.journal(), b"{\"v\":2}\n\"running\"\n").unwrap();
+        assert_eq!(j.load(), Err(LoadError::UnsupportedVersion { version: 2 }));
+    }
+
+    #[test]
+    fn a_store_does_not_open_or_write_over_a_newer_journal() {
+        use crate::GrantStore;
+        use std::sync::Arc;
+
+        let dir = Dir::new("newer");
+        let newer = b"{\"v\":2}\n{\"anything\":true}\n";
+        std::fs::write(dir.journal(), newer).unwrap();
+        let journal = Arc::new(FileJournal::open(dir.journal()).unwrap());
+        assert!(GrantStore::open(journal, 42).is_err());
+        assert_eq!(std::fs::read(dir.journal()).unwrap(), newer);
+        assert!(!dir.0.join("store.journal.corrupt-42").exists());
     }
 
     #[test]
@@ -385,10 +475,10 @@ mod tests {
     #[test]
     fn a_corrupt_journal_is_kept_aside_unchanged() {
         let dir = Dir::new("aside");
-        let corrupt = b"\"running\"\n{\"nope\":1}\n\"clean_shutdown\"\n";
+        let corrupt = b"{\"v\":1}\n\"running\"\n{\"nope\":1}\n\"clean_shutdown\"\n";
         std::fs::write(dir.journal(), corrupt).unwrap();
         let j = FileJournal::open(dir.journal()).unwrap();
-        assert_eq!(j.load(), Err(LoadError::Corrupt { line: 2 }));
+        assert_eq!(j.load(), Err(LoadError::Corrupt { line: 3 }));
         j.set_aside_corrupt(42).unwrap();
         let aside = dir.0.join("store.journal.corrupt-42");
         assert_eq!(std::fs::read(&aside).unwrap(), corrupt);

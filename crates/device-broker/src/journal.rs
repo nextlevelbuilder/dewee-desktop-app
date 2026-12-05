@@ -136,6 +136,12 @@ pub enum LoadError {
     },
     /// The journal could not be read.
     Io(String),
+    /// The journal was written in a format version this broker does not know, by a newer
+    /// one. It is neither read nor written over.
+    UnsupportedVersion {
+        /// The version the journal names.
+        version: u64,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -144,6 +150,9 @@ impl fmt::Display for LoadError {
             Self::Missing => f.write_str("no journal"),
             Self::Corrupt { line } => write!(f, "journal corrupt at line {line}"),
             Self::Io(e) => write!(f, "journal unreadable: {e}"),
+            Self::UnsupportedVersion { version } => {
+                write!(f, "journal format version {version} is not supported")
+            }
         }
     }
 }

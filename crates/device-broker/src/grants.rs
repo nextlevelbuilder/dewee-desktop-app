@@ -473,6 +473,10 @@ impl GrantStore {
             Err(LoadError::Io(e)) => {
                 return Err(JournalError(format!("journal unreadable: {e}")));
             }
+            // A newer broker's journal: reading or replacing it could lose its stops.
+            Err(e @ LoadError::UnsupportedVersion { .. }) => {
+                return Err(JournalError(e.to_string()));
+            }
             Err(e @ LoadError::Corrupt { .. }) => {
                 link.set_aside_corrupt(now_ms)?;
                 (Vec::new(), LoadOutcome::Corrupt(e))
