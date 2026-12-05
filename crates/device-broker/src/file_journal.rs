@@ -219,7 +219,6 @@ mod tests {
             lane: LaneScope::Session(SessionId::new("sess-1").unwrap()),
             state: PersistedLane::Stopped,
             mark: 3,
-            keep_until_ms: None,
         }
     }
 
@@ -325,7 +324,7 @@ mod tests {
             .unwrap();
         let (mut s, outcome) = GrantStore::open(Arc::new(clean), NOW).unwrap();
         assert_eq!(outcome, LoadOutcome::Clean);
-        s.insert(grant(), &context()).unwrap();
+        s.insert_fresh(grant(), &context()).unwrap();
         s.session_lane(&command().session_id).unwrap().stop();
         s.revoke(&GrantId::new("g-gone").unwrap());
         s.shutdown(NOW).unwrap();

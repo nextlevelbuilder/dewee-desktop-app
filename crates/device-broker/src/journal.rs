@@ -4,6 +4,7 @@
 //! This module performs no I/O. With the `file-journal` feature, `FileJournal` keeps the
 //! records in a local file.
 
+use crate::grants::ConsentScope;
 use dewee_device_protocol::{AgentId, CommandId, GrantId, ResourceRef, SessionId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -54,11 +55,26 @@ pub enum JournalRecord {
         /// The newest stop mark.
         mark: u64,
     },
-    /// Until `until_ms` only grants consented in the running process are accepted, after
-    /// an unclean load.
-    ConsentOnlyUntil {
-        /// Broker time it lapses.
-        until_ms: u64,
+    /// The person consented, on this device, to a grant no broader than `scope`.
+    Consent {
+        /// The consent id the device's grant creation carries.
+        consent_id: String,
+        /// What was consented to.
+        scope: ConsentScope,
+        /// The stop mark when it was minted: a lane stopped after it refuses its grant.
+        minted_at: u64,
+        /// Broker time after which it can no longer be used.
+        expires_at_ms: u64,
+    },
+    /// A consent was used by a grant, which is the only grant it opens. It is kept until
+    /// that grant expires, so the Gateway can send the grant again after a restart.
+    ConsentUsed {
+        /// The consent.
+        consent_id: String,
+        /// The grant it opened.
+        grant_id: GrantId,
+        /// When that grant expires.
+        keep_until_ms: u64,
     },
     /// Every approval expiring at or before `at_or_before_ms` is refused, after an unclean
     /// load lost the record of which approvals were used.
@@ -91,10 +107,6 @@ pub enum JournalRecord {
         state: PersistedLane,
         /// The mark of its latest stop; 0 if it never stopped.
         mark: u64,
-        /// Broker time it may be forgotten once no grant is held on it. Absent when the
-        /// change came through a lane handle, which has no clock.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        keep_until_ms: Option<u64>,
     },
     /// An approval was used for a command.
     ApprovalUsed {
@@ -174,15 +186,15 @@ pub enum LoadOutcome {
     /// The previous run did not shut down cleanly; a stop it made may be missing.
     NotShutDownCleanly,
     /// The device was stopped. The device lane runs again in the new store, but, as after
-    /// an unclean restart, only grants the person consents to again are accepted. Treated
-    /// as unclean.
+    /// an unclean restart, every consent is forgotten, so only grants the person consents
+    /// to again are accepted. Treated as unclean.
     DeviceStopped,
 }
 
 impl LoadOutcome {
-    /// True unless the load was clean. After an unclean load the store accepts only grants
-    /// consented in this process until every grant issued before it has expired, and
-    /// refuses every approval that could have been used before it.
+    /// True unless the load was clean. An unclean load forgets every consent, so no grant
+    /// from before it is accepted until the person consents again, and refuses every
+    /// approval that could have been used before it.
     pub fn is_unclean(&self) -> bool {
         *self != Self::Clean
     }
@@ -357,13 +369,11 @@ mod tests {
                 lane: LaneScope::Session(SessionId::new("sess-1").unwrap()),
                 state: PersistedLane::Stopped,
                 mark: 3,
-                keep_until_ms: None,
             },
             JournalRecord::Lane {
                 lane: LaneScope::Device,
                 state: PersistedLane::Paused,
                 mark: 0,
-                keep_until_ms: Some(5),
             },
             JournalRecord::ApprovalUsed {
                 command_id: CommandId::new("cmd-1").unwrap(),

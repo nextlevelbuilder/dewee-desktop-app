@@ -1,14 +1,18 @@
 //! Tests of the store's journal: what survives a restart, and what an unclean one refuses.
 
 use crate::fixtures::{command, context, grant, resource, NOW};
-use crate::grants::{ConsentScope, GrantError, GrantStore, MAX_GRANT_DURATION_MS};
-use crate::journal::{JournalRecord, LoadError, LoadOutcome, MemoryJournal, StoreJournal};
+use crate::grants::{ConsentError, GrantError, GrantStore, MAX_GRANT_DURATION_MS};
+use crate::journal::{
+    JournalRecord, LoadError, LoadOutcome, MemoryJournal, PersistedLane, StoreJournal,
+};
 use crate::policy::{
     Approval, ApproverKind, GovernanceMode, Policy, PolicyLayer, PolicyRequest, Risk,
     MAX_APPROVAL_LIFETIME_MS,
 };
 use crate::stop::LaneState;
-use dewee_device_protocol::{params_digest, CommandId, FailureCode, GrantId, PrincipalId};
+use dewee_device_protocol::{
+    params_digest, CommandId, FailureCode, GrantId, PrincipalId, MAX_DEADLINE_WINDOW_MS,
+};
 use std::sync::Arc;
 
 /// A journal left by a run that shut down cleanly with nothing to keep.
@@ -24,12 +28,14 @@ fn open(journal: &Arc<MemoryJournal>, now_ms: u64) -> (GrantStore, LoadOutcome) 
     GrantStore::open(journal.clone(), now_ms).unwrap()
 }
 
-/// A store opened cleanly on `journal`, holding the fixture grant.
-fn granted(journal: &Arc<MemoryJournal>) -> GrantStore {
+/// A store opened cleanly on `journal`, holding the fixture grant, and the consent it was
+/// created from.
+fn granted(journal: &Arc<MemoryJournal>) -> (GrantStore, String) {
     let (mut s, outcome) = open(journal, NOW);
     assert_eq!(outcome, LoadOutcome::Clean);
-    s.insert(grant(), &context()).unwrap();
-    s
+    let consent = consent(&mut s, "grant-1");
+    s.insert(grant(), &consent, &context()).unwrap();
+    (s, consent)
 }
 
 /// Shuts `s` down cleanly and opens the journal again at `now_ms`.
@@ -48,25 +54,30 @@ fn refused(r: Result<(), GrantError>) -> FailureCode {
     }
 }
 
-fn scope() -> ConsentScope {
-    let g = grant();
-    ConsentScope {
-        agent: g.agent_id,
-        session: g.session_id,
-        resource: g.resource,
-        mode: g.mode,
-        actions: g.actions,
-        max_ttl_ms: g.expires_at_ms - g.issued_at_ms,
-    }
+/// Asserts that the grant was refused for its consent: unknown, expired or used.
+fn consent_refused(r: Result<(), GrantError>) {
+    assert_eq!(
+        r,
+        Err(GrantError::Invalid("consent unknown, expired or used"))
+    );
+}
+
+/// The fixture grant, renamed `id`.
+fn named(id: &str) -> crate::grants::Grant {
+    let mut g = grant();
+    g.grant_id = GrantId::new(id).unwrap();
+    g
+}
+
+/// A consent minted now for the fixture grant renamed `id`.
+fn consent(s: &mut GrantStore, id: &str) -> String {
+    s.consent_for(&named(id), NOW).unwrap().as_str().to_string()
 }
 
 /// Inserts the fixture grant, renamed `id`, through a fresh consent.
 fn insert_consented(s: &mut GrantStore, id: &str) -> Result<(), GrantError> {
-    let window = s.consent_window().unwrap();
-    let consent = s.mint_consent(&window, scope(), NOW).unwrap();
-    let mut g = grant();
-    g.grant_id = GrantId::new(id).unwrap();
-    s.insert_consented(g, consent.as_str(), &context())
+    let consent = consent(s, id);
+    s.insert(named(id), &consent, &context())
 }
 
 fn strict() -> Policy {
@@ -124,7 +135,7 @@ fn decide(s: &GrantStore, approval: &Approval, now_ms: u64) -> Result<(), Failur
 #[test]
 fn revocations_fences_and_lanes_survive_a_clean_restart() {
     let journal = clean_journal();
-    let mut s = granted(&journal);
+    let (mut s, consent) = granted(&journal);
     let cmd = command();
     let revoked = GrantId::new("grant-gone").unwrap();
     s.revoke(&revoked);
@@ -145,41 +156,62 @@ fn revocations_fences_and_lanes_survive_a_clean_restart() {
     );
     assert!(s.resource_lane(&cmd.resource).is_none());
     assert_eq!(s.device_lane().state(), LaneState::Paused);
-    let mut again = grant();
-    again.grant_id = revoked;
+    let mut again = named("grant-gone");
     again.lease_generation = 1;
     assert_eq!(
-        refused(s.insert(again, &context())),
+        refused(s.insert_fresh(again, &context())),
         FailureCode::GrantRevoked
     );
-    // Grants are not kept: the Gateway sends them again, and the stopped lane refuses.
+    // Grants are not kept: the Gateway sends the old one again, with its consent, and the
+    // stop that came after that consent refuses it.
     let mut g = grant();
     g.lease_generation = 1;
-    s.insert(g, &context()).unwrap();
-    assert_eq!(s.admit(&command()), Err(FailureCode::Paused));
-    s.device_lane().resume();
-    assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
+    assert_eq!(
+        refused(s.insert(g, &consent, &context())),
+        FailureCode::Stopped
+    );
 }
 
 #[test]
-fn a_stop_recorded_before_a_crash_survives_it_and_the_load_is_unclean() {
+fn consents_survive_a_clean_restart_and_a_used_one_serves_only_its_grant() {
     let journal = clean_journal();
-    let s = granted(&journal);
+    let (mut s, used) = granted(&journal);
+    let unused = consent(&mut s, "grant-2");
+    let mut s = restart(s, &journal, NOW + 1);
+    let mut ctx = context();
+    ctx.now_ms = NOW + 1;
+    // The Gateway sends the grant again after the restart, with the consent it used.
+    s.insert(grant(), &used, &ctx).unwrap();
+    assert!(s.admit(&command()).is_ok());
+    consent_refused(s.insert(named("grant-3"), &used, &ctx));
+    // A consent minted before the restart and not yet used can still be used, once.
+    s.insert(named("grant-2"), &unused, &ctx).unwrap();
+    consent_refused(s.insert(named("grant-3"), &unused, &ctx));
+}
+
+#[test]
+fn a_crash_forgets_every_consent_so_no_grant_from_before_it_returns() {
+    let journal = clean_journal();
+    let (s, consent) = granted(&journal);
     s.session_lane(&command().session_id).unwrap().stop();
     // The process dies without shutting down.
     drop(s);
-    let (s, outcome) = open(&journal, NOW + 1);
+    let (mut s, outcome) = open(&journal, NOW + 1);
     assert_eq!(outcome, LoadOutcome::NotShutDownCleanly);
-    assert_eq!(
-        s.session_lane(&command().session_id).unwrap().state(),
-        LaneState::Stopped
-    );
+    consent_refused(s.insert(grant(), &consent, &context()));
+    // With no consent from before the stop left, the stopped lane is forgotten.
+    assert!(s.session_lane(&command().session_id).is_none());
+    // A consent given now is accepted, and runs.
+    insert_consented(&mut s, "grant-new").unwrap();
+    let mut cmd = command();
+    cmd.grant_id = GrantId::new("grant-new").unwrap();
+    assert!(s.admit(&cmd).is_ok());
 }
 
 #[test]
 fn a_crash_after_a_stop_and_before_its_write_accepts_only_consented_grants() {
     let journal = clean_journal();
-    let s = granted(&journal);
+    let (s, consent) = granted(&journal);
     let used = approval(NOW + 60_000);
     // An approval used before the crash, with its record written.
     decide(&s, &used, NOW).unwrap();
@@ -192,14 +224,13 @@ fn a_crash_after_a_stop_and_before_its_write_accepts_only_consented_grants() {
     let (mut s, outcome) = open(&journal, NOW + 1);
     assert_eq!(outcome, LoadOutcome::NotShutDownCleanly);
     assert!(outcome.is_unclean());
-    // The stop is lost, so no grant from before the restart is accepted again.
+    // The stop is lost, and so is every consent, so no grant from before the restart is
+    // accepted again.
     assert!(s.session_lane(&command().session_id).is_none());
-    assert_eq!(
-        refused(s.insert(grant(), &context())),
-        FailureCode::GrantRevoked
-    );
+    consent_refused(s.insert(grant(), &consent, &context()));
     // A grant the person consents to now is accepted, and runs.
-    insert_consented(&mut s, "grant-new").unwrap();
+    let new = self::consent(&mut s, "grant-new");
+    s.insert(named("grant-new"), &new, &context()).unwrap();
     let mut cmd = command();
     cmd.grant_id = GrantId::new("grant-new").unwrap();
     assert!(s.admit(&cmd).is_ok());
@@ -221,46 +252,32 @@ fn a_crash_after_a_stop_and_before_its_write_accepts_only_consented_grants() {
     );
     decide(&s, &with_id("cmd-3", floor + 1), NOW + 2).unwrap();
 
-    // The window outlives a clean restart, and ends once every older grant has expired.
+    // The consent given after the crash outlives a clean restart, for its grant.
     let mut s = restart(s, &journal, NOW + 3);
-    let later = NOW + 1 + MAX_GRANT_DURATION_MS;
-    let mut g = grant();
-    g.issued_at_ms = later;
-    g.expires_at_ms = later + 60_000;
-    let mut ctx = context();
-    ctx.now_ms = later - 1;
-    assert_eq!(
-        refused(s.insert(g.clone(), &ctx)),
-        FailureCode::GrantRevoked
-    );
-    ctx.now_ms = later;
-    s.insert(g, &ctx).unwrap();
+    s.insert(named("grant-new"), &new, &context()).unwrap();
 }
 
 #[test]
 fn a_missing_or_corrupt_journal_is_unclean() {
     let missing = Arc::new(MemoryJournal::new());
-    let (mut s, outcome) = open(&missing, NOW);
+    let (s, outcome) = open(&missing, NOW);
     assert_eq!(outcome, LoadOutcome::Missing);
-    assert_eq!(
-        refused(s.insert(grant(), &context())),
-        FailureCode::GrantRevoked
-    );
     // The first run marked the journal running, so it now loads as not shut down.
     drop(s);
     assert_eq!(open(&missing, NOW).1, LoadOutcome::NotShutDownCleanly);
 
     let corrupt = clean_journal();
+    let (s, consent) = granted(&corrupt);
+    let s = restart(s, &corrupt, NOW);
+    drop(s);
     corrupt.corrupt_at(2);
     let (mut s, outcome) = open(&corrupt, NOW);
     assert_eq!(
         outcome,
         LoadOutcome::Corrupt(LoadError::Corrupt { line: 2 })
     );
-    assert_eq!(
-        refused(s.insert(grant(), &context())),
-        FailureCode::GrantRevoked
-    );
+    // Nothing was read, the consent included.
+    consent_refused(s.insert(grant(), &consent, &context()));
     // Opening rewrote it whole.
     s.shutdown(NOW).unwrap();
     assert_eq!(open(&corrupt, NOW).1, LoadOutcome::Clean);
@@ -269,19 +286,19 @@ fn a_missing_or_corrupt_journal_is_unclean() {
 #[test]
 fn a_used_approval_stays_used_across_a_restart() {
     let journal = clean_journal();
-    let s = granted(&journal);
+    let (s, consent) = granted(&journal);
     let a = approval(NOW + 60_000);
     decide(&s, &a, NOW).unwrap();
     assert_eq!(decide(&s, &a, NOW), Err(FailureCode::ApprovalRequired));
     let mut s = restart(s, &journal, NOW + 1);
-    s.insert(grant(), &context()).unwrap();
+    s.insert(grant(), &consent, &context()).unwrap();
     assert_eq!(decide(&s, &a, NOW + 1), Err(FailureCode::ApprovalRequired));
 }
 
 #[test]
 fn an_approval_whose_use_cannot_be_recorded_is_not_used() {
     let journal = clean_journal();
-    let mut s = granted(&journal);
+    let (mut s, _) = granted(&journal);
     let a = approval(NOW + 60_000);
     journal.fail_writes(true);
     assert_eq!(
@@ -294,29 +311,44 @@ fn an_approval_whose_use_cannot_be_recorded_is_not_used() {
 }
 
 #[test]
+fn a_consent_that_cannot_be_recorded_is_not_minted() {
+    let journal = clean_journal();
+    let (mut s, _) = open(&journal, NOW);
+    journal.fail_writes(true);
+    assert_eq!(s.consent_for(&grant(), NOW), Err(ConsentError::NotRecorded));
+    journal.fail_writes(false);
+    s.compact(NOW).unwrap();
+    assert!(!journal
+        .records()
+        .iter()
+        .any(|r| matches!(r, JournalRecord::Consent { .. })));
+}
+
+#[test]
 fn a_failed_write_refuses_every_command_until_a_compaction() {
     let journal = clean_journal();
-    let mut s = granted(&journal);
+    let (mut s, _) = granted(&journal);
+    let second = consent(&mut s, "grant-2");
     journal.fail_writes(true);
     s.revoke(&GrantId::new("grant-other").unwrap());
     let unavailable = FailureCode::BrokerStateUnavailable;
     assert_eq!(s.admit(&command()), Err(unavailable));
-    let mut g = grant();
-    g.grant_id = GrantId::new("grant-2").unwrap();
-    assert_eq!(refused(s.insert(g.clone(), &context())), unavailable);
+    assert_eq!(
+        refused(s.insert(named("grant-2"), &second, &context())),
+        unavailable
+    );
     assert!(s.compact(NOW).is_err());
     assert_eq!(s.admit(&command()), Err(unavailable));
     journal.fail_writes(false);
     s.compact(NOW).unwrap();
     let admission = s.admit(&command()).unwrap();
     assert_eq!(s.lanes_running(&command(), &admission), Ok(()));
-    s.insert(g, &context()).unwrap();
+    // The refused grant did not use its consent.
+    s.insert(named("grant-2"), &second, &context()).unwrap();
     // The revocation made while the journal failed was written by the compaction.
     let mut other = restart(s, &journal, NOW);
-    let mut g = grant();
-    g.grant_id = GrantId::new("grant-other").unwrap();
     assert_eq!(
-        refused(other.insert(g, &context())),
+        refused(other.insert_fresh(named("grant-other"), &context())),
         FailureCode::GrantRevoked
     );
 }
@@ -324,56 +356,106 @@ fn a_failed_write_refuses_every_command_until_a_compaction() {
 #[test]
 fn a_device_stop_revokes_and_fences_and_the_next_load_is_unclean() {
     let journal = clean_journal();
-    let mut s = granted(&journal);
+    let (mut s, consent) = granted(&journal);
+    // A consent minted before the device stop, for a grant that arrives after it.
+    let early = self::consent(&mut s, "grant-2");
     s.stop_device();
     assert_eq!(s.generation(&resource()), 1);
+    let mut g = named("grant-2");
+    g.lease_generation = 1;
+    assert_eq!(
+        refused(s.insert(g.clone(), &early, &context())),
+        FailureCode::Stopped
+    );
     s.shutdown(NOW).unwrap();
     drop(s);
     let (mut s, outcome) = open(&journal, NOW + 1);
     assert_eq!(outcome, LoadOutcome::DeviceStopped);
     assert_eq!(s.device_lane().state(), LaneState::Running);
     assert_eq!(s.generation(&resource()), 1);
-    let mut g = grant();
-    g.lease_generation = 1;
-    // The grant held at the stop is revoked; any other is accepted only with a consent.
+    // The grant held at the stop is revoked, and every consent from before it is gone.
+    let mut old = grant();
+    old.lease_generation = 1;
     assert_eq!(
-        refused(s.insert(g.clone(), &context())),
+        refused(s.insert_fresh(old.clone(), &context())),
         FailureCode::GrantRevoked
     );
-    g.grant_id = GrantId::new("grant-2").unwrap();
-    assert_eq!(refused(s.insert(g, &context())), FailureCode::GrantRevoked);
+    consent_refused(s.insert(old, &consent, &context()));
+    consent_refused(s.insert(g.clone(), &early, &context()));
+    // A grant the person consents to again is accepted, and runs.
+    s.insert_fresh(g, &context()).unwrap();
+    let mut cmd = command();
+    cmd.grant_id = GrantId::new("grant-2").unwrap();
+    assert!(s.admit(&cmd).is_ok());
 }
 
 #[test]
-fn a_reopen_after_a_restart_revokes_the_old_grants_before_the_lane_runs() {
+fn a_grant_consented_before_a_stop_is_refused_after_any_restart_and_reopen() {
     let journal = clean_journal();
-    let s = granted(&journal);
+    let (mut s, consent) = granted(&journal);
+    // Consented before the stop, sent by the Gateway only after it.
+    let early = self::consent(&mut s, "grant-2");
     s.session_lane(&command().session_id).unwrap().stop();
     let mut s = restart(s, &journal, NOW);
-    // The Gateway sends the old grant again; the stopped lane holds it.
-    s.insert(grant(), &context()).unwrap();
-    assert_eq!(s.admit(&command()), Err(FailureCode::Stopped));
-    // A consent given after the restart is later than the stop from before it.
+    // The Gateway sends the old grant again; the stop came after its consent.
+    assert_eq!(
+        refused(s.insert(grant(), &consent, &context())),
+        FailureCode::Stopped
+    );
+    assert_eq!(
+        refused(s.insert(named("grant-2"), &early, &context())),
+        FailureCode::Stopped
+    );
+    // A consent given after the restart is later than the stop, and reopens the lane.
     insert_consented(&mut s, "grant-new").unwrap();
     assert_eq!(
         s.session_lane(&command().session_id).unwrap().state(),
         LaneState::Running
     );
-    // A crash right after the reopen keeps both the reopen and the revocation.
+    // The lane runs again, but nothing consented before its stop does, in this run or
+    // after a clean restart or a crash.
+    for _ in 0..2 {
+        assert_eq!(
+            refused(s.insert(grant(), &consent, &context())),
+            FailureCode::Stopped
+        );
+        assert_eq!(
+            refused(s.insert(named("grant-2"), &early, &context())),
+            FailureCode::Stopped
+        );
+        s = restart(s, &journal, NOW);
+    }
     drop(s);
-    let (s, outcome) = open(&journal, NOW);
+    let (mut s, outcome) = open(&journal, NOW);
     assert_eq!(outcome, LoadOutcome::NotShutDownCleanly);
-    assert!(s.session_lane(&command().session_id).is_none());
-    assert!(journal.records().iter().any(|r| matches!(
-        r,
-        JournalRecord::Revoked { grant_id, .. } if grant_id.as_str() == "grant-1"
-    )));
+    consent_refused(s.insert(grant(), &consent, &context()));
+    consent_refused(s.insert(named("grant-2"), &early, &context()));
 }
 
 #[test]
-fn expired_state_is_pruned_but_a_stopped_lane_waits_for_its_grants_and_handles() {
+fn an_expired_grant_answers_grant_expired_while_a_command_under_it_can_arrive() {
+    let mut s = GrantStore::new();
+    s.insert_fresh(grant(), &context()).unwrap();
+    let expiry = grant().expires_at_ms;
+    let mut ctx = context();
+    ctx.now_ms = expiry + MAX_DEADLINE_WINDOW_MS - 1;
+    s.compact(ctx.now_ms).unwrap();
+    assert_eq!(
+        s.check(&command(), &ctx).map(|_| ()),
+        Err(FailureCode::GrantExpired)
+    );
+    ctx.now_ms += 1;
+    s.compact(ctx.now_ms).unwrap();
+    assert_eq!(
+        s.check(&command(), &ctx).map(|_| ()),
+        Err(FailureCode::GrantUnknown)
+    );
+}
+
+#[test]
+fn expired_state_is_pruned_but_a_stopped_lane_waits_for_its_consents_and_handles() {
     let journal = clean_journal();
-    let mut s = granted(&journal);
+    let (mut s, _) = granted(&journal);
     let cmd = command();
     // A revoked held grant is kept until it expires; one never held for the longest
     // grant lifetime.
@@ -391,45 +473,50 @@ fn expired_state_is_pruned_but_a_stopped_lane_waits_for_its_grants_and_handles()
             })
             .collect::<Vec<_>>()
     };
-    s.compact(NOW + 60_000).unwrap();
-    assert_eq!(revoked_ids(&journal), ["grant-unknown"]);
-    let late = NOW + 60_000 + MAX_GRANT_DURATION_MS;
-    s.compact(late - 1).unwrap();
+    // The consent the revoked grant was created from is kept until that grant expires,
+    // and the stopped lane with it.
+    let expiry = grant().expires_at_ms;
+    s.compact(expiry - 1).unwrap();
     assert!(s.session_lane(&cmd.session_id).is_some());
-    s.compact(late).unwrap();
-    assert!(revoked_ids(&journal).is_empty());
+    s.compact(expiry).unwrap();
+    assert_eq!(revoked_ids(&journal), ["grant-unknown"]);
     // The session lane is gone; the agent lane stays while someone holds its handle.
     assert!(s.session_lane(&cmd.session_id).is_none());
     assert!(s.agent_lane(&cmd.agent_id).is_some());
     drop(held);
-    s.compact(late).unwrap();
+    s.compact(expiry).unwrap();
     assert!(s.agent_lane(&cmd.agent_id).is_none());
+    // The revocation of the grant never held counts from the first time seen after it.
+    let late = expiry - 1 + MAX_GRANT_DURATION_MS;
+    s.compact(late - 1).unwrap();
+    assert_eq!(revoked_ids(&journal), ["grant-unknown"]);
+    s.compact(late).unwrap();
+    assert!(revoked_ids(&journal).is_empty());
 }
 
 #[test]
-fn a_stopped_lane_is_kept_while_a_grant_held_on_it_can_be_sent_again() {
+fn a_stopped_lane_is_kept_while_a_grant_is_held_on_it_or_an_older_consent_is_kept() {
     let journal = clean_journal();
-    let mut s = granted(&journal);
+    let (mut s, _) = granted(&journal);
     let cmd = command();
+    let unused = consent(&mut s, "grant-2");
     s.session_lane(&cmd.session_id).unwrap().stop();
-    s.compact(NOW).unwrap();
-    // A grant accepted on the stopped lane long after the stop.
-    let at = NOW + MAX_GRANT_DURATION_MS - 1;
-    let mut g = grant();
-    g.grant_id = GrantId::new("grant-late").unwrap();
-    g.issued_at_ms = at;
-    g.expires_at_ms = at + 60_000;
-    let mut ctx = context();
-    ctx.now_ms = at;
-    s.insert(g, &ctx).unwrap();
-    // A restart forgets the grant, but not how long the lane must stay stopped.
-    let mut s = restart(s, &journal, at);
-    s.compact(at + 59_999).unwrap();
+    // The held grant expires first; the unused consent later, and a restart keeps it.
+    let expiry = grant().expires_at_ms + MAX_DEADLINE_WINDOW_MS;
+    s.compact(expiry).unwrap();
+    let mut s = restart(s, &journal, expiry);
     assert_eq!(
         s.session_lane(&cmd.session_id).unwrap().state(),
         LaneState::Stopped
     );
-    s.compact(at + 60_000).unwrap();
+    assert!(journal.records().iter().any(|r| matches!(
+        r,
+        JournalRecord::Consent { consent_id, .. } if *consent_id == unused
+    )));
+    let consent_expiry = NOW + crate::grants::CONSENT_TTL_MS;
+    s.compact(consent_expiry - 1).unwrap();
+    assert!(s.session_lane(&cmd.session_id).is_some());
+    s.compact(consent_expiry).unwrap();
     assert!(s.session_lane(&cmd.session_id).is_none());
 }
 
@@ -471,7 +558,7 @@ fn a_stop_that_lands_during_a_compaction_is_not_erased_by_it() {
         .replace(&[JournalRecord::Running, JournalRecord::CleanShutdown])
         .unwrap();
     let (mut s, _) = GrantStore::open(journal.clone(), NOW).unwrap();
-    s.insert(grant(), &context()).unwrap();
+    s.insert_fresh(grant(), &context()).unwrap();
     let lane = Arc::clone(s.session_lane(&command().session_id).unwrap());
     *journal.lane.lock().unwrap() = Some(Arc::clone(&lane));
     let (go, wait) = std::sync::mpsc::channel();
@@ -483,10 +570,15 @@ fn a_stop_that_lands_during_a_compaction_is_not_erased_by_it() {
     // The snapshot is taken before the stop; the stop's record must still come after it.
     s.compact(NOW).unwrap();
     stopper.join().unwrap();
-    drop(s);
-    let (s, _) = GrantStore::open(journal, NOW).unwrap();
-    assert_eq!(
-        s.session_lane(&command().session_id).unwrap().state(),
-        LaneState::Stopped
-    );
+    let records = journal.inner.records();
+    let stopped = records.iter().rposition(|r| {
+        matches!(
+            r,
+            JournalRecord::Lane {
+                state: PersistedLane::Stopped,
+                ..
+            }
+        )
+    });
+    assert!(stopped.is_some_and(|at| at > 0), "{records:?}");
 }

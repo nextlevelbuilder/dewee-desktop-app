@@ -2,9 +2,9 @@
 //! only effect path. Parse-time refusals are checked in the protocol crate.
 
 use dewee_device_broker::{
-    execute_guarded, Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantStore,
-    MemoryJournal, Policy, PolicyLayer, PolicyRequest, ResolveTarget, Resolved, Risk, TargetState,
-    MAX_GRANT_DURATION_MS,
+    execute_guarded, Approval, ApproverKind, AuthorityContext, ConsentScope, GovernanceMode, Grant,
+    GrantError, GrantStore, MemoryJournal, Policy, PolicyLayer, PolicyRequest, ResolveTarget,
+    Resolved, Risk, TargetState, MAX_GRANT_DURATION_MS,
 };
 use dewee_device_protocol::{
     params_digest, parse_command, ActionName, CommandEnvelope, CommandId, FailureCode, PrincipalId,
@@ -82,27 +82,49 @@ fn grant_into(
     while store.generation(&cmd.resource) < cmd.lease_generation {
         store.fence(&cmd.resource);
     }
-    store
-        .insert(
-            Grant {
-                grant_id: cmd.grant_id.clone(),
-                tenant_id: cmd.tenant_id.clone(),
-                principal_id: cmd.principal_id.clone(),
-                device_id: cmd.device_id.clone(),
-                agent_id: cmd.agent_id.clone(),
-                session_id: cmd.session_id.clone(),
-                mode: cmd.mode,
-                resource: cmd.resource.clone(),
-                actions: BTreeSet::from([ActionName::new(cmd.action.as_str()).unwrap()]),
-                issued_at_ms: now,
-                expires_at_ms: now + 600_000,
-                policy_epoch: cmd.policy_epoch,
-                lease_generation: cmd.lease_generation,
-            },
-            &ctx,
-        )
-        .unwrap();
+    insert_consented(
+        &mut store,
+        Grant {
+            grant_id: cmd.grant_id.clone(),
+            tenant_id: cmd.tenant_id.clone(),
+            principal_id: cmd.principal_id.clone(),
+            device_id: cmd.device_id.clone(),
+            agent_id: cmd.agent_id.clone(),
+            session_id: cmd.session_id.clone(),
+            mode: cmd.mode,
+            resource: cmd.resource.clone(),
+            actions: BTreeSet::from([ActionName::new(cmd.action.as_str()).unwrap()]),
+            issued_at_ms: now,
+            expires_at_ms: now + 600_000,
+            policy_epoch: cmd.policy_epoch,
+            lease_generation: cmd.lease_generation,
+        },
+        &ctx,
+    )
+    .unwrap();
     (store, ctx)
+}
+
+/// Inserts `grant` through a consent minted for exactly it on `store`'s consent window,
+/// which this takes.
+fn insert_consented(
+    store: &mut GrantStore,
+    grant: Grant,
+    ctx: &AuthorityContext,
+) -> Result<(), GrantError> {
+    let window = store
+        .consent_window()
+        .expect("the consent window is taken once");
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
+    };
+    let consent = store.mint_consent(&window, scope, ctx.now_ms).unwrap();
+    store.insert(grant, consent.as_str(), ctx)
 }
 
 /// Asks policy for `cmd` after admitting it, then runs it through the guarded path.
@@ -239,8 +261,8 @@ fn an_approval_whose_use_cannot_be_recorded_is_refused_at_execute() {
         expires_at_ms: cmd.issued_at_ms + 60_000,
     };
 
-    // A store first run long enough ago, then shut down cleanly, accepts grants: every
-    // grant from before its first, unclean, run has expired.
+    // A store first run long enough ago, then shut down cleanly: every approval that
+    // could have been used before its first, unclean, run has expired.
     let journal = Arc::new(MemoryJournal::new());
     let long_ago = cmd.issued_at_ms - MAX_GRANT_DURATION_MS;
     let (mut first, _) = GrantStore::open(journal.clone(), long_ago).unwrap();

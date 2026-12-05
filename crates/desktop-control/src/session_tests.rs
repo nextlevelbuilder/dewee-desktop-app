@@ -6,8 +6,8 @@ use crate::{
     RunError, TakeoverSupport, CAPTURE_TTL_MS,
 };
 use dewee_device_broker::{
-    Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError, GrantStore,
-    LaneState, Policy, PolicyLayer, Resolved, Risk, TargetState,
+    Approval, ApproverKind, AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant,
+    GrantError, GrantStore, LaneState, Policy, PolicyLayer, Resolved, Risk, TargetState,
 };
 use dewee_device_protocol::{
     params_digest, Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode,
@@ -181,6 +181,25 @@ const ALL_OBSERVE: &[&str] = &[
     "observe.wait",
 ];
 
+/// Inserts `grant` through a consent minted for exactly it with `window`.
+fn insert_consented(
+    store: &mut GrantStore,
+    window: &ConsentWindow,
+    grant: Grant,
+    ctx: &AuthorityContext,
+) -> Result<(), GrantError> {
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
+    };
+    let consent = store.mint_consent(window, scope, ctx.now_ms).unwrap();
+    store.insert(grant, consent.as_str(), ctx)
+}
+
 struct Env {
     store: GrantStore,
     policy: Policy,
@@ -189,6 +208,7 @@ struct Env {
 impl Env {
     fn new() -> Self {
         let mut store = GrantStore::new();
+        let window = store.consent_window().unwrap();
         let ctx = context(NOW, true);
         for g in [
             grant("g-control", control(), ALL_CONTROL),
@@ -201,7 +221,7 @@ impl Env {
                 &["screen.capture", "windows.focus", "pointer.click"],
             ),
         ] {
-            store.insert(g, &ctx).unwrap();
+            insert_consented(&mut store, &window, g, &ctx).unwrap();
         }
         Self {
             store,
@@ -683,7 +703,10 @@ fn an_action_outside_the_grant_is_refused() {
 fn clipboard_needs_a_grant_of_its_own() {
     let env = Env::new();
     let mut store = GrantStore::new();
-    let r = store.insert(
+    let window = store.consent_window().unwrap();
+    let r = insert_consented(
+        &mut store,
+        &window,
         grant("g-mixed", control(), &["clipboard.read", "pointer.click"]),
         &context(NOW, true),
     );

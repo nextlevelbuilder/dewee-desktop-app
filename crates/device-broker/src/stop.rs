@@ -77,7 +77,7 @@ pub struct LaneTicket {
 /// No public operation clears a stop, so neither an agent nor a remote message can restart
 /// a stopped lane. In a [`crate::GrantStore`] only a grant whose consent the person gave
 /// on this device after the latest stop reopens it, in place (see
-/// [`crate::GrantStore::insert_consented`]): every handle to the lane keeps stopping the
+/// [`crate::GrantStore::insert`]): every handle to the lane keeps stopping the
 /// live lane, and a command admitted before the stop stays refused as stopped. The device
 /// lane is never reopened.
 ///
@@ -159,12 +159,12 @@ impl StopLane {
     fn record(&self) {
         if let Some((link, scope)) = &self.journal {
             // A failure is kept in the link, which refuses every later command.
-            let _ = link.append_with(|| self.persisted(scope.clone(), None));
+            let _ = link.append_with(|| self.persisted(scope.clone()));
         }
     }
 
     /// The record of this lane's current state under `scope`.
-    pub(crate) fn persisted(&self, scope: LaneScope, keep_until_ms: Option<u64>) -> JournalRecord {
+    pub(crate) fn persisted(&self, scope: LaneScope) -> JournalRecord {
         let state = match self.state() {
             LaneState::Running => PersistedLane::Running,
             LaneState::Paused => PersistedLane::Paused,
@@ -174,7 +174,6 @@ impl StopLane {
             lane: scope,
             state,
             mark: self.stop_mark(),
-            keep_until_ms,
         }
     }
 
@@ -451,7 +450,7 @@ mod tests {
 
     fn store() -> GrantStore {
         let mut s = GrantStore::new();
-        s.insert(grant(), &context()).unwrap();
+        s.insert_fresh(grant(), &context()).unwrap();
         s
     }
 
@@ -600,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_lane_stays_stopped_when_a_new_grant_arrives() {
+    fn a_grant_consented_before_a_stop_is_refused_whenever_it_arrives() {
         type Lane = fn(&GrantStore) -> Arc<StopLane>;
         let lanes: [(&str, Lane); 4] = [
             ("device", |s| Arc::clone(s.device_lane())),
@@ -613,12 +612,18 @@ mod tests {
             }),
         ];
         for (what, lane) in lanes {
-            let mut s = store();
+            let (mut s, w) = windowed();
             let in_flight = s.admit(&command()).unwrap();
+            // Consented before the stop, sent by the Gateway only after it.
+            let consent = mint(&mut s, &w);
             lane(&s).stop();
             let mut fresh = grant();
             fresh.grant_id = GrantId::new("grant-2").unwrap();
-            s.insert(fresh.clone(), &context()).unwrap();
+            assert_eq!(
+                s.insert(fresh.clone(), &consent, &context()),
+                Err(GrantError::Refused(FailureCode::Stopped)),
+                "{what}"
+            );
             assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
             let mut cmd = command();
             cmd.grant_id = fresh.grant_id;
@@ -709,7 +714,7 @@ mod tests {
             handle.stop();
             let consent = mint(&mut s, &w);
             let (fresh, cmd) = second_grant();
-            s.insert_consented(fresh, &consent, &context()).unwrap();
+            s.insert(fresh, &consent, &context()).unwrap();
             // The same lane, reopened in place.
             assert!(Arc::ptr_eq(&lane(&s), &handle), "{what}");
             assert_eq!(handle.state(), LaneState::Running, "{what}");
@@ -747,7 +752,11 @@ mod tests {
             let consent = mint(&mut s, &w);
             lane(&s).stop();
             let (fresh, cmd) = second_grant();
-            s.insert_consented(fresh, &consent, &context()).unwrap();
+            assert_eq!(
+                s.insert(fresh, &consent, &context()),
+                Err(GrantError::Refused(FailureCode::Stopped)),
+                "{what}"
+            );
             assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
             assert_eq!(
                 run_cmd(&s, &cmd),
@@ -766,7 +775,11 @@ mod tests {
             // Stopped again, while already stopped: the latest stop is after the consent.
             lane(&s).stop();
             let (fresh, cmd) = second_grant();
-            s.insert_consented(fresh, &consent, &context()).unwrap();
+            assert_eq!(
+                s.insert(fresh, &consent, &context()),
+                Err(GrantError::Refused(FailureCode::Stopped)),
+                "{what}"
+            );
             assert_eq!(lane(&s).state(), LaneState::Stopped, "{what}");
             assert_eq!(
                 run_cmd(&s, &cmd),
@@ -777,22 +790,25 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_reopen_runs_nothing_until_every_lane_runs() {
+    fn a_grant_with_one_lane_stopped_after_its_consent_reopens_none() {
         let (mut s, w) = windowed();
         session(&s).stop();
         let consent = mint(&mut s, &w);
         let agent = Arc::clone(s.agent_lane(&command().agent_id).unwrap());
         agent.stop();
         let (fresh, cmd) = second_grant();
-        s.insert_consented(fresh, &consent, &context()).unwrap();
-        // The session lane reopened; the agent lane, stopped after the consent, did not.
-        assert_eq!(session(&s).state(), LaneState::Running);
+        assert_eq!(
+            s.insert(fresh, &consent, &context()),
+            Err(GrantError::Refused(FailureCode::Stopped))
+        );
+        // Not even the session lane, stopped before the consent, reopened.
+        assert_eq!(session(&s).state(), LaneState::Stopped);
         assert_eq!(agent.state(), LaneState::Stopped);
         assert_eq!(run_cmd(&s, &cmd), (Err(FailureCode::Stopped), false));
         // A fresh consent for the same grant reopens the agent lane too.
         let again = mint(&mut s, &w);
         let (fresh, _) = second_grant();
-        s.insert_consented(fresh, &again, &context()).unwrap();
+        s.insert(fresh, &again, &context()).unwrap();
         assert_eq!(run_cmd(&s, &cmd), (Ok(()), true));
     }
 
@@ -802,7 +818,7 @@ mod tests {
         s.device_lane().stop();
         let consent = mint(&mut s, &w);
         let (fresh, cmd) = second_grant();
-        s.insert_consented(fresh, &consent, &context()).unwrap();
+        s.insert(fresh, &consent, &context()).unwrap();
         assert_eq!(s.device_lane().state(), LaneState::Stopped);
         assert_eq!(run_cmd(&s, &cmd), (Err(FailureCode::Stopped), false));
     }
@@ -814,7 +830,7 @@ mod tests {
         let (fresh, _) = second_grant();
         // Never minted here.
         assert_eq!(
-            invalid(s.insert_consented(
+            invalid(s.insert(
                 fresh.clone(),
                 "cns-00000000000000000000000000000000",
                 &context()
@@ -832,20 +848,19 @@ mod tests {
             other(&mut scope);
             let id = s.mint_consent(&w, scope, NOW).unwrap();
             assert_eq!(
-                invalid(s.insert_consented(fresh.clone(), id.as_str(), &context())),
+                invalid(s.insert(fresh.clone(), id.as_str(), &context())),
                 FailureCode::InvalidCommand
             );
         }
         assert_eq!(session(&s).state(), LaneState::Stopped);
         // Used once; the same grant again is a no-op, another grant is refused.
         let consent = mint(&mut s, &w);
-        s.insert_consented(fresh.clone(), &consent, &context())
-            .unwrap();
-        s.insert_consented(fresh, &consent, &context()).unwrap();
+        s.insert(fresh.clone(), &consent, &context()).unwrap();
+        s.insert(fresh, &consent, &context()).unwrap();
         let mut third = grant();
         third.grant_id = GrantId::new("grant-3").unwrap();
         assert_eq!(
-            invalid(s.insert_consented(third, &consent, &context())),
+            invalid(s.insert(third, &consent, &context())),
             FailureCode::InvalidCommand
         );
     }
@@ -872,7 +887,7 @@ mod tests {
             let id = s.mint_consent(&w, scope.clone(), NOW).unwrap();
             let (fresh, _) = second_grant();
             assert_eq!(
-                invalid(s.insert_consented(fresh, id.as_str(), &context())),
+                invalid(s.insert(fresh, id.as_str(), &context())),
                 FailureCode::InvalidCommand,
                 "{scope:?}"
             );
@@ -887,7 +902,7 @@ mod tests {
         fresh.issued_at_ms = NOW + 30_000;
         fresh.expires_at_ms = NOW + 90_000;
         assert_eq!(
-            invalid(s.insert_consented(fresh, id.as_str(), &context())),
+            invalid(s.insert(fresh, id.as_str(), &context())),
             FailureCode::InvalidCommand
         );
         // Narrower than the consent is accepted: fewer actions, observe under control.
@@ -896,7 +911,7 @@ mod tests {
         let id = s.mint_consent(&w, scope_wider(), NOW).unwrap();
         let (mut fresh, _) = second_grant();
         fresh.actions = BTreeSet::from([ActionName::new("screen.capture").unwrap()]);
-        s.insert_consented(fresh, id.as_str(), &context()).unwrap();
+        s.insert(fresh, id.as_str(), &context()).unwrap();
         assert_eq!(session(&s).state(), LaneState::Running);
     }
 
@@ -921,11 +936,11 @@ mod tests {
         later.issued_at_ms = late.now_ms - 1_000;
         later.expires_at_ms = late.now_ms + 60_000;
         assert_eq!(
-            invalid(s.insert_consented(later, &consent, &late)),
+            invalid(s.insert(later, &consent, &late)),
             FailureCode::InvalidCommand
         );
         assert_eq!(
-            invalid(s.insert_consented(fresh, &consent, &context())),
+            invalid(s.insert(fresh, &consent, &context())),
             FailureCode::InvalidCommand
         );
         assert_eq!(session(&s).state(), LaneState::Stopped);
@@ -1105,7 +1120,7 @@ mod tests {
         let mut s = GrantStore::new();
         let mut app = grant();
         app.resource = ResourceRef::new("app:com.example.editor").unwrap();
-        s.insert(app.clone(), &context()).unwrap();
+        s.insert_fresh(app.clone(), &context()).unwrap();
         let mut cmd = command();
         cmd.resource = app.resource;
         cmd.target_id = TargetId::new("window:w-1").unwrap();
@@ -1166,7 +1181,7 @@ mod tests {
         // store loads the advanced generation.
         let mut fresh = GrantStore::new();
         fresh.fence(&grant().resource);
-        assert!(fresh.insert(grant(), &context()).is_err());
+        assert!(fresh.insert_fresh(grant(), &context()).is_err());
     }
 
     #[test]
