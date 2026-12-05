@@ -22,7 +22,8 @@ mod receipts;
 pub use envelope::{
     parse_command, parse_device_message, Access, Ack, CommandEnvelope, CommandResult,
     DeviceMessage, Mode, Outcome, OutcomeUnknown, Presence, ProtocolError, UnknownReason,
-    MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
+    MAX_CAPTURE_IMAGE_BYTES, MAX_CAPTURE_RESULT_BYTES, MAX_DEADLINE_WINDOW_MS, MAX_MESSAGE_BYTES,
+    PROTOCOL_VERSION,
 };
 pub use failure::FailureCode;
 pub use ids::{
