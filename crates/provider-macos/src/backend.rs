@@ -113,6 +113,16 @@ pub struct StackedWindow {
     pub bounds: Bounds,
 }
 
+/// Where keyboard input goes now: the frontmost app, and its focused window when that is
+/// one the window server lists (a panel or sheet with focus may not be).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyboardFocus {
+    /// The app with keyboard focus.
+    pub app: AppId,
+    /// Its focused window, or `None` when it has none or the window cannot be named.
+    pub window: Option<WindowId>,
+}
+
 /// What to capture, in macOS's own ids.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CaptureSource {
@@ -178,6 +188,13 @@ pub trait Backend {
     /// Every on-screen window across every layer, frontmost first, for hit-testing the
     /// pointer. `None` when the list cannot be read.
     fn window_stack(&self) -> Option<Vec<StackedWindow>>;
+    /// Where keyboard input goes now, read from the OS (the frontmost app's
+    /// `AXFocusedWindow`), not inferred from the window order. `None` when it cannot be
+    /// read.
+    fn keyboard_focus(&self) -> Option<KeyboardFocus>;
+    /// True on the main thread. Input and waits are refused there: the main thread runs
+    /// the app's event loop, which delivers the stop hotkey, so a stop could not end them.
+    fn on_main_thread(&self) -> bool;
     /// The running regular apps.
     fn apps(&self) -> Vec<AppInfo>;
     /// The pointer, in global points.

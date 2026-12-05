@@ -24,6 +24,12 @@ struct TestBackend {
     overlays: Vec<StackedWindow>,
     /// The window stack cannot be read.
     stack_unreadable: bool,
+    /// A panel of this app, which the window server does not list, has keyboard focus.
+    panel_focus: Option<AppId>,
+    /// Keyboard focus cannot be read.
+    focus_unreadable: bool,
+    /// Calls come from the main thread.
+    main_thread: bool,
     /// After this many posted events, keyboard focus moves to this window, once.
     focus_moves: Option<(usize, WindowId)>,
     /// After this many posted events, this lane stops, once.
@@ -136,6 +142,26 @@ impl Backend for TestBackend {
             });
         let stack = self.overlays.iter().cloned().chain(apps).collect();
         Some(stack)
+    }
+    fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+        if self.focus_unreadable {
+            return None;
+        }
+        if let Some(app) = &self.panel_focus {
+            return Some(KeyboardFocus {
+                app: app.clone(),
+                window: None,
+            });
+        }
+        let windows = self.windows.borrow();
+        let w = windows.iter().find(|w| w.focused)?;
+        Some(KeyboardFocus {
+            app: w.app.clone(),
+            window: Some(w.id.clone()),
+        })
+    }
+    fn on_main_thread(&self) -> bool {
+        self.main_thread
     }
     fn apps(&self) -> Vec<dewee_desktop_control::AppInfo> {
         Vec::new()
@@ -912,4 +938,68 @@ fn a_generated_id_needs_the_process_start_time_and_a_real_pid() {
     assert_eq!(app_id(None, 7, || None), None);
     assert_eq!(app_id(None, -1, || Some(9)), None);
     assert_eq!(app_id(None, 0, || Some(9)), None);
+}
+
+#[test]
+fn keys_follow_the_os_focused_window_and_fail_closed_when_it_cannot_be_read() {
+    let mut p = provider();
+    // A panel of the fixture app has focus: it is the app, but not the target window.
+    p.backend.panel_focus = Some(AppId::new(FIXTURE).unwrap());
+    assert_eq!(
+        p.perform(&type_text("hi"), &[], &on_window("10")),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.posted.is_empty());
+    p.perform(&type_text("hi"), &[], &on_app(FIXTURE)).unwrap();
+    // Focus that cannot be read refuses every constrained key, before anything is sent.
+    p.backend.panel_focus = None;
+    p.backend.focus_unreadable = true;
+    let sent = p.backend.posted.len();
+    for focus in [on_app(FIXTURE), on_window("10")] {
+        assert_eq!(
+            p.perform(&key(&["cmd", "s"]), &[], &focus),
+            Err(ProviderError::TargetGone)
+        );
+    }
+    assert_eq!(p.backend.posted.len(), sent);
+    p.perform(&type_text("hi"), &[], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn input_and_waits_are_refused_on_the_main_thread_where_a_stop_cannot_reach_them() {
+    let mut p = provider();
+    p.backend.main_thread = true;
+    for action in [
+        type_text("hi"),
+        click(Button::Left, 1, vec![]),
+        DesktopAction::Wait { ms: 10 },
+    ] {
+        assert_eq!(
+            p.preflight(&action),
+            Err(ProviderError::UnsupportedEnvironment)
+        );
+    }
+    // Observing has no effect to stop.
+    assert_eq!(p.preflight(&DesktopAction::ListDisplays), Ok(()));
+}
+
+#[test]
+fn a_window_to_raise_is_picked_by_frame_then_title_and_never_guessed() {
+    let b = bounds(10, 20, 300, 200);
+    let other = bounds(0, 0, 50, 50);
+    let c = |bounds: Bounds, title: &str| (Some(bounds), Some(title.to_owned()));
+    assert_eq!(pick_window(&[c(other, "a"), c(b, "b")], b, None), Ok(1));
+    let twins = [c(b, "Notes"), c(b, "Draft"), (None, None)];
+    assert_eq!(pick_window(&twins, b, Some("Draft")), Ok(1));
+    // Same frame and no title to tell them apart, or the same title too: refused, saying why.
+    assert_eq!(pick_window(&twins, b, None), Err(WindowMatch::Ambiguous(2)));
+    let same = [c(b, "Notes"), c(b, "Notes")];
+    let e = pick_window(&same, b, Some("Notes")).unwrap_err();
+    assert_eq!(e, WindowMatch::Ambiguous(2));
+    assert!(e.to_string().contains("2 Accessibility windows"));
+    assert_eq!(
+        pick_window(&[c(other, "a")], b, None),
+        Err(WindowMatch::NoMatch)
+    );
 }

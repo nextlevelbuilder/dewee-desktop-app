@@ -13,13 +13,14 @@ mod windows;
 pub use fixture::{own_app_id, run_until, FixtureWindow};
 pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
-use crate::backend::{Backend, CaptureRequest, InputEvent, StackedWindow};
-use crate::provider::{app_id, is_unbundled};
+use crate::backend::{Backend, CaptureRequest, InputEvent, KeyboardFocus, StackedWindow};
+use crate::provider::{app_id, is_unbundled, pick_window};
 use block2::RcBlock;
 use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, WindowId, WindowInfo,
 };
 use objc2::rc::Retained;
+use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSApplicationActivationPolicy, NSPasteboard,
     NSPasteboardTypeString, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
@@ -38,9 +39,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 use windows::RawWindow;
 
-/// Processes whose windows are OS permission or authentication prompts. Input is never
-/// sent while one is on screen.
-const PROMPT_OWNERS: &[&str] = &[
+/// Processes whose windows are OS permission or authentication prompts, as of macOS 14 and
+/// 15. Input is never sent while one is on screen. The list is by process name, so a prompt
+/// a later macOS draws from another process is not seen: add its name with
+/// [`System::with_prompt_owner`].
+pub const PROMPT_OWNERS: &[&str] = &[
     "UserNotificationCenter",
     "SecurityAgent",
     "universalAccessAuthWarn",
@@ -63,6 +66,8 @@ const ANY_INPUT_EVENT: CGEventType = CGEventType(u32::MAX);
 /// window list, ScreenCaptureKit, Accessibility, NSWorkspace and NSPasteboard.
 pub struct System {
     source: CFRetained<CGEventSource>,
+    prompt_owners: Vec<String>,
+    last_refusal: Option<String>,
 }
 
 impl fmt::Debug for System {
@@ -78,7 +83,23 @@ impl System {
     pub fn new() -> Result<Self, ProviderError> {
         let source = CGEventSource::new(CGEventSourceStateID::Private)
             .ok_or(ProviderError::UnsupportedEnvironment)?;
-        Ok(Self { source })
+        Ok(Self {
+            source,
+            prompt_owners: PROMPT_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
+            last_refusal: None,
+        })
+    }
+
+    /// Also treats windows of process `name` as permission or authentication prompts.
+    pub fn with_prompt_owner(mut self, name: impl Into<String>) -> Self {
+        self.prompt_owners.push(name.into());
+        self
+    }
+
+    /// Why the last refused window raise was refused, when it was more than a missing
+    /// window, such as several windows with the same frame and title.
+    pub fn last_refusal(&self) -> Option<&str> {
+        self.last_refusal.as_deref()
     }
 }
 
@@ -173,8 +194,7 @@ impl Backend for System {
     fn permission_prompt_on_screen(&self) -> bool {
         // When the window list cannot be read, a prompt cannot be ruled out.
         windows::on_screen().map_or(true, |list| {
-            list.iter()
-                .any(|w| PROMPT_OWNERS.contains(&w.owner.as_str()))
+            list.iter().any(|w| self.prompt_owners.contains(&w.owner))
         })
     }
 
@@ -223,16 +243,15 @@ impl Backend for System {
             .filter_map(|a| Some((a.processIdentifier(), (running_app_id(a)?, a.isActive()))))
             .collect();
         let displays = self.displays();
-        let mut focus_taken = false;
+        let focused_id = self.keyboard_focus().and_then(|f| f.window);
         list.iter()
             .filter(|w| w.layer == 0)
             .filter_map(|w| {
-                let (app, active) = apps.get(&w.pid)?;
-                // The frontmost window of the active app has keyboard focus.
-                let focused = *active && !focus_taken;
-                focus_taken |= focused;
+                let (app, _) = apps.get(&w.pid)?;
+                let id = window_id(w)?;
+                let focused = focused_id.as_ref() == Some(&id);
                 Some(WindowInfo {
-                    id: window_id(w)?,
+                    id,
                     app: app.clone(),
                     title: w.title.clone().unwrap_or_default(),
                     bounds: w.bounds,
@@ -242,6 +261,33 @@ impl Backend for System {
                 })
             })
             .collect()
+    }
+
+    fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let app = running_app_id(&front)?;
+        let pid = front.processIdentifier();
+        let window = match windows::focused_window(pid).ok()? {
+            None => None,
+            // Named only when exactly one of the app's listed windows is it.
+            Some((frame, title)) => frame.and_then(|frame| {
+                let own: Vec<RawWindow> = windows::on_screen()?
+                    .into_iter()
+                    .filter(|w| w.pid == pid)
+                    .collect();
+                let candidates: Vec<_> = own
+                    .iter()
+                    .map(|w| (Some(w.bounds), w.title.clone()))
+                    .collect();
+                let i = pick_window(&candidates, frame, title.as_deref()).ok()?;
+                window_id(&own[i])
+            }),
+        };
+        Some(KeyboardFocus { app, window })
+    }
+
+    fn on_main_thread(&self) -> bool {
+        MainThreadMarker::new().is_some()
     }
 
     fn window_stack(&self) -> Option<Vec<StackedWindow>> {
@@ -371,7 +417,15 @@ impl Backend for System {
             .and_then(|list| list.into_iter().find(|w| w.number == number))
             .ok_or(ProviderError::TargetGone)?;
         let pid = found.pid;
-        windows::raise(pid, found.bounds, found.title.as_deref())?;
+        self.last_refusal = None;
+        match windows::raise(pid, found.bounds, found.title.as_deref()) {
+            Ok(()) => {}
+            Err(windows::RaiseError::Provider(e)) => return Err(e),
+            Err(windows::RaiseError::Match(m)) => {
+                self.last_refusal = Some(format!("window {number} not raised: {m}"));
+                return Err(ProviderError::TargetGone);
+            }
+        }
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
             .ok_or(ProviderError::FailedAfterStart)?;
         if app.activateWithOptions(NSApplicationActivationOptions::empty()) {

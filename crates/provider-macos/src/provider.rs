@@ -2,8 +2,8 @@
 //! may land, what it needs first, and what it must release. Nothing here calls the OS.
 
 use crate::backend::{
-    Backend, CaptureRequest, CaptureSource, Flags, InputEvent, MouseButton, OsRect, StackedWindow,
-    MAX_UNICODE_UNITS,
+    Backend, CaptureRequest, CaptureSource, Flags, InputEvent, KeyboardFocus, MouseButton, OsRect,
+    StackedWindow, MAX_UNICODE_UNITS,
 };
 use crate::keys;
 use dewee_desktop_control::{
@@ -35,8 +35,12 @@ const WAIT_SLICE_MS: u64 = 50;
 /// checked before every key event, modifier and typed chunk, and the window under the point
 /// before every pointer event. Under a `window:` or `app:` constraint, events are also
 /// posted to that app's process only, so a focus change between the check and the event
-/// cannot carry them elsewhere; only a whole-computer constraint posts to the session. A stop of the lane given to [`MacProvider::interrupt_on`] ends an
-/// action between two events. Whatever ends an action, every key and button this provider
+/// cannot carry them elsewhere; only a whole-computer constraint posts to the session.
+///
+/// A stop of the lane given to [`MacProvider::interrupt_on`] ends an action between two
+/// events. The stop hotkey is delivered by the main thread's event loop, so the session
+/// must run the provider on another thread: input and waits on the main thread are refused
+/// as `unsupported_environment`. Whatever ends an action, every key and button this provider
 /// pressed is released.
 #[derive(Debug)]
 pub struct MacProvider<B: Backend> {
@@ -128,9 +132,14 @@ impl<B: Backend> MacProvider<B> {
         focus: &FocusConstraint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
-        let windows = self.backend.windows();
-        let focused = windows.iter().find(|w| w.focused);
-        if (progress.started && self.interrupted()) || !focus.allows(focused) {
+        let allowed = match focus {
+            FocusConstraint::Device => true,
+            _ => self
+                .backend
+                .keyboard_focus()
+                .is_some_and(|f| keys_allowed(focus, &f)),
+        };
+        if (progress.started && self.interrupted()) || !allowed {
             return Err(self.abort(progress));
         }
         Ok(())
@@ -642,6 +651,60 @@ fn topmost_at(stack: &[StackedWindow], at: OsPoint) -> Option<&StackedWindow> {
     })
 }
 
+/// True when key input may go to `to` under `focus`: the constrained window itself, or any
+/// window of the constrained app (a panel or sheet included).
+fn keys_allowed(focus: &FocusConstraint, to: &KeyboardFocus) -> bool {
+    match focus {
+        FocusConstraint::Device => true,
+        FocusConstraint::Window(id) => to.window.as_ref() == Some(id),
+        FocusConstraint::App(app) => to.app == *app,
+    }
+}
+
+/// Why a window to raise could not be told apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMatch {
+    /// No Accessibility window has its frame (and title).
+    NoMatch,
+    /// This many windows have the same frame and title; raising any could raise the wrong
+    /// one.
+    Ambiguous(usize),
+}
+
+impl std::fmt::Display for WindowMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoMatch => f.write_str("no Accessibility window has the window's frame"),
+            Self::Ambiguous(n) => write!(
+                f,
+                "{n} Accessibility windows have the window's frame and title; none is raised"
+            ),
+        }
+    }
+}
+
+/// Picks the one candidate (Accessibility windows, as frame and title) that is the window
+/// with `bounds` and `title`: by frame, then, among several, by title when it is known.
+pub fn pick_window(
+    candidates: &[(Option<Bounds>, Option<String>)],
+    bounds: Bounds,
+    title: Option<&str>,
+) -> Result<usize, WindowMatch> {
+    let mut found: Vec<usize> = (0..candidates.len())
+        .filter(|&i| candidates[i].0 == Some(bounds))
+        .collect();
+    if found.len() > 1 {
+        if let Some(title) = title {
+            found.retain(|&i| candidates[i].1.as_deref() == Some(title));
+        }
+    }
+    match found.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(WindowMatch::NoMatch),
+        many => Err(WindowMatch::Ambiguous(many.len())),
+    }
+}
+
 /// True when pointer input may land on `hit` under `focus`: the constrained window, or a
 /// window of the constrained app. Nothing, or a window whose owner is unknown, is allowed
 /// only on the whole computer.
@@ -744,6 +807,10 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
     }
 
     fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {
+        let stoppable = action.uses_input() || matches!(action, DesktopAction::Wait { .. });
+        if stoppable && self.backend.on_main_thread() {
+            return Err(ProviderError::UnsupportedEnvironment);
+        }
         if matches!(action, DesktopAction::Wait { .. }) {
             return Ok(());
         }

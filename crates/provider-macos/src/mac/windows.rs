@@ -1,6 +1,7 @@
 //! The window server's on-screen window list, the login session's lock state, and raising a
 //! window through Accessibility.
 
+use crate::provider::{pick_window, WindowMatch};
 use dewee_desktop_control::{Bounds, ProviderError};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
@@ -125,23 +126,32 @@ pub(super) fn session_locked() -> bool {
     flag("CGSSessionScreenIsLocked") == Some(true) || flag("kCGSSessionOnConsoleKey") != Some(true)
 }
 
-/// Copies attribute `name` of an Accessibility element.
-fn ax_copy(element: &AXUIElement, name: &'static str) -> Option<CFRetained<CFType>> {
+/// Copies attribute `name` of an Accessibility element, or the AXError that refused it.
+fn ax_copy(element: &AXUIElement, name: &'static str) -> Result<CFRetained<CFType>, AXError> {
     let mut out: *const CFType = std::ptr::null();
     // SAFETY: `out` is a valid place for the copied value, which the call returns +1
     // retained on success and leaves untouched on failure.
     let err = unsafe {
         element.copy_attribute_value(&CFString::from_static_str(name), NonNull::from(&mut out))
     };
-    let out = NonNull::new(out.cast_mut()).filter(|_| err == AXError::Success)?;
+    let out = NonNull::new(out.cast_mut())
+        .filter(|_| err == AXError::Success)
+        .ok_or(if err == AXError::Success {
+            AXError::Failure
+        } else {
+            err
+        })?;
     // SAFETY: a successful copy returns a +1 retained CF object, owned from here on.
-    Some(unsafe { CFRetained::from_raw(out) })
+    Ok(unsafe { CFRetained::from_raw(out) })
 }
 
 /// An Accessibility window's frame, from its AXPosition and AXSize, in global points.
 fn ax_frame(window: &AXUIElement) -> Option<Bounds> {
-    let position = ax_copy(window, "AXPosition")?.downcast::<AXValue>().ok()?;
-    let size = ax_copy(window, "AXSize")?.downcast::<AXValue>().ok()?;
+    let position = ax_copy(window, "AXPosition")
+        .ok()?
+        .downcast::<AXValue>()
+        .ok()?;
+    let size = ax_copy(window, "AXSize").ok()?.downcast::<AXValue>().ok()?;
     let mut origin = CGPoint::new(0.0, 0.0);
     let mut extent = CGSize::new(0.0, 0.0);
     // SAFETY: each output is the struct its AXValueType names (a CGPoint for CGPoint, a
@@ -157,35 +167,63 @@ fn ax_frame(window: &AXUIElement) -> Option<Bounds> {
     round_bounds(CGRect::new(origin, extent))
 }
 
-/// Raises the window of process `pid` with these bounds (and this title, when the window
-/// server shares it) and makes it the app's main window. Accessibility windows are matched
-/// by frame through public attributes only; [`ProviderError::TargetGone`] when no window,
-/// or more than one, matches.
-pub(super) fn raise(pid: i32, bounds: Bounds, title: Option<&str>) -> Result<(), ProviderError> {
+fn ax_title(window: &AXUIElement) -> Option<String> {
+    Some(
+        ax_copy(window, "AXTitle")
+            .ok()?
+            .downcast::<CFString>()
+            .ok()?
+            .to_string(),
+    )
+}
+
+fn ax_app(pid: i32) -> CFRetained<AXUIElement> {
     // SAFETY: AXUIElementCreateApplication accepts any pid; for one that does not exist,
     // the element's calls fail with an AXError.
-    let app = unsafe { AXUIElement::new_application(pid) };
-    let windows = ax_copy(&app, "AXWindows")
+    unsafe { AXUIElement::new_application(pid) }
+}
+
+/// The frame and title of the window Accessibility says has focus in process `pid`:
+/// `Ok(None)` when the app has no focused window, `Err` when it cannot be read.
+pub(super) fn focused_window(pid: i32) -> Result<Option<AxWindow>, AXError> {
+    match ax_copy(&ax_app(pid), "AXFocusedWindow") {
+        Ok(window) => {
+            let window = window
+                .downcast::<AXUIElement>()
+                .map_err(|_| AXError::Failure)?;
+            Ok(Some((ax_frame(&window), ax_title(&window))))
+        }
+        Err(AXError::NoValue) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// An Accessibility window as frame and title, the way windows are matched.
+pub(super) type AxWindow = (Option<Bounds>, Option<String>);
+
+/// Why a window was not raised.
+#[derive(Debug)]
+pub(super) enum RaiseError {
+    /// The provider's error.
+    Provider(ProviderError),
+    /// Accessibility lists no window, or several, matching it.
+    Match(WindowMatch),
+}
+
+/// Raises the window of process `pid` with these bounds (and this title, when the window
+/// server shares it) and makes it the app's main window. Accessibility windows are matched
+/// by frame, then title, through public attributes only, and never guessed between.
+pub(super) fn raise(pid: i32, bounds: Bounds, title: Option<&str>) -> Result<(), RaiseError> {
+    let gone = RaiseError::Provider(ProviderError::TargetGone);
+    let windows = ax_copy(&ax_app(pid), "AXWindows")
+        .ok()
         .and_then(|w| w.downcast::<CFArray>().ok())
-        .ok_or(ProviderError::TargetGone)?;
+        .ok_or(gone)?;
     // SAFETY: the AXWindows attribute is an array of AXUIElements.
     let windows: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(windows) };
-    let mut matches: Vec<CFRetained<AXUIElement>> = windows
-        .iter()
-        .filter(|w| ax_frame(w) == Some(bounds))
-        .collect();
-    if matches.len() > 1 {
-        if let Some(title) = title {
-            matches.retain(|w| {
-                ax_copy(w, "AXTitle")
-                    .and_then(|t| t.downcast::<CFString>().ok())
-                    .is_some_and(|t| t.to_string() == title)
-            });
-        }
-    }
-    let [window] = matches.as_slice() else {
-        return Err(ProviderError::TargetGone);
-    };
+    let windows: Vec<CFRetained<AXUIElement>> = windows.iter().collect();
+    let candidates: Vec<_> = windows.iter().map(|w| (ax_frame(w), ax_title(w))).collect();
+    let window = &windows[pick_window(&candidates, bounds, title).map_err(RaiseError::Match)?];
     let raise = CFString::from_static_str("AXRaise");
     let main = CFString::from_static_str("AXMain");
     // SAFETY: AXRaise is an action every AX window offers; the call only reports an
@@ -196,6 +234,6 @@ pub(super) fn raise(pid: i32, bounds: Bounds, title: Option<&str>) -> Result<(),
     if raised == AXError::Success {
         Ok(())
     } else {
-        Err(ProviderError::FailedAfterStart)
+        Err(RaiseError::Provider(ProviderError::FailedAfterStart))
     }
 }

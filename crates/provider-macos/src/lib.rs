@@ -15,6 +15,10 @@
 //! The provider never prompts for a permission and never drives a permission prompt, the
 //! lock screen or secure input: it refuses with the contract's codes instead.
 //!
+//! The host runs the control session, and so this provider, on a thread other than the
+//! main thread: the main thread runs the app's event loop, which delivers the stop hotkey.
+//! Input and waits on the main thread are refused.
+//!
 //! Limits of this first version: `windows.list` reports on-screen windows only (minimised
 //! ones are left out), and a capture that ScreenCaptureKit fails or does not answer within
 //! 10 seconds is `target_unavailable`, never an unknown outcome, as capture has no effect.
@@ -27,10 +31,12 @@ mod provider;
 pub mod mac;
 
 pub use backend::{
-    Backend, CaptureRequest, CaptureSource, Flags, InputEvent, MouseButton, OsRect, StackedWindow,
-    MAX_UNICODE_UNITS,
+    Backend, CaptureRequest, CaptureSource, Flags, InputEvent, KeyboardFocus, MouseButton, OsRect,
+    StackedWindow, MAX_UNICODE_UNITS,
 };
-pub use provider::{app_id, is_unbundled, unbundled_app_id, MacProvider, PROVIDER_NAME};
+pub use provider::{
+    app_id, is_unbundled, pick_window, unbundled_app_id, MacProvider, WindowMatch, PROVIDER_NAME,
+};
 
 /// The provider over the real macOS backend.
 #[cfg(target_os = "macos")]

@@ -224,6 +224,9 @@ mod macos {
             fixture.is_some_and(|w| w.focused),
             focused.as_deref().unwrap_or("none")
         );
+        if let Some(reason) = backend.last_refusal() {
+            text.push_str(&format!(", last refusal: {reason}"));
+        }
         if let Some(at) = at {
             let under: Vec<String> = backend
                 .window_stack()
