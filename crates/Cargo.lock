@@ -97,6 +97,7 @@ version = "0.0.0"
 dependencies = [
  "dewee-device-broker",
  "dewee-device-protocol",
+ "getrandom",
  "serde",
  "serde_json",
 ]

@@ -144,12 +144,14 @@ fn a_capture_taken_under_another_app_is_refused_with_its_code() {
     };
     let now = cmd.issued_at_ms;
     let other = ResourceRef::new(format!("app:{captured_app}")).unwrap();
-    let id = captures.record(other, transform.clone(), now, 0);
+    let id = captures.record(other, transform.clone(), now, 0).unwrap();
     let err = captures
         .map(&id, &cmd.resource, &points, now, 0)
         .unwrap_err();
     assert_eq!(err.code().as_str(), expect["code"]);
     // The same capture taken under the command's own resource maps.
-    let own = captures.record(cmd.resource.clone(), transform, now, 0);
+    let own = captures
+        .record(cmd.resource.clone(), transform, now, 0)
+        .unwrap();
     assert!(captures.map(&own, &cmd.resource, &points, now, 0).is_ok());
 }

@@ -245,12 +245,17 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
         match (&action, output) {
             (DesktopAction::Capture { .. }, ActionOutput::Frame(frame)) => {
-                let capture_id = self.captures.record(
-                    cmd.resource.clone(),
-                    frame.transform.clone(),
-                    now,
-                    generation,
-                );
+                // A capture id comes from the OS's secure random source; without one the
+                // capture cannot be named, and it had no effect.
+                let capture_id = self
+                    .captures
+                    .record(
+                        cmd.resource.clone(),
+                        frame.transform.clone(),
+                        now,
+                        generation,
+                    )
+                    .ok_or(RunError::Refused(FailureCode::ProviderFailed))?;
                 Ok(ActionOutput::Capture { capture_id, frame })
             }
             // A capture must come back as a frame. Anything else is a provider fault after

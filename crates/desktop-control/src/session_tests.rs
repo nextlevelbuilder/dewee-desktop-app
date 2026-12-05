@@ -1309,6 +1309,24 @@ fn a_second_control_command_in_flight_is_busy_and_uses_nothing_up() {
 }
 
 #[test]
+fn capture_ids_are_random_and_follow_the_contract_id_rules() {
+    let env = Env::new();
+    let mut s = session();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        let id = env.capture(&mut s, "main");
+        let text = id.as_str();
+        let hex = text.strip_prefix("cap-").expect("cap- prefix");
+        assert_eq!(hex.len(), 32, "{text}");
+        assert!(hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert!(CommandId::new(text).is_ok(), "a contract id: {text}");
+        assert!(seen.insert(text.to_string()), "unique: {text}");
+    }
+}
+
+#[test]
 fn a_stop_after_admission_prevents_the_effect_and_releases_held_input() {
     let cmd = key(&["ctrl", "s"]);
     let lanes: [fn(&GrantStore, &CommandEnvelope) -> std::sync::Arc<dewee_device_broker::StopLane>;
