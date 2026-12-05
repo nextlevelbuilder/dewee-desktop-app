@@ -3,12 +3,14 @@
 use crate::action::{combine_risk, DesktopAction};
 use crate::capture::CaptureRegistry;
 use crate::command::check_command;
-use crate::provider::{ActionOutput, DesktopProvider, ProviderError};
+use crate::provider::{ActionOutput, DesktopProvider, Frame, ProviderError};
 use dewee_device_broker::{
     decide, execute_guarded, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
     ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
 };
-use dewee_device_protocol::{params_digest, Access, CommandEnvelope, FailureCode, TargetId};
+use dewee_device_protocol::{
+    params_digest, Access, CommandEnvelope, FailureCode, TargetId, MAX_CAPTURE_IMAGE_BYTES,
+};
 use std::cell::{Ref, RefCell};
 
 /// The three conditions that must all hold before any provider is used. The host derives
@@ -289,7 +291,14 @@ fn perform<P: DesktopProvider>(
     action: &DesktopAction,
     points: &[crate::capture::OsPoint],
 ) -> Result<ActionOutput, RunError> {
-    let result = provider.perform(action, points);
+    let result = provider
+        .perform(action, points)
+        .and_then(|output| match output {
+            ActionOutput::Frame(frame) => {
+                fit_capture(provider, action, frame).map(ActionOutput::Frame)
+            }
+            other => Ok(other),
+        });
     provider.release_all();
     result.map_err(|e| {
         if e.effect_possible() {
@@ -298,6 +307,43 @@ fn perform<P: DesktopProvider>(
             refusal(e)
         }
     })
+}
+
+/// JPEG qualities tried, at each width, for a capture over the size limit.
+const JPEG_QUALITIES: [u8; 3] = [80, 60, 40];
+/// Each smaller width is this fraction of the one before, in quarters.
+const WIDTH_STEP_QUARTERS: u32 = 3;
+/// The narrowest capture tried before giving up.
+const MIN_CAPTURE_WIDTH: u32 = 160;
+
+fn fits(frame: &Frame) -> bool {
+    (1..=MAX_CAPTURE_IMAGE_BYTES).contains(&frame.data.len())
+}
+
+/// Keeps a capture within [`MAX_CAPTURE_IMAGE_BYTES`], which the Gateway enforces: an
+/// image over it is captured again as JPEG at falling quality, then at smaller widths,
+/// down to [`MIN_CAPTURE_WIDTH`]. A capture that still does not fit fails with
+/// `provider_failed` instead of a result the Gateway would refuse. The frame returned is
+/// the one recorded, so its transform matches the image actually sent.
+fn fit_capture<P: DesktopProvider>(
+    provider: &mut P,
+    action: &DesktopAction,
+    first: Frame,
+) -> Result<Frame, ProviderError> {
+    if fits(&first) {
+        return Ok(first);
+    }
+    let mut width = first.transform.width;
+    while width >= MIN_CAPTURE_WIDTH {
+        for quality in JPEG_QUALITIES {
+            let frame = provider.recapture(action, width, quality)?;
+            if fits(&frame) {
+                return Ok(frame);
+            }
+        }
+        width = width * WIDTH_STEP_QUARTERS / 4;
+    }
+    Err(ProviderError::CaptureTooLarge)
 }
 
 fn refusal(e: ProviderError) -> RunError {

@@ -2,8 +2,8 @@
 
 use crate::{
     ActionOutput, CaptureId, ControlSession, DesktopAction, DesktopProvider, Enablement,
-    FakeProvider, Held, OsPoint, Permission, ProviderError, Request, RunError, TakeoverSupport,
-    CAPTURE_TTL_MS,
+    FakeProvider, Held, ImageFormat, OsPoint, Permission, ProviderError, Request, RunError,
+    TakeoverSupport, CAPTURE_TTL_MS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError, GrantStore,
@@ -12,7 +12,7 @@ use dewee_device_broker::{
 use dewee_device_protocol::{
     params_digest, Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode,
     GrantId, Mode, Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId,
-    PROTOCOL_VERSION,
+    MAX_CAPTURE_IMAGE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -1306,6 +1306,75 @@ fn a_second_control_command_in_flight_is_busy_and_uses_nothing_up() {
     // Now it is used.
     let again = env.run_with(&mut s, &cmd, NOW, &strict, Some(&approval));
     assert_eq!(again, Err(RunError::Refused(FailureCode::ApprovalRequired)));
+}
+
+/// A large display: PNG is 4 bytes a pixel, JPEG one byte a pixel at quality 100 and
+/// proportionally less below it.
+fn large_display(format: ImageFormat, width: u32, height: u32, quality: u8) -> usize {
+    let pixels = width as usize * height as usize;
+    match format {
+        ImageFormat::Png => pixels * 4,
+        ImageFormat::Jpeg => pixels * usize::from(quality) / 100,
+    }
+}
+
+#[test]
+fn a_capture_over_the_size_limit_is_sent_as_a_smaller_jpeg_that_fits() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().encoded_size = large_display;
+    let Ok(ActionOutput::Capture { capture_id, frame }) = env.run(
+        &mut s,
+        &command_on(
+            "g-observe",
+            observe(),
+            "display:main",
+            "screen.capture",
+            json!({"target": "display", "display_id": "main"}),
+        ),
+    ) else {
+        panic!("expected a capture")
+    };
+    assert!((1..=MAX_CAPTURE_IMAGE_BYTES).contains(&frame.data.len()));
+    assert_eq!(frame.format, ImageFormat::Jpeg);
+    // The recorded transform is the one of the image actually returned.
+    let first = s.provider().recaptures[0];
+    assert_eq!(first.1, 80);
+    let recorded = s.provider().recaptures.last().copied().unwrap();
+    assert_eq!(frame.transform.width, recorded.0.min(frame.transform.width));
+    assert!(s.captures().len() == 1);
+    // Pointer coordinates map through the smaller image's transform.
+    env.run(&mut s, &click_on(&capture_id, 1, 1)).unwrap();
+}
+
+#[test]
+fn a_capture_that_cannot_fit_fails_with_a_clear_code_and_records_nothing() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+    let cmd = command_on(
+        "g-observe",
+        observe(),
+        "display:main",
+        "screen.capture",
+        json!({"target": "display", "display_id": "main"}),
+    );
+    assert_eq!(
+        env.run(&mut s, &cmd),
+        Err(RunError::Refused(FailureCode::ProviderFailed))
+    );
+    assert!(s.captures().is_empty());
+    let tries = s.provider().recaptures.clone();
+    assert!(!tries.is_empty());
+    assert!(tries
+        .iter()
+        .all(|&(w, q)| w >= 160 && [80, 60, 40].contains(&q)));
+    // An empty image is never sent either.
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| 0;
+    assert_eq!(
+        env.run(&mut s, &cmd),
+        Err(RunError::Refused(FailureCode::ProviderFailed))
+    );
 }
 
 #[test]

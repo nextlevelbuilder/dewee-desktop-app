@@ -43,6 +43,9 @@ pub enum ProviderError {
     /// The display, window or app named by the action does not exist (any more):
     /// `target_unavailable`.
     TargetGone,
+    /// A capture could not be brought within the image size limit, even as a small JPEG:
+    /// `provider_failed`. Capture only observes, so nothing happened.
+    CaptureTooLarge,
     /// The provider started the action and it failed. Whether part of it took effect is
     /// unknown, so the command's outcome is unknown until the screen is observed again.
     FailedAfterStart,
@@ -65,7 +68,7 @@ impl ProviderError {
                 FailureCode::UnsupportedEnvironment
             }
             Self::PermissionPrompt | Self::TargetGone => FailureCode::TargetUnavailable,
-            Self::FailedAfterStart => FailureCode::ProviderFailed,
+            Self::CaptureTooLarge | Self::FailedAfterStart => FailureCode::ProviderFailed,
         }
     }
 }
@@ -258,6 +261,34 @@ pub trait DesktopProvider {
         points: &[OsPoint],
     ) -> Result<ActionOutput, ProviderError>;
 
+    /// Captures again, for a capture whose image was empty or over
+    /// [`dewee_device_protocol::MAX_CAPTURE_IMAGE_BYTES`]: the same target and region of
+    /// `action` (a [`DesktopAction::Capture`]), as JPEG at `quality` (1 to 100), at most
+    /// `max_width` pixels wide. Capture only observes, so trying again has no effect.
+    ///
+    /// The default captures again as JPEG at `max_width` and ignores `quality`.
+    fn recapture(
+        &mut self,
+        action: &DesktopAction,
+        max_width: u32,
+        quality: u8,
+    ) -> Result<Frame, ProviderError> {
+        let _ = quality;
+        let DesktopAction::Capture { target, region, .. } = action else {
+            return Err(ProviderError::UnsupportedAction);
+        };
+        let jpeg = DesktopAction::Capture {
+            target: target.clone(),
+            region: *region,
+            max_width: Some(max_width),
+            format: ImageFormat::Jpeg,
+        };
+        match self.perform(&jpeg, &[])? {
+            ActionOutput::Frame(frame) => Ok(frame),
+            _ => Err(ProviderError::FailedAfterStart),
+        }
+    }
+
     /// Releases every key and button the provider may hold. Safe to call at any time and
     /// more than once.
     fn release_all(&mut self);
@@ -304,6 +335,9 @@ mod tests {
             assert_eq!(err.code(), code, "{err:?}");
             assert_eq!(err.effect_possible(), code == F::ProviderFailed);
         }
+        let too_large = ProviderError::CaptureTooLarge;
+        assert_eq!(too_large.code(), F::ProviderFailed);
+        assert!(!too_large.effect_possible());
     }
 
     #[test]
