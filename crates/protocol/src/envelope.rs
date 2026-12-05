@@ -2,8 +2,8 @@
 
 use crate::failure::FailureCode;
 use crate::ids::{
-    ActionName, AgentId, CommandId, DeviceId, GrantId, PrincipalId, ResourceRef, SessionId,
-    TargetId, TenantId, TraceId,
+    ActionName, AgentId, ApprovalId, CommandId, DeviceId, GrantId, PrincipalId, ResourceRef,
+    SessionId, TargetId, TenantId, TraceId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -105,6 +105,21 @@ pub struct CommandEnvelope {
     pub issued_at_ms: u64,
     /// After this instant (Unix milliseconds) the command must not start.
     pub deadline_ms: u64,
+    /// Present when a person approved this command: binds the approval to the exact args.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<CommandApproval>,
+}
+
+/// The approval a command carries. `params_digest` is [`crate::params_digest`] of the args
+/// the person approved, computed by the Gateway; the broker recomputes it from the args it
+/// is about to execute and refuses a mismatch with `approval_mismatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandApproval {
+    /// The approval.
+    pub approval_id: ApprovalId,
+    /// 64 lowercase hex characters.
+    pub params_digest: String,
 }
 
 /// The wire shape before validation. Every way of deserializing a [`CommandEnvelope`]
@@ -132,6 +147,8 @@ struct RawCommand {
     lease_generation: u64,
     issued_at_ms: u64,
     deadline_ms: u64,
+    #[serde(default)]
+    approval: Option<CommandApproval>,
 }
 
 impl TryFrom<RawCommand> for CommandEnvelope {
@@ -157,6 +174,7 @@ impl TryFrom<RawCommand> for CommandEnvelope {
             lease_generation: r.lease_generation,
             issued_at_ms: r.issued_at_ms,
             deadline_ms: r.deadline_ms,
+            approval: r.approval,
         };
         cmd.check()?;
         Ok(cmd)
@@ -174,9 +192,33 @@ impl CommandEnvelope {
             });
         }
         match self.deadline_ms.checked_sub(self.issued_at_ms) {
-            Some(w) if w > 0 && w <= MAX_DEADLINE_WINDOW_MS => Ok(()),
-            Some(0) | None => Err(ProtocolError::invalid("deadline not after issue time")),
-            Some(_) => Err(ProtocolError::invalid("deadline window too long")),
+            Some(w) if w > 0 && w <= MAX_DEADLINE_WINDOW_MS => {}
+            Some(0) | None => return Err(ProtocolError::invalid("deadline not after issue time")),
+            Some(_) => return Err(ProtocolError::invalid("deadline window too long")),
+        }
+        if let Some(a) = &self.approval {
+            let hex = a.params_digest.len() == 64
+                && a.params_digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if !hex {
+                return Err(ProtocolError::invalid(
+                    "approval digest not 64 lowercase hex",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Recomputes the parameters digest of `args` and compares it with the approval's.
+    /// A command without an approval passes; whether it needed one is policy, not this
+    /// check. Run it at the effect.
+    pub fn verify_approval(&self) -> Result<(), FailureCode> {
+        match &self.approval {
+            Some(a) if a.params_digest != crate::params_digest(&self.args) => {
+                Err(FailureCode::ApprovalMismatch)
+            }
+            _ => Ok(()),
         }
     }
 

@@ -84,6 +84,10 @@
       "sha256": "caea13caf4a8c799e4c644a745bb90e70621a5ac6ce2178c7a6e8e549ec9d6a8"
     },
     {
+      "file": "device.result.failed.approval_mismatch.json",
+      "sha256": "4a600026073c3ed80a26214aed226c5a69a3eb48895734035c09b0bb2e7c2f81"
+    },
+    {
       "file": "device.result.failed.os_permission_missing.json",
       "sha256": "b5fe140eeb0acb5879e98ace3568c97fc780124243eadf21536bf78e579a0f4e"
     },
@@ -100,6 +104,14 @@
       "sha256": "e1587f24ba4dbc89ab2ecc6e90e211e12923c8aad6c343b798bb05779988e7fe"
     },
     {
+      "file": "digest.params.keyboard.type.json",
+      "sha256": "6b23769f9da46cfe575fba67550e6bfcefddd0d65f724adf59d8d8339be69b59"
+    },
+    {
+      "file": "digest.params.pointer.drag.json",
+      "sha256": "e53186313e25591d70ebbc9def5adb38a0247246ddea76beaeb2a00e3579a949"
+    },
+    {
       "file": "event.computer.command.cancel.json",
       "sha256": "9c9b537487c138bb5f125116b1fdc81b84862f9546e219cb1756d20a8b1343ac"
     },
@@ -113,7 +125,7 @@
     },
     {
       "file": "failure-codes.json",
-      "sha256": "90b3645e0a1f7188bfe016eb6d672b73caf4da7a8b029dd6b0e5c88918b58f71"
+      "sha256": "590301d35db7bc762428e7dc2f18439cf7ec8f21cec03a801c412e094e65f7da"
     },
     {
       "file": "invalid.command.control_action_under_observe.expect.json",
@@ -162,6 +174,14 @@
     {
       "file": "invalid.request.computer.grant.create.clipboard_mixed.json",
       "sha256": "5bc4df4a15180aaeea8f6c5c6864246e11d10d9fee59d5a25c5d4f12c2db673b"
+    },
+    {
+      "file": "refused.command.approval_mismatch.expect.json",
+      "sha256": "33b3f60a7f138c6022152f405d271dcd45709d2a7c70b87b2904260fd0259f8b"
+    },
+    {
+      "file": "refused.command.approval_mismatch.json",
+      "sha256": "e63d825c2065b2cfd9726480652878a19d38783ce3d5649ef69c4dcac09cfa24"
     },
     {
       "file": "refused.command.target_outside_resource.expect.json",

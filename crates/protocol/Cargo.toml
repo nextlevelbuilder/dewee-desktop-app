@@ -9,9 +9,10 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
-
-[dev-dependencies]
+# Exact float parsing, so the canonical parameters digest of a decimal number matches
+# other JSON parsers bit for bit.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# The parameters digest (contract v1). Pure computation.
 sha2 = "0.10"
 
 [lints]

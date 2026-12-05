@@ -239,7 +239,7 @@ impl fmt::Display for GrantError {
 impl std::error::Error for GrantError {}
 
 /// The grants this broker holds, their revocations, the lease table, and the stop lanes:
-/// one for the device, and one per session and per agent that holds a grant.
+/// one for the device, and one per session, per agent and per resource that holds a grant.
 ///
 /// Revocation is permanent for the id: a revoked grant cannot be inserted again. Fencing a
 /// resource makes every grant issued under an earlier generation stale. A side effect runs

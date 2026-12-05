@@ -3,7 +3,7 @@
 //! that capture was taken.
 
 use crate::action::{CaptureId, DisplayId, PixelPoint};
-use dewee_device_protocol::FailureCode;
+use dewee_device_protocol::{FailureCode, ResourceRef};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -67,6 +67,8 @@ impl CaptureTransform {
 #[derive(Debug)]
 struct Entry {
     id: CaptureId,
+    /// The granted resource the capture was taken under.
+    resource: ResourceRef,
     transform: CaptureTransform,
     taken_at_ms: u64,
     display_generation: u64,
@@ -80,22 +82,26 @@ pub enum MapError {
     Stale,
     /// A point lies outside the capture's image.
     OutsideImage,
+    /// The capture was taken under a different resource than the one the command acts on.
+    OtherResource,
 }
 
 impl MapError {
-    /// The contract failure code: `capture_stale`, or `invalid_command` for a point
-    /// outside a live capture.
+    /// The contract failure code: `capture_stale`, `invalid_command` for a point outside
+    /// a live capture, or `wrong_resource` for a capture of another resource.
     pub fn code(self) -> FailureCode {
         match self {
             Self::Stale => FailureCode::CaptureStale,
             Self::OutsideImage => FailureCode::InvalidCommand,
+            Self::OtherResource => FailureCode::WrongResource,
         }
     }
 }
 
-/// The captures a session has taken, with the transform, time and display-configuration
-/// generation of each. A capture's coordinates are usable only while it is younger than
-/// [`CAPTURE_TTL_MS`] and the display configuration has not changed since it was taken.
+/// The captures a session has taken, with the resource, transform, time and
+/// display-configuration generation of each. A capture's coordinates are usable only by a
+/// command on the resource it was taken under, while it is younger than [`CAPTURE_TTL_MS`]
+/// and the display configuration has not changed since it was taken.
 #[derive(Debug, Default)]
 pub struct CaptureRegistry {
     entries: VecDeque<Entry>,
@@ -107,11 +113,12 @@ impl CaptureRegistry {
         Self::default()
     }
 
-    /// Records a capture taken at `taken_at_ms` under `display_generation`, and returns
-    /// its new id. Expired captures are forgotten, and the oldest one when the registry is
-    /// full.
+    /// Records a capture of `resource` taken at `taken_at_ms` under `display_generation`,
+    /// and returns its new id. Expired captures are forgotten, and the oldest one when the
+    /// registry is full.
     pub fn record(
         &mut self,
+        resource: ResourceRef,
         transform: CaptureTransform,
         taken_at_ms: u64,
         display_generation: u64,
@@ -127,6 +134,7 @@ impl CaptureRegistry {
             .expect("a generated capture id is short printable ASCII");
         self.entries.push_back(Entry {
             id: id.clone(),
+            resource,
             transform,
             taken_at_ms,
             display_generation,
@@ -134,11 +142,12 @@ impl CaptureRegistry {
         id
     }
 
-    /// Maps `points` of capture `id` to OS coordinates at `now_ms`, under the current
-    /// `display_generation`.
+    /// Maps `points` of capture `id` to OS coordinates for a command on `resource` at
+    /// `now_ms`, under the current `display_generation`.
     pub fn map(
         &self,
         id: &CaptureId,
+        resource: &ResourceRef,
         points: &[PixelPoint],
         now_ms: u64,
         display_generation: u64,
@@ -152,6 +161,9 @@ impl CaptureRegistry {
             || e.display_generation != display_generation
         {
             return Err(MapError::Stale);
+        }
+        if &e.resource != resource {
+            return Err(MapError::OtherResource);
         }
         points
             .iter()
@@ -187,6 +199,10 @@ mod tests {
         }
     }
 
+    fn res() -> ResourceRef {
+        ResourceRef::new("desktop:dev-1").unwrap()
+    }
+
     fn at(x: i64, y: i64) -> PixelPoint {
         PixelPoint { x, y }
     }
@@ -198,13 +214,13 @@ mod tests {
         now: u64,
         gen: u64,
     ) -> Result<OsPoint, MapError> {
-        r.map(id, &[p], now, gen).map(|v| v[0])
+        r.map(id, &res(), &[p], now, gen).map(|v| v[0])
     }
 
     #[test]
     fn hidpi_pixels_map_to_points() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0);
+        let id = r.record(res(), transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0);
         assert_eq!(
             one(&r, &id, at(200, 100), T0, 0),
             Ok(OsPoint { x: 100.0, y: 50.0 })
@@ -221,8 +237,13 @@ mod tests {
     #[test]
     fn each_capture_maps_on_its_own_display() {
         let mut r = CaptureRegistry::new();
-        let main = r.record(transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0);
-        let side = r.record(transform("2", 1440.0, -200.0, 1.0, 2560, 1440), T0, 0);
+        let main = r.record(res(), transform("1", 0.0, 0.0, 2.0, 2880, 1800), T0, 0);
+        let side = r.record(
+            res(),
+            transform("2", 1440.0, -200.0, 1.0, 2560, 1440),
+            T0,
+            0,
+        );
         assert_ne!(main, side);
         assert_eq!(
             one(&r, &main, at(10, 10), T0, 0),
@@ -241,7 +262,7 @@ mod tests {
     fn a_region_capture_is_offset_and_a_downscaled_one_is_scaled() {
         let mut r = CaptureRegistry::new();
         // Region (200, 120) of a 2x display at the origin: its pixel 0 is point (100, 60).
-        let zoom = r.record(transform("1", 100.0, 60.0, 2.0, 400, 300), T0, 0);
+        let zoom = r.record(res(), transform("1", 100.0, 60.0, 2.0, 400, 300), T0, 0);
         assert_eq!(
             one(&r, &zoom, at(0, 0), T0, 0),
             Ok(OsPoint { x: 100.0, y: 60.0 })
@@ -251,7 +272,7 @@ mod tests {
             Err(MapError::OutsideImage)
         );
         // A 2880-pixel display captured at most 1440 wide: one pixel per point.
-        let small = r.record(transform("1", 0.0, 0.0, 1.0, 1440, 900), T0, 0);
+        let small = r.record(res(), transform("1", 0.0, 0.0, 1.0, 1440, 900), T0, 0);
         assert_eq!(
             one(&r, &small, at(100, 100), T0, 0),
             Ok(OsPoint { x: 100.0, y: 100.0 })
@@ -261,7 +282,7 @@ mod tests {
     #[test]
     fn a_capture_expires_after_120_seconds() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
         assert!(one(&r, &id, at(1, 1), T0 + CAPTURE_TTL_MS, 0).is_ok());
         assert_eq!(
             one(&r, &id, at(1, 1), T0 + CAPTURE_TTL_MS + 1, 0),
@@ -272,9 +293,22 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_maps_only_for_the_resource_it_was_taken_under() {
+        let mut r = CaptureRegistry::new();
+        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let app = ResourceRef::new("app:com.example.other").unwrap();
+        assert_eq!(
+            r.map(&id, &app, &[at(1, 1)], T0, 0),
+            Err(MapError::OtherResource)
+        );
+        assert_eq!(MapError::OtherResource.code(), FailureCode::WrongResource);
+        assert!(one(&r, &id, at(1, 1), T0, 0).is_ok());
+    }
+
+    #[test]
     fn a_display_change_makes_earlier_captures_stale() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 4);
+        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 4);
         assert!(one(&r, &id, at(1, 1), T0, 4).is_ok());
         assert_eq!(one(&r, &id, at(1, 1), T0, 5), Err(MapError::Stale));
     }
@@ -289,13 +323,13 @@ mod tests {
     #[test]
     fn every_point_of_a_drag_must_lie_in_the_image() {
         let mut r = CaptureRegistry::new();
-        let id = r.record(transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let id = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
         assert_eq!(
-            r.map(&id, &[at(1, 1), at(10, 1)], T0, 0),
+            r.map(&id, &res(), &[at(1, 1), at(10, 1)], T0, 0),
             Err(MapError::OutsideImage)
         );
         assert_eq!(
-            r.map(&id, &[at(1, 1), at(-1, 1)], T0, 0),
+            r.map(&id, &res(), &[at(1, 1), at(-1, 1)], T0, 0),
             Err(MapError::OutsideImage)
         );
     }
@@ -303,13 +337,14 @@ mod tests {
     #[test]
     fn the_registry_is_bounded_and_forgets_expired_captures() {
         let mut r = CaptureRegistry::new();
-        let first = r.record(transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+        let first = r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
         for _ in 0..MAX_CAPTURES {
-            r.record(transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
+            r.record(res(), transform("1", 0.0, 0.0, 1.0, 10, 10), T0, 0);
         }
         assert_eq!(r.len(), MAX_CAPTURES);
         assert_eq!(one(&r, &first, at(1, 1), T0, 0), Err(MapError::Stale));
         r.record(
+            res(),
             transform("1", 0.0, 0.0, 1.0, 10, 10),
             T0 + CAPTURE_TTL_MS + 1,
             0,

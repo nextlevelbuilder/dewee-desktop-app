@@ -1,0 +1,12 @@
+{
+  "fixture": "refused.command.approval_mismatch.json",
+  "code": "approval_mismatch",
+  "refused_at": "execute",
+  "given": {
+    "approved_args": {
+      "text": "Xin chào"
+    },
+    "approved_params_digest": "2307f0414187e93f824b58f7e33109d6dde419f156d2dbe8e96a5931f1fbbac2",
+    "computed_params_digest": "5a627fa774160477640275b1b1a0032100a9d84078956a337acfa5c39cebca6b"
+  }
+}

@@ -14,6 +14,11 @@ use dewee_device_protocol::{parse_command, Access, CommandEnvelope, FailureCode,
 ///
 /// An observe action under control access passes here: a control grant also covers the
 /// observe actions it lists, and the grant check decides.
+///
+/// Run it before [`ReceiptLedger::issue`], as [`parse_desktop_command`] does, so a command
+/// the action table refuses is reported with its own code and never takes a receipt.
+///
+/// [`ReceiptLedger::issue`]: dewee_device_protocol::ReceiptLedger::issue
 pub fn check_command(cmd: &CommandEnvelope) -> Result<DesktopAction, FailureCode> {
     let action =
         DesktopAction::parse(&cmd.action, &cmd.args).map_err(|_| FailureCode::InvalidCommand)?;

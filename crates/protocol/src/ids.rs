@@ -99,6 +99,10 @@ id_type!(
     CommandId
 );
 id_type!(
+    /// A person's approval of one command, issued by the Gateway.
+    ApprovalId
+);
+id_type!(
     /// PROPOSAL: correlates a command with its run, attempt and policy trace.
     TraceId
 );

@@ -6,13 +6,13 @@ use crate::{
     CAPTURE_TTL_MS,
 };
 use dewee_device_broker::{
-    Admission, Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError,
-    GrantStore, LaneState, Policy, PolicyLayer, Resolved, Risk, StopLane, TargetState,
-    UsedApprovals,
+    Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError, GrantStore,
+    LaneState, Policy, PolicyLayer, Resolved, Risk, TargetState, UsedApprovals,
 };
 use dewee_device_protocol::{
-    Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId, Mode,
-    Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId, PROTOCOL_VERSION,
+    params_digest, Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode,
+    GrantId, Mode, Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId,
+    PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -100,6 +100,7 @@ impl Cmd<'_> {
             lease_generation: 0,
             issued_at_ms: NOW - 10,
             deadline_ms: NOW + 30_000,
+            approval: None,
         }
     }
 }
@@ -184,7 +185,6 @@ const ALL_OBSERVE: &[&str] = &[
 struct Env {
     store: GrantStore,
     policy: Policy,
-    session: StopLane,
     used: RefCell<UsedApprovals>,
 }
 
@@ -208,7 +208,6 @@ impl Env {
         Self {
             store,
             policy: session_policy(),
-            session: StopLane::new(),
             used: RefCell::new(UsedApprovals::new()),
         }
     }
@@ -221,28 +220,18 @@ impl Env {
         policy: &Policy,
         approval: Option<&Approval>,
     ) -> Result<ActionOutput, RunError> {
-        let device = self.store.device_lane().admit()?;
-        let ts = self.session.admit()?;
-        let scoped = [(&self.session, ts)];
         let ctx = context(now, true);
         let mut used = self.used.borrow_mut();
-        s.run(
-            Admission {
-                device,
-                scoped: &scoped,
-            },
-            Request {
-                cmd,
-                ctx: &ctx,
-                store: &self.store,
-                policy,
-                approval,
-                used: &mut used,
-                gateway_risk: Risk::Low,
-                params_digest: "digest".into(),
-                within_session_grant: true,
-            },
-        )
+        s.run(Request {
+            cmd,
+            ctx: &ctx,
+            store: &self.store,
+            policy,
+            approval,
+            used: &mut used,
+            gateway_risk: Risk::Low,
+            within_session_grant: true,
+        })
     }
 
     fn run_at(
@@ -529,25 +518,17 @@ fn enablement_needs_all_three_conditions() {
     }
     // The host's context must agree too.
     let mut s = session();
-    let device = env.store.device_lane().admit().unwrap();
     let ctx = context(NOW, false);
-    let r = s.run(
-        Admission {
-            device,
-            scoped: &[],
-        },
-        Request {
-            cmd: &list,
-            ctx: &ctx,
-            store: &env.store,
-            policy: &env.policy,
-            approval: None,
-            used: &mut UsedApprovals::new(),
-            gateway_risk: Risk::Low,
-            params_digest: String::new(),
-            within_session_grant: true,
-        },
-    );
+    let r = s.run(Request {
+        cmd: &list,
+        ctx: &ctx,
+        store: &env.store,
+        policy: &env.policy,
+        approval: None,
+        used: &mut UsedApprovals::new(),
+        gateway_risk: Risk::Low,
+        within_session_grant: true,
+    });
     assert_eq!(r, Err(RunError::Refused(FailureCode::CapabilityOff)));
     assert!(s.provider().performed.is_empty());
 }
@@ -711,7 +692,7 @@ fn approval_for(cmd: &CommandEnvelope) -> Approval {
         device: cmd.device_id.clone(),
         resource: cmd.resource.clone(),
         action: cmd.action.clone(),
-        params_digest: "digest".into(),
+        params_digest: params_digest(&cmd.args),
         policy_epoch: 3,
         expires_at_ms: NOW + 60_000,
     }
@@ -829,86 +810,69 @@ fn preflight_failures_are_explained_and_nothing_runs() {
 fn a_stop_prevents_the_effect_and_releases_held_input() {
     let env = Env::new();
     let mut s = session();
-    let device = env.store.device_lane().admit().unwrap();
     env.store.device_lane().stop();
     let ctx = context(NOW, true);
-    let r = s.run(
-        Admission {
-            device,
-            scoped: &[],
-        },
-        Request {
-            cmd: &key(&["ctrl", "s"]),
-            ctx: &ctx,
-            store: &env.store,
-            policy: &env.policy,
-            approval: None,
-            used: &mut UsedApprovals::new(),
-            gateway_risk: Risk::Low,
-            params_digest: String::new(),
-            within_session_grant: true,
-        },
-    );
+    let r = s.run(Request {
+        cmd: &key(&["ctrl", "s"]),
+        ctx: &ctx,
+        store: &env.store,
+        policy: &env.policy,
+        approval: None,
+        used: &mut UsedApprovals::new(),
+        gateway_risk: Risk::Low,
+        within_session_grant: true,
+    });
     assert_eq!(r, Err(RunError::Refused(FailureCode::Stopped)));
     assert!(s.provider().performed.is_empty());
     assert_eq!(s.provider().releases, 1);
 }
 
 #[test]
-fn a_fresh_lane_cannot_stand_in_for_the_stopped_device_lane() {
-    let env = Env::new();
-    let mut s = session();
-    env.store.device_lane().stop();
-    let fresh = StopLane::new();
-    let ctx = context(NOW, true);
-    let r = s.run(
-        Admission {
-            device: fresh.admit().unwrap(),
-            scoped: &[],
-        },
-        Request {
-            cmd: &key(&["ctrl", "s"]),
-            ctx: &ctx,
-            store: &env.store,
-            policy: &env.policy,
-            approval: None,
-            used: &mut UsedApprovals::new(),
-            gateway_risk: Risk::Low,
-            params_digest: String::new(),
-            within_session_grant: true,
-        },
-    );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::Stopped)));
-    assert!(s.provider().performed.is_empty());
+fn a_session_agent_or_resource_stop_also_prevents_the_effect() {
+    let cmd = key(&["ctrl", "s"]);
+    let lanes: [fn(&GrantStore, &CommandEnvelope); 3] = [
+        |st, c| st.session_lane(&c.session_id).unwrap().stop(),
+        |st, c| st.agent_lane(&c.agent_id).unwrap().stop(),
+        |st, c| st.resource_lane(&c.resource).unwrap().stop(),
+    ];
+    for stop in lanes {
+        let env = Env::new();
+        let mut s = session();
+        stop(&env.store, &cmd);
+        assert_eq!(
+            env.run(&mut s, &cmd),
+            Err(RunError::Refused(FailureCode::Stopped))
+        );
+        assert!(s.provider().performed.is_empty());
+        assert_eq!(s.provider().releases, 1);
+        // The device lane and the other lanes are untouched; this lane stays stopped.
+        assert_eq!(env.store.device_lane().state(), LaneState::Running);
+        assert_eq!(
+            env.run(&mut s, &cmd),
+            Err(RunError::Refused(FailureCode::Stopped))
+        );
+    }
 }
 
 #[test]
-fn a_session_stop_also_prevents_the_effect() {
+fn an_approval_binds_to_the_exact_args() {
     let env = Env::new();
     let mut s = session();
-    let device = env.store.device_lane().admit().unwrap();
-    let ts = env.session.admit().unwrap();
-    env.session.stop();
-    let ctx = context(NOW, true);
-    let scoped = [(&env.session, ts)];
-    let r = s.run(
-        Admission {
-            device,
-            scoped: &scoped,
-        },
-        Request {
-            cmd: &key(&["ctrl", "s"]),
-            ctx: &ctx,
-            store: &env.store,
-            policy: &env.policy,
-            approval: None,
-            used: &mut UsedApprovals::new(),
-            gateway_risk: Risk::Low,
-            params_digest: String::new(),
-            within_session_grant: true,
-        },
-    );
-    assert_eq!(r, Err(RunError::Refused(FailureCode::Stopped)));
+    let read = command("g-clip", observe(), "clipboard.read", json!({}));
+    // An approval for other args is refused by policy before any effect.
+    let mut other = approval_for(&read);
+    other.params_digest = params_digest(&serde_json::Map::from_iter([("x".to_string(), json!(1))]));
+    let r = env.run_with(&mut s, &read, NOW, &adaptive_policy(), Some(&other));
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ApprovalRequired)));
+    assert!(s.provider().performed.is_empty());
+    // A command carrying an approval digest for other args is refused at the effect.
+    let mut carried = read.clone();
+    carried.approval = Some(dewee_device_protocol::CommandApproval {
+        approval_id: dewee_device_protocol::ApprovalId::new("appr-1").unwrap(),
+        params_digest: other.params_digest.clone(),
+    });
+    let r = env.run(&mut s, &carried);
+    assert_eq!(r, Err(RunError::Refused(FailureCode::ApprovalMismatch)));
     assert!(s.provider().performed.is_empty());
 }
 
@@ -1054,7 +1018,6 @@ fn the_target_is_resolved_by_the_provider_not_taken_from_the_context() {
     s.provider_mut_for_tests()
         .windows
         .retain(|w| w.id.as_str() != "fixture-1");
-    let device = env.store.device_lane().admit().unwrap();
     let mut ctx = context(NOW, true);
     ctx.target = TargetState {
         target_id: cmd.target_id.clone(),
@@ -1062,23 +1025,16 @@ fn the_target_is_resolved_by_the_provider_not_taken_from_the_context() {
             app_id: "dev.dewee.fixture".into(),
         },
     };
-    let r = s.run(
-        Admission {
-            device,
-            scoped: &[],
-        },
-        Request {
-            cmd: &cmd,
-            ctx: &ctx,
-            store: &env.store,
-            policy: &env.policy,
-            approval: None,
-            used: &mut UsedApprovals::new(),
-            gateway_risk: Risk::Low,
-            params_digest: String::new(),
-            within_session_grant: true,
-        },
-    );
+    let r = s.run(Request {
+        cmd: &cmd,
+        ctx: &ctx,
+        store: &env.store,
+        policy: &env.policy,
+        approval: None,
+        used: &mut UsedApprovals::new(),
+        gateway_risk: Risk::Low,
+        within_session_grant: true,
+    });
     assert_eq!(r, Err(RunError::Refused(FailureCode::WrongResource)));
     assert!(s.provider().performed.is_empty());
 }
@@ -1297,4 +1253,21 @@ impl ControlSession<FakeProvider> {
     fn provider_mut_for_tests(&mut self) -> &mut FakeProvider {
         self.provider.get_mut()
     }
+}
+
+#[test]
+fn a_capture_of_the_desktop_cannot_aim_a_click_granted_on_one_app() {
+    let env = Env::new();
+    let mut s = session();
+    let desktop = env.capture(&mut s, "main");
+    let click = on_app(
+        "window:fixture-1",
+        "pointer.click",
+        json!({"capture_id": desktop.as_str(), "x": 2, "y": 2, "button": "left", "count": 1}),
+    );
+    assert_eq!(
+        env.run(&mut s, &click),
+        Err(RunError::Refused(FailureCode::WrongResource))
+    );
+    assert_eq!(s.provider().performed, ["screen.capture"]);
 }

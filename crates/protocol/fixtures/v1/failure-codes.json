@@ -33,6 +33,7 @@
     "unsupported_environment",
     "capture_stale",
     "taken_over",
-    "device_offline"
+    "device_offline",
+    "approval_mismatch"
   ]
 }

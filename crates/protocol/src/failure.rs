@@ -26,7 +26,8 @@ pub enum FailureCode {
     CapabilityOff,
     /// The local stop lane is stopped; nothing more dispatches in this session.
     Stopped,
-    /// The local stop lane is paused; nothing dispatches until resumed with fresh authority.
+    /// The local stop lane is paused; nothing dispatches until it is resumed and the command
+    /// is admitted and checked again.
     Paused,
     /// No grant with this id is held.
     GrantUnknown,
@@ -78,6 +79,8 @@ pub enum FailureCode {
     TakenOver,
     /// Gateway side only: no attached socket for the device.
     DeviceOffline,
+    /// The command's args do not hash to the parameters digest of its approval.
+    ApprovalMismatch,
 }
 
 impl FailureCode {
@@ -114,6 +117,7 @@ impl FailureCode {
         Self::CaptureStale,
         Self::TakenOver,
         Self::DeviceOffline,
+        Self::ApprovalMismatch,
     ];
 
     /// The wire name.
@@ -150,6 +154,7 @@ impl FailureCode {
             Self::CaptureStale => "capture_stale",
             Self::TakenOver => "taken_over",
             Self::DeviceOffline => "device_offline",
+            Self::ApprovalMismatch => "approval_mismatch",
         }
     }
 
@@ -208,6 +213,7 @@ mod tests {
                 "capture_stale",
                 "taken_over",
                 "device_offline",
+                "approval_mismatch",
             ]
         );
     }

@@ -5,10 +5,10 @@ use crate::capture::CaptureRegistry;
 use crate::command::check_command;
 use crate::provider::{ActionOutput, DesktopProvider, ProviderError};
 use dewee_device_broker::{
-    decide, execute_guarded, Admission, Approval, AuthorityContext, GrantStore, Policy,
-    PolicyRequest, ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
+    decide, execute_guarded, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
+    ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
 };
-use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
+use dewee_device_protocol::{params_digest, CommandEnvelope, FailureCode, TargetId};
 use std::cell::{Ref, RefCell};
 
 /// The three conditions that must all hold before any provider is used. The host derives
@@ -47,14 +47,13 @@ pub struct Request<'a> {
     pub store: &'a GrantStore,
     /// The effective policy the Gateway sent.
     pub policy: &'a Policy,
-    /// A trusted human approval for this exact command, if any.
+    /// A trusted human approval for this exact command, if any. It binds to the digest of
+    /// the command's own `args`, which the session computes.
     pub approval: Option<&'a Approval>,
     /// The approvals already used on this device; a valid approval is used up here.
     pub used: &'a mut UsedApprovals,
     /// The Gateway's verified risk classification for this request.
     pub gateway_risk: Risk,
-    /// Digest of the exact parameters an approval binds to.
-    pub params_digest: String,
     /// True when an approved session grant covers this exact resource and action.
     pub within_session_grant: bool,
 }
@@ -96,13 +95,15 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
 /// One control session over one provider.
 ///
 /// [`ControlSession::run`] is the only way to reach the provider. In order, it checks:
-/// enablement; the action table and the command's mode (a control action needs control
+/// that the device lane and the command's session, agent and resource lanes are running
+/// (admitting the command on them); enablement; the action table and the command's mode (a control action needs control
 /// access in the foreground); that the provider supports the action; takeover; the
 /// provider's preflight (permissions, lock screen, secure input, permission prompts); that
 /// a pointer action's capture is live and its points lie in it; local policy with the
-/// stricter of the Gateway's risk and the local floor; and then, immediately before the
-/// effect, the stop lanes, the full grant recheck and the target resolving inside the
-/// granted resource. Held input is released after every action, on every stop, pause,
+/// stricter of the Gateway's risk and the local floor, over the digest of the command's
+/// `args`; and then, immediately before the effect, the stop lanes again, that policy's
+/// pass and any approval are for these exact `args`, the full grant recheck and the target
+/// resolving inside the granted resource. Held input is released after every action, on every stop, pause,
 /// takeover and uncertain failure, when enablement turns off, and when the session is
 /// dropped.
 pub struct ControlSession<P: DesktopProvider> {
@@ -149,14 +150,11 @@ impl<P: DesktopProvider> ControlSession<P> {
         self.provider.get_mut().release_all();
     }
 
-    /// Runs one command admitted with `admission`, whose device ticket comes from
-    /// [`GrantStore::device_lane`] of `req.store`.
-    pub fn run(
-        &mut self,
-        admission: Admission<'_>,
-        req: Request<'_>,
-    ) -> Result<ActionOutput, RunError> {
-        let result = self.run_inner(admission, req);
+    /// Runs one command. It is admitted on the device lane and on its session, agent and
+    /// resource lanes of `req.store` before anything else, and those lanes are checked again
+    /// immediately before the effect.
+    pub fn run(&mut self, req: Request<'_>) -> Result<ActionOutput, RunError> {
+        let result = self.run_inner(req);
         if matches!(
             result,
             Err(RunError::OutcomeUnknown)
@@ -169,11 +167,7 @@ impl<P: DesktopProvider> ControlSession<P> {
         result
     }
 
-    fn run_inner(
-        &mut self,
-        admission: Admission<'_>,
-        req: Request<'_>,
-    ) -> Result<ActionOutput, RunError> {
+    fn run_inner(&mut self, req: Request<'_>) -> Result<ActionOutput, RunError> {
         let Request {
             cmd,
             ctx,
@@ -182,10 +176,11 @@ impl<P: DesktopProvider> ControlSession<P> {
             approval,
             used,
             gateway_risk,
-            params_digest,
             within_session_grant,
         } = req;
         let now = ctx.now_ms;
+        // Lanes first, so a stop is reported before anything else.
+        let admission = store.admit(cmd)?;
         if !self.enablement.allows() || !ctx.capability_enabled {
             return Err(FailureCode::CapabilityOff.into());
         }
@@ -203,7 +198,7 @@ impl<P: DesktopProvider> ControlSession<P> {
         let points = match action.capture_points() {
             Some((id, pixels)) => self
                 .captures
-                .map(id, &pixels, now, generation)
+                .map(id, &cmd.resource, &pixels, now, generation)
                 .map_err(|e| RunError::Refused(e.code()))?,
             None => Vec::new(),
         };
@@ -217,7 +212,7 @@ impl<P: DesktopProvider> ControlSession<P> {
                 resource: cmd.resource.clone(),
                 action: cmd.action.clone(),
                 risk: combine_risk(gateway_risk, action.risk_floor()),
-                params_digest,
+                params_digest: params_digest(&cmd.args),
                 within_session_grant,
             },
             approval,
@@ -243,9 +238,12 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
         match (&action, output) {
             (DesktopAction::Capture { .. }, ActionOutput::Frame(frame)) => {
-                let capture_id = self
-                    .captures
-                    .record(frame.transform.clone(), now, generation);
+                let capture_id = self.captures.record(
+                    cmd.resource.clone(),
+                    frame.transform.clone(),
+                    now,
+                    generation,
+                );
                 Ok(ActionOutput::Capture { capture_id, frame })
             }
             // A capture must come back as a frame. Anything else is a provider fault after
