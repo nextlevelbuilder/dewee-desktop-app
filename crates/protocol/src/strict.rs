@@ -9,7 +9,9 @@
 //! An internally tagged or untagged enum derived by serde buffers its content past this
 //! wrapper and then accepts a struct in array form, so no type read through here derives
 //! one. The protocol's tagged messages implement `Deserialize` themselves: they read a JSON
-//! object, split off the tag and read the rest through [`from_value`].
+//! object, split off the tag and read the rest through [`from_value`]. A test
+//! (`tests/serde_attributes.rs`) parses every source file of these crates and refuses any
+//! `serde` attribute that buffers: `tag`, `untagged`, `flatten`, `content` or `other`.
 
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess,
@@ -365,54 +367,6 @@ mod tests {
         assert!(from_value::<Kind>(json!({"Moved": [{"x": 1, "y": 2}]})).is_err());
         assert!(from_value::<Kind>(json!({"Moved": {"to": [1, 2]}})).is_err());
         assert!(from_value::<Kind>(json!({"Wrapped": [1, 2]})).is_err());
-    }
-
-    /// Every `.rs` file under `dir`.
-    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                if path.file_name().is_some_and(|n| n != "target") {
-                    sources(&path, out);
-                }
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(path);
-            }
-        }
-    }
-
-    #[test]
-    fn no_type_in_these_crates_derives_a_buffering_deserialize() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut files = Vec::new();
-        for krate in ["protocol", "device-broker", "desktop-control"] {
-            sources(&crates.join(krate), &mut files);
-        }
-        assert!(!files.is_empty());
-        let buffering = [
-            "serde(tag",
-            "serde(untagged",
-            "serde(flatten",
-            "serde(content",
-        ];
-        for file in files {
-            let text = std::fs::read_to_string(&file).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            for (i, line) in lines.iter().enumerate() {
-                if !buffering.iter().any(|b| line.contains(b)) || line.contains("buffering") {
-                    continue;
-                }
-                // The attributes above it, up to the item, name its derives.
-                let derives = lines[..i]
-                    .iter()
-                    .rev()
-                    .take_while(|l| {
-                        l.trim_start().starts_with("#[") || l.trim_start().starts_with("///")
-                    })
-                    .any(|l| l.contains("derive(") && l.contains("Deserialize"));
-                assert!(!derives, "{}:{} derives Deserialize", file.display(), i + 1);
-            }
-        }
     }
 
     #[test]
