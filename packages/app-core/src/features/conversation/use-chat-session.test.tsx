@@ -54,7 +54,7 @@ function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionSt
         platform: "web",
         demo: false,
         transport,
-        capabilities: createCapabilities({ chat: "live" }),
+        capabilities: createCapabilities({ chat: "live", "run-status": "live" }),
         preferences: createPreferences(memoryStorage(), "en"),
         openExternal: () => {},
       }}

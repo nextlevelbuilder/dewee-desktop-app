@@ -423,6 +423,7 @@ describe("desktop session", () => {
     ["agents", "client_agents", (relay, signal) => relay.agents("ws_acme", { signal })],
     ["sessions", "client_sessions", (relay, signal) => relay.sessions({ workspaceId: "ws_acme" }, { signal })],
     ["history", "client_history", (relay, signal) => relay.history({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
+    ["run status", "client_run_status", (relay, signal) => relay.runStatus({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -804,6 +805,43 @@ describe("desktop chat over the relay", () => {
     await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     await vi.waitFor(() => expect(host.capabilityReads).toHaveLength(2));
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("forbidden"));
+  });
+
+  it("reads a conversation's run status through the host once the server reports the entry", async () => {
+    const key = "agent:super-agent:app:direct:u_1-1";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on", children: { run_status: { state: "on" } } } } }),
+      client_run_status: (args) => {
+        const sessionKey = (args?.request as { sessionKey?: string } | undefined)?.sessionKey;
+        if (sessionKey === key) return { running: true, run_id: "r1" };
+        const relay_code = sessionKey === "old" ? "unsupported" : "not_found";
+        return Promise.reject({ code: "NOT_FOUND", message: "No", details: { relay_code, status: 404 } });
+      },
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("run-status")).toBe("live"));
+    const signal = new AbortController().signal;
+    await expect(transport.request("chat.session.status", { agentId: "lan-bot", sessionKey: key }, { signal })).resolves.toEqual({
+      running: true,
+      run_id: "r1",
+    });
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_run_status",
+      args: { request: { workspaceId: "ws_acme", sessionKey: key }, requestId: expect.any(String) },
+    });
+    for (const [sessionKey, relay_code] of [
+      ["old", "unsupported"],
+      ["gone", "not_found"],
+    ])
+      await expect(transport.request("chat.session.status", { sessionKey }, { signal })).rejects.toMatchObject({
+        details: { relay_code },
+      });
+    // A key that could name another path never reaches the host.
+    const before = host.calls.length;
+    for (const sessionKey of ["a/b", "..", ""])
+      await expect(transport.request("chat.session.status", { sessionKey }, { signal })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
   });
 
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {

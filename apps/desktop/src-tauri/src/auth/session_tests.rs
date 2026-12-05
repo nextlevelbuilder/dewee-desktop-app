@@ -24,9 +24,10 @@ use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
-    first_open, map_api_error, unless_cancelled, AccountView, AuthError, AuthFailure, ClientError,
-    Host, ManagedServerView, SessionManager, SessionSnapshot, SessionView, SessionsRequest,
-    SignedOutNotice, StreamRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, AuthError, AuthFailure,
+    ClientError, HistoryRequest, Host, ManagedServerView, RunStatusRequest, SessionManager,
+    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, NO_ANSWER,
+    SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -959,6 +960,155 @@ async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_accoun
         off.details,
         Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_run_status_read_names_one_session_by_its_encoded_key() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let ask = |key: &str| RunStatusRequest {
+        workspace_id: "ws_acme".into(),
+        session_key: key.into(),
+    };
+    let key = "agent:super-agent:app:direct:u_1-1";
+    let idle = h.manager.run_status(&ask(key), None).await.unwrap();
+    assert_eq!(idle, json!({ "running": false, "run_id": null }));
+    h.server.with(|s| s.run_in_progress = true);
+    let running = h.manager.run_status(&ask(key), None).await.unwrap();
+    assert_eq!(running, json!({ "running": true, "run_id": "run_1" }));
+    let encoded =
+        "/api/client/v1/workspaces/ws_acme/sessions/agent%3Asuper-agent%3Aapp%3Adirect%3Au_1-1/status";
+    let reads = h
+        .server
+        .with(|s| s.calls.iter().filter(|(route, _)| route == encoded).count());
+    assert_eq!(reads, 2);
+    // The server's 404 answers keep their relay codes; the app reads both as off for that conversation.
+    let old = h.manager.run_status(&ask("old"), None).await.unwrap_err();
+    assert_eq!(
+        old.details,
+        Some(json!({ "relay_code": "unsupported", "status": 404 }))
+    );
+    let other = h
+        .manager
+        .run_status(&ask("someone-else"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        other.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    // A key that could name another path never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let long = "k".repeat(513);
+    for bad in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "a\nb",
+        "a\u{7f}b",
+        "a\u{85}b",
+        "a%",
+        "a%2",
+        "a%zz",
+        long.as_str(),
+    ] {
+        assert_eq!(
+            code(h.manager.run_status(&ask(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    let bad_workspace = RunStatusRequest {
+        workspace_id: "../x".into(),
+        session_key: key.into(),
+    };
+    assert_eq!(
+        code(h.manager.run_status(&bad_workspace, None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+    assert_eq!(
+        super::session::session_key_segment("a b~.\u{e9}").unwrap(),
+        "a%20b~.%C3%A9"
+    );
+    // A `%` that begins a valid escape is part of the key, and is itself encoded.
+    assert_eq!(
+        super::session::session_key_segment("a%41").unwrap(),
+        "a%2541"
+    );
+    assert_eq!(
+        super::session::session_key_segment("!'()*").unwrap(),
+        "%21%27%28%29%2A"
+    );
+    // Characters, not bytes, count towards the 512.
+    assert!(super::session::session_key_segment(&"\u{1F600}".repeat(512)).is_ok());
+    assert!(super::session::session_key_segment(&"\u{1F600}".repeat(513)).is_err());
+    assert_eq!(
+        super::session::session_key_segment(&"k".repeat(512)).unwrap(),
+        "k".repeat(512)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_history_and_stop_take_a_session_key_under_the_same_rule_as_the_status_read() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A key of 300 characters, longer than the old 256-byte cap, is read and stopped alike.
+    let long = "k".repeat(300);
+    let history = HistoryRequest {
+        workspace_id: "ws_acme".into(),
+        session_key: long.clone(),
+        cursor: None,
+        limit: None,
+    };
+    assert!(h.manager.history(&history, None).await.is_ok());
+    let stop = AbortRequest {
+        workspace_id: "ws_acme".into(),
+        session_key: long,
+        run_id: None,
+        agent_key: None,
+    };
+    assert!(h.manager.abort(&stop).await.is_ok());
+    for bad in ["a/b", "..", "a%zz", &"k".repeat(513)] {
+        let history = HistoryRequest {
+            workspace_id: "ws_acme".into(),
+            session_key: bad.to_string(),
+            cursor: None,
+            limit: None,
+        };
+        assert_eq!(
+            code(h.manager.history(&history, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+        let stop = AbortRequest {
+            workspace_id: "ws_acme".into(),
+            session_key: bad.to_string(),
+            run_id: None,
+            agent_key: None,
+        };
+        assert_eq!(
+            code(h.manager.abort(&stop).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+        let send = StreamRequest {
+            session_key: Some(bad.to_string()),
+            ..chat()
+        };
+        assert_eq!(
+            code(
+                h.manager
+                    .stream(&send, &mut |_| {})
+                    .await
+                    .map(|()| Value::Null)
+            ),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

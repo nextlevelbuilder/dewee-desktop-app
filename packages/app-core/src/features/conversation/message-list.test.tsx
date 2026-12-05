@@ -327,3 +327,32 @@ describe("density", () => {
     expect(rule).not.toMatch(/gap:\s*\d/);
   });
 });
+
+describe("a run this page did not start", () => {
+  afterEach(cleanup);
+
+  it("says the agent is still answering, not thinking, until its text arrives", () => {
+    const run = { runId: "r1", status: "running" as const, text: "", thinking: false, tools: [], resumed: true };
+    const props = {
+      messages: [],
+      agentName: "Lan",
+      names: [],
+      handlers: {},
+      onRetryRun: () => {},
+      onDismissRun: () => {},
+      label: "Conversation",
+    };
+    const view = render(
+      <RuntimeProvider runtime={runtime}>
+        <MessageList {...props} run={run} />
+      </RuntimeProvider>,
+    );
+    expect(screen.getByText("Lan is still answering. The answer appears here when it is done.")).toBeTruthy();
+    view.rerender(
+      <RuntimeProvider runtime={runtime}>
+        <MessageList {...props} run={{ ...run, resumed: undefined }} />
+      </RuntimeProvider>,
+    );
+    expect(screen.getByText("Lan is thinking…")).toBeTruthy();
+  });
+});

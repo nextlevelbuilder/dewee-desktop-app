@@ -1589,7 +1589,7 @@ impl SessionManager {
         id: Option<&str>,
     ) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/history")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(cursor) = &request.cursor {
             check_text(cursor, 512, "cursor")?;
@@ -1602,9 +1602,27 @@ impl SessionManager {
         self.post(path, body, Call::Read(read.as_ref())).await
     }
 
+    /// Whether a run is in flight in one conversation: `{running, run_id}`. The session key
+    /// is the one path segment the app supplies, so it is checked and encoded here.
+    pub async fn run_status(
+        &self,
+        request: &RunStatusRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let segment = session_key_segment(&request.session_key)?;
+        let path = workspace_path(&request.workspace_id, &format!("sessions/{segment}/status"))?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let path = path.clone();
+            async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
+    }
+
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(run_id) = &request.run_id {
             check_text(run_id, 256, "run id")?;
@@ -1672,7 +1690,7 @@ impl SessionManager {
             body["agent_key"] = json!(agent_key);
         }
         if let Some(session_key) = &request.session_key {
-            check_text(session_key, 256, "session key")?;
+            check_session_key(session_key)?;
             body["session_key"] = json!(session_key);
         }
         // An empty list is no media: a plain turn never names `media`.
@@ -1726,6 +1744,13 @@ pub struct HistoryRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStatusRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AbortRequest {
     pub workspace_id: String,
     pub session_key: String,
@@ -1764,6 +1789,48 @@ fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError>
         return Err(ClientError::invalid("invalid workspace id"));
     }
     Ok(format!("/api/client/v1/workspaces/{workspace_id}/{tail}"))
+}
+
+/// The longest session key taken, in a body or a path, as the web relay takes it.
+const SESSION_KEY_MAX: usize = 512;
+
+/// The one session-key rule, as the web clients and the Worker apply it
+/// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
+/// control character or dot segment; and no `%` that does not begin an escape of two hex
+/// digits. Sending, history, stop and the status read all take a key under it.
+fn check_session_key(key: &str) -> Result<(), ClientError> {
+    let bytes = key.as_bytes();
+    let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {
+        b == b'%'
+            && !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    });
+    if key.is_empty()
+        || key.chars().count() > SESSION_KEY_MAX
+        || key == "."
+        || key == ".."
+        || bare_percent
+        || key.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err(ClientError::invalid("invalid session key"));
+    }
+    Ok(())
+}
+
+/// A session key as one path segment. Keys hold colons, so every byte outside the
+/// unreserved set is percent-encoded; a key outside the rule (`check_session_key`) is refused
+/// rather than escaped, because it could only ever name another path.
+pub(crate) fn session_key_segment(key: &str) -> Result<String, ClientError> {
+    check_session_key(key)?;
+    let mut segment = String::with_capacity(key.len() * 3);
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            segment.push(char::from(byte));
+        } else {
+            segment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(segment)
 }
 
 fn check_text(value: &str, max: usize, what: &str) -> Result<(), ClientError> {

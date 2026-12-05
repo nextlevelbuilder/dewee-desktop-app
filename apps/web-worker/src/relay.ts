@@ -5,6 +5,7 @@
  * (no headers, no Origin, no cookies, no unknown body keys or query parameters).
  * Anything not in this table is refused before a token is even loaded.
  */
+
 import {
   MAX_MEDIA_BYTES,
   MAX_MEDIA_FILENAME,
@@ -13,6 +14,7 @@ import {
   MAX_MEDIA_TYPE,
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
+import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import { errorResponse } from "./http";
 
 export type RelayOperation = {
@@ -47,24 +49,26 @@ type Field =
   | { kind: "text"; max: number; required?: boolean; pattern?: RegExp; allowEmpty?: boolean }
   | { kind: "int"; min: number; max: number; required?: boolean }
   | { kind: "cursor" }
+  /** A session key under the one rule every host applies (`sessionKeySegment`). */
+  | { kind: "sessionKey"; required?: boolean }
   | { kind: "media" };
 
 type Shape = Record<string, Field>;
 
 const HISTORY: Shape = {
-  session_key: { kind: "text", max: 512, required: true },
+  session_key: { kind: "sessionKey", required: true },
   cursor: { kind: "cursor" },
   limit: { kind: "int", min: 1, max: 200 },
 };
 const STREAM: Shape = {
   agent_key: { kind: "text", max: 64, pattern: AGENT_KEY },
   message: { kind: "text", max: 32_000, required: true, allowEmpty: true },
-  session_key: { kind: "text", max: 512 },
+  session_key: { kind: "sessionKey" },
   setup_action_id: { kind: "text", max: 36, pattern: UUID },
   media: { kind: "media" },
 };
 const ABORT: Shape = {
-  session_key: { kind: "text", max: 512, required: true },
+  session_key: { kind: "sessionKey", required: true },
   run_id: { kind: "text", max: 128 },
   agent_key: { kind: "text", max: 64, pattern: AGENT_KEY },
 };
@@ -108,6 +112,8 @@ export function validateBody(input: unknown, shape: Shape): Record<string, unkno
       if (!value.length && !field.allowEmpty) return null;
       if (field.pattern && !field.pattern.test(value)) return null;
       if (key !== "message" && CONTROL.test(value)) return null;
+    } else if (field.kind === "sessionKey") {
+      if (!isSessionKey(value)) return null;
     } else if (field.kind === "media") {
       if (!validMedia(value)) return null;
     } else if (field.kind === "int") {
@@ -250,6 +256,21 @@ export async function resolveOperation(request: Request, path: string, search: U
     const q = sessionsQuery(search);
     if (q === null) return badRequest();
     return { name: "sessions", method: "GET", upstreamPath: `${base}/sessions${q}`, stream: false };
+  }
+  // Whether a conversation's run is in flight. The session key is the one segment that is not a
+  // fixed name: it is decoded, checked and encoded again, so it can only ever name one session.
+  if (parts.length === 5 && parts[2] === "sessions" && parts[4] === "status") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let key: string;
+    try {
+      key = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    const segment = sessionKeySegment(key);
+    if (!segment) return badRequest();
+    return { name: "sessions.status", method: "GET", upstreamPath: `${base}/sessions/${segment}/status`, stream: false };
   }
 
   // An upload is resolved from its headers only; its body is read once the session's checks pass.

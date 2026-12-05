@@ -20,8 +20,8 @@ use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
-    ManagedServerView, ServerView, SessionManager, SessionSnapshot, SessionsRequest,
-    SignedOutNotice, StreamRequest, CALLBACK_TIMEOUT,
+    ManagedServerView, RunStatusRequest, ServerView, SessionManager, SessionSnapshot,
+    SessionsRequest, SignedOutNotice, StreamRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -357,6 +357,18 @@ pub async fn client_history(
     session
         .relay()?
         .history(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_run_status(
+    session: State<'_, Session>,
+    request: RunStatusRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .run_status(&request, request_id.as_deref())
         .await
 }
 

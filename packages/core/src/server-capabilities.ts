@@ -62,6 +62,8 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "crash-reports": ["diagnostics.crash_reports"],
   "member-roles": ["members.roles"],
   "spend-caps": ["usage.caps", "usage.caps_write"],
+  // The status read of a conversation's run in flight, which a reopened conversation re-attaches to.
+  "run-status": ["chat.run_status"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -71,9 +73,9 @@ const stateOf = (entry: Record<string, unknown>): ServerCapabilityState =>
 
 /**
  * A group's child entries, named `group.child`. The server's contract (the capability section of
- * `docs/dewee-client-oauth-and-bff.md` in the Dewee repository) defines no child entries yet; this
- * reads the shape the client asked for there, `features.<group>.children.<child>: {state}`. Only
- * this helper knows the shape, so it alone follows the contract once the server defines it.
+ * `docs/dewee-client-oauth-and-bff.md` in the Dewee repository) reports them as
+ * `features.<group>.children.<child>: {state}`, today `chat.run_status` and `chat.attachments`.
+ * Only this helper knows the shape, so it alone changes if the contract does.
  */
 function childEntries(group: string, entry: Record<string, unknown>): [string, ServerCapabilityState][] {
   if (!isRec(entry.children)) return [];

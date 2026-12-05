@@ -178,6 +178,8 @@ describe("capability gating", () => {
     await vi.waitFor(() => expect(parts.parts.capabilities.get("chat")).toBe("live"));
     expect(parts.parts.capabilities.get("approvals")).toBe("gated");
     for (const id of KEPT_FEATURE_IDS) expect(parts.parts.capabilities.get(id), id).toBe("gated");
+    // The run status read needs its own entry; the chat group alone leaves it off.
+    expect(parts.parts.capabilities.get("run-status")).toBe("gated");
     expect(openWorkspaces({ workspaces: [{ id: "x", status: "suspended" }] })).toEqual([]);
   });
 });
@@ -572,6 +574,48 @@ describe("transport", () => {
     });
     const sessions = (await t.request("sessions.list")) as { sessions: { key: string; agentId: string; title: string }[] };
     expect(sessions.sessions[0]).toMatchObject({ key: "agent:super-agent:app:direct:u_1-1", agentId: "super-agent", title: "Plan" });
+  });
+
+  it("reads a conversation's run status under its encoded key once the server reports the entry", async () => {
+    const key = "agent:super-agent:app:direct:u_1-1";
+    const path = `/bff/api/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`;
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on", children: { run_status: { state: "on" } } } } }),
+      [`GET ${path}`]: () => Response.json({ running: true, run_id: "r1" }),
+      "GET /bff/api/workspaces/ws_1/sessions/gone/status": () =>
+        Response.json({ error: { code: "not_found", message: "No." } }, { status: 404 }),
+      "GET /bff/api/workspaces/ws_1/sessions/old/status": () =>
+        Response.json({ error: { code: "unsupported", message: "No." } }, { status: 404 }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("run-status")).toBe("live"));
+    const t = parts.parts.transport;
+    const reads = new AbortController();
+    expect(await t.request("chat.session.status", { agentId: "super-agent", sessionKey: key }, { signal: reads.signal })).toEqual({
+      running: true,
+      run_id: "r1",
+    });
+    const sent = bff.calls.filter((c) => c.path === path);
+    expect(sent.map((c) => c.method)).toEqual(["GET"]);
+    // The caller's signal reaches the request, so leaving the conversation cancels it.
+    expect(sent[0]?.signal).toBeDefined();
+    reads.abort();
+    expect(sent[0]?.signal?.aborted).toBe(true);
+    for (const [sessionKey, relayCode] of [
+      ["gone", "not_found"],
+      ["old", "unsupported"],
+    ]) {
+      const refused = await t.request("chat.session.status", { sessionKey }).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(RpcError);
+      expect((refused as RpcError).details).toMatchObject({ relayCode });
+    }
+    // A key that could name another path is refused before any request.
+    const before = bff.calls.length;
+    for (const sessionKey of ["a/b", "..", "", undefined]) {
+      const refused = await t.request("chat.session.status", { sessionKey }).catch((e: unknown) => e);
+      expect(clientReasonOf(refused)).toBe("incomplete-request");
+    }
+    expect(bff.calls.length).toBe(before);
   });
 
   it("reads the newest history page and drops server-written turns", async () => {

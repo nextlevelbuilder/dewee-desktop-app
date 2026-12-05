@@ -28,6 +28,7 @@ import {
   relayFrame,
   relayPosition,
   SESSIONS_PAGE,
+  sessionKeySegment,
   takeFrame,
   translate,
   uploadOfParams,
@@ -294,6 +295,12 @@ export function createDesktopChat(
           return (await history(p, signal)) as T;
         case "chat.send":
           return (await send(p)) as T;
+        case "chat.session.status": {
+          // The host checks and encodes the key too; refusing here first spares a request.
+          const sessionKey = p.sessionKey;
+          if (!sessionKey || sessionKeySegment(sessionKey) === null) throw invalid("A conversation is required.");
+          return (await relay.runStatus({ workspaceId: await workspace(signal), sessionKey }, { signal })) as T;
+        }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;
         case "chat.abort": {
