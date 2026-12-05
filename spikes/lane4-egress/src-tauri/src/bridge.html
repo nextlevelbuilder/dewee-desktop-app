@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>lane-4 bridge</title>
+<body>
+  <script>
+    // The trusted page of the lane-4 window: served by the host, it holds the untrusted view
+    // in a sandboxed srcdoc frame. The host hands it envelopes (mount, deliver, unmount)
+    // tagged with the mount generation it assigned. Messages from the view are relayed back
+    // only when they come from the current frame, tagged with that generation, through a
+    // bounded queue; the host checks the generation again and rate-limits each mount.
+    (() => {
+      const internals = window.__TAURI_INTERNALS__;
+      const invoke = (command, args) => internals.invoke(command, args);
+      const QUEUE_LIMIT = 64;
+      const stats = { relayed: 0, refused: 0, dropped: 0 };
+      const queue = [];
+      let frame = null;
+      let generation = null;
+      let sending = false;
+      const drain = async () => {
+        if (sending) return;
+        sending = true;
+        while (queue.length) {
+          try {
+            await invoke("lane4_reply", queue.shift());
+            stats.relayed += 1;
+          } catch {
+            stats.refused += 1;
+          }
+        }
+        sending = false;
+      };
+      const unmount = () => {
+        frame?.remove();
+        frame = null;
+        generation = null;
+        queue.length = 0;
+      };
+      const fromHost = (envelope) => {
+        if (envelope?.op === "mount" && typeof envelope.html === "string") {
+          unmount();
+          generation = envelope.generation;
+          const mounted = document.createElement("iframe");
+          mounted.setAttribute("sandbox", "allow-scripts");
+          mounted.srcdoc = envelope.html;
+          mounted.addEventListener("load", () => mounted.contentWindow?.postMessage({ message: { kind: "init" } }, "*"), { once: true });
+          frame = mounted;
+          document.body.append(mounted);
+        } else if (envelope?.generation !== generation || !frame) {
+          // A stale envelope, or nothing mounted.
+        } else if (envelope.op === "unmount") {
+          unmount();
+        } else if (envelope.op === "deliver") {
+          frame.contentWindow.postMessage({ message: envelope.message }, "*");
+        }
+      };
+      Object.defineProperty(window, "__lane4FromHost", { value: fromHost });
+      addEventListener("message", (event) => {
+        if (!frame || event.source !== frame.contentWindow) return;
+        if (queue.length >= QUEUE_LIMIT) {
+          stats.dropped += 1;
+          return;
+        }
+        queue.push({ generation, message: JSON.stringify(event.data?.message ?? null) });
+        drain();
+      });
+      Object.defineProperty(window, "__lane4BridgeStats", {
+        get: () => ({ ...stats, frames: document.querySelectorAll("iframe").length }),
+      });
+      window.__lane4BridgeReady = true;
+    })();
+  </script>
+</body>
