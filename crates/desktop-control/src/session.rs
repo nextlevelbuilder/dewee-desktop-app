@@ -115,6 +115,8 @@ pub struct ControlSession<P: DesktopProvider> {
     captures: CaptureRegistry,
     /// Clock time of the last input effect this session made.
     last_input_ms: Option<u64>,
+    /// The broker's clock, Unix milliseconds, read again during steps that can run long.
+    clock: Box<dyn Fn() -> u64 + Send>,
 }
 
 impl<P: DesktopProvider> ControlSession<P> {
@@ -125,7 +127,15 @@ impl<P: DesktopProvider> ControlSession<P> {
             enablement,
             captures: CaptureRegistry::new(),
             last_input_ms: None,
+            clock: Box::new(unix_now_ms),
         }
+    }
+
+    /// The same session reading `clock` instead of the system clock. It must be the clock
+    /// the host builds [`AuthorityContext::now_ms`] from.
+    pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
     }
 
     /// The provider, for capability discovery.
@@ -232,6 +242,17 @@ impl<P: DesktopProvider> ControlSession<P> {
         let mut ctx = ctx.clone();
         ctx.target = self.provider.get_mut().resolve(&cmd.target_id);
         let cell = &self.provider;
+        let clock = &self.clock;
+        let deadline = cmd.local_deadline_ms(ctx.received_at_ms);
+        // Before each recapture: the lanes still run at the admission's epochs and the
+        // command's deadline has not passed.
+        let keep_going = || {
+            store.lanes_running(cmd, &admission)?;
+            if clock() > deadline {
+                return Err(FailureCode::DeadlineExceeded);
+            }
+            Ok(())
+        };
         let outcome = execute_guarded(
             store,
             admission,
@@ -239,7 +260,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             &Desktop(cell),
             cmd,
             &ctx,
-            |_grant| perform(&mut *cell.borrow_mut(), &action, &points),
+            |_grant| perform(&mut *cell.borrow_mut(), &action, &points, &keep_going),
         )?;
         let output = outcome?;
         if action.uses_input() {
@@ -285,34 +306,34 @@ impl<P: DesktopProvider> ControlSession<P> {
     }
 }
 
-/// Performs `action` and then releases anything the provider may still hold.
+/// Performs `action` and then releases anything the provider may still hold. A capture
+/// over the size limit is fitted with [`fit_capture`], checking `keep_going` before each
+/// recapture.
 fn perform<P: DesktopProvider>(
     provider: &mut P,
     action: &DesktopAction,
     points: &[crate::capture::OsPoint],
+    keep_going: &dyn Fn() -> Result<(), FailureCode>,
 ) -> Result<ActionOutput, RunError> {
     let result = provider
         .perform(action, points)
+        .map_err(provider_failure)
         .and_then(|output| match output {
             ActionOutput::Frame(frame) => {
-                fit_capture(provider, action, frame).map(ActionOutput::Frame)
+                fit_capture(provider, action, frame, keep_going).map(ActionOutput::Frame)
             }
             other => Ok(other),
         });
     provider.release_all();
-    result.map_err(|e| {
-        if e.effect_possible() {
-            RunError::OutcomeUnknown
-        } else {
-            refusal(e)
-        }
-    })
+    result
 }
 
 /// JPEG qualities tried, at each width, for a capture over the size limit.
 const JPEG_QUALITIES: [u8; 3] = [80, 60, 40];
-/// Each smaller width is this fraction of the one before, in quarters.
-const WIDTH_STEP_QUARTERS: u32 = 3;
+/// Widths tried: the capture's own, then half of it, then a quarter.
+const CAPTURE_ROUNDS: u32 = 3;
+/// The most recaptures one command makes: every quality at every width.
+pub(crate) const MAX_RECAPTURES: usize = JPEG_QUALITIES.len() * CAPTURE_ROUNDS as usize;
 /// The narrowest capture tried before giving up.
 const MIN_CAPTURE_WIDTH: u32 = 160;
 
@@ -321,33 +342,59 @@ fn fits(frame: &Frame) -> bool {
 }
 
 /// Keeps a capture within [`MAX_CAPTURE_IMAGE_BYTES`], which the Gateway enforces: an
-/// image over it is captured again as JPEG at falling quality, then at smaller widths,
-/// down to [`MIN_CAPTURE_WIDTH`]. A capture that still does not fit fails with
-/// `provider_failed` instead of a result the Gateway would refuse. The frame returned is
-/// the one recorded, so its transform matches the image actually sent.
+/// image over it is captured again as JPEG at qualities 80, 60 and 40, at its own width,
+/// then half and a quarter of it, never narrower than [`MIN_CAPTURE_WIDTH`]: at most
+/// [`MAX_RECAPTURES`] recaptures. Before each one, `keep_going` must pass: a stop, pause or
+/// passed deadline ends the ladder at once with its own code. A capture that still does not
+/// fit fails with `provider_failed` instead of a result the Gateway would refuse. The frame
+/// returned is the one recorded, so its transform matches the image actually sent.
 fn fit_capture<P: DesktopProvider>(
     provider: &mut P,
     action: &DesktopAction,
     first: Frame,
-) -> Result<Frame, ProviderError> {
+    keep_going: &dyn Fn() -> Result<(), FailureCode>,
+) -> Result<Frame, RunError> {
     if fits(&first) {
         return Ok(first);
     }
-    let mut width = first.transform.width;
-    while width >= MIN_CAPTURE_WIDTH {
-        for quality in JPEG_QUALITIES {
-            let frame = provider.recapture(action, width, quality)?;
-            if fits(&frame) {
-                return Ok(frame);
-            }
+    for attempt in 0..MAX_RECAPTURES {
+        // Halve the width once every quality has been tried at it.
+        let width = first.transform.width >> (attempt / JPEG_QUALITIES.len());
+        if width < MIN_CAPTURE_WIDTH {
+            break;
         }
-        width = width * WIDTH_STEP_QUARTERS / 4;
+        keep_going()?;
+        let quality = JPEG_QUALITIES[attempt % JPEG_QUALITIES.len()];
+        let frame = provider
+            .recapture(action, width, quality)
+            .map_err(provider_failure)?;
+        if fits(&frame) {
+            return Ok(frame);
+        }
     }
-    Err(ProviderError::CaptureTooLarge)
+    Err(refusal(ProviderError::CaptureTooLarge))
+}
+
+/// A provider error as the command's result: an unknown outcome when part of the action
+/// may have happened, else a refusal with its code.
+fn provider_failure(e: ProviderError) -> RunError {
+    if e.effect_possible() {
+        RunError::OutcomeUnknown
+    } else {
+        refusal(e)
+    }
 }
 
 fn refusal(e: ProviderError) -> RunError {
     RunError::Refused(e.code())
+}
+
+/// The system clock, Unix milliseconds. A clock before 1970 reads as 0, which never passes
+/// a deadline early.
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl<P: DesktopProvider> Drop for ControlSession<P> {

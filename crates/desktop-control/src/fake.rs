@@ -62,6 +62,9 @@ pub struct FakeProvider {
     /// When set, the next `preflight` stops this lane, once: a stop that lands after the
     /// command was admitted and before its effect.
     pub stop_during_preflight: Option<Arc<StopLane>>,
+    /// When set, the next `recapture` stops this lane, once: a stop that lands while a
+    /// capture is being fitted within the size limit.
+    pub stop_during_recapture: Option<Arc<StopLane>>,
     /// Encoded size in bytes of a capture of `width` by `height` pixels in a format at a
     /// JPEG quality (100 for the first encoding); tests replace it to model large displays.
     pub encoded_size: fn(ImageFormat, u32, u32, u8) -> usize,
@@ -152,6 +155,7 @@ impl Default for FakeProvider {
             takeover: TakeoverSupport::Reliable,
             display_generation: 0,
             stop_during_preflight: None,
+            stop_during_recapture: None,
             encoded_size: |_, _, _, _| 64,
             recaptures: Vec::new(),
         }
@@ -309,6 +313,9 @@ impl DesktopProvider for FakeProvider {
             return Err(ProviderError::UnsupportedAction);
         };
         self.recaptures.push((max_width, quality));
+        if let Some(lane) = self.stop_during_recapture.take() {
+            lane.stop();
+        }
         self.capture(target, *region, Some(max_width), ImageFormat::Jpeg, quality)
     }
 

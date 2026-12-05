@@ -282,7 +282,7 @@ impl Env {
 }
 
 fn session() -> ControlSession<FakeProvider> {
-    ControlSession::new(FakeProvider::default(), ON)
+    ControlSession::new(FakeProvider::default(), ON).with_clock(|| NOW)
 }
 
 fn click_on(capture: &CaptureId, x: i64, y: i64) -> CommandEnvelope {
@@ -1364,11 +1364,16 @@ fn a_capture_that_cannot_fit_fails_with_a_clear_code_and_records_nothing() {
         Err(RunError::Refused(FailureCode::ProviderFailed))
     );
     assert!(s.captures().is_empty());
+    // Every quality at the capture's own width, half of it and a quarter: no more.
     let tries = s.provider().recaptures.clone();
-    assert!(!tries.is_empty());
-    assert!(tries
-        .iter()
-        .all(|&(w, q)| w >= 160 && [80, 60, 40].contains(&q)));
+    let w = tries[0].0;
+    let mut ladder = Vec::new();
+    for width in [w, w / 2, w / 4].into_iter().filter(|&x| x >= 160) {
+        ladder.extend([80, 60, 40].map(|q| (width, q)));
+    }
+    assert_eq!(tries, ladder);
+    assert!(tries.len() <= crate::session::MAX_RECAPTURES);
+    assert_eq!(crate::session::MAX_RECAPTURES, 9);
     // An empty image is never sent either.
     s.provider_mut_for_tests().encoded_size = |_, _, _, _| 0;
     assert_eq!(
@@ -1417,4 +1422,85 @@ fn a_stop_after_admission_prevents_the_effect_and_releases_held_input() {
         assert_eq!(s.provider().releases, 1);
         assert_eq!(env.store.control_slot().holder(), None);
     }
+}
+
+fn too_large_capture() -> CommandEnvelope {
+    command_on(
+        "g-observe",
+        observe(),
+        "display:main",
+        "screen.capture",
+        json!({"target": "display", "display_id": "main"}),
+    )
+}
+
+#[test]
+fn a_stop_while_a_capture_is_fitted_ends_it_at_once() {
+    let cmd = too_large_capture();
+    let lanes: [fn(&GrantStore, &CommandEnvelope) -> std::sync::Arc<dewee_device_broker::StopLane>;
+        4] = [
+        |st, _| st.device_lane().clone(),
+        |st, c| st.session_lane(&c.session_id).unwrap().clone(),
+        |st, c| st.agent_lane(&c.agent_id).unwrap().clone(),
+        |st, c| st.resource_lane(&c.resource).unwrap().clone(),
+    ];
+    for lane in lanes {
+        let env = Env::new();
+        let mut s = session();
+        s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+        s.provider_mut_for_tests().stop_during_recapture = Some(lane(&env.store, &cmd));
+        assert_eq!(
+            env.run(&mut s, &cmd),
+            Err(RunError::Refused(FailureCode::Stopped))
+        );
+        // The recapture during which the stop landed was the last one.
+        assert_eq!(s.provider().recaptures.len(), 1);
+        assert!(s.captures().is_empty());
+    }
+}
+
+#[test]
+fn a_pause_while_a_capture_is_fitted_ends_it_even_after_a_resume() {
+    let env = Env::new();
+    let paused = env.store.device_lane().clone();
+    let mut s = session().with_clock(move || {
+        // A pause and resume land after the first recapture's lane check.
+        paused.pause();
+        paused.resume();
+        NOW
+    });
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+    assert_eq!(
+        env.run(&mut s, &too_large_capture()),
+        Err(RunError::Refused(FailureCode::Paused))
+    );
+    assert_eq!(s.provider().recaptures.len(), 1);
+    assert!(s.captures().is_empty());
+}
+
+#[test]
+fn a_capture_fitted_past_its_deadline_ends_with_deadline_exceeded() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    let env = Env::new();
+    let cmd = too_large_capture();
+    let deadline = cmd.local_deadline_ms(NOW);
+    let reads = Arc::new(AtomicU64::new(0));
+    let counted = reads.clone();
+    // The first recapture is in time; the clock then passes the deadline.
+    let mut s = session().with_clock(move || {
+        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+            deadline
+        } else {
+            deadline + 1
+        }
+    });
+    s.provider_mut_for_tests().encoded_size = |_, _, _, _| MAX_CAPTURE_IMAGE_BYTES + 1;
+    assert_eq!(
+        env.run(&mut s, &cmd),
+        Err(RunError::Refused(FailureCode::DeadlineExceeded))
+    );
+    assert_eq!(s.provider().recaptures.len(), 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert!(s.captures().is_empty());
 }

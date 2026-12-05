@@ -326,8 +326,9 @@ impl GrantStore {
     }
 
     /// Checks that the lanes `cmd` was admitted on are all still running at the epochs it
-    /// was admitted under.
-    pub(crate) fn lanes_running(
+    /// was admitted under: `stopped` or `paused` otherwise. A step that runs long inside an
+    /// effect, such as capturing again, calls it before each step.
+    pub fn lanes_running(
         &self,
         cmd: &CommandEnvelope,
         admission: &Admission,
