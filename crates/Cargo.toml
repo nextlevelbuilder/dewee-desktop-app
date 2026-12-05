@@ -3,7 +3,7 @@
 # follow the upstream Computer Use device contract, version 1.
 [workspace]
 resolver = "2"
-members = ["protocol"]
+members = ["protocol", "device-broker"]
 
 [workspace.package]
 edition = "2021"

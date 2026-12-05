@@ -37,6 +37,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dewee-device-broker"
+version = "0.0.0"
+dependencies = [
+ "dewee-device-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "dewee-device-protocol"
 version = "0.0.0"
 dependencies = [
