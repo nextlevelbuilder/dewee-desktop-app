@@ -545,6 +545,25 @@ pub fn connect(
     })
 }
 
+/// Ends the session when the PipeWire service is older than the provider runs with, or
+/// reported no version in time (`service` is then empty): `close` closes the portal
+/// session and the connect fails. `service` is `None` when no capture started, and the
+/// session goes on without captures.
+#[cfg(feature = "wayland-capture")]
+fn end_if_service_too_old(service: Option<&str>, close: impl FnOnce()) -> Result<(), ConnectError> {
+    let checked = match service {
+        None => return Ok(()),
+        Some("") => Err("the PipeWire service did not report its version in time".to_owned()),
+        Some(reported) => {
+            crate::pipewire_version::require_reported("the PipeWire service", reported)
+        }
+    };
+    checked.map_err(|e| {
+        close();
+        ConnectError::PipeWireTooOld(e)
+    })
+}
+
 fn start(
     conn: &Connection,
     restore: Option<RestoreToken>,
@@ -616,13 +635,9 @@ fn start(
     // than the provider runs with ends the session instead.
     let capture = open_capture(&screen_cast, &session, &shared);
     #[cfg(feature = "wayland-capture")]
-    if let Ok(capturer) = &capture {
-        crate::pipewire_version::require_reported(
-            "the PipeWire service",
-            capturer.service_version(),
-        )
-        .map_err(|e| close_on_error(ConnectError::PipeWireTooOld(e)))?;
-    }
+    end_if_service_too_old(capture.as_ref().ok().map(|c| c.service_version()), || {
+        close_session(&conn, &session)
+    })?;
 
     let closed = Arc::new(AtomicBool::new(false));
     let hotkey = Arc::new(Mutex::new(HotkeyState::default()));
@@ -1118,6 +1133,61 @@ impl Portal for DbusPortal {
 
 #[cfg(test)]
 mod tests {
+    /// The PipeWire service's version decides whether the portal session goes on.
+    #[cfg(feature = "wayland-capture")]
+    mod service_gate {
+        use super::super::{end_if_service_too_old, ConnectError};
+        use std::cell::Cell;
+
+        fn gate(service: Option<&str>) -> (Result<(), ConnectError>, bool) {
+            let closed = Cell::new(false);
+            let result = end_if_service_too_old(service, || closed.set(true));
+            (result, closed.get())
+        }
+
+        #[test]
+        fn a_service_older_than_one_point_zero_closes_the_session_and_fails() {
+            let (result, closed) = gate(Some("0.3.48"));
+            assert!(closed, "the portal session was left open");
+            match result {
+                Err(ConnectError::PipeWireTooOld(why)) => assert_eq!(
+                    why,
+                    "the PipeWire service is version 0.3.48; 1.0.0 or later is needed"
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_service_that_did_not_answer_in_time_closes_the_session_and_fails() {
+            let (result, closed) = gate(Some(""));
+            assert!(closed, "the portal session was left open");
+            match result {
+                Err(ConnectError::PipeWireTooOld(why)) => assert_eq!(
+                    why,
+                    "the PipeWire service did not report its version in time"
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn an_unreadable_service_version_closes_the_session_and_fails() {
+            let (result, closed) = gate(Some("unknown"));
+            assert!(closed);
+            assert!(matches!(result, Err(ConnectError::PipeWireTooOld(_))));
+        }
+
+        #[test]
+        fn a_current_service_or_no_capture_leaves_the_session_open() {
+            for service in [Some("1.0.0"), Some("1.0.5"), Some("1.2.7"), None] {
+                let (result, closed) = gate(service);
+                assert!(result.is_ok(), "{service:?}");
+                assert!(!closed, "{service:?}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
