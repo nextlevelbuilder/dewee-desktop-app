@@ -352,35 +352,45 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: node .github/scripts/stamp-desktop-version.mjs "$VERSION"
       - name: Device broker sidecar (macOS and Linux)
-        # Tauri bundles binaries/dewee-device-broker-<target triple> (tauri.sidecar.conf.json,
-        # passed to the build below on macOS and Linux only, so Windows ships without it; a
-        # platform config would make every host build on these OSes need the binary). On a
-        # universal macOS build the host's build script copies the per-arch file for each arch
-        # and the bundler takes the universal one, so all three are placed. Tauri signs the
-        # sidecar with the app when signing is configured. Runs before the signing variables
-        # are exported.
+        # Tauri bundles binaries/<name>-<target triple> (tauri.sidecar.conf.json, or
+        # tauri.sidecar.beta.conf.json on beta, passed to the build below on macOS and Linux
+        # only, so Windows ships without it; a platform config would make every host build on
+        # these OSes need the binary). The bundled name is per channel, dewee-device-broker on
+        # stable and dewee-device-broker-beta on beta, as the main binary is, so the two Linux
+        # packages never install the same /usr/bin file; the host finds its sidecar by that
+        # name. On a universal macOS build the host's build script copies the per-arch file for
+        # each arch and the bundler takes the universal one, so all three are placed. Tauri
+        # signs the sidecar with the app when signing is configured. Runs before the signing
+        # variables are exported.
         if: runner.os != 'Windows'
         shell: bash
         working-directory: crates
+        env:
+          CHANNEL: ${{ needs.version.outputs.channel }}
         run: |
           set -euo pipefail
           BIN=dewee-device-broker
+          case "$CHANNEL" in
+            beta) NAME="$BIN-beta" ;;
+            stable) NAME="$BIN" ;;
+            *) echo "::error::Unknown release channel \"$CHANNEL\""; exit 1 ;;
+          esac
           DEST="$GITHUB_WORKSPACE/apps/desktop/src-tauri/binaries"
           mkdir -p "$DEST"
           if [ "$RUNNER_OS" = macOS ]; then
             # The macOS matrix entry builds --target universal-apple-darwin.
             for t in aarch64-apple-darwin x86_64-apple-darwin; do
               cargo build --release --locked -p dewee-device-host --bin "$BIN" --target "$t"
-              cp "target/$t/release/$BIN" "$DEST/$BIN-$t"
+              cp "target/$t/release/$BIN" "$DEST/$NAME-$t"
             done
-            lipo -create -output "$DEST/$BIN-universal-apple-darwin" \
-              "$DEST/$BIN-aarch64-apple-darwin" "$DEST/$BIN-x86_64-apple-darwin"
+            lipo -create -output "$DEST/$NAME-universal-apple-darwin" \
+              "$DEST/$NAME-aarch64-apple-darwin" "$DEST/$NAME-x86_64-apple-darwin"
           else
             # The Linux matrix entry builds for the runner's own target.
             t=$(rustc -vV | sed -n 's/^host: //p')
             [ -n "$t" ] || { echo "::error::Could not read the Rust host target"; exit 1; }
             cargo build --release --locked -p dewee-device-host --bin "$BIN"
-            cp "target/release/$BIN" "$DEST/$BIN-$t"
+            cp "target/release/$BIN" "$DEST/$NAME-$t"
           fi
           ls -l "$DEST"
       - name: Signing variables (stable macOS only)
@@ -439,12 +449,12 @@ jobs:
           releaseId: ${{ needs.draft.outputs.release_id }}
           # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only. Beta
           # builds take the beta identity, so they install beside stable, never over it.
-          # macOS and Linux bundle the device broker sidecar built above.
+          # macOS and Linux bundle the device broker sidecar built above, named per channel.
           args: >-
             ${{ matrix.args }}
             ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
             ${{ needs.version.outputs.channel == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
-            ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar.conf.json', github.workspace) || '' }}
+            ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.channel == 'beta' && '.beta' || '') || '' }}
 
   publish:
     needs: [version, draft, web, desktop]
