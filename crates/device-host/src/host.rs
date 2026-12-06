@@ -138,6 +138,10 @@ pub struct Host<P: DesktopProvider, W: Write> {
     /// The device was stopped and the Gateway has not yet answered that it applied a
     /// stop. Sending the stop is not enough: the socket can end before the Gateway reads it.
     stop_unreported: bool,
+    /// The relay link and session that stop was last sent on. It is sent again only on a
+    /// later session, so a stop the Gateway refused is not repeated (each applied stop
+    /// fences the lease).
+    stop_sent_on: Option<(u64, u64)>,
     grant_creates: Vec<GrantCreate>,
 }
 
@@ -242,6 +246,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             relay_state: RelayState::Offline,
             reported_lane: LaneReport::Running,
             stop_unreported: false,
+            stop_sent_on: None,
             grant_creates: Vec::new(),
         };
         let ready = BrokerMessage::Ready {
@@ -337,14 +342,25 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             return;
         };
         // A stop not yet applied, and not yet sent on this session, goes first.
-        if self.stop_unreported && self.reported_lane != LaneReport::Stopped {
+        let sent_on = Some((relay.link(), session.id));
+        if self.stop_unreported && self.stop_sent_on != sent_on {
             relay.send(session.id, Outbound::ControlState(LaneReport::Stopped));
             self.reported_lane = LaneReport::Stopped;
+            self.stop_sent_on = sent_on;
         }
         if lane != self.reported_lane {
             relay.send(session.id, Outbound::ControlState(lane));
             self.reported_lane = lane;
+            if lane == LaneReport::Stopped {
+                self.stop_sent_on = sent_on;
+            }
         }
+    }
+
+    /// The Gateway's lease is stopped: no stop is left to report.
+    fn stop_applied(&mut self) {
+        self.stop_unreported = false;
+        self.stop_sent_on = None;
     }
 
     fn set_relay_state(&mut self, state: RelayState) -> io::Result<()> {
@@ -392,7 +408,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         self.session = Some(s);
         self.reported_lane = a.lease.state;
         if a.lease.state == LaneReport::Stopped {
-            self.stop_unreported = false;
+            self.stop_applied();
         }
         if let Some(relay) = self.relay.as_ref().filter(|r| r.link() == link) {
             for create in std::mem::take(&mut self.grant_creates) {
@@ -504,7 +520,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             }
             RelayEvent::Generation { generation, lane } => {
                 if lane == Some(LaneReport::Stopped) {
-                    self.stop_unreported = false;
+                    self.stop_applied();
                 }
                 if let Err(e) = self.broker.adopt_lease_generation(generation) {
                     eprintln!(

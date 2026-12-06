@@ -10,7 +10,7 @@ use dewee_device_host::host::{run, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
 use dewee_device_host::ipc::parse_host_message;
 use dewee_device_host::relay::{RelayOptions, RelaySetup};
-use dewee_device_protocol::{attach_message, DeviceId};
+use dewee_device_protocol::{attach_message, params_digest, DeviceId};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -235,9 +235,10 @@ impl Gateway {
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
                     let ws = tungstenite::accept(stream).unwrap();
-                    ws.get_ref()
-                        .set_read_timeout(Some(Duration::from_millis(10)))
-                        .unwrap();
+                    // Polled without a read timeout: on Windows a timed-out blocking read
+                    // can fail with os error 997 and leave the socket unusable.
+                    ws.get_ref().set_read_timeout(None).unwrap();
+                    ws.get_ref().set_nonblocking(true).unwrap();
                     return Some(Peer {
                         ws,
                         requests: VecDeque::new(),
@@ -289,7 +290,10 @@ impl Peer {
                         self.requests.push_back(frame);
                     }
                 }
-                Ok(Message::Close(_)) => self.closed = true,
+                Ok(Message::Close(frame)) => {
+                    eprintln!("fake gateway: the device closed the socket: {frame:?}");
+                    self.closed = true;
+                }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
                     if matches!(
@@ -298,8 +302,12 @@ impl Peer {
                     ) =>
                 {
                     let _ = self.ws.flush();
+                    std::thread::sleep(Duration::from_millis(1));
                 }
-                Err(_) => self.closed = true,
+                Err(e) => {
+                    eprintln!("fake gateway: the socket ended: {e}");
+                    self.closed = true;
+                }
             }
         }
     }
@@ -324,8 +332,18 @@ impl Peer {
         assert!(self.requests.is_empty(), "{:?}", self.requests);
     }
 
+    /// Sends `frame`, waiting out a full socket buffer (the socket does not block).
     fn send(&mut self, frame: Value) {
-        self.ws.send(Message::text(frame.to_string())).unwrap();
+        let mut sent = self.ws.send(Message::text(frame.to_string()));
+        let until = Instant::now() + WAIT;
+        while let Err(tungstenite::Error::Io(e)) = &sent {
+            if e.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            sent = self.ws.flush();
+        }
+        sent.unwrap();
     }
 
     fn ok(&mut self, req: &Value, payload: Value) {
@@ -633,6 +651,39 @@ fn the_device_runs_only_what_the_grant_epoch_and_generation_allow() {
     );
     refused(&outcome, "grant_unknown");
 
+    // An approval runs only the exact args it was given for.
+    let typing = grant(
+        &mut broker,
+        &mut peer,
+        4,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    let approved = |id, approved_args: Value| {
+        let mut cmd = command(
+            id,
+            &typing,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        );
+        cmd["approval"] = json!({
+            "approval_id": "apr-1",
+            "params_digest": params_digest(approved_args.as_object().unwrap()),
+        });
+        cmd
+    };
+    let outcome = run_command(
+        &mut peer,
+        approved("cmd-approved-1", json!({"text": "bye"})),
+    );
+    refused(&outcome, "approval_mismatch");
+    let outcome = run_command(&mut peer, approved("cmd-approved-2", json!({"text": "hi"})));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+
     // A new epoch from the Gateway: commands at the old one are stale.
     peer.event(
         "computer.policy.epoch",
@@ -860,6 +911,30 @@ fn stop_takeover_and_resume_are_reported_as_the_control_state() {
         state["params"],
         json!({"device_id": DEVICE, "state": "running"})
     );
+    broker.finish();
+}
+
+#[test]
+fn a_refused_stop_is_not_sent_again_on_the_same_socket() {
+    let (broker, _gateway, mut peer, _key) = attached(FakeProvider::default());
+
+    broker.host(json!({"type": "stop", "scope": "all"}));
+    let state = peer.expect("computer.control.state");
+    assert_eq!(state["params"]["state"], "stopped");
+    peer.fail(&state, "INTERNAL");
+    broker.host(json!({"type": "resume"}));
+    let state = peer.expect("computer.control.state");
+    assert_eq!(state["params"]["state"], "running");
+    peer.ok(
+        &state,
+        json!({"lease": {"generation": GENERATION, "state": "running"}}),
+    );
+    // Later events do not repeat the stop: each applied stop would fence the lease again.
+    peer.event(
+        "computer.policy.epoch",
+        json!({"device_id": DEVICE, "policy_epoch": EPOCH}),
+    );
+    peer.quiet(Duration::from_millis(1_200));
     broker.finish();
 }
 

@@ -61,7 +61,7 @@ Secrets (`relay_key`) are never logged by either side.
 
   W2 contract notes:
   - The relay key is sent once, as `connect`'s `params.token`. The tenant and member come from the Gateway's answer to `connect` (`tenant_id`, `user_id`). An answer that names no member (a development Gateway without auth) is treated as a refused key: `need_ticket`.
-  - A stop stays unreported until a `computer.control.state` answer or an attach shows the Gateway's lease as stopped, so a stop sent just before the socket ended is sent again after the next attach, ahead of the current state.
+  - A stop stays unreported until a `computer.control.state` answer or an attach shows the Gateway's lease as stopped, so a stop sent just before the socket ended is sent again after the next attach, ahead of the current state. It is not repeated on the same socket, since each applied stop fences the lease.
   - Gateway events that arrive before the attach answer are dropped. The Gateway registers the installation just before it answers the attach, so a command dispatched in that moment is never acknowledged and the Gateway ends it `device_offline` (not run); a grant request in that moment would need to be asked again.
   - Attach sends `platform`, `broker_version`, the provider's `actions` and `displays: []`: the providers do not list displays outside a command yet.
   - Heartbeat every 20 s (ADR-039, section 3). Three intervals with nothing from the Gateway end the socket.

@@ -157,6 +157,23 @@ fn refusal(frame: &InFrame) -> &str {
     }
 }
 
+/// What ended a socket read, as its kind only: a peer's text is never repeated.
+fn read_error(e: &tungstenite::Error) -> String {
+    match e {
+        tungstenite::Error::Io(io) => match io.raw_os_error() {
+            Some(code) => format!("io {:?} (os error {code})", io.kind()),
+            None => format!("io {:?}", io.kind()),
+        },
+        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => {
+            "closed".to_owned()
+        }
+        tungstenite::Error::Tls(_) => "tls".to_owned(),
+        tungstenite::Error::Capacity(_) => "message too large".to_owned(),
+        tungstenite::Error::Protocol(_) => "websocket protocol".to_owned(),
+        _ => "other".to_owned(),
+    }
+}
+
 fn key_refused(code: &str) -> bool {
     code == codes::UNAUTHORIZED || code == codes::TENANT_ACCESS_REVOKED
 }
@@ -313,7 +330,13 @@ impl Link {
                         e.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) => {}
-                Err(_) => return Err(End::Retry { attached: false }),
+                Err(e) => {
+                    log(&format!(
+                        "the socket ended during the attach: {}",
+                        read_error(&e)
+                    ));
+                    return Err(End::Retry { attached: false });
+                }
             }
         }
     }
@@ -516,7 +539,10 @@ impl Link {
                         return lost;
                     }
                 }
-                Err(_) => return lost,
+                Err(e) => {
+                    log(&format!("the socket ended: {}", read_error(&e)));
+                    return lost;
+                }
             }
             // Three missed heartbeat answers and no ping: the socket is gone.
             if last_inbound.elapsed() > heartbeat * 3 {
