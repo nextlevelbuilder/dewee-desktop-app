@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "crm-composed",
+  "version": "1.0.0",
+  "description": "Example L2 declarative CRM pipeline mini-app and reusable deal summary widget composed from Dewee Core Catalog v1.",
+  "extensions": {
+    "sh.dewee.client": {
+      "$ref": "./dewee-client-ui.json"
+    }
+  }
+}

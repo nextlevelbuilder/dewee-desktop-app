@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "id": "com.example.crm-composed",
+  "version": "1.0.0",
+  "publisher": "Example Workspace",
+  "engines": {
+    "deweeClient": ">=0.2.0 <1.0.0",
+    "deweeMobile": ">=0.2.0 <1.0.0",
+    "a2ui": "1.0",
+    "coreCatalog": "dewee:core-catalog-v1"
+  },
+  "runtime": {
+    "mode": "declarative",
+    "egressTier": "none"
+  },
+  "surfaces": {
+    "rightSidebar": {
+      "id": "com.example.crm-composed.pipeline",
+      "title": "Sales Pipeline",
+      "entry": "compositions/pipeline.json",
+      "responsive": {
+        "displayModes": ["sidebar", "sheet", "fullscreen"],
+        "viewportClasses": ["compact", "medium"],
+        "preferredWidthPx": 360
+      }
+    },
+    "inlineWidgets": [
+      {
+        "id": "com.example.crm-composed.deal-card",
+        "title": "Deal Summary",
+        "mode": "declarative",
+        "entry": "widgets/deal-card.json",
+        "propsSchema": "schemas/deal-card-props.json",
+        "responsive": {
+          "displayModes": ["inline", "sidebar"],
+          "viewportClasses": ["compact", "medium"]
+        },
+        "textFallback": "Deal {{dealName}}: {{stage}} ({{amount}})"
+      }
+    ],
+    "roomPin": ["com.example.crm-composed.deal-card"],
+    "commandPalette": [
+      {
+        "id": "com.example.crm-composed.cmd-deals",
+        "command": "/deals",
+        "action": "crm.deals.open"
+      }
+    ]
+  },
+  "tools": {
+    "consumes": [
+      {
+        "server": "crm",
+        "tool": "deals_list",
+        "class": "read",
+        "agentDrivenAllowed": false
+      }
+    ]
+  },
+  "dataModel": {
+    "schema": "schemas/state.json",
+    "scopes": {
+      "/selectedDealId": "personal",
+      "/filterStage": "ephemeral"
+    }
+  },
+  "permissions": {
+    "room": ["room.context.read", "room.commands.register"]
+  },
+  "distribution": {
+    "targetScope": "workspace",
+    "reusableWidgets": true
+  },
+  "textFallback": "Sales Pipeline summary available in Dewee."
+}

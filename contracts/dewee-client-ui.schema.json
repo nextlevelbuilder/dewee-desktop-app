@@ -1,0 +1,773 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dewee.sh/schemas/dewee-client-ui/v1.schema.json",
+  "title": "Dewee client UI contribution overlay (proposal v1 — ADR 0014)",
+  "description": "Unified Dewee client UI overlay carried under extensions['sh.dewee.client'] in an Agent Plugins 1.0.0 package (or standalone dewee-client-ui.json inside the package archive). All regular expressions are RE2 and ECMA-262 compatible so Go (Gateway), TypeScript (Desktop/Web), Swift (iOS), and Kotlin (Android) validate identically. A schema-valid manifest grants zero permissions: the Dewee Gateway independently enforces signatures, digests, policy, effective authority, and egress rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "version",
+    "publisher",
+    "runtime",
+    "engines",
+    "surfaces",
+    "textFallback"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "description": "Unique reverse-domain package/overlay identifier.",
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$",
+      "maxLength": 128
+    },
+    "version": {
+      "type": "string",
+      "description": "Semantic version pinned alongside the Gateway-verified artifact digest.",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "maxLength": 64
+    },
+    "publisher": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deweeClient"
+      ],
+      "properties": {
+        "deweeClient": {
+          "type": "string",
+          "description": "Minimum or ranged Dewee desktop/web client version.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "deweeMobile": {
+          "type": "string",
+          "description": "Optional minimum native mobile client version.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "a2ui": {
+          "const": "1.0"
+        },
+        "coreCatalog": {
+          "type": "string",
+          "description": "Pinned signed Dewee core catalog ID (aligned with contracts/core-catalog/manifest.schema.json in PR #180, e.g. 'dewee:core-catalog-v1').",
+          "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)*:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+          "maxLength": 128
+        },
+        "mcpApps": {
+          "const": "2026-01-26"
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "egressTier"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "declarative",
+            "webapp"
+          ],
+          "description": "'declarative' renders via the host's native A2UI 1.0 core catalog (Lane 2/3, no code). 'webapp' renders inside the isolated MCP Apps sandbox proxy (Lane 4)."
+        },
+        "egressTier": {
+          "type": "string",
+          "enum": [
+            "none",
+            "declared"
+          ],
+          "description": "'none' (Tier 4a / all declarative) forbids direct frame egress; all external I/O routes through authorized Gateway MCP tools. 'declared' (Tier 4b) requires engine-level egress proxy enforcement."
+        },
+        "egressOrigins": {
+          "type": "array",
+          "description": "Exact HTTPS origins (no default :443 port, no path/query) allowed when egressTier is 'declared'. Must be omitted or empty when egressTier is 'none'. Gateway separately checks port range 1..65535 and blocks private/metadata hosts.",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/httpsOrigin"
+          }
+        },
+        "webmcpCompat": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when a webapp bundle uses @dewee/app-sdk's WebMCP-compatible registerTool API bridged over MCP Apps JSON-RPC. Must be false or omitted for declarative packages."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "egressTier": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "egressOrigins": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "egressTier": {
+                "const": "declared"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "egressOrigins"
+            ],
+            "properties": {
+              "egressOrigins": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "declarative"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "egressTier": {
+                "const": "none"
+              },
+              "webmcpCompat": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "surfaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "rightSidebar": {
+          "$ref": "#/$defs/panelSurface"
+        },
+        "inlineWidgets": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/widgetContribution"
+          }
+        },
+        "roomPin": {
+          "type": "array",
+          "description": "Widget IDs from inlineWidgets eligible to be pinned to a room header.",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/namespacedId"
+          }
+        },
+        "navigationView": {
+          "$ref": "#/$defs/panelSurface"
+        },
+        "commandPalette": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "command",
+              "action"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/namespacedId"
+              },
+              "command": {
+                "type": "string",
+                "pattern": "^/[a-z][a-z0-9-]{0,31}$"
+              },
+              "action": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+              }
+            }
+          }
+        },
+        "settingsSection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "entry"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/namespacedId"
+            },
+            "entry": {
+              "$ref": "#/$defs/declarativeEntry"
+            }
+          }
+        },
+        "artifactPreview": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "mimeTypes",
+              "entry"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/namespacedId"
+              },
+              "mimeTypes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$",
+                  "maxLength": 100
+                }
+              },
+              "entry": {
+                "$ref": "#/$defs/entryRef"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "consumes": {
+          "type": "array",
+          "description": "Gateway-authorized MCP tools this package requests to invoke on behalf of the acting user.",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "server",
+              "tool",
+              "class"
+            ],
+            "properties": {
+              "server": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "tool": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+              },
+              "class": {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "write"
+                ]
+              },
+              "agentDrivenAllowed": {
+                "type": "boolean",
+                "default": false,
+                "description": "Explicit opt-in required during catalog review before an app may invoke this tool while an agent-to-app call is live (ADR 0014 / host bridge B3)."
+              }
+            }
+          }
+        },
+        "exposes": {
+          "type": "array",
+          "description": "App-registered tools the Dewee agent may call on an open instance. Gateway serves only reviewed manifest definitions to the model; runtime frame schemas are discarded.",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "class",
+              "description",
+              "inputSchema"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_]{1,48}$"
+              },
+              "class": {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "write"
+                ]
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "inputSchema": {
+                "$ref": "#/$defs/relativeJsonPath"
+              },
+              "annotations": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Advisory WebMCP/MCP hints only. Never authoritative for policy or approval bypass.",
+                "properties": {
+                  "readOnlyHint": {
+                    "type": "boolean"
+                  },
+                  "consequentialHint": {
+                    "type": "boolean"
+                  },
+                  "untrustedContentHint": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "dataModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/relativeJsonPath"
+        },
+        "scopes": {
+          "type": "object",
+          "description": "Map of RFC 6901 JSON Pointer paths (forbidding prototype-polluting segments) to Gateway-enforced state scopes. Gateway additionally re-checks segments after RFC 6901 ~ decoding.",
+          "maxProperties": 64,
+          "propertyNames": {
+            "$ref": "#/$defs/safeJsonPointer"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "shared",
+              "ephemeral"
+            ]
+          }
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Requested capability hints evaluated by Gateway policy and install consent; never self-granting.",
+      "properties": {
+        "room": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "room.context.read",
+              "room.app_output.post",
+              "room.model_context.update",
+              "room.commands.register"
+            ]
+          }
+        },
+        "media": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "media.image.put",
+              "media.image.pick",
+              "media.photo.capture"
+            ]
+          }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9.-]{0,63}$"
+          }
+        }
+      }
+    },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Declared distribution intent. Actual trust tier, signature, and review scope are authoritative on the Gateway.",
+      "properties": {
+        "targetScope": {
+          "type": "string",
+          "enum": [
+            "personal",
+            "workspace",
+            "community"
+          ]
+        },
+        "reusableWidgets": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "textFallback": {
+      "type": "string",
+      "description": "Mandatory plain-text template shown on headless channels, unsupported clients, or degraded/revoked states.",
+      "minLength": 1,
+      "maxLength": 1000
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "runtime": {
+            "properties": {
+              "mode": {
+                "const": "declarative"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engines": {
+            "required": [
+              "a2ui",
+              "coreCatalog"
+            ]
+          },
+          "surfaces": {
+            "properties": {
+              "rightSidebar": {
+                "properties": {
+                  "entry": {
+                    "$ref": "#/$defs/declarativeEntry"
+                  }
+                }
+              },
+              "navigationView": {
+                "properties": {
+                  "entry": {
+                    "$ref": "#/$defs/declarativeEntry"
+                  }
+                }
+              },
+              "artifactPreview": {
+                "items": {
+                  "properties": {
+                    "entry": {
+                      "$ref": "#/$defs/declarativeEntry"
+                    }
+                  }
+                }
+              },
+              "inlineWidgets": {
+                "items": {
+                  "properties": {
+                    "mode": {
+                      "const": "declarative"
+                    },
+                    "entry": {
+                      "$ref": "#/$defs/declarativeEntry"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "runtime": {
+            "properties": {
+              "mode": {
+                "const": "webapp"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engines": {
+            "required": [
+              "mcpApps"
+            ]
+          },
+          "surfaces": {
+            "properties": {
+              "rightSidebar": {
+                "properties": {
+                  "entry": {
+                    "$ref": "#/$defs/webappEntry"
+                  }
+                }
+              },
+              "navigationView": {
+                "properties": {
+                  "entry": {
+                    "$ref": "#/$defs/webappEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "namespacedId": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+$",
+      "maxLength": 128
+    },
+    "httpsOrigin": {
+      "type": "string",
+      "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$",
+      "not": {
+        "pattern": ":443$"
+      },
+      "maxLength": 253
+    },
+    "relativeJsonPath": {
+      "type": "string",
+      "pattern": "^(views|widgets|schemas|compositions)/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*\\.json$",
+      "maxLength": 200
+    },
+    "declarativeEntry": {
+      "$ref": "#/$defs/relativeJsonPath"
+    },
+    "webappEntry": {
+      "type": "string",
+      "description": "Packaged relative HTML entry or MCP server ui:// resource URI (no path traversal or empty segments).",
+      "oneOf": [
+        {
+          "pattern": "^(views|widgets|app)/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*\\.html$",
+          "maxLength": 200
+        },
+        {
+          "pattern": "^ui://[a-z0-9][a-z0-9._-]*/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$",
+          "not": {
+            "pattern": "/\\.\\.(/|$)"
+          },
+          "maxLength": 256
+        }
+      ]
+    },
+    "entryRef": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/declarativeEntry"
+        },
+        {
+          "$ref": "#/$defs/webappEntry"
+        }
+      ]
+    },
+    "safeJsonPointer": {
+      "type": "string",
+      "description": "RFC 6901 JSON Pointer excluding __proto__, constructor, and prototype segments (lane-3 B7).",
+      "pattern": "^(/[a-zA-Z0-9_~.-]+)+$",
+      "not": {
+        "pattern": "/(__proto__|constructor|prototype)(/|$)"
+      },
+      "maxLength": 256
+    },
+    "responsiveContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "displayModes",
+        "viewportClasses"
+      ],
+      "properties": {
+        "displayModes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "inline",
+              "sidebar",
+              "sheet",
+              "fullscreen"
+            ]
+          }
+        },
+        "viewportClasses": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "contains": {
+            "const": "compact"
+          },
+          "description": "Must include 'compact' (320-480px) so the surface adapts to both Desktop Right Sidebar and Mobile Sheet/Fullscreen.",
+          "items": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "medium",
+              "expanded"
+            ]
+          }
+        },
+        "preferredWidthPx": {
+          "type": "integer",
+          "minimum": 300,
+          "maximum": 640
+        }
+      }
+    },
+    "panelSurface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "entry",
+        "responsive"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/namespacedId"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "entry": {
+          "$ref": "#/$defs/entryRef"
+        },
+        "responsive": {
+          "$ref": "#/$defs/responsiveContract"
+        }
+      }
+    },
+    "widgetContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "mode",
+        "entry",
+        "responsive",
+        "textFallback"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/namespacedId"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "declarative",
+            "webapp"
+          ]
+        },
+        "entry": {
+          "$ref": "#/$defs/entryRef"
+        },
+        "propsSchema": {
+          "$ref": "#/$defs/relativeJsonPath"
+        },
+        "responsive": {
+          "$ref": "#/$defs/responsiveContract"
+        },
+        "textFallback": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "declarative"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "$ref": "#/$defs/declarativeEntry"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "webapp"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "$ref": "#/$defs/webappEntry"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
