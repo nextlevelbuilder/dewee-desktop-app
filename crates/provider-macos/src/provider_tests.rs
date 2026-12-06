@@ -4,6 +4,7 @@
 use super::*;
 use crate::backend::{CaptureSource, KeyboardFocus, StackedWindow};
 use dewee_desktop_control::{DisplayId, DisplayInfo, KeyCombo, PixelPoint, WindowId, WindowInfo};
+use dewee_provider_shared::DRAG_STEPS;
 use std::cell::RefCell;
 
 const FIXTURE: &str = "dev.dewee.fixture";
@@ -36,6 +37,8 @@ struct TestBackend {
     stop_after: Option<(usize, Arc<StopLane>)>,
     /// Posts fail from this many posted events on.
     fail_from: Option<usize>,
+    /// The post after this many posted events fails, once.
+    fail_once_at: Option<usize>,
     screen_recording: bool,
     accessibility: bool,
     locked: bool,
@@ -188,6 +191,10 @@ impl Backend for TestBackend {
     }
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
         if self.fail_from.is_some_and(|n| self.posted.len() >= n) {
+            return Err(ProviderError::FailedAfterStart);
+        }
+        if self.fail_once_at == Some(self.posted.len()) {
+            self.fail_once_at = None;
             return Err(ProviderError::FailedAfterStart);
         }
         self.posted.push(event.clone());
@@ -494,6 +501,55 @@ fn a_drag_onto_another_app_s_window_is_refused_before_it_starts() {
     assert!(matches!(
         posted.last(),
         Some(InputEvent::MouseUp { at, .. }) if *at == to
+    ));
+    assert!(held_nothing(&p));
+}
+
+fn drag_action() -> DesktopAction {
+    DesktopAction::PointerDrag {
+        capture: capture_id(),
+        from: PixelPoint { x: 0, y: 0 },
+        to: PixelPoint { x: 1, y: 1 },
+    }
+}
+
+#[test]
+fn a_drag_is_refused_before_anything_is_sent_unless_every_step_is_on_a_display() {
+    let mut p = provider();
+    let at = |x, y| OsPoint { x, y };
+    // From the first display to the second, which is shorter: the steps cross the gap
+    // below the second display's bottom edge.
+    for (from, to) in [
+        (at(1400.0, 890.0), at(1480.0, 790.0)),
+        // A drop point on no display.
+        (at(200.0, 200.0), at(5000.0, 200.0)),
+    ] {
+        let r = p.perform(&drag_action(), &[from, to], &FocusConstraint::Device);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+}
+
+#[test]
+fn a_drag_step_that_fails_after_the_press_drops_back_where_it_started() {
+    let mut p = provider();
+    // The move, the press and two steps go out; the third step fails.
+    p.backend.fail_once_at = Some(4);
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let posted = &p.backend.posted;
+    assert_eq!(posted.len(), 6);
+    assert!(matches!(
+        posted[4],
+        InputEvent::MouseDrag { at } if at == IN_FIXTURE
+    ));
+    assert!(matches!(
+        posted[5],
+        InputEvent::MouseUp {
+            button: MouseButton::Left,
+            ..
+        }
     ));
     assert!(held_nothing(&p));
 }
