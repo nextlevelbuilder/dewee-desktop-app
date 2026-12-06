@@ -12,7 +12,7 @@ use crate::provider::{
 use dewee_device_broker::{Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 /// Something the fake is holding down.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,23 +26,66 @@ pub enum Held {
 /// Displays a [`FakeProvider`] reports, shared with a test that changes them while the
 /// provider runs on another thread. Each change moves the generation on.
 #[derive(Debug, Clone, Default)]
-pub struct LiveDisplays(Arc<Mutex<(u64, Vec<DisplayInfo>)>>);
+pub struct LiveDisplays(Arc<Live>);
+
+#[derive(Debug, Default)]
+struct Live {
+    displays: Mutex<(u64, Vec<DisplayInfo>)>,
+    held: Mutex<bool>,
+    released: Condvar,
+}
 
 impl LiveDisplays {
     /// Starts at generation 0 with `displays`.
     pub fn new(displays: Vec<DisplayInfo>) -> Self {
-        Self(Arc::new(Mutex::new((0, displays))))
+        let live = Self::default();
+        *live
+            .0
+            .displays
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (0, displays);
+        live
     }
 
     /// Replaces the displays and moves the generation on.
     pub fn set(&self, displays: Vec<DisplayInfo>) {
-        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut live = self
+            .0
+            .displays
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         live.0 += 1;
         live.1 = displays;
     }
 
+    /// Until [`LiveDisplays::release`], reading the displays blocks the provider's thread,
+    /// as a slow call into the OS would. Changing them does not block.
+    pub fn hold(&self) {
+        *self.0.held.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    /// Lets reads go on.
+    pub fn release(&self) {
+        *self.0.held.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.released.notify_all();
+    }
+
     fn read(&self) -> (u64, Vec<DisplayInfo>) {
+        let mut held = self.0.held.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held {
+            held = self
+                .0
+                .released
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(held);
+        self.read_now()
+    }
+
+    fn read_now(&self) -> (u64, Vec<DisplayInfo>) {
         self.0
+            .displays
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

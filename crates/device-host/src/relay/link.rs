@@ -120,7 +120,7 @@ impl DisplayUpdates {
             deadline: None,
             blocked_until: None,
             in_flight: false,
-            retry: Backoff::between(options.displays_retry_min, options.displays_retry_max),
+            retry: Backoff::at_least(options.displays_retry_min, options.displays_retry_max),
             debounce: options.displays_debounce,
         }
     }
@@ -178,13 +178,16 @@ impl DisplayUpdates {
     }
 }
 
-/// Doubling delays between `min` and `max`, each shortened by up to a fifth at random so
-/// that many installations do not reconnect in step.
+/// Doubling delays between `min` and `max`, each moved by up to a fifth at random so that
+/// many installations do not retry in step: shortened for reconnects, lengthened where each
+/// delay is a floor the Gateway needs (its limit refills no sooner).
 #[derive(Debug)]
 pub(crate) struct Backoff {
     min: Duration,
     max: Duration,
     next: Duration,
+    /// The jitter is added, so no delay is below its base.
+    floor: bool,
 }
 
 impl Backoff {
@@ -197,6 +200,16 @@ impl Backoff {
             min,
             max: max.max(min),
             next: min,
+            floor: false,
+        }
+    }
+
+    /// Like [`Backoff::between`], but no delay is shorter than its base: the first is at
+    /// least `min`.
+    pub(crate) fn at_least(min: Duration, max: Duration) -> Self {
+        Self {
+            floor: true,
+            ..Self::between(min, max)
         }
     }
 
@@ -208,7 +221,12 @@ impl Backoff {
             Ok(()) => u32::from(byte[0] % 21),
             Err(_) => 0,
         };
-        delay - delay * percent / 100
+        let jitter = delay * percent / 100;
+        if self.floor {
+            delay + jitter
+        } else {
+            delay - jitter
+        }
     }
 
     pub(crate) fn reset(&mut self) {
@@ -690,6 +708,11 @@ impl Link {
         let lost = End::Retry { attached: true };
         let mut pending: HashMap<u64, Pending> = HashMap::new();
         let mut updates = DisplayUpdates::new(attached_with, &self.options);
+        // The list attached with may be older than the host's: it is refreshed when the
+        // host handles the end of the last socket, which can come after this attach when
+        // the host was busy. Once the debounce passes, the latest list is compared with
+        // the one attached with and sent only if they differ.
+        updates.changed(Instant::now());
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();
@@ -963,6 +986,25 @@ mod tests {
         }
         b.reset();
         assert!(b.next() <= Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn a_display_retry_never_waits_less_than_its_base() {
+        let min = Duration::from_secs(2);
+        let max = Duration::from_secs(60);
+        for _ in 0..500 {
+            let mut b = Backoff::at_least(min, max);
+            for nominal in [2u64, 4, 8, 16, 32, 60, 60] {
+                let delay = b.next();
+                let base = Duration::from_secs(nominal);
+                assert!(
+                    delay >= base && delay <= base * 6 / 5,
+                    "{delay:?} for {base:?}"
+                );
+            }
+            b.reset();
+            assert!(b.next() >= min);
+        }
     }
 
     #[test]

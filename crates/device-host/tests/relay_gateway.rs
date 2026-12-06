@@ -1775,3 +1775,41 @@ fn an_approval_waiting_longer_than_any_answer_can_take_is_forgotten() {
     broker.expect(&mut Some(&mut peer), grant_not_created("req-2"));
     broker.finish();
 }
+
+#[test]
+fn displays_that_change_while_the_broker_is_busy_are_reported_after_the_next_attach() {
+    let first = vec![screen("1", 1440)];
+    let (broker, gateway, peer, key, live) = attached_live(first.clone());
+
+    // The broker's thread is held in a slow provider call when the socket ends, so it
+    // reads the displays again only after the relay has attached anew.
+    live.hold();
+    std::thread::sleep(DISPLAY_POLL * 5);
+    drop(peer);
+    let latest = vec![screen("1", 1440), screen("2", 1920)];
+    live.set(latest.clone());
+    let mut peer = gateway.accept();
+    peer.displays = reported(&first);
+    peer.attach(&key, GENERATION, "running", json!([]));
+
+    // Once the broker goes on, the latest list is sent once.
+    live.release();
+    let sent = peer.expect("computer.device.displays");
+    assert_eq!(sent["params"], update(&latest));
+    peer.ok(&sent, json!({}));
+    peer.quiet(DEBOUNCE * 3);
+    broker.finish();
+}
+
+#[test]
+fn a_reconnect_with_unchanged_displays_sends_no_update() {
+    let (mut broker, gateway, peer, key, _live) = attached_live(vec![screen("1", 1440)]);
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let mut peer = gateway.accept();
+    peer.displays = reported(&[screen("1", 1440)]);
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.quiet(DEBOUNCE * 3);
+    broker.finish();
+}

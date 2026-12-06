@@ -76,6 +76,7 @@ pub struct RelayOptions {
     pub displays_debounce: Duration,
     /// The first wait before an update the Gateway refused as over its limit is sent
     /// again; it doubles up to `displays_retry_max` and resets after an accepted update.
+    /// Random jitter only lengthens a wait, so none is shorter than its base.
     pub displays_retry_min: Duration,
     /// The longest wait before a refused update is sent again.
     pub displays_retry_max: Duration,
