@@ -4,7 +4,6 @@
 //! broker queues. When the socket ends it reports `offline` and opens a new one after a
 //! bounded backoff; when the Gateway refuses the relay key it asks for a new one and ends.
 
-use super::url::RelayUrl;
 use super::wire::{self, codes, names, InFrame, LaneReport};
 use super::{Attached, CancelledCommands, Outbound, Queued, RelayEvent, RelayNote, RelayOptions};
 use crate::host::Event;
@@ -12,6 +11,7 @@ use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
 use dewee_desktop_control::Clock;
 use dewee_device_protocol::{parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId};
+use dewee_relay_url::RelayUrl;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use rustls_platform_verifier::BuilderVerifierExt;
