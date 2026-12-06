@@ -2,7 +2,7 @@
 
 use crate::grants::{AuthorityContext, Grant, GrantStore, TargetState};
 use crate::policy::PolicyPass;
-use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
+use dewee_device_protocol::{params_digest, CommandEnvelope, FailureCode, TargetId};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Source of lane ids, unique within the process.
@@ -56,8 +56,8 @@ pub struct LaneTicket {
 /// belongs to the provider, which this crate does not include.
 ///
 /// Stopped is terminal: there is no operation that clears it, so neither an agent nor a
-/// remote message can restart a stopped lane. Work resumes only on a new lane, under new
-/// grants. Pause is separate: [`StopLane::resume`] clears it, and it must be called only
+/// remote message can restart a stopped lane. In a [`crate::GrantStore`] a stopped lane
+/// stays stopped for the life of the store (see [`crate::GrantStore::insert`]). Pause is separate: [`StopLane::resume`] clears it, and it must be called only
 /// from the trusted local UI, never from the relay or an agent. Resuming advances the lane
 /// epoch, so commands admitted before the pause never run after it; they must be admitted
 /// again and pass every lane and grant check again. A policy pass is not bound to the
@@ -167,6 +167,10 @@ pub trait ResolveTarget {
 
 /// The tickets a command was admitted with, on the store's device lane and on the lanes
 /// of its session, agent and resource. Only [`GrantStore::admit`] makes one.
+///
+/// It records the epoch of each lane at admission, so a stop, or a pause and resume, after
+/// it refuses the command. It is not tied to one command: the guarded path checks the
+/// lanes of the command it runs against these tickets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admission {
     pub(crate) device: LaneTicket,
@@ -178,9 +182,12 @@ pub struct Admission {
 /// Runs `effect` for `cmd` only if, immediately before the call:
 ///
 /// - `pass` is policy's decision for this exact request: the same command, workspace,
-///   agent, device, resource and action, under the command's policy epoch;
-/// - the device, session, agent and resource lanes are still running at the epochs `admission` was
-///   made under;
+///   agent, device, resource, action and parameters digest (recomputed from the command's
+///   `args`), under the command's policy epoch;
+/// - an approval the command carries was given for these exact `args`
+///   ([`CommandEnvelope::verify_approval`]), else `approval_mismatch`;
+/// - the device, session, agent and resource lanes are still running at the epochs
+///   `admission` was made under;
 /// - the grant check passes with `ctx`, including the target resolving inside the granted
 ///   resource as resolved when `ctx` was built;
 /// - the target, resolved again through `desktop`, still lies inside that resource;
@@ -194,11 +201,6 @@ pub struct Admission {
 /// before a pause: the pass is not bound to the admission yet, so a pass from before a
 /// pause would still be accepted with a fresh admission after resume. Binding the two is
 /// required before the first provider.
-///
-/// The pass also names the parameters digest the caller gave policy, but it is not
-/// compared here: contract v1 does not define how a digest is computed from `args`, so
-/// the broker cannot recompute it from the command. Until it does, the caller that asks
-/// policy is trusted to digest this command's `args`.
 pub fn execute_guarded<T>(
     store: &GrantStore,
     admission: Admission,
@@ -231,6 +233,7 @@ fn pass_matches(pass: &PolicyPass, cmd: &CommandEnvelope) -> bool {
         && r.resource == cmd.resource
         && r.action == cmd.action
         && pass.policy_epoch() == cmd.policy_epoch
+        && r.params_digest == params_digest(&cmd.args)
 }
 
 /// [`execute_guarded`] with two test hooks: `between`, after the first lane check and
@@ -252,6 +255,7 @@ fn guarded<T>(
     if !pass_matches(&pass, cmd) {
         return Err(FailureCode::PolicyDenied);
     }
+    cmd.verify_approval()?;
     between();
     store.execute(cmd, ctx, |grant| {
         let now = desktop.resolve(&cmd.target_id);
@@ -314,7 +318,7 @@ mod tests {
             resource: cmd.resource.clone(),
             action: cmd.action.clone(),
             risk: Risk::Low,
-            params_digest: "d".into(),
+            params_digest: params_digest(&cmd.args),
             within_session_grant: false,
         };
         edit(&mut req);

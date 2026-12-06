@@ -26,13 +26,20 @@
     "target_unavailable",
     "provider_failed"
   ],
-  "added_by_adr_038": [
+  "added_by_adr_039": [
     "os_permission_missing",
     "screen_locked",
     "secure_input",
     "unsupported_environment",
     "capture_stale",
     "taken_over",
-    "device_offline"
+    "device_offline",
+    "approval_mismatch",
+    "busy",
+    "cancelled",
+    "broker_state_unavailable"
+  ],
+  "retryable": [
+    "busy"
   ]
 }

@@ -11,6 +11,7 @@
 //! controls a desktop.
 
 mod grants;
+mod in_flight;
 mod lease;
 mod policy;
 mod stop;
@@ -19,6 +20,7 @@ pub use grants::{
     mode_covers, AuthorityContext, Grant, GrantError, GrantStore, Resolved, TargetState,
     MAX_FOREGROUND_CONTROL_MS, MAX_GRANT_DURATION_MS, MIN_GRANT_DURATION_MS,
 };
+pub use in_flight::{ControlSlot, ControlTicket};
 pub use lease::LeaseTable;
 pub use policy::{
     decide, evaluate, validate_approval, Approval, ApprovalError, ApproverKind, GovernanceMode,
