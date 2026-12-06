@@ -72,8 +72,7 @@ export const computerUseMessages = defineMessages({
     barPaused: "Paused because you used the mouse or keyboard. Resume to continue.",
     barStopped: "Stopped. Nothing runs until you resume.",
     "grantFailed.not-created": "Your approval didn’t take effect, so the agent can’t use this computer yet. Ask the agent to try again.",
-    "grantFailed.approve-again":
-      "Computer Use access needs approving again. Ask the agent to try again, then choose Allow when Dewee asks.",
+    "grantFailed.approve-again": "Computer Use access needs approving again. Ask the agent to try again.",
     dismiss: "Dismiss",
   },
   vi: {
@@ -145,7 +144,7 @@ export const computerUseMessages = defineMessages({
     barPaused: "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím. Bấm Tiếp tục để chạy tiếp.",
     barStopped: "Đã dừng. Không thao tác nào chạy cho đến khi bạn tiếp tục.",
     "grantFailed.not-created": "Quyền bạn vừa cho phép chưa có hiệu lực nên agent chưa dùng được máy tính này. Hãy nhờ agent thử lại.",
-    "grantFailed.approve-again": "Cần cho phép lại quyền điều khiển máy tính. Hãy nhờ agent thử lại, rồi chọn Cho phép khi Dewee hỏi.",
+    "grantFailed.approve-again": "Cần cho phép lại quyền điều khiển máy tính. Hãy nhờ agent thử lại.",
     dismiss: "Đóng",
   },
 });

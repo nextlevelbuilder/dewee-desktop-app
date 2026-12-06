@@ -241,10 +241,10 @@ describe("the stop bar", () => {
   it("says when access needs approving again, in either language", () => {
     const host = new TestHost({ ...RUNNING, grantFailed: "approve-again" });
     const en = mount(<ComputerUseBar host={host} />, { host });
-    expect(screen.getByRole("alert").textContent).toContain("Computer Use access needs approving again.");
+    expect(screen.getByRole("alert").textContent).toBe("Computer Use access needs approving again. Ask the agent to try again.");
     en.unmount();
     mount(<ComputerUseBar host={host} />, { host, locale: "vi" });
-    expect(screen.getByRole("alert").textContent).toContain("Cần cho phép lại quyền điều khiển máy tính.");
+    expect(screen.getByRole("alert").textContent).toBe("Cần cho phép lại quyền điều khiển máy tính. Hãy nhờ agent thử lại.");
     expect(screen.getByRole("button", { name: "Đóng" })).toBeTruthy();
   });
 });
