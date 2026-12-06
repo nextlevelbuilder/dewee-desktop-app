@@ -4,7 +4,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{Bounds, Clock, DisplayId, DisplayInfo, FakeProvider};
+use dewee_desktop_control::{Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, LiveDisplays};
 use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, Event, Exit, HostOptions};
@@ -90,6 +90,13 @@ impl SecretStore for Shared {
     }
 }
 
+/// How often the test broker compares the display generation while attached.
+const DISPLAY_POLL: Duration = Duration::from_millis(20);
+/// How long its displays must settle before an update.
+const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Its first wait after an update over the Gateway's limit.
+const RETRY_MIN: Duration = Duration::from_millis(600);
+
 /// The broker, run as the binary runs it, with the test as its host.
 struct Broker {
     events: Sender<Event>,
@@ -146,6 +153,10 @@ impl Broker {
                         backoff_max,
                         io_timeout: Duration::from_secs(5),
                         poll: Duration::from_millis(10),
+                        display_poll: DISPLAY_POLL,
+                        displays_debounce: DEBOUNCE,
+                        displays_retry_min: RETRY_MIN,
+                        displays_retry_max: RETRY_MIN * 2,
                     },
                 }),
             };
@@ -1546,5 +1557,221 @@ fn attach_reports_the_providers_displays_on_every_socket() {
     peer.displays = reported(&[usable]);
     peer.attach(&key, GENERATION, "running", json!([]));
     broker.expect(&mut Some(&mut peer), is_state("attached"));
+    broker.finish();
+}
+
+/// A display `width` points wide at scale 1.
+fn screen(id: &str, width: u32) -> DisplayInfo {
+    DisplayInfo {
+        id: DisplayId::new(id).unwrap(),
+        bounds: Bounds {
+            x: 0,
+            y: 0,
+            width,
+            height: 900,
+        },
+        scale_factor: 1.0,
+        primary: id == "1",
+    }
+}
+
+/// A broker attached with displays the test changes while it runs.
+fn attached_live(first: Vec<DisplayInfo>) -> (Broker, Gateway, Peer, VerifyingKey, LiveDisplays) {
+    let live = LiveDisplays::new(first.clone());
+    let provider = FakeProvider {
+        live_displays: Some(live.clone()),
+        ..FakeProvider::default()
+    };
+    let mut broker = Broker::start(provider);
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.displays = reported(&first);
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    (broker, gateway, peer, key, live)
+}
+
+/// The body of a display update reporting `list`.
+fn update(list: &[DisplayInfo]) -> Value {
+    json!({"device_id": DEVICE, "displays": reported(list)})
+}
+
+#[test]
+fn display_changes_are_reported_once_they_settle_with_the_latest_list() {
+    let (broker, _gateway, mut peer, _key, live) = attached_live(vec![screen("1", 1440)]);
+
+    // Three changes in quick succession: one update, with the last list, once the
+    // displays have stayed the same for the debounce.
+    live.set(vec![screen("1", 1440), screen("2", 800)]);
+    std::thread::sleep(DEBOUNCE / 4);
+    live.set(vec![screen("1", 1440), screen("2", 1024)]);
+    std::thread::sleep(DEBOUNCE / 4);
+    let last = vec![screen("1", 1920)];
+    live.set(last.clone());
+    let settled = Instant::now();
+    let sent = peer.expect("computer.device.displays");
+    assert!(settled.elapsed() >= DEBOUNCE, "{:?}", settled.elapsed());
+    assert_eq!(sent["params"], update(&last));
+    peer.ok(&sent, json!({}));
+    peer.quiet(DEBOUNCE * 3);
+
+    // A change back to the list the Gateway holds sends nothing.
+    live.set(vec![screen("1", 800)]);
+    live.set(last);
+    peer.quiet(DEBOUNCE * 3);
+
+    // No list at all is reported as an empty one.
+    live.set(Vec::new());
+    let sent = peer.expect("computer.device.displays");
+    assert_eq!(sent["params"], json!({"device_id": DEVICE, "displays": []}));
+    peer.ok(&sent, json!({}));
+    broker.finish();
+}
+
+#[test]
+fn displays_that_keep_changing_are_still_reported() {
+    let (broker, _gateway, mut peer, _key, live) = attached_live(vec![screen("1", 1440)]);
+    // A change every half debounce never settles; an update still goes out within four
+    // debounces of the first change, with the list as it is then.
+    let started = Instant::now();
+    let mut width = 1000;
+    let sent = loop {
+        live.set(vec![screen("1", width)]);
+        width += 1;
+        peer.pump(DEBOUNCE / 2);
+        if let Some(req) = peer.requests.pop_front() {
+            break req;
+        }
+        assert!(started.elapsed() < DEBOUNCE * 12, "no update");
+    };
+    assert_eq!(sent["method"], "computer.device.displays");
+    // Four debounces after the change was seen, with room for a slow machine.
+    assert!(started.elapsed() <= DEBOUNCE * 8, "{:?}", started.elapsed());
+    let reported_width = sent["params"]["displays"][0]["bounds"]["width"]
+        .as_u64()
+        .unwrap();
+    assert!(reported_width >= 1000 && reported_width < u64::from(width));
+    peer.ok(&sent, json!({}));
+    broker.finish();
+}
+
+#[test]
+fn an_update_over_the_limit_is_sent_again_later_with_the_latest_list() {
+    let (broker, _gateway, mut peer, _key, live) = attached_live(vec![screen("1", 1440)]);
+    live.set(vec![screen("1", 1920)]);
+    let sent = peer.expect("computer.device.displays");
+    peer.fail(&sent, "RESOURCE_EXHAUSTED");
+    let refused = Instant::now();
+
+    // The displays change again while the relay waits: only the latest list is sent, and
+    // not before the backoff (shortened by at most a fifth) has passed.
+    let latest = vec![screen("1", 1920), screen("2", 1280)];
+    live.set(latest.clone());
+    let sent = peer.expect("computer.device.displays");
+    assert!(
+        refused.elapsed() >= RETRY_MIN * 4 / 5,
+        "{:?}",
+        refused.elapsed()
+    );
+    assert_eq!(sent["params"], update(&latest));
+
+    // Refused again: the wait doubles, and the same latest list is sent once more.
+    peer.fail(&sent, "RESOURCE_EXHAUSTED");
+    let refused = Instant::now();
+    let sent = peer.expect("computer.device.displays");
+    assert!(
+        refused.elapsed() >= RETRY_MIN * 2 * 4 / 5,
+        "{:?}",
+        refused.elapsed()
+    );
+    assert_eq!(sent["params"], update(&latest));
+    peer.ok(&sent, json!({}));
+    peer.quiet(DEBOUNCE * 3);
+    broker.finish();
+}
+
+#[test]
+fn displays_are_reported_only_on_an_attached_socket() {
+    let (mut broker, gateway, peer, key, live) = attached_live(vec![screen("1", 1440)]);
+
+    // The socket ends; changes while no socket is attached are sent with nothing.
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    live.set(vec![screen("1", 1920)]);
+    let latest = vec![screen("1", 2560)];
+    live.set(latest.clone());
+
+    // The next socket attaches with the list read when the last one ended. No update
+    // goes before the attach answer; after it, the one change since is reported.
+    let mut peer = gateway.accept();
+    peer.displays = reported(&[screen("1", 1440)]);
+    let attach = peer.attach_request(&key);
+    peer.quiet(DEBOUNCE * 2);
+    peer.ok(
+        &attach,
+        json!({"device_id": DEVICE, "policy_epoch": EPOCH,
+               "lease": {"generation": GENERATION, "state": "running"},
+               "grants": [], "server_time_ms": now()}),
+    );
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    let sent = peer.expect("computer.device.displays");
+    assert_eq!(sent["params"], update(&latest));
+    peer.ok(&sent, json!({}));
+    peer.quiet(DEBOUNCE * 3);
+    broker.finish();
+}
+
+#[test]
+fn a_grant_still_being_created_when_the_socket_ends_is_reported_and_not_sent_again() {
+    let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
+    allowed(&mut broker, &mut peer, "req-1");
+
+    // The socket ends before the Gateway answers the create.
+    drop(peer);
+    broker.expect(&mut None, grant_not_created("req-1"));
+
+    // The next socket attaches; the create is not sent again.
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.quiet(Duration::from_millis(600));
+    broker.finish();
+}
+
+#[test]
+fn an_approval_waiting_longer_than_any_answer_can_take_is_forgotten() {
+    // The broker's clock runs ahead of the system's by `ahead` ms.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let offset = Arc::clone(&ahead);
+    let clock = Clock::new(move || now() + offset.load(Ordering::SeqCst));
+    let mut broker = Broker::with_clock(
+        FakeProvider::default(),
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        clock,
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+
+    let first = allowed(&mut broker, &mut peer, "req-1");
+    // Ten minutes and a second later, twice the consent's lifetime, another approval
+    // clears the first, which no Gateway answer can still name.
+    ahead.store(2 * CONSENT_TTL_MS + 1_000, Ordering::SeqCst);
+    let second = allowed(&mut broker, &mut peer, "req-2");
+
+    peer.fail(&first, "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "grant_failed"
+            && l["code"] == "grant_not_created"
+            && l.get("request_id").is_none()
+    });
+    peer.fail(&second, "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-2"));
     broker.finish();
 }

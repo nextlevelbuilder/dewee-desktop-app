@@ -69,6 +69,16 @@ pub struct RelayOptions {
     pub io_timeout: Duration,
     /// How often an attached link looks for queued messages and a stop.
     pub poll: Duration,
+    /// How often the broker compares the provider's display generation while attached.
+    pub display_poll: Duration,
+    /// How long the displays must stay unchanged before an update is sent, so a burst of
+    /// changes sends only the last list. An update waits at most four times this.
+    pub displays_debounce: Duration,
+    /// The first wait before an update the Gateway refused as over its limit is sent
+    /// again; it doubles up to `displays_retry_max` and resets after an accepted update.
+    pub displays_retry_min: Duration,
+    /// The longest wait before a refused update is sent again.
+    pub displays_retry_max: Duration,
 }
 
 impl Default for RelayOptions {
@@ -79,6 +89,11 @@ impl Default for RelayOptions {
             backoff_max: Duration::from_secs(30),
             io_timeout: Duration::from_secs(10),
             poll: Duration::from_millis(100),
+            display_poll: Duration::from_secs(1),
+            displays_debounce: Duration::from_millis(500),
+            // The Gateway allows 30 updates a minute: one more every 2 s.
+            displays_retry_min: Duration::from_secs(2),
+            displays_retry_max: Duration::from_secs(60),
         }
     }
 }
@@ -162,6 +177,8 @@ pub enum Outbound {
     GrantCreate(GrantCreate),
     /// The local stop lane's state.
     ControlState(LaneReport),
+    /// The displays changed: the link sends the latest list once they settle.
+    DisplaysChanged,
 }
 
 /// A message for one socket session. One queued for a socket that already ended is never
@@ -172,13 +189,12 @@ pub(crate) struct Queued {
     body: Outbound,
 }
 
-/// The displays the next attach reports. The host refreshes them from the provider, which
-/// only its own thread may call, when a relay starts and whenever a socket ends, so a
-/// reconnect reports the displays as they were after the loss. Where the person chooses
-/// what to share (the Wayland portal), only the screens they shared count, and none before
-/// they first shared one.
-///
-/// The list is sent at attach only; reporting a change after attach is not done here yet.
+/// The displays the relay reports: at attach, and in `computer.device.displays` when they
+/// change while attached. The host refreshes them from the provider, which only its own
+/// thread may call, when a relay starts, whenever a socket ends, and when the provider's
+/// display generation changes while attached. Where the person chooses what to share (the
+/// Wayland portal), only the screens they shared count, and none before they first shared
+/// one; the list is then `[]`.
 #[derive(Debug, Clone, Default)]
 pub struct DisplaySnapshot(Arc<Mutex<Vec<wire::Display>>>);
 

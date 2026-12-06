@@ -92,6 +92,90 @@ enum Pending {
     GrantCreate { consent_id: String },
     DeviceMessage,
     ControlState,
+    Displays(Vec<wire::Display>),
+}
+
+/// The display updates of one attached socket. A change waits until the displays settle,
+/// then the latest list is sent, one update at a time; an update the Gateway refuses as
+/// over its limit is sent again, with the list as it is then, after a backoff.
+struct DisplayUpdates {
+    /// The list the Gateway holds: the attach's, then each accepted update's.
+    held: Vec<wire::Display>,
+    /// When a waiting change is sent.
+    due: Option<Instant>,
+    /// The latest a waiting change is sent, however often the displays keep changing.
+    deadline: Option<Instant>,
+    /// Nothing is sent before this, after an update over the Gateway's limit.
+    blocked_until: Option<Instant>,
+    in_flight: bool,
+    retry: Backoff,
+    debounce: Duration,
+}
+
+impl DisplayUpdates {
+    fn new(held: Vec<wire::Display>, options: &RelayOptions) -> Self {
+        Self {
+            held,
+            due: None,
+            deadline: None,
+            blocked_until: None,
+            in_flight: false,
+            retry: Backoff::between(options.displays_retry_min, options.displays_retry_max),
+            debounce: options.displays_debounce,
+        }
+    }
+
+    /// The displays changed at `now`.
+    fn changed(&mut self, now: Instant) {
+        let deadline = *self.deadline.get_or_insert(now + self.debounce * 4);
+        self.due = Some((now + self.debounce).min(deadline));
+    }
+
+    /// The list to send at `now`, given the latest: `None` while the displays settle, an
+    /// update is in flight or the Gateway's limit is waited out, or when the Gateway
+    /// already holds the latest list.
+    fn take(
+        &mut self,
+        now: Instant,
+        latest: impl FnOnce() -> Vec<wire::Display>,
+    ) -> Option<Vec<wire::Display>> {
+        let ready = self.due.is_some_and(|d| now >= d)
+            && self.blocked_until.map_or(true, |b| now >= b)
+            && !self.in_flight;
+        if !ready {
+            return None;
+        }
+        self.due = None;
+        self.deadline = None;
+        let list = latest();
+        if list == self.held {
+            return None;
+        }
+        self.in_flight = true;
+        Some(list)
+    }
+
+    /// The Gateway accepted `list`.
+    fn accepted(&mut self, list: Vec<wire::Display>) {
+        self.held = list;
+        self.in_flight = false;
+        self.blocked_until = None;
+        self.retry.reset();
+    }
+
+    /// The Gateway refused the update as over its limit at `now`: the latest list is sent
+    /// once the backoff has passed.
+    fn limited(&mut self, now: Instant) {
+        self.in_flight = false;
+        self.blocked_until = Some(now + self.retry.next());
+        self.due = Some(now);
+        self.deadline = None;
+    }
+
+    /// The Gateway refused the update for another reason; the next change tries again.
+    fn refused(&mut self) {
+        self.in_flight = false;
+    }
 }
 
 /// Doubling delays between `min` and `max`, each shortened by up to a fifth at random so
@@ -105,10 +189,14 @@ pub(crate) struct Backoff {
 
 impl Backoff {
     pub(crate) fn new(options: &RelayOptions) -> Self {
+        Self::between(options.backoff_min, options.backoff_max)
+    }
+
+    pub(crate) fn between(min: Duration, max: Duration) -> Self {
         Self {
-            min: options.backoff_min,
-            max: options.backoff_max.max(options.backoff_min),
-            next: options.backoff_min,
+            min,
+            max: max.max(min),
+            next: min,
         }
     }
 
@@ -419,7 +507,8 @@ impl Link {
         };
         let mut ids = 0u64;
         let mut early = EarlyEvents::default();
-        let attached = match self.attach(&mut socket, &mut ids, &mut early) {
+        let displays = self.displays.get();
+        let attached = match self.attach(&mut socket, &mut ids, &mut early, &displays) {
             Ok(a) => a,
             Err(end) => {
                 if early.received() > 0 {
@@ -457,7 +546,7 @@ impl Link {
                 return End::Stopped;
             }
         }
-        self.serve(&mut socket, *session, &mut ids)
+        self.serve(&mut socket, *session, &mut ids, displays)
     }
 
     fn attach(
@@ -465,6 +554,7 @@ impl Link {
         socket: &mut Socket,
         ids: &mut u64,
         early: &mut EarlyEvents,
+        displays: &[wire::Display],
     ) -> Result<Attached, End> {
         // The relay key is never logged; the frame that carries it is cleared once sent.
         *ids += 1;
@@ -518,7 +608,6 @@ impl Link {
         };
 
         *ids += 1;
-        let displays = self.displays.get();
         let params = wire::raw(&wire::AttachRequest {
             device_id: &self.device_id,
             nonce: &challenge.nonce,
@@ -526,7 +615,7 @@ impl Link {
             platform: &self.platform,
             broker_version: &self.broker_version,
             actions: &self.actions,
-            displays: &displays,
+            displays,
         })
         .ok_or(End::Stopped)?;
         let answer = self.call(
@@ -574,6 +663,8 @@ impl Link {
                     },
                 ))
             }
+            // Taken by `serve`, which sends the latest list once the displays settle.
+            Outbound::DisplaysChanged => None,
             Outbound::ControlState(state) => {
                 let params = wire::raw(&wire::ControlState {
                     device_id: &self.device_id,
@@ -589,9 +680,16 @@ impl Link {
     }
 
     /// Serves an attached socket until it ends.
-    fn serve(&mut self, socket: &mut Socket, session: u64, ids: &mut u64) -> End {
+    fn serve(
+        &mut self,
+        socket: &mut Socket,
+        session: u64,
+        ids: &mut u64,
+        attached_with: Vec<wire::Display>,
+    ) -> End {
         let lost = End::Retry { attached: true };
         let mut pending: HashMap<u64, Pending> = HashMap::new();
+        let mut updates = DisplayUpdates::new(attached_with, &self.options);
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();
@@ -606,6 +704,10 @@ impl Link {
                 if queued.session != session {
                     continue;
                 }
+                if matches!(queued.body, Outbound::DisplaysChanged) {
+                    updates.changed(Instant::now());
+                    continue;
+                }
                 *ids += 1;
                 let Some((frame, awaited)) = self.encode(*ids, queued.body) else {
                     log("a queued message could not be encoded");
@@ -617,6 +719,19 @@ impl Link {
                 pending.insert(*ids, awaited);
             }
             let now = Instant::now();
+            if let Some(list) = updates.take(now, || self.displays.get()) {
+                *ids += 1;
+                let Some(params) = wire::raw(&wire::DisplaysRequest {
+                    device_id: &self.device_id,
+                    displays: &list,
+                }) else {
+                    return End::Stopped;
+                };
+                if !Self::send(socket, &wire::request(*ids, names::DISPLAYS, &params)) {
+                    return lost;
+                }
+                pending.insert(*ids, Pending::Displays(list));
+            }
             if now >= next_heartbeat {
                 next_heartbeat = now + heartbeat;
                 *ids += 1;
@@ -633,7 +748,9 @@ impl Link {
             match socket.read() {
                 Ok(Message::Text(text)) => {
                     last_inbound = Instant::now();
-                    if let Err(end) = self.frame(text.as_bytes(), session, &mut pending) {
+                    if let Err(end) =
+                        self.frame(text.as_bytes(), session, &mut pending, &mut updates)
+                    {
                         return end;
                     }
                 }
@@ -668,6 +785,7 @@ impl Link {
         bytes: &[u8],
         session: u64,
         pending: &mut HashMap<u64, Pending>,
+        updates: &mut DisplayUpdates,
     ) -> Result<(), End> {
         let Some(frame) = InFrame::parse(bytes) else {
             log("a frame that does not parse was ignored");
@@ -684,6 +802,10 @@ impl Link {
                 else {
                     return Ok(());
                 };
+                if let Pending::Displays(list) = awaited {
+                    Self::displays_answer(&frame, list, updates);
+                    return Ok(());
+                }
                 self.answer(&frame, awaited, session)?
             }
             _ => true,
@@ -692,6 +814,24 @@ impl Link {
             Ok(())
         } else {
             Err(End::Stopped)
+        }
+    }
+
+    /// Handles the answer to a display update.
+    fn displays_answer(frame: &InFrame, list: Vec<wire::Display>, updates: &mut DisplayUpdates) {
+        if frame.ok == Some(true) {
+            updates.accepted(list);
+            return;
+        }
+        match refusal(frame) {
+            codes::RESOURCE_EXHAUSTED => {
+                log("display update over the Gateway's limit; sending the latest list later");
+                updates.limited(Instant::now());
+            }
+            code => {
+                log(&format!("display update refused: {code}"));
+                updates.refused();
+            }
         }
     }
 
@@ -717,11 +857,13 @@ impl Link {
                     log(&format!("control state refused: {code}"));
                     Ok(true)
                 }
+                // Answered in `frame`.
+                Pending::Displays(_) => Ok(true),
             };
         }
         let payload = frame.payload_bytes();
         Ok(match awaited {
-            Pending::Heartbeat | Pending::DeviceMessage => true,
+            Pending::Heartbeat | Pending::DeviceMessage | Pending::Displays(_) => true,
             Pending::GrantCreate { consent_id } => {
                 match wire::body::<wire::GrantCreateResponse>(payload) {
                     Some(r)

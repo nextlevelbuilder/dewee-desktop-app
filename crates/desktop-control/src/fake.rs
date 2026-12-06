@@ -12,7 +12,7 @@ use crate::provider::{
 use dewee_device_broker::{Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Something the fake is holding down.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,6 +21,32 @@ pub enum Held {
     Button(&'static str),
     /// A key or modifier.
     Key(String),
+}
+
+/// Displays a [`FakeProvider`] reports, shared with a test that changes them while the
+/// provider runs on another thread. Each change moves the generation on.
+#[derive(Debug, Clone, Default)]
+pub struct LiveDisplays(Arc<Mutex<(u64, Vec<DisplayInfo>)>>);
+
+impl LiveDisplays {
+    /// Starts at generation 0 with `displays`.
+    pub fn new(displays: Vec<DisplayInfo>) -> Self {
+        Self(Arc::new(Mutex::new((0, displays))))
+    }
+
+    /// Replaces the displays and moves the generation on.
+    pub fn set(&self, displays: Vec<DisplayInfo>) {
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        live.0 += 1;
+        live.1 = displays;
+    }
+
+    fn read(&self) -> (u64, Vec<DisplayInfo>) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// A fake provider with an in-memory desktop: displays, windows, apps, a cursor, a focused
@@ -65,6 +91,9 @@ pub struct FakeProvider {
     pub takeover: TakeoverSupport,
     /// Display-configuration generation it reports; tests bump it to change displays.
     pub display_generation: u64,
+    /// When set, what `displays` and `display_generation` report instead of the fields
+    /// above: a test on another thread changes them while the provider runs.
+    pub live_displays: Option<LiveDisplays>,
     /// When set, the next `preflight` stops this lane, once: a stop that lands after the
     /// command was admitted and before its effect.
     pub stop_during_preflight: Option<Arc<StopLane>>,
@@ -162,6 +191,7 @@ impl Default for FakeProvider {
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
             display_generation: 0,
+            live_displays: None,
             stop_during_preflight: None,
             stop_during_recapture: None,
             encoded_size: |_, _, _, _| 64,
@@ -566,10 +596,16 @@ impl DesktopProvider for FakeProvider {
     }
 
     fn display_generation(&self) -> u64 {
-        self.display_generation
+        match &self.live_displays {
+            Some(live) => live.read().0,
+            None => self.display_generation,
+        }
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {
-        self.displays.clone()
+        match &self.live_displays {
+            Some(live) => live.read().1,
+            None => self.displays.clone(),
+        }
     }
 }

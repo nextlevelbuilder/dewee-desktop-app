@@ -21,7 +21,7 @@ use dewee_device_protocol::{PrincipalId, RequestId, TenantId};
 use dewee_relay_url::RelayUrl;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -159,6 +159,13 @@ pub struct Host<P: DesktopProvider, W: Write> {
     /// request the person answered. Oldest first; each is kept until its create has a
     /// result, or for [`ANSWERED_CONSENT_KEEP_MS`] when none comes.
     answered_consents: VecDeque<AnsweredConsent>,
+    /// The requests whose create was sent on a socket that ended before the Gateway
+    /// answered, to report to the host.
+    lost_creates: Vec<RequestId>,
+    /// The provider's display generation when the displays were last read.
+    display_generation: u64,
+    /// When the display generation is next compared, while attached.
+    next_display_check: Option<Instant>,
 }
 
 /// An allowed consent whose `computer.grant.create` has no result yet.
@@ -166,6 +173,8 @@ struct AnsweredConsent {
     consent_id: String,
     request_id: RequestId,
     allowed_at_ms: u64,
+    /// The socket session its create was sent on; `None` while it waits for an attach.
+    sent_on: Option<u64>,
 }
 
 /// How long an allowed consent's request is remembered when its create gets no result
@@ -285,6 +294,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             stop_sent_on: None,
             grant_creates: Vec::new(),
             answered_consents: VecDeque::new(),
+            lost_creates: Vec::new(),
+            display_generation: 0,
+            next_display_check: None,
         };
         let ready = BrokerMessage::Ready {
             broker_version: BROKER_VERSION.into(),
@@ -351,10 +363,17 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
     /// Handles one event, then tells the Gateway if the stop lane changed.
     pub fn handle(&mut self, event: Event) -> Flow {
         let flow = self.dispatch(event);
-        if flow == Flow::Continue {
-            self.sync_lane();
+        if flow != Flow::Continue {
+            return flow;
         }
-        flow
+        self.sync_lane();
+        for request_id in std::mem::take(&mut self.lost_creates) {
+            eprintln!("dewee-device-broker: relay: the socket ended before a grant was created");
+            if self.grant_not_created(Some(request_id)).is_err() {
+                return Flow::Exit(Exit::Failed);
+            }
+        }
+        Flow::Continue
     }
 
     fn lane(&self) -> LaneReport {
@@ -406,8 +425,18 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
     }
 
     /// Ends the attached session: no command runs until the next attach.
+    /// Ends the attached session. A create sent on it with no answer yet gets none: the
+    /// person is told it did not take effect, and it is not sent again.
     fn detach(&mut self) {
-        self.session = None;
+        if let Some(ended) = self.session.take() {
+            let (lost, kept) = std::mem::take(&mut self.answered_consents)
+                .into_iter()
+                .partition(|a| a.sent_on == Some(ended.id));
+            self.answered_consents = kept;
+            self.lost_creates
+                .extend(lost.into_iter().map(|a: AnsweredConsent| a.request_id));
+        }
+        self.next_display_check = None;
         self.broker.set_connection(None);
     }
 
@@ -447,8 +476,16 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
         if let Some(relay) = self.relay.as_ref().filter(|r| r.link() == link) {
             for create in std::mem::take(&mut self.grant_creates) {
+                for a in self
+                    .answered_consents
+                    .iter_mut()
+                    .filter(|a| a.consent_id == create.consent_id)
+                {
+                    a.sent_on = Some(session);
+                }
                 relay.send(session, Outbound::GrantCreate(create));
             }
+            self.next_display_check = Some(Instant::now() + self.display_poll());
         }
         self.set_relay_state(RelayState::Attached)?;
         if lease_behind {
@@ -489,7 +526,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
     }
 
     /// Remembers the request an allowed consent answers until its create has a result.
-    fn remember_answered(&mut self, consent_id: String, request_id: RequestId) {
+    fn remember_answered(
+        &mut self,
+        consent_id: String,
+        request_id: RequestId,
+        sent_on: Option<u64>,
+    ) {
         let now = self.broker.now_ms();
         while self
             .answered_consents
@@ -502,6 +544,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             consent_id,
             request_id,
             allowed_at_ms: now,
+            sent_on,
         });
     }
 
@@ -637,9 +680,45 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
 
     /// Reads the provider's displays for the next attach. Listing them raises no
     /// permission prompt.
-    fn refresh_displays(&self) {
-        self.displays
-            .set(&self.broker.session().provider().displays());
+    fn refresh_displays(&mut self) {
+        let provider = self.broker.session().provider();
+        self.display_generation = provider.display_generation();
+        self.displays.set(&provider.displays());
+    }
+
+    /// How often the display generation is compared while attached.
+    fn display_poll(&self) -> Duration {
+        self.relay_setup.as_ref().map_or_else(
+            || RelayOptions::default().display_poll,
+            |s| s.options.display_poll,
+        )
+    }
+
+    /// How long until the display generation is next compared; `None` when not attached.
+    pub fn until_display_check(&self) -> Option<Duration> {
+        self.next_display_check
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Compares the provider's display generation when it is due, and when it changed
+    /// reads the displays again and has the relay report them.
+    pub fn check_displays(&mut self) {
+        let Some(at) = self.next_display_check else {
+            return;
+        };
+        let now = Instant::now();
+        if now < at {
+            return;
+        }
+        self.next_display_check = Some(now + self.display_poll());
+        let generation = self.broker.session().provider().display_generation();
+        if generation == self.display_generation {
+            return;
+        }
+        self.refresh_displays();
+        if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+            relay.send(session.id, Outbound::DisplaysChanged);
+        }
     }
 
     /// Starts the relay for `connect`, replacing the one running.
@@ -747,7 +826,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             }
             HostMessage::Consent(answer) => match self.broker.answer_consent(&answer) {
                 Ok(Some(create)) => {
-                    self.remember_answered(create.consent_id.clone(), answer.request_id.clone());
+                    let sent_on = self.relay.as_ref().and(self.session.as_ref()).map(|s| s.id);
+                    self.remember_answered(
+                        create.consent_id.clone(),
+                        answer.request_id.clone(),
+                        sent_on,
+                    );
                     match (&self.relay, &self.session) {
                         (Some(relay), Some(session)) => {
                             relay.send(session.id, Outbound::GrantCreate(create));
@@ -832,9 +916,21 @@ pub fn run<P: DesktopProvider, W: Write>(
         Err(exit) => return exit,
     };
     let exit = loop {
-        if let Flow::Exit(exit) = host.handle(events.recv().unwrap_or(Event::End)) {
-            break exit;
+        // While attached, the wait ends in time to compare the display generation.
+        let event = match host.until_display_check() {
+            Some(wait) => match events.recv_timeout(wait) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(Event::End),
+            },
+            None => Some(events.recv().unwrap_or(Event::End)),
+        };
+        if let Some(event) = event {
+            if let Flow::Exit(exit) = host.handle(event) {
+                break exit;
+            }
         }
+        host.check_displays();
     };
     host.finish();
     exit

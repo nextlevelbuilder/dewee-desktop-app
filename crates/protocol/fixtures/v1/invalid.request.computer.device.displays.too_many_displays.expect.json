@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.device.displays.too_many_displays.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}
