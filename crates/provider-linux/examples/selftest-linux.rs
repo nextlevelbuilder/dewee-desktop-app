@@ -1104,6 +1104,114 @@ mod linux {
         out
     }
 
+    /// The Wayland run, on a physical desktop: it asks the person, through the portal's
+    /// own dialog, to share their screens and allow keyboard and pointer, then checks what
+    /// the backend does with that session. It moves the pointer but types nothing.
+    fn wayland_steps() -> Vec<(&'static str, Outcome)> {
+        use dewee_desktop_control::{CaptureTarget, FocusConstraint, ImageFormat, PixelPoint};
+        use dewee_provider_linux::wayland::{self, STOP_SHORTCUT_TRIGGER};
+        let mut out = Vec::new();
+        let pressed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&pressed);
+        println!("selftest: the desktop now asks to share your screens and allow remote input");
+        let (system, token) = match wayland::connect(None, move || {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }) {
+            Ok(started) => started,
+            Err(e) => {
+                out.push(("portal session", Outcome::Fail(e.to_string())));
+                return out;
+            }
+        };
+        out.push((
+            "portal session",
+            Outcome::Pass(format!(
+                "{} screen(s) shared; restore token returned: {}",
+                system.streams().len(),
+                token.is_some()
+            )),
+        ));
+        out.push((
+            "stop hotkey bound",
+            match system.hotkey_problem() {
+                None => Outcome::Pass(format!("asked for {STOP_SHORTCUT_TRIGGER}")),
+                Some(p) => Outcome::Fail(p),
+            },
+        ));
+        let first = system.streams()[0];
+        let mut p = LinuxProvider::new(system);
+        out.push((
+            "takeover",
+            Outcome::Pass(format!(
+                "{:?}: the person's own input does not stop the agent",
+                p.info().takeover
+            )),
+        ));
+        let middle = OsPoint {
+            x: f64::from(first.position.0) + f64::from(first.size.0) / 2.0,
+            y: f64::from(first.position.1) + f64::from(first.size.1) / 2.0,
+        };
+        let capture_id = dewee_desktop_control::CaptureId::new("selftest").expect("capture id");
+        let move_to = DesktopAction::PointerMove {
+            capture: capture_id,
+            at: PixelPoint { x: 0, y: 0 },
+        };
+        let moved = p
+            .preflight(&move_to)
+            .and_then(|()| p.perform(&move_to, &[middle], &FocusConstraint::Device));
+        out.push((
+            "pointer.move on the whole computer",
+            match moved {
+                Ok(_) if p.backend().cursor() == Some(middle) => {
+                    Outcome::Pass(format!("to the middle of the first screen, {middle:?}"))
+                }
+                other => Outcome::Fail(format!("{other:?}")),
+            },
+        ));
+        let app = FocusConstraint::App(AppId::new("org.example.App").expect("app id"));
+        let typed = p.perform(&DesktopAction::TypeText { text: "x".into() }, &[], &app);
+        out.push((
+            "input under app:",
+            match typed {
+                Err(ProviderError::UnsupportedEnvironment) => {
+                    Outcome::Pass("refused as unsupported_environment".into())
+                }
+                other => Outcome::Fail(format!("{other:?}")),
+            },
+        ));
+        let capture = DesktopAction::Capture {
+            target: CaptureTarget::Screen,
+            region: None,
+            max_width: None,
+            format: ImageFormat::Png,
+        };
+        out.push((
+            "screen.capture",
+            match p.perform(&capture, &[], &FocusConstraint::Device) {
+                Err(ProviderError::UnsupportedEnvironment) => {
+                    Outcome::Skip("not served before the PipeWire capture".into())
+                }
+                other => Outcome::Fail(format!("{other:?}")),
+            },
+        ));
+        if p.backend().hotkey_problem().is_none() {
+            println!("selftest: press the stop hotkey now (within 15 s)");
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline && !pressed.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            out.push((
+                "stop hotkey",
+                if pressed.load(std::sync::atomic::Ordering::SeqCst) {
+                    Outcome::Pass("the press reached Dewee".into())
+                } else {
+                    Outcome::Fail("no press arrived within 15 s".into())
+                },
+            ));
+        }
+        out
+    }
+
     pub fn main() -> ExitCode {
         if let Ok(role) = std::env::var(CHILD_ROLE) {
             return child(&role);
@@ -1117,13 +1225,7 @@ mod linux {
         }
         match SessionKind::from_env() {
             Some(SessionKind::X11) => {}
-            Some(SessionKind::Wayland) => {
-                println!(
-                    "selftest: SKIP input: this is a Wayland session, and the Wayland portal \
-                     backend is not built yet"
-                );
-                return ExitCode::SUCCESS;
-            }
+            Some(SessionKind::Wayland) => return report(&wayland_steps()),
             None => {
                 println!("selftest: skipped: no graphical session (DISPLAY is not set)");
                 return ExitCode::SUCCESS;
@@ -1131,9 +1233,13 @@ mod linux {
         }
         let store = GrantStore::new();
         let lane = Arc::clone(store.device_lane());
-        let results = steps(lane, store);
+        report(&steps(lane, store))
+    }
+
+    /// Prints one line per step; fails when any step failed.
+    fn report(results: &[(&'static str, Outcome)]) -> ExitCode {
         let mut failed = false;
-        for (name, outcome) in &results {
+        for (name, outcome) in results {
             let (label, detail) = match outcome {
                 Outcome::Pass(d) => ("PASS", d),
                 Outcome::Skip(d) => ("SKIP", d),

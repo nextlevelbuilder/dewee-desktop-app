@@ -1,0 +1,574 @@
+//! The xdg-desktop-portal calls over D-Bus (zbus, blocking): one RemoteDesktop session
+//! with the screens the person shares (ScreenCast sources on the same session), the stop
+//! hotkey through GlobalShortcuts, and the lock state from logind on the system bus.
+//!
+//! Starting asks the person once, in the compositor's own dialog, unless a restore token
+//! from an earlier approval lets the portal skip it. The token is passed in and handed
+//! back only to the host; nothing here prints or logs it.
+
+use super::{devices, Portal, PortalError, RestoreToken, Stream, WaylandSystem};
+use crate::LinuxProvider;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::Duration;
+use zbus::blocking::{Connection, MessageIterator, Proxy};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::MatchRule;
+
+/// The provider over the Wayland portal backend.
+pub type WaylandProvider = LinuxProvider<WaylandSystem<DbusPortal>>;
+
+/// The trigger asked for the stop hotkey, in the XDG shortcuts format. The compositor may
+/// let the person pick another.
+pub const STOP_SHORTCUT_TRIGGER: &str = "CTRL+ALT+LOGO+period";
+
+const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
+const REMOTE_DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
+const SCREEN_CAST: &str = "org.freedesktop.portal.ScreenCast";
+const GLOBAL_SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+const SESSION: &str = "org.freedesktop.portal.Session";
+const REQUEST: &str = "org.freedesktop.portal.Request";
+const STOP_SHORTCUT_ID: &str = "dewee-stop";
+/// How long the person has to answer the portal's dialog.
+const DIALOG_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a request that shows no dialog may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// `persist_mode`: until the person revokes it.
+const PERSIST_UNTIL_REVOKED: u32 = 2;
+/// ScreenCast source type: monitors.
+const MONITOR: u32 = 1;
+
+/// Why the Wayland backend could not start.
+#[derive(Debug)]
+pub enum ConnectError {
+    /// The session bus or the portal could not be reached.
+    Bus(String),
+    /// The portal failed or answered something unexpected.
+    Portal(String),
+    /// The person cancelled the dialog.
+    Cancelled,
+    /// The person did not answer the dialog in time.
+    TimedOut,
+    /// The person shared no screen, or allowed neither keyboard nor pointer.
+    NothingShared,
+}
+
+impl fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bus(e) => write!(f, "the desktop portal cannot be reached: {e}"),
+            Self::Portal(e) => write!(f, "the desktop portal failed: {e}"),
+            Self::Cancelled => f.write_str("the person cancelled the remote desktop request"),
+            Self::TimedOut => f.write_str("the remote desktop request was not answered in time"),
+            Self::NothingShared => {
+                f.write_str("no screen was shared, or neither keyboard nor pointer was allowed")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+fn bus(e: zbus::Error) -> ConnectError {
+    ConnectError::Bus(e.to_string())
+}
+
+type Results = HashMap<String, OwnedValue>;
+
+/// The approved portal sessions.
+pub struct DbusPortal {
+    conn: Connection,
+    remote: Proxy<'static>,
+    session: OwnedObjectPath,
+    shortcuts_session: Option<OwnedObjectPath>,
+    closed: Arc<AtomicBool>,
+    hotkey: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
+    logind: Option<Proxy<'static>>,
+}
+
+impl fmt::Debug for DbusPortal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbusPortal")
+            .field("session", &self.session.as_str())
+            .field("closed", &self.closed.load(Ordering::SeqCst))
+            .field("hotkey", &self.hotkey.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Unique tokens for request and session handles.
+fn token(kind: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    format!("dewee_{kind}_{}_{n}", std::process::id())
+}
+
+/// The object path of the request with `token`, as the portal derives it from the
+/// caller's unique bus name.
+fn request_path(unique_name: &str, token: &str) -> String {
+    let sender = unique_name.trim_start_matches(':').replace('.', "_");
+    format!("{DESKTOP_PATH}/request/{sender}/{token}")
+}
+
+/// Calls a portal method that answers through a `Request` object, and waits for its
+/// `Response`. The `Response` subscription is made before the call, on the path the
+/// portal will use, so the answer cannot be missed.
+fn request(
+    conn: &Connection,
+    timeout: Duration,
+    call: impl FnOnce(&str) -> zbus::Result<OwnedObjectPath>,
+) -> Result<Results, ConnectError> {
+    let handle = token("req");
+    let unique = conn
+        .unique_name()
+        .ok_or_else(|| ConnectError::Bus("no unique bus name".into()))?
+        .to_string();
+    let path = request_path(&unique, &handle);
+    let proxy = Proxy::new(conn, DESKTOP, path.clone(), REQUEST).map_err(bus)?;
+    let mut responses = proxy.receive_signal("Response").map_err(bus)?;
+    let returned = call(&handle).map_err(|e| ConnectError::Portal(e.to_string()))?;
+    if returned.as_str() != path {
+        return Err(ConnectError::Portal(
+            "the portal answered on an unexpected request path".into(),
+        ));
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = responses
+            .next()
+            .map(|m| m.body().deserialize::<(u32, Results)>());
+        let _ = tx.send(answer);
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Some(Ok((0, results)))) => Ok(results),
+        Ok(Some(Ok((1, _)))) => Err(ConnectError::Cancelled),
+        Ok(Some(Ok((code, _)))) => Err(ConnectError::Portal(format!(
+            "the request ended with code {code}"
+        ))),
+        Ok(Some(Err(e))) => Err(ConnectError::Portal(e.to_string())),
+        Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => Err(ConnectError::Portal(
+            "the request ended with no answer".into(),
+        )),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = proxy.call_method("Close", &());
+            Err(ConnectError::TimedOut)
+        }
+    }
+}
+
+fn result<T>(results: &Results, key: &str) -> Option<T>
+where
+    T: TryFrom<OwnedValue>,
+{
+    T::try_from(results.get(key)?.try_clone().ok()?).ok()
+}
+
+fn session_handle(results: &Results) -> Result<OwnedObjectPath, ConnectError> {
+    let handle: String = result(results, "session_handle")
+        .ok_or_else(|| ConnectError::Portal("no session handle".into()))?;
+    OwnedObjectPath::try_from(handle).map_err(|e| ConnectError::Portal(e.to_string()))
+}
+
+/// The streams in `Start`'s results.
+fn streams(results: &Results) -> Vec<Stream> {
+    let Some(value) = results.get("streams") else {
+        return Vec::new();
+    };
+    let Ok(list) = <Vec<(u32, HashMap<String, OwnedValue>)>>::try_from(
+        value.try_clone().unwrap_or_else(|_| OwnedValue::from(0u32)),
+    ) else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter_map(|(node, props)| {
+            let pair = |key: &str| -> Option<(i32, i32)> {
+                <(i32, i32)>::try_from(props.get(key)?.try_clone().ok()?).ok()
+            };
+            let size = pair("size")?;
+            (size.0 > 0 && size.1 > 0).then(|| Stream {
+                node,
+                position: pair("position").unwrap_or((0, 0)),
+                size,
+            })
+        })
+        .collect()
+}
+
+/// True when `BindShortcuts`' results hold the stop hotkey.
+fn binds_stop(results: &Results) -> bool {
+    results
+        .get("shortcuts")
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| <Vec<(String, HashMap<String, OwnedValue>)>>::try_from(v).ok())
+        .is_some_and(|list| list.iter().any(|(id, _)| id == STOP_SHORTCUT_ID))
+}
+
+/// Starts a RemoteDesktop session with keyboard and pointer on the monitors the person
+/// picks, binds the stop hotkey, and returns the backend with the restore token to store.
+/// `restore` is a token from an earlier approval. `on_stop` is called, from a thread of
+/// its own, every time the stop hotkey is pressed.
+pub fn connect(
+    restore: Option<RestoreToken>,
+    on_stop: impl Fn() + Send + 'static,
+) -> Result<(WaylandSystem<DbusPortal>, Option<RestoreToken>), ConnectError> {
+    let conn = Connection::session().map_err(bus)?;
+    let remote = Proxy::new(&conn, DESKTOP, DESKTOP_PATH, REMOTE_DESKTOP).map_err(bus)?;
+    let screen_cast = Proxy::new(&conn, DESKTOP, DESKTOP_PATH, SCREEN_CAST).map_err(bus)?;
+
+    let created = request(&conn, REQUEST_TIMEOUT, |handle| {
+        let session_token = token("session");
+        let options: HashMap<&str, Value<'_>> = HashMap::from([
+            ("handle_token", Value::from(handle)),
+            ("session_handle_token", Value::from(session_token.as_str())),
+        ]);
+        remote.call("CreateSession", &(options,))
+    })?;
+    let session = session_handle(&created)?;
+    let close_on_error = |e: ConnectError| {
+        if let Ok(p) = Proxy::new(&conn, DESKTOP, session.as_str().to_owned(), SESSION) {
+            let _ = p.call_method("Close", &());
+        }
+        e
+    };
+
+    request(&conn, REQUEST_TIMEOUT, |handle| {
+        let mut options: HashMap<&str, Value<'_>> = HashMap::from([
+            ("handle_token", Value::from(handle)),
+            ("types", Value::from(devices::KEYBOARD | devices::POINTER)),
+            ("persist_mode", Value::from(PERSIST_UNTIL_REVOKED)),
+        ]);
+        if let Some(t) = &restore {
+            options.insert("restore_token", Value::from(t.secret()));
+        }
+        remote.call("SelectDevices", &(&session, options))
+    })
+    .map_err(close_on_error)?;
+
+    request(&conn, REQUEST_TIMEOUT, |handle| {
+        let options: HashMap<&str, Value<'_>> = HashMap::from([
+            ("handle_token", Value::from(handle)),
+            ("types", Value::from(MONITOR)),
+            ("multiple", Value::from(true)),
+        ]);
+        screen_cast.call("SelectSources", &(&session, options))
+    })
+    .map_err(close_on_error)?;
+
+    let started = request(&conn, DIALOG_TIMEOUT, |handle| {
+        let options: HashMap<&str, Value<'_>> =
+            HashMap::from([("handle_token", Value::from(handle))]);
+        remote.call("Start", &(&session, "", options))
+    })
+    .map_err(close_on_error)?;
+    let granted: u32 = result(&started, "devices").unwrap_or(0);
+    let shared = streams(&started);
+    if shared.is_empty() || granted & (devices::KEYBOARD | devices::POINTER) == 0 {
+        return Err(close_on_error(ConnectError::NothingShared));
+    }
+    let new_token = result::<String>(&started, "restore_token").map(RestoreToken::new);
+
+    let closed = Arc::new(AtomicBool::new(false));
+    let hotkey = Arc::new(AtomicBool::new(false));
+    let quit = Arc::new(AtomicBool::new(false));
+    let shortcuts_session = bind_stop_hotkey(&conn).ok();
+    if shortcuts_session.is_some() {
+        hotkey.store(true, Ordering::SeqCst);
+    }
+    watch(
+        &conn,
+        session.clone(),
+        shortcuts_session.clone(),
+        Arc::clone(&closed),
+        Arc::clone(&hotkey),
+        Arc::clone(&quit),
+        on_stop,
+    )
+    .map_err(close_on_error)?;
+
+    let logind = Connection::system().ok().and_then(|system| {
+        Proxy::new(
+            &system,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.login1.Session",
+        )
+        .ok()
+    });
+    let portal = DbusPortal {
+        conn,
+        remote,
+        session,
+        shortcuts_session,
+        closed,
+        hotkey,
+        quit,
+        logind,
+    };
+    Ok((WaylandSystem::new(portal, shared, granted), new_token))
+}
+
+/// Creates a GlobalShortcuts session and binds the stop hotkey in it. `Err` when the
+/// portal has no GlobalShortcuts, or the binding did not come back.
+fn bind_stop_hotkey(conn: &Connection) -> Result<OwnedObjectPath, ConnectError> {
+    let shortcuts = Proxy::new(conn, DESKTOP, DESKTOP_PATH, GLOBAL_SHORTCUTS).map_err(bus)?;
+    let created = request(conn, REQUEST_TIMEOUT, |handle| {
+        let session_token = token("shortcuts");
+        let options: HashMap<&str, Value<'_>> = HashMap::from([
+            ("handle_token", Value::from(handle)),
+            ("session_handle_token", Value::from(session_token.as_str())),
+        ]);
+        shortcuts.call("CreateSession", &(options,))
+    })?;
+    let session = session_handle(&created)?;
+    let bound = request(conn, DIALOG_TIMEOUT, |handle| {
+        let props: HashMap<&str, Value<'_>> = HashMap::from([
+            (
+                "description",
+                Value::from("Stop Dewee's control of this computer"),
+            ),
+            ("preferred_trigger", Value::from(STOP_SHORTCUT_TRIGGER)),
+        ]);
+        let list = vec![(STOP_SHORTCUT_ID, props)];
+        let options: HashMap<&str, Value<'_>> =
+            HashMap::from([("handle_token", Value::from(handle))]);
+        shortcuts.call("BindShortcuts", &(&session, list, "", options))
+    });
+    let ours = bound.as_ref().is_ok_and(binds_stop);
+    if ours {
+        Ok(session)
+    } else {
+        if let Ok(p) = Proxy::new(conn, DESKTOP, session.as_str().to_owned(), SESSION) {
+            let _ = p.call_method("Close", &());
+        }
+        Err(bound
+            .err()
+            .unwrap_or_else(|| ConnectError::Portal("the stop hotkey was not bound".into())))
+    }
+}
+
+/// Watches the portal's signals on a thread of its own: the stop hotkey's `Activated`,
+/// and `Closed` for either session. It ends once both sessions are closed after `quit`.
+fn watch(
+    conn: &Connection,
+    session: OwnedObjectPath,
+    shortcuts_session: Option<OwnedObjectPath>,
+    closed: Arc<AtomicBool>,
+    hotkey: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
+    on_stop: impl Fn() + Send + 'static,
+) -> Result<(), ConnectError> {
+    let rule = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(DESKTOP)
+        .map_err(bus)?
+        .build();
+    let messages = MessageIterator::for_match_rule(rule, conn, Some(64)).map_err(bus)?;
+    std::thread::Builder::new()
+        .name("dewee-portal-signals".into())
+        .spawn(move || {
+            for message in messages {
+                let Ok(message) = message else {
+                    break;
+                };
+                let header = message.header();
+                let path = header.path().map(ObjectPath::as_str);
+                let member = header.member().map(|m| m.as_str());
+                let interface = header.interface().map(|i| i.as_str());
+                match (interface, member) {
+                    (Some(GLOBAL_SHORTCUTS), Some("Activated")) => {
+                        let fired = message
+                            .body()
+                            .deserialize::<(OwnedObjectPath, String, u64, Results)>()
+                            .is_ok_and(|(s, id, _, _)| {
+                                Some(&s) == shortcuts_session.as_ref() && id == STOP_SHORTCUT_ID
+                            });
+                        if fired {
+                            on_stop();
+                        }
+                    }
+                    (Some(SESSION), Some("Closed")) => {
+                        if path == Some(session.as_str()) {
+                            closed.store(true, Ordering::SeqCst);
+                        }
+                        if path.is_some() && path == shortcuts_session.as_ref().map(|s| s.as_str())
+                        {
+                            hotkey.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    _ => {}
+                }
+                let done = closed.load(Ordering::SeqCst) && !hotkey.load(Ordering::SeqCst);
+                if quit.load(Ordering::SeqCst) && done {
+                    break;
+                }
+            }
+            // The stream ended: nothing more can be seen, so nothing more may be sent.
+            closed.store(true, Ordering::SeqCst);
+            hotkey.store(false, Ordering::SeqCst);
+        })
+        .map(|_| ())
+        .map_err(|e| ConnectError::Portal(e.to_string()))
+}
+
+impl DbusPortal {
+    fn notify<B>(&self, method: &str, body: &B) -> Result<(), PortalError>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        if self.session_closed() {
+            return Err(PortalError("the remote desktop session is closed".into()));
+        }
+        self.remote
+            .call_method(method, body)
+            .map(|_| ())
+            .map_err(|e| PortalError(e.to_string()))
+    }
+
+    fn options() -> HashMap<&'static str, Value<'static>> {
+        HashMap::new()
+    }
+
+    fn close(&self, path: &OwnedObjectPath) {
+        if let Ok(p) = Proxy::new(&self.conn, DESKTOP, path.as_str().to_owned(), SESSION) {
+            let _ = p.call_method("Close", &());
+        }
+    }
+}
+
+impl Drop for DbusPortal {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::SeqCst);
+        if let Some(s) = &self.shortcuts_session {
+            self.close(s);
+        }
+        self.close(&self.session);
+    }
+}
+
+impl Portal for DbusPortal {
+    fn session_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    fn stop_hotkey_bound(&self) -> bool {
+        self.hotkey.load(Ordering::SeqCst)
+    }
+
+    fn locked(&self) -> Option<bool> {
+        self.logind
+            .as_ref()?
+            .get_property::<bool>("LockedHint")
+            .ok()
+    }
+
+    fn pointer_motion_absolute(&self, node: u32, x: f64, y: f64) -> Result<(), PortalError> {
+        let body = (&self.session, Self::options(), node, x, y);
+        self.notify("NotifyPointerMotionAbsolute", &body)
+    }
+
+    fn pointer_button(&self, button: i32, pressed: bool) -> Result<(), PortalError> {
+        let body = (&self.session, Self::options(), button, u32::from(pressed));
+        self.notify("NotifyPointerButton", &body)
+    }
+
+    fn pointer_axis_discrete(&self, axis: u32, steps: i32) -> Result<(), PortalError> {
+        let body = (&self.session, Self::options(), axis, steps);
+        self.notify("NotifyPointerAxisDiscrete", &body)
+    }
+
+    fn keyboard_keysym(&self, keysym: u32, pressed: bool) -> Result<(), PortalError> {
+        let keysym =
+            i32::try_from(keysym).map_err(|_| PortalError("keysym out of range".into()))?;
+        let body = (&self.session, Self::options(), keysym, u32::from(pressed));
+        self.notify("NotifyKeyboardKeysym", &body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_path_follows_the_caller_s_unique_name() {
+        assert_eq!(
+            request_path(":1.42", "dewee_req_7_0"),
+            "/org/freedesktop/portal/desktop/request/1_42/dewee_req_7_0"
+        );
+    }
+
+    fn owned(v: Value<'_>) -> OwnedValue {
+        OwnedValue::try_from(v).unwrap()
+    }
+
+    #[test]
+    fn the_shared_streams_are_read_from_start_s_results() {
+        let stream = |node: u32, position: (i32, i32), size: (i32, i32)| {
+            let props: HashMap<&str, Value<'_>> = HashMap::from([
+                ("position", Value::from(position)),
+                ("size", Value::from(size)),
+                ("source_type", Value::from(MONITOR)),
+            ]);
+            (node, props)
+        };
+        let list = vec![
+            stream(41, (0, 0), (1920, 1080)),
+            stream(42, (1920, 0), (1280, 1024)),
+            stream(43, (0, 0), (0, 0)),
+        ];
+        let results: Results = HashMap::from([
+            ("streams".to_owned(), owned(Value::from(list))),
+            ("devices".to_owned(), owned(Value::from(3u32))),
+            ("restore_token".to_owned(), owned(Value::from("t"))),
+        ]);
+        assert_eq!(
+            streams(&results),
+            [
+                Stream {
+                    node: 41,
+                    position: (0, 0),
+                    size: (1920, 1080)
+                },
+                Stream {
+                    node: 42,
+                    position: (1920, 0),
+                    size: (1280, 1024)
+                },
+            ]
+        );
+        assert_eq!(result::<u32>(&results, "devices"), Some(3));
+        assert_eq!(
+            result::<String>(&results, "restore_token").as_deref(),
+            Some("t")
+        );
+        assert!(streams(&HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn the_stop_hotkey_counts_as_bound_only_when_the_portal_returns_it() {
+        let shortcut = |id: &'static str| {
+            let props: HashMap<&str, Value<'_>> =
+                HashMap::from([("trigger_description", Value::from("Ctrl+Alt+Super+."))]);
+            (id, props)
+        };
+        let with = |ids: Vec<&'static str>| -> Results {
+            let list: Vec<_> = ids.into_iter().map(shortcut).collect();
+            HashMap::from([("shortcuts".to_owned(), owned(Value::from(list)))])
+        };
+        assert!(binds_stop(&with(vec!["other", STOP_SHORTCUT_ID])));
+        assert!(!binds_stop(&with(vec!["other"])));
+        assert!(!binds_stop(&with(Vec::new())));
+        assert!(!binds_stop(&HashMap::new()));
+    }
+
+    #[test]
+    fn tokens_are_unique_and_valid_path_elements() {
+        let (a, b) = (token("req"), token("req"));
+        assert_ne!(a, b);
+        assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    }
+}
