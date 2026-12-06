@@ -62,6 +62,9 @@ libc = "0.2"
 # Linux: holds a logout back while work is unsent, over D-Bus (src/end_session.rs). The
 # version the single-instance plugin already uses.
 zbus = "5"
+# Linux: the Computer Use consent prompt is a GTK dialog the host can close
+# (src/computer_use/native_prompt.rs). The version the runtime already uses.
+gtk = "0.19"
 
 # macOS: the sign-in address goes to the system's URL handler (NSWorkspace) directly,
 # not through a helper process's arguments. Same versions and features the opener
@@ -72,6 +75,9 @@ zbus = "5"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSApplication", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSString"] }
+# The Computer Use consent prompt is a system alert (CFUserNotification) the host can close
+# (src/computer_use/native_prompt.rs). The version the objc2 crates above already use.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFUserNotification", "CFDate", "CFDictionary", "CFString"] }
 
 # Windows: answers `WM_QUERYENDSESSION` before logging off or shutting down
 # (src/end_session.rs). Same version the runtime already uses.

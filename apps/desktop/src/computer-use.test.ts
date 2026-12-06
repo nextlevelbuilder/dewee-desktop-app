@@ -21,7 +21,7 @@ function bridge(view: unknown) {
   };
 }
 
-const RUNNING = { optIn: true, serverSwitch: "on", status: "running", stopped: false, paused: false, relay: "attached" };
+const RUNNING = { platform: "linux", optIn: true, serverSwitch: "on", status: "running", stopped: false, paused: false, relay: "attached" };
 
 describe("the host's Computer Use", () => {
   it("shows the host's view and follows its changes", async () => {
@@ -43,6 +43,7 @@ describe("the host's Computer Use", () => {
     const host = bridge({ ...RUNNING, status: "unavailable", unavailable: "something-new", notConnected: "nope", relay: "x" });
     const cu = await createComputerUseHost(host);
     expect(cu.view()).toEqual({
+      platform: "linux",
       optIn: true,
       serverSwitch: "on",
       status: "unavailable",
@@ -71,60 +72,61 @@ describe("the host's Computer Use", () => {
 });
 
 describe("following the open workspace", () => {
-  type Live = "live" | "gated";
-
-  function map(initial: Live) {
-    let availability = initial;
+  function changes() {
     const listeners = new Set<() => void>();
     return {
-      get: () => availability,
       subscribe(listener: () => void) {
         listeners.add(listener);
         return () => {
           listeners.delete(listener);
         };
       },
-      set(next: Live) {
-        availability = next;
+      change() {
         for (const l of listeners) l();
       },
     };
   }
 
-  it("names the workspace only while Computer Use is live there, and none otherwise", async () => {
+  it("names the open workspace whatever the capability map says, once per change", async () => {
     const host = bridge(RUNNING);
-    const caps = map("gated");
+    const caps = changes();
+    let open = "ws_acme";
     const stop = followWorkspace(
       host,
       caps,
-      async () => "ws_acme",
+      async () => open,
       () => "en",
     );
-    caps.set("live");
+    await vi.waitFor(() => expect(host.calls).toHaveLength(1));
+    caps.change();
+    open = "ws_beta";
+    caps.change();
     await vi.waitFor(() => expect(host.calls).toHaveLength(2));
-    caps.set("live");
-    caps.set("gated");
-    await vi.waitFor(() => expect(host.calls).toHaveLength(3));
     expect(host.calls).toEqual([
-      ["computer_use_sync", { workspaceId: null, locale: "en" }],
       ["computer_use_sync", { workspaceId: "ws_acme", locale: "en" }],
-      ["computer_use_sync", { workspaceId: null, locale: "en" }],
+      ["computer_use_sync", { workspaceId: "ws_beta", locale: "en" }],
     ]);
     stop();
-    caps.set("live");
+    open = "ws_gamma";
+    caps.change();
     await new Promise((r) => setTimeout(r, 10));
-    expect(host.calls).toHaveLength(3);
+    expect(host.calls).toHaveLength(2);
   });
 
-  it("names none when no workspace is open", async () => {
+  it("keeps the last workspace when it cannot be looked up for now", async () => {
     const host = bridge(RUNNING);
-    const caps = map("live");
+    const caps = changes();
+    let lookup: () => Promise<string> = async () => "ws_acme";
     followWorkspace(
       host,
       caps,
-      () => Promise.reject(new Error("no workspace")),
+      () => lookup(),
       () => "vi",
     );
-    await vi.waitFor(() => expect(host.calls).toEqual([["computer_use_sync", { workspaceId: null, locale: "vi" }]]));
+    await vi.waitFor(() => expect(host.calls).toHaveLength(1));
+    lookup = () => Promise.reject(new Error("offline"));
+    caps.change();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(host.calls).toEqual([["computer_use_sync", { workspaceId: "ws_acme", locale: "vi" }]]);
   });
 });

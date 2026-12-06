@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
-use super::consent::{self, Locale, Prompter};
+use super::consent::{self, Dismiss, Locale, Prompter};
 use super::gateway::{Gateway, GatewayFailure};
 use super::opt_in::OptInStore;
 use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Read};
@@ -219,7 +219,8 @@ struct Broker {
     connect_pending: bool,
     /// The broker refused a line the host sent; it ends, and is not started again.
     refused_line: Option<Unavailable>,
-    shown_consent: Option<String>,
+    /// The request whose prompt is on screen; dropping its `Dismiss` closes the prompt.
+    shown_consent: Option<(String, Dismiss)>,
     queued_consents: VecDeque<ConsentRequest>,
 }
 
@@ -443,7 +444,8 @@ impl Actor {
                 let _ = reply.send(saved);
             }
             Command::Stop => {
-                // Shown consent prompts no longer matter: a stopped device takes no answer.
+                // Shown consent prompts no longer matter: a stopped device takes no answer, so
+                // the prompt on screen is closed and none queued is shown.
                 if let Some(b) = self.broker.as_mut() {
                     b.shown_consent = None;
                     b.queued_consents.clear();
@@ -971,12 +973,9 @@ impl Actor {
     fn show_consent(&mut self, run: u64, request: ConsentRequest) {
         let prompt = consent::prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
         let request_id = request.request_id.clone();
-        if let Some(b) = self.current_mut(run) {
-            b.shown_consent = Some(request_id.clone());
-        }
         let tx = self.tx.clone();
         let id = request_id.clone();
-        self.deps.prompter.ask(
+        let dismiss = self.deps.prompter.ask(
             prompt,
             Box::new(move |allow| {
                 let _ = tx.send(Input::Consent {
@@ -986,6 +985,9 @@ impl Actor {
                 });
             }),
         );
+        if let Some(b) = self.current_mut(run) {
+            b.shown_consent = Some((request_id.clone(), dismiss));
+        }
         later(
             &self.tx,
             self.cfg.consent_timeout,
@@ -999,9 +1001,10 @@ impl Actor {
         let Some(b) = self.current_mut(run) else {
             return;
         };
-        if b.shown_consent.as_deref() != Some(request_id) {
+        if b.shown_consent.as_ref().map(|(id, _)| id.as_str()) != Some(request_id) {
             return;
         }
+        // Closes the prompt (after a timeout it is still on screen) before the next shows.
         b.shown_consent = None;
         if let Some(line) = wire::consent(request_id, answer) {
             b.send(line);

@@ -1,9 +1,7 @@
-//! The native consent prompt. It is a system dialog the host shows, never a WebView
-//! page, and nothing the WebView can call answers it. The answer goes only to the broker;
-//! the Gateway issues the grant and the broker checks it again before anything runs.
-
-use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+//! The consent prompt's words, and the prompt as the supervisor uses it. The prompt itself
+//! is a native dialog (`native_prompt`), never a WebView page, and nothing the WebView can
+//! call answers it. The answer goes only to the broker; the Gateway issues the grant and the
+//! broker checks it again before anything runs.
 
 use super::process::Os;
 use super::wire::ConsentRequest;
@@ -208,27 +206,42 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
     }
 }
 
-/// Shows consent prompts. `done` gets true only for Allow; closing the prompt is a deny.
-pub trait Prompter: Send + Sync {
-    fn ask(&self, prompt: Prompt, done: Box<dyn FnOnce(bool) + Send>);
+/// Gets the person's answer: true only for Allow. Closing the prompt is a deny.
+pub type Done = Box<dyn FnOnce(bool) + Send>;
+
+/// Closes a prompt when dropped, if it is still on screen. The supervisor keeps it while the
+/// prompt is shown and drops it on an answer, a timeout, a stop or when the broker ends, so
+/// a prompt never outlives its request and two are never on screen.
+pub struct Dismiss(Option<Box<dyn FnOnce() + Send>>);
+
+impl Dismiss {
+    // Systems without a broker (Windows) show no prompt, so only tests close one there.
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", test)),
+        allow(dead_code)
+    )]
+    pub fn new(close: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(close)))
+    }
+
+    /// For a prompt that is already gone.
+    pub fn none() -> Self {
+        Self(None)
+    }
 }
 
-/// The system dialog.
-pub struct DialogPrompter(pub AppHandle);
-
-impl Prompter for DialogPrompter {
-    fn ask(&self, prompt: Prompt, done: Box<dyn FnOnce(bool) + Send>) {
-        self.0
-            .dialog()
-            .message(prompt.message)
-            .title(prompt.title)
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                prompt.allow,
-                prompt.deny,
-            ))
-            .show(done);
+impl Drop for Dismiss {
+    fn drop(&mut self) {
+        if let Some(close) = self.0.take() {
+            close();
+        }
     }
+}
+
+/// Shows consent prompts, one at a time.
+pub trait Prompter: Send + Sync {
+    /// Shows `prompt`; `done` gets the answer. Dropping what it returns closes the prompt.
+    fn ask(&self, prompt: Prompt, done: Done) -> Dismiss;
 }
 
 #[cfg(test)]

@@ -23,6 +23,8 @@ export const computerUseMessages = defineMessages({
     resume: "Resume",
     stop: "Stop",
     stopShortcut: "Shortcut {keys}",
+    stopAnywhere: "Stop from any app: {keys}",
+    stopInApp: "In Dewee: {keys}",
     stateRunning: "Running",
     statePaused: "Paused",
     stateStopped: "Stopped",
@@ -41,13 +43,17 @@ export const computerUseMessages = defineMessages({
     "unavailable.macos-too-old": "Computer Use needs macOS 12.3 or later.",
     "unavailable.missing": "Computer Use is not included in this build.",
     "unavailable.could-not-start": "Computer Use could not start.",
-    "unavailable.ended-early": "Computer Use could not start on this computer. On Linux it needs glibc 2.39 and PipeWire 1.0 or later.",
+    "unavailable.ended-early": "Computer Use stopped while starting on this computer. Try again.",
     "unavailable.no-answer": "Computer Use did not start in time. If your system asked to share the screen, answer it, then try again.",
     "unavailable.capability-off": "Computer Use is not available in this build yet.",
-    "unavailable.provider-unavailable":
+    "unavailable.provider-unavailable.macos":
       "Dewee cannot see or control the screen. Check screen recording and accessibility permissions, then try again.",
+    "unavailable.provider-unavailable.linux":
+      "Dewee cannot see or control the screen. On Linux it needs PipeWire 1.0 or later (Ubuntu 24.04 or later) and the desktop portal.",
     "unavailable.failed": "Computer Use could not start.",
     "unavailable.kept-ending": "Computer Use stopped working, so Dewee turned it off for now.",
+    "unavailable.gateway-address-refused":
+      "Computer Use could not use your server’s Gateway address. Ask your server admin to check it, then try again.",
     "notConnected.no-socket-configured": "Not connected: your server has no public Gateway address set up for Computer Use.",
     "notConnected.insecure-socket": "Not connected: your server’s Gateway address is not secure.",
     "notConnected.enrolment-refused":
@@ -55,6 +61,7 @@ export const computerUseMessages = defineMessages({
     "notConnected.secure-store": "Not connected: the system’s secure storage is not available.",
     "notConnected.sign-in-again": "Not connected: sign in again to use Computer Use.",
     "notConnected.server-unavailable": "Not connected: the server cannot be reached. Dewee keeps trying.",
+    "notConnected.server-refused": "Not connected: the server refused this device. Turn Computer Use off and on to try again.",
     relayConnecting: "Connecting…",
     relayOffline: "Offline",
     barLabel: "Computer Use",
@@ -85,6 +92,8 @@ export const computerUseMessages = defineMessages({
     resume: "Tiếp tục",
     stop: "Dừng",
     stopShortcut: "Phím tắt {keys}",
+    stopAnywhere: "Dừng từ bất kỳ ứng dụng nào: {keys}",
+    stopInApp: "Trong Dewee: {keys}",
     stateRunning: "Đang chạy",
     statePaused: "Tạm dừng",
     stateStopped: "Đã dừng",
@@ -103,19 +112,24 @@ export const computerUseMessages = defineMessages({
     "unavailable.macos-too-old": "Điều khiển máy tính cần macOS 12.3 trở lên.",
     "unavailable.missing": "Bản này không kèm điều khiển máy tính.",
     "unavailable.could-not-start": "Không khởi động được điều khiển máy tính.",
-    "unavailable.ended-early": "Không khởi động được điều khiển máy tính trên máy này. Trên Linux cần glibc 2.39 và PipeWire 1.0 trở lên.",
+    "unavailable.ended-early": "Điều khiển máy tính bị dừng khi đang khởi động trên máy này. Hãy thử lại.",
     "unavailable.no-answer": "Điều khiển máy tính không khởi động kịp. Nếu hệ thống hỏi chia sẻ màn hình, hãy trả lời rồi thử lại.",
     "unavailable.capability-off": "Bản này chưa có điều khiển máy tính.",
-    "unavailable.provider-unavailable":
+    "unavailable.provider-unavailable.macos":
       "Dewee không xem hoặc điều khiển được màn hình. Hãy kiểm tra quyền ghi màn hình và trợ năng, rồi thử lại.",
+    "unavailable.provider-unavailable.linux":
+      "Dewee không xem hoặc điều khiển được màn hình. Trên Linux cần PipeWire 1.0 trở lên (Ubuntu 24.04 trở lên) và desktop portal.",
     "unavailable.failed": "Không khởi động được điều khiển máy tính.",
     "unavailable.kept-ending": "Điều khiển máy tính bị lỗi liên tục nên Dewee tạm tắt.",
+    "unavailable.gateway-address-refused":
+      "Điều khiển máy tính không dùng được địa chỉ Gateway của máy chủ. Hãy nhờ quản trị viên máy chủ kiểm tra rồi thử lại.",
     "notConnected.no-socket-configured": "Chưa kết nối: máy chủ chưa đặt địa chỉ Gateway công khai cho điều khiển máy tính.",
     "notConnected.insecure-socket": "Chưa kết nối: địa chỉ Gateway của máy chủ không an toàn.",
     "notConnected.enrolment-refused": "Chưa kết nối: không thêm được thiết bị này. Hãy gỡ một thiết bị cũ trong workspace rồi thử lại.",
     "notConnected.secure-store": "Chưa kết nối: kho bảo mật của hệ thống không dùng được.",
     "notConnected.sign-in-again": "Chưa kết nối: hãy đăng nhập lại để dùng điều khiển máy tính.",
     "notConnected.server-unavailable": "Chưa kết nối: không liên lạc được máy chủ. Dewee vẫn đang thử lại.",
+    "notConnected.server-refused": "Chưa kết nối: máy chủ từ chối thiết bị này. Hãy tắt rồi bật lại điều khiển máy tính để thử lại.",
     relayConnecting: "Đang kết nối…",
     relayOffline: "Ngoại tuyến",
     barLabel: "Điều khiển máy tính",

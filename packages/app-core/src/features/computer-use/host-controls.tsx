@@ -1,12 +1,13 @@
 import { type Catalog, formatTime, type Vars } from "@dewee/core";
 import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
 import { useLaneStopShortcut } from "./controls";
-import { type ComputerUseHost, type ComputerUseView, useComputerUseView } from "./host";
+import { type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
 import { computerUseMessages } from "./messages";
+import "./computer-use.css";
 
 /**
  * Computer Use in the desktop app: the device opt-in in Settings, and the stop bar shown on
@@ -17,8 +18,26 @@ import { computerUseMessages } from "./messages";
 type Key = typeof computerUseMessages extends Catalog<infer K> ? K : never;
 type T = (key: Key, vars?: Vars) => string;
 
+/**
+ * The broker's global stop hotkey, which works from any app (Dewee's own shortcut works only
+ * while Dewee is in front). Windows runs no broker, so it shares Linux's words.
+ */
+export const GLOBAL_STOP_KEYS: Record<ComputerUsePlatform, { keys: string; spoken: string }> = {
+  macos: { keys: "⌃⌥⌘.", spoken: "Control+Option+Command+Period" },
+  linux: { keys: "Ctrl+Alt+Super+.", spoken: "Ctrl+Alt+Super+Period" },
+  other: { keys: "Ctrl+Alt+Super+.", spoken: "Ctrl+Alt+Super+Period" },
+};
+
+function unavailableLine(view: ComputerUseView, t: T): string {
+  const reason = view.unavailable ?? "failed";
+  if (reason === "provider-unavailable") {
+    return t(view.platform === "linux" ? "unavailable.provider-unavailable.linux" : "unavailable.provider-unavailable.macos");
+  }
+  return t(`unavailable.${reason}`);
+}
+
 function statusLine(view: ComputerUseView, t: T): string {
-  if (view.status === "unavailable") return t(`unavailable.${view.unavailable ?? "failed"}`);
+  if (view.status === "unavailable") return unavailableLine(view, t);
   if (!view.optIn) return t("statusOff");
   if (view.serverSwitch === "off") return t("serverOff");
   if (view.serverSwitch === "unknown") return t("serverUnknown");
@@ -95,6 +114,9 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
   const locale = useLocale();
   const stop = useCallback(() => host.stop(), [host]);
   useLaneStopShortcut(stop);
+  const bar = useRef<HTMLElement>(null);
+  useReservedSpace(bar);
+  const global = GLOBAL_STOP_KEYS[view.platform];
   const state = view.stopped ? "stopped" : view.paused ? "paused" : "running";
   const grant = view.activeGrant;
   const detail = view.stopped
@@ -113,7 +135,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
               ? t("relayOffline")
               : t("barReady");
   return (
-    <section className="cu-statusbar" aria-label={t("barLabel")} style={{ position: "fixed", insetInline: 0, bottom: 0, zIndex: 50 }}>
+    <section ref={bar} className="cu-statusbar cu-host-bar" aria-label={t("barLabel")}>
       <span className="col" style={{ gap: 2, flex: "1 1 220px", minWidth: 0 }}>
         <span className="row" style={{ gap: 6 }}>
           <Chip tone={STATE_TONE[state]}>{t(STATE_KEY[state])}</Chip>
@@ -121,6 +143,10 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
         </span>
         <span className="s13" role="status">
           {detail}
+        </span>
+        <span className="small">
+          <span aria-hidden="true">{t("stopAnywhere", { keys: global.keys })}</span>
+          <span className="sr">{t("stopAnywhere", { keys: global.spoken })}</span>
         </span>
       </span>
       <span className="row">
@@ -142,10 +168,32 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
             <span className="mono small" aria-hidden="true">
               {formatShortcut(STOP_SHORTCUT)}
             </span>
-            <span className="sr">{t("stopShortcut", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
+            <span className="sr">{t("stopInApp", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
           </button>
         )}
       </span>
     </section>
   );
+}
+
+/**
+ * While the bar shows, the app's shell is shortened by the bar's height, so the bar never
+ * covers the composer or any other control at the bottom of a screen.
+ */
+function useReservedSpace(bar: { current: HTMLElement | null }) {
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const measure = () => root.style.setProperty("--cu-bar-space", `${el.offsetHeight}px`);
+    measure();
+    root.setAttribute("data-cu-bar", "");
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(el);
+    return () => {
+      observer?.disconnect();
+      root.removeAttribute("data-cu-bar");
+      root.style.removeProperty("--cu-bar-space");
+    };
+  }, [bar]);
 }

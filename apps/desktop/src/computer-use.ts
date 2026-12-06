@@ -46,14 +46,16 @@ export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | 
 }
 
 /**
- * Tells the host which workspace is open while the capability map reports Computer Use live
- * for it, and none otherwise, so the host stops the broker when the switch, the account or
- * the workspace changes. The host reads the switch again itself; this never starts anything.
+ * Tells the host which workspace is open, whatever the capability map says: the host reads
+ * that workspace's switch itself, on every change here and periodically, so it can say
+ * "your workspace has not turned it on" and stop the broker when the switch turns off. A
+ * workspace that cannot be looked up for now (a network failure) changes nothing, so a
+ * passing failure never stops the broker. This never starts anything on its own.
  * Returns a function that stops following.
  */
 export function followWorkspace(
   bridge: Pick<HostBridge, "invoke">,
-  capabilities: Pick<ServerCapabilities, "get" | "subscribe">,
+  capabilities: Pick<ServerCapabilities, "subscribe">,
   workspace: (signal: AbortSignal) => Promise<string>,
   locale: () => Locale,
 ): () => void {
@@ -70,10 +72,6 @@ export function followWorkspace(
   const check = () => {
     pending?.abort();
     pending = null;
-    if (capabilities.get("computer-use") !== "live") {
-      sync(null);
-      return;
-    }
     const controller = new AbortController();
     pending = controller;
     workspace(controller.signal).then(
@@ -81,7 +79,7 @@ export function followWorkspace(
         if (pending === controller) sync(id);
       },
       () => {
-        if (pending === controller) sync(null);
+        // Keep the workspace the host was last told; signing out is followed by the host.
       },
     );
   };

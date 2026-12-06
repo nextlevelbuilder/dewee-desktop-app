@@ -39,7 +39,6 @@ async function loadSession(locale: () => Locale): Promise<DesktopSession | null>
   }
 }
 
-/** Computer Use from the native host, following the open workspace; none if the host cannot say. */
 /**
  * The host's Computer Use: shown whether or not someone is signed in (it then reads as off or
  * unavailable), and told the open workspace only while someone is.

@@ -1,0 +1,11 @@
+/* The host's stop bar sits below the app's shell, which gives up the bar's height while it shows. */
+.cu-host-bar {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 50;
+}
+:root[data-cu-bar] .shell {
+  height: calc(100vh - var(--cu-bar-space, 0px));
+  min-height: 0;
+}

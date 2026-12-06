@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
-use super::consent::{Locale, Prompt, Prompter};
+use super::consent::{Dismiss, Done, Locale, Prompt, Prompter};
 use super::gateway::{Gateway, GatewayFailure, Pending};
 use super::opt_in::OptInStore;
 use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
@@ -187,24 +187,32 @@ impl Gateway for FakeGateway {
     }
 }
 
-/// The answer a prompt gives when the person answers.
-type Done = Box<dyn FnOnce(bool) + Send>;
-
 /// Consent prompts shown, and their answers still to give.
 #[derive(Default)]
 struct FakePrompter {
     shown: Mutex<Vec<Prompt>>,
     answers: Mutex<Vec<Done>>,
+    /// Prompts shown and closed, in order: `show 1`, `close 1`, ...
+    events: Arc<Mutex<Vec<String>>>,
 }
 
 impl Prompter for FakePrompter {
-    fn ask(&self, prompt: Prompt, done: Done) {
-        self.shown.lock().unwrap().push(prompt);
+    fn ask(&self, prompt: Prompt, done: Done) -> Dismiss {
+        let mut shown = self.shown.lock().unwrap();
+        shown.push(prompt);
+        let n = shown.len();
         self.answers.lock().unwrap().push(done);
+        let events = self.events.clone();
+        events.lock().unwrap().push(format!("show {n}"));
+        Dismiss::new(move || events.lock().unwrap().push(format!("close {n}")))
     }
 }
 
 impl FakePrompter {
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
+
     fn answer_first(&self, allow: bool) {
         let done = self.answers.lock().unwrap().remove(0);
         done(allow);
@@ -866,6 +874,71 @@ async fn an_unanswered_prompt_is_a_deny_and_a_late_answer_is_dropped() {
     );
     h.prompter.answer_first(true);
     assert!(broker.quiet().await, "the late allow is dropped");
+}
+
+fn consent_request(id: &str) -> Value {
+    json!({"type": "consent_request", "request_id": id, "agent_name": "Bot",
+        "mode": {"access": "observe", "presence": "background"},
+        "resource": "desktop:dev-1", "actions": ["screen.capture"]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_timed_out_is_closed_before_the_next_shows() {
+    let mut h = harness(Setup {
+        consent_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(consent_request("req-2")).await;
+    assert_eq!(broker.recv().await["request_id"], "req-1");
+    assert_eq!(broker.recv().await["request_id"], "req-2");
+    // Never two on screen: each is closed before the next is shown.
+    let events = h.prompter.events();
+    assert_eq!(events, ["show 1", "close 1", "show 2", "close 2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_prompt_is_closed_and_the_next_is_shown() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(consent_request("req-2")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    h.prompter.answer_first(true);
+    assert_eq!(broker.recv().await["answer"], "allow");
+    h.wait("second", |_| h.prompter.shown.lock().unwrap().len() == 2)
+        .await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1", "show 2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_closes_the_prompt_and_shows_none_queued() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(consent_request("req-2")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.handle.send(Command::Stop);
+    assert_eq!(broker.recv().await, json!({"type": "stop", "scope": "all"}));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_opt_in_off_closes_the_prompt() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    h.opt_in(false).await;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("closed", |_| h.prompter.events().len() == 2).await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

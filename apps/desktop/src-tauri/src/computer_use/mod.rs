@@ -11,6 +11,7 @@
 
 mod consent;
 pub(crate) mod gateway;
+mod native_prompt;
 mod opt_in;
 mod process;
 mod relay_url;
@@ -21,15 +22,17 @@ mod view;
 mod wire;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::auth::session::SessionManager;
-use consent::{DialogPrompter, Locale};
+use consent::Locale;
 use gateway::{Gateway, SessionGateway};
+use native_prompt::NativePrompter;
 use opt_in::OptInStore;
 use process::{sidecar_path, Os, SidecarLauncher};
-use supervisor::{Command, Config, Deps, Handle};
+use supervisor::{Command, Config, Deps, Handle, CONSENT_TIMEOUT};
 pub use view::ComputerUseView;
 
 /// The event the WebView follows for Computer Use changes.
@@ -61,7 +64,11 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
             args: Vec::new(),
         }),
         gateway: session.map(|m| Arc::new(SessionGateway(m)) as Arc<dyn Gateway>),
-        prompter: Arc::new(DialogPrompter(app.clone())),
+        // A prompt the host never closed still goes after a little longer than the timeout.
+        prompter: Arc::new(NativePrompter::new(
+            app.clone(),
+            CONSENT_TIMEOUT + Duration::from_secs(10),
+        )),
         opt_in: OptInStore::new(app_data.map(|dir| dir.join(opt_in::FILE_NAME))),
         notify: Arc::new(move |view: &ComputerUseView| {
             let _ = emitter.emit_to("main", EVENT, view);

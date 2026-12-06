@@ -19,7 +19,8 @@ export type ComputerUseUnavailable =
   | "capability-off"
   | "provider-unavailable"
   | "failed"
-  | "kept-ending";
+  | "kept-ending"
+  | "gateway-address-refused";
 
 /** Why the device is not connected to the Gateway while Computer Use runs. */
 export type ComputerUseNotConnected =
@@ -28,7 +29,11 @@ export type ComputerUseNotConnected =
   | "enrolment-refused"
   | "secure-store"
   | "sign-in-again"
-  | "server-unavailable";
+  | "server-unavailable"
+  | "server-refused";
+
+/** The system the host runs on, for the words that differ between them. */
+export type ComputerUsePlatform = "macos" | "linux" | "other";
 
 export interface ComputerUseGrant {
   agentId: string;
@@ -40,6 +45,7 @@ export interface ComputerUseGrant {
 }
 
 export interface ComputerUseView {
+  platform: ComputerUsePlatform;
   optIn: boolean;
   serverSwitch: "unknown" | "on" | "off";
   status: ComputerUseStatus;
@@ -65,7 +71,14 @@ export interface ComputerUseHost {
   retry(): void;
 }
 
-export const COMPUTER_USE_OFF: ComputerUseView = { optIn: false, serverSwitch: "unknown", status: "off", stopped: false, paused: false };
+export const COMPUTER_USE_OFF: ComputerUseView = {
+  platform: "other",
+  optIn: false,
+  serverSwitch: "unknown",
+  status: "off",
+  stopped: false,
+  paused: false,
+};
 
 const STATUSES: ReadonlySet<string> = new Set<ComputerUseStatus>(["off", "starting", "running", "unavailable"]);
 const UNAVAILABLE: ReadonlySet<string> = new Set<ComputerUseUnavailable>([
@@ -80,6 +93,7 @@ const UNAVAILABLE: ReadonlySet<string> = new Set<ComputerUseUnavailable>([
   "provider-unavailable",
   "failed",
   "kept-ending",
+  "gateway-address-refused",
 ]);
 const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
   "no-socket-configured",
@@ -88,7 +102,9 @@ const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
   "secure-store",
   "sign-in-again",
   "server-unavailable",
+  "server-refused",
 ]);
+const PLATFORMS: ReadonlySet<string> = new Set<ComputerUsePlatform>(["macos", "linux", "other"]);
 const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off"]);
 const RELAYS: ReadonlySet<string> = new Set(["connecting", "attached", "offline"]);
 
@@ -107,6 +123,7 @@ function grantOf(raw: unknown): ComputerUseGrant | undefined {
 export function parseComputerUseView(raw: unknown): ComputerUseView | null {
   if (!isRec(raw) || typeof raw.optIn !== "boolean" || !str(raw.status) || !STATUSES.has(raw.status)) return null;
   const view: ComputerUseView = {
+    platform: str(raw.platform) && PLATFORMS.has(raw.platform) ? (raw.platform as ComputerUsePlatform) : "other",
     optIn: raw.optIn,
     serverSwitch:
       str(raw.serverSwitch) && SWITCHES.has(raw.serverSwitch) ? (raw.serverSwitch as ComputerUseView["serverSwitch"]) : "unknown",

@@ -74,7 +74,8 @@ describe("the Computer Use setting", () => {
   it("shows unavailable with the reason and offers Try again where it can help", () => {
     const host = new TestHost({ optIn: true, serverSwitch: "on", status: "unavailable", unavailable: "ended-early" });
     mount(<ComputerUseSection />, { host });
-    expect(screen.getByRole("status").textContent).toContain("glibc 2.39 and PipeWire 1.0");
+    expect(screen.getByRole("status").textContent).toContain("stopped while starting");
+    expect(screen.getByRole("status").textContent).not.toContain("glibc");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(host.retry).toHaveBeenCalled();
   });
@@ -102,6 +103,29 @@ describe("the Computer Use setting", () => {
   it("asks to sign in again when the sign-in cannot use Computer Use", () => {
     mount(<ComputerUseSection />, { host: new TestHost({ ...RUNNING, notConnected: "sign-in-again" }) });
     expect(screen.getByRole("status").textContent).toContain("sign in again to use Computer Use");
+  });
+
+  it("says why the screen cannot be reached in each system's words", () => {
+    const linux = mount(<ComputerUseSection />, {
+      host: new TestHost({ platform: "linux", optIn: true, status: "unavailable", unavailable: "provider-unavailable" }),
+    });
+    expect(screen.getByRole("status").textContent).toContain("PipeWire 1.0 or later (Ubuntu 24.04 or later)");
+    linux.unmount();
+    mount(<ComputerUseSection />, {
+      host: new TestHost({ platform: "macos", optIn: true, status: "unavailable", unavailable: "provider-unavailable" }),
+    });
+    expect(screen.getByRole("status").textContent).toContain("screen recording and accessibility permissions");
+  });
+
+  it("explains a Gateway address the broker refused and a device the server refused", () => {
+    const refused = mount(<ComputerUseSection />, {
+      host: new TestHost({ optIn: true, status: "unavailable", unavailable: "gateway-address-refused" }),
+    });
+    expect(screen.getByRole("status").textContent).toContain("could not use your server’s Gateway address");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    refused.unmount();
+    mount(<ComputerUseSection />, { host: new TestHost({ ...RUNNING, notConnected: "server-refused" }) });
+    expect(screen.getByRole("status").textContent).toContain("the server refused this device");
   });
 
   it("says the device is not connected when the server has no Gateway address", () => {
@@ -137,6 +161,28 @@ describe("the stop bar", () => {
     expect(screen.getByRole("region", { name: "Computer Use" })).toBeTruthy();
     act(() => host.set({ status: "off" }));
     expect(view.container.innerHTML).toBe("");
+  });
+
+  it("names the system's global stop keys, which work from any app", () => {
+    const mac = mount(<ComputerUseBar host={new TestHost({ ...RUNNING, platform: "macos" })} />, {});
+    expect(mac.container.textContent).toContain("Stop from any app: ⌃⌥⌘.");
+    expect(mac.container.textContent).toContain("Control+Option+Command+Period");
+    mac.unmount();
+    const linux = mount(<ComputerUseBar host={new TestHost({ ...RUNNING, platform: "linux" })} />, {});
+    expect(linux.container.textContent).toContain("Stop from any app: Ctrl+Alt+Super+.");
+    expect(linux.container.textContent).toContain("In Dewee:");
+  });
+
+  it("keeps the screens above it clear while it shows", () => {
+    const host = new TestHost(RUNNING);
+    const view = mount(<ComputerUseBar host={host} />, { host });
+    const root = document.documentElement;
+    expect(root.hasAttribute("data-cu-bar")).toBe(true);
+    expect(root.style.getPropertyValue("--cu-bar-space")).toMatch(/^\d+px$/);
+    act(() => host.set({ status: "off" }));
+    expect(root.hasAttribute("data-cu-bar")).toBe(false);
+    expect(root.style.getPropertyValue("--cu-bar-space")).toBe("");
+    view.unmount();
   });
 
   it("stops with its button and with the shortcut", () => {
@@ -177,8 +223,10 @@ describe("reading the host's view", () => {
   it("takes the host's shape and nothing else", () => {
     expect(parseComputerUseView(null)).toBeNull();
     expect(parseComputerUseView({ optIn: true, status: "maybe" })).toBeNull();
+    expect(parseComputerUseView({ optIn: true, status: "off", platform: "beos" })?.platform).toBe("other");
     expect(
       parseComputerUseView({
+        platform: "linux",
         optIn: true,
         serverSwitch: "on",
         status: "running",
@@ -195,6 +243,7 @@ describe("reading the host's view", () => {
         relayKey: "never shown",
       }),
     ).toEqual({
+      platform: "linux",
       optIn: true,
       serverSwitch: "on",
       status: "running",
