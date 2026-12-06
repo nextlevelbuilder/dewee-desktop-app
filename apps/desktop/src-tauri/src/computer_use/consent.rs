@@ -1,0 +1,360 @@
+//! The consent prompt's words, and the prompt as the supervisor uses it. The prompt itself
+//! is a native dialog (`native_prompt`), never a WebView page, and nothing the WebView can
+//! call answers it. The answer goes only to the broker; the Gateway issues the grant and the
+//! broker checks it again before anything runs.
+
+use super::process::Os;
+use super::wire::ConsentRequest;
+
+/// The app's language for the prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Locale {
+    #[default]
+    En,
+    Vi,
+}
+
+impl Locale {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw {
+            Some("vi") => Locale::Vi,
+            _ => Locale::En,
+        }
+    }
+}
+
+/// The keys that stop Computer Use. The broker's global stop hotkey works from any app; the
+/// app's own shortcut works only while Dewee is in front. `global` is shown as the default:
+/// on Wayland the person can change it through the desktop's global shortcuts portal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopKeys {
+    pub global: &'static str,
+    pub in_app: &'static str,
+}
+
+/// The stop keys on this system: on macOS Control-Option-Command-Period, on Linux
+/// Ctrl+Alt+Super+Period (the broker's providers register these).
+pub fn stop_keys(os: Os) -> StopKeys {
+    match os {
+        Os::Mac(_) => StopKeys {
+            global: "⌃⌥⌘.",
+            in_app: "⌘⇧.",
+        },
+        Os::Linux | Os::Other => StopKeys {
+            global: "Ctrl+Alt+Super+.",
+            in_app: "Ctrl+Shift+.",
+        },
+    }
+}
+
+/// What the request applies to, in words: the whole screen, one app, or one window. A
+/// reference of another kind is shown as it is, made plain.
+fn resource_text(resource: &str, locale: Locale) -> String {
+    let (kind, id) = resource.split_once(':').unwrap_or(("", resource));
+    let id = plain(id, MAX_RESOURCE_CHARS);
+    match (kind, locale) {
+        ("desktop", Locale::En) => "the whole screen".into(),
+        ("desktop", Locale::Vi) => "toàn bộ màn hình".into(),
+        ("app", Locale::En) if !id.is_empty() => format!("the app {id}"),
+        ("app", Locale::Vi) if !id.is_empty() => format!("ứng dụng {id}"),
+        ("window", Locale::En) => "one window".into(),
+        ("window", Locale::Vi) => "một cửa sổ".into(),
+        _ => plain(resource, MAX_RESOURCE_CHARS),
+    }
+}
+
+/// What the prompt shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub title: String,
+    pub message: String,
+    pub allow: String,
+    pub deny: String,
+}
+
+/// The longest agent name shown.
+const MAX_NAME_CHARS: usize = 80;
+/// The longest part of the agent's reason shown.
+const MAX_REASON_CHARS: usize = 400;
+/// The most actions listed.
+const MAX_ACTIONS: usize = 12;
+/// The longest resource shown.
+const MAX_RESOURCE_CHARS: usize = 120;
+
+/// Text from the Gateway or the agent, made safe to show as one plain paragraph: no
+/// control, format (bidi, zero-width) or line-separator characters, and at most `max`
+/// characters.
+fn plain(text: &str, max: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !is_format(*c))
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(max).collect();
+    if collapsed.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// Unicode format characters that can reorder or hide text.
+fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// The prompt for a request, in the app's language. The agent's name and the request come
+/// from the Gateway; the reason is the agent's own words and is labelled so.
+pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Prompt {
+    let agent = plain(&request.agent_name, MAX_NAME_CHARS);
+    let agent = if agent.is_empty() {
+        match locale {
+            Locale::En => "An agent".to_string(),
+            Locale::Vi => "Một agent".to_string(),
+        }
+    } else {
+        agent
+    };
+    let control = request.mode.access == "control";
+    let foreground = request.mode.presence == "foreground";
+    let actions: Vec<String> = request
+        .actions
+        .iter()
+        .take(MAX_ACTIONS)
+        .map(|a| plain(a, 64))
+        .collect();
+    let reason = request
+        .reason
+        .as_deref()
+        .map(|r| plain(r, MAX_REASON_CHARS))
+        .filter(|r| !r.is_empty());
+    let resource = resource_text(&request.resource, locale);
+    let StopKeys { global, in_app } = keys;
+    let mut lines = Vec::new();
+    match locale {
+        Locale::En => {
+            lines.push(if control {
+                format!("{agent} asks to use this computer.")
+            } else {
+                format!("{agent} asks to see this computer.")
+            });
+            lines.push(format!("On: {resource}."));
+            if !actions.is_empty() {
+                lines.push(format!("It wants to: {}.", actions.join(", ")));
+            }
+            lines.push(
+                if foreground {
+                    "It takes over the screen. You can take it back at any time."
+                } else {
+                    "It works in the background. You can keep working."
+                }
+                .to_string(),
+            );
+            lines.push("For up to 60 minutes.".to_string());
+            if let Some(reason) = reason {
+                lines.push(format!(
+                    "The agent says (its own words, not checked by Dewee): {reason}"
+                ));
+            }
+            lines.push(format!(
+                "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
+            ));
+            lines.push("Without an answer within 2 minutes, this is refused.".to_string());
+            Prompt {
+                title: "Allow Computer Use?".into(),
+                message: lines.join("\n\n"),
+                allow: "Allow".into(),
+                deny: "Don’t allow".into(),
+            }
+        }
+        Locale::Vi => {
+            lines.push(if control {
+                format!("{agent} xin sử dụng máy tính này.")
+            } else {
+                format!("{agent} xin xem máy tính này.")
+            });
+            lines.push(format!("Phạm vi: {resource}."));
+            if !actions.is_empty() {
+                lines.push(format!("Trợ lý muốn: {}.", actions.join(", ")));
+            }
+            lines.push(
+                if foreground {
+                    "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào."
+                } else {
+                    "Chạy nền. Bạn vẫn làm việc bình thường."
+                }
+                .to_string(),
+            );
+            lines.push("Tối đa 60 phút.".to_string());
+            if let Some(reason) = reason {
+                lines.push(format!(
+                    "Agent nói (do agent tự viết, Dewee không kiểm chứng): {reason}"
+                ));
+            }
+            lines.push(format!(
+                "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
+            ));
+            lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
+            Prompt {
+                title: "Cho phép điều khiển máy tính?".into(),
+                message: lines.join("\n\n"),
+                allow: "Cho phép".into(),
+                deny: "Không cho phép".into(),
+            }
+        }
+    }
+}
+
+/// Gets the person's answer: true only for Allow. Closing the prompt is a deny.
+pub type Done = Box<dyn FnOnce(bool) + Send>;
+
+/// Closes a prompt when dropped, if it is still on screen. The supervisor keeps it while the
+/// prompt is shown and drops it on an answer, a timeout, a stop or when the broker ends, so
+/// a prompt never outlives its request and two are never on screen.
+pub struct Dismiss(Option<Box<dyn FnOnce() + Send>>);
+
+impl Dismiss {
+    // Systems without a broker (Windows) show no prompt, so only tests close one there.
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", test)),
+        allow(dead_code)
+    )]
+    pub fn new(close: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(close)))
+    }
+
+    /// For a prompt that is already gone.
+    pub fn none() -> Self {
+        Self(None)
+    }
+}
+
+impl Drop for Dismiss {
+    fn drop(&mut self) {
+        if let Some(close) = self.0.take() {
+            close();
+        }
+    }
+}
+
+/// Shows consent prompts, one at a time.
+pub trait Prompter: Send + Sync {
+    /// Shows `prompt`; `done` gets the answer. Dropping what it returns closes the prompt.
+    fn ask(&self, prompt: Prompt, done: Done) -> Dismiss;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::computer_use::wire::Mode;
+
+    fn request(reason: Option<&str>) -> ConsentRequest {
+        ConsentRequest {
+            request_id: "req-1".into(),
+            agent_name: "Billing\u{202E}Bot\n".into(),
+            reason: reason.map(str::to_string),
+            mode: Mode {
+                access: "control".into(),
+                presence: "foreground".into(),
+            },
+            resource: "desktop:dev-1".into(),
+            actions: vec!["pointer.click".into(), "keyboard.type".into()],
+        }
+    }
+
+    #[test]
+    fn says_who_asks_for_what_and_keeps_the_agents_words_apart() {
+        let p = prompt(
+            &request(Some("Fill in\nthe form")),
+            Locale::En,
+            stop_keys(Os::Linux),
+        );
+        assert_eq!(p.title, "Allow Computer Use?");
+        assert!(
+            p.message
+                .starts_with("BillingBot asks to use this computer."),
+            "{}",
+            p.message
+        );
+        assert!(p
+            .message
+            .contains("It wants to: pointer.click, keyboard.type."));
+        assert!(p.message.contains("takes over the screen"));
+        assert!(p
+            .message
+            .contains("The agent says (its own words, not checked by Dewee): Fill in the form"));
+        assert!(p.message.contains("On: the whole screen."));
+        assert!(p.message.contains(
+            "from any app with the stop shortcut (default: Ctrl+Alt+Super+.), or with Stop in Dewee (Ctrl+Shift+. while Dewee is in front)"
+        ));
+        assert!(p.message.contains("within 2 minutes, this is refused"));
+        assert_eq!(
+            (p.allow.as_str(), p.deny.as_str()),
+            ("Allow", "Don’t allow")
+        );
+        let vi = prompt(&request(None), Locale::Vi, stop_keys(Os::Mac(None)));
+        assert!(vi.message.contains("Phạm vi: toàn bộ màn hình."));
+        assert!(vi
+            .message
+            .contains("bằng phím dừng (mặc định: ⌃⌥⌘.), hoặc bằng nút Dừng trong Dewee (⌘⇧."));
+        assert!(vi
+            .message
+            .starts_with("BillingBot xin sử dụng máy tính này."));
+        assert!(!vi.message.contains("Agent nói"));
+    }
+
+    #[test]
+    fn untrusted_text_is_bounded_and_plain() {
+        let long = "a".repeat(1000);
+        let p = prompt(&request(Some(&long)), Locale::En, stop_keys(Os::Linux));
+        assert!(p
+            .message
+            .contains(&format!("{}…", "a".repeat(MAX_REASON_CHARS))));
+        assert!(!p.message.contains(&"a".repeat(MAX_REASON_CHARS + 1)));
+        assert_eq!(plain("a\u{200B}b\u{2066}c\td", 10), "abc d");
+        assert_eq!(Locale::parse(Some("vi")), Locale::Vi);
+        assert_eq!(Locale::parse(Some("fr")), Locale::En);
+    }
+
+    #[test]
+    fn names_the_stop_keys_of_each_system() {
+        assert_eq!(
+            stop_keys(Os::Mac(Some((14, 0)))),
+            StopKeys {
+                global: "⌃⌥⌘.",
+                in_app: "⌘⇧."
+            }
+        );
+        assert_eq!(
+            stop_keys(Os::Linux),
+            StopKeys {
+                global: "Ctrl+Alt+Super+.",
+                in_app: "Ctrl+Shift+."
+            }
+        );
+    }
+
+    #[test]
+    fn says_what_the_request_applies_to() {
+        assert_eq!(
+            resource_text("desktop:dev-1", Locale::En),
+            "the whole screen"
+        );
+        assert_eq!(
+            resource_text("app:com.apple.Safari", Locale::En),
+            "the app com.apple.Safari"
+        );
+        assert_eq!(
+            resource_text("app:org.gnome.Nautilus", Locale::Vi),
+            "ứng dụng org.gnome.Nautilus"
+        );
+        assert_eq!(resource_text("window:42", Locale::En), "one window");
+        assert_eq!(
+            resource_text("folder:/tmp/\u{202E}x", Locale::En),
+            "folder:/tmp/x"
+        );
+        assert_eq!(resource_text("app:", Locale::En), "app:");
+    }
+}

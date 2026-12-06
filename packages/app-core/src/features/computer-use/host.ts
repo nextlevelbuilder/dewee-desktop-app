@@ -1,0 +1,153 @@
+import { useSyncExternalStore } from "react";
+
+/**
+ * What the desktop host shows of Computer Use (`apps/desktop/src-tauri/src/computer_use`).
+ * Display state only: the host keeps the sign-in, the relay key and the consent prompt, and
+ * nothing here can answer a consent request or grant anything.
+ */
+export type ComputerUseStatus = "off" | "starting" | "running" | "unavailable";
+
+/** Why Computer Use cannot run on this device now. */
+export type ComputerUseUnavailable =
+  | "not-in-this-build"
+  | "unsupported-platform"
+  | "macos-too-old"
+  | "missing"
+  | "could-not-start"
+  | "ended-early"
+  | "no-answer"
+  | "capability-off"
+  | "provider-unavailable"
+  | "failed"
+  | "kept-ending"
+  | "gateway-address-refused";
+
+/** Why the device is not connected to the Gateway while Computer Use runs. */
+export type ComputerUseNotConnected =
+  | "no-socket-configured"
+  | "insecure-socket"
+  | "enrolment-refused"
+  | "secure-store"
+  | "sign-in-again"
+  | "server-unavailable"
+  | "server-refused";
+
+/** The system the host runs on, for the words that differ between them. */
+export type ComputerUsePlatform = "macos" | "linux" | "other";
+
+export interface ComputerUseGrant {
+  agentId: string;
+  mode: { access: string; presence: string };
+  resource: string;
+  actions: readonly string[];
+  /** Unix milliseconds. */
+  expiresAtMs: number;
+}
+
+export interface ComputerUseView {
+  platform: ComputerUsePlatform;
+  optIn: boolean;
+  /** `unconfirmed`: reads of the switch have failed for a while, so Computer Use is stopped. */
+  serverSwitch: "unknown" | "on" | "off" | "unconfirmed";
+  status: ComputerUseStatus;
+  unavailable?: ComputerUseUnavailable;
+  relay?: "connecting" | "attached" | "offline";
+  notConnected?: ComputerUseNotConnected;
+  stopped: boolean;
+  paused: boolean;
+  activeGrant?: ComputerUseGrant;
+  lastActivity?: { action: string; atMs: number };
+}
+
+/** The desktop host's Computer Use, as the app uses it. */
+export interface ComputerUseHost {
+  view(): ComputerUseView;
+  subscribe(listener: () => void): () => void;
+  /** Turns the person's opt-in on this device on or off. Rejects when it could not be saved. */
+  setOptIn(on: boolean): Promise<void>;
+  /** Stops everything at once. A local call: it never waits on the network. */
+  stop(): void;
+  resume(): void;
+  /** Try again after Computer Use showed as unavailable. */
+  retry(): void;
+}
+
+export const COMPUTER_USE_OFF: ComputerUseView = {
+  platform: "other",
+  optIn: false,
+  serverSwitch: "unknown",
+  status: "off",
+  stopped: false,
+  paused: false,
+};
+
+const STATUSES: ReadonlySet<string> = new Set<ComputerUseStatus>(["off", "starting", "running", "unavailable"]);
+const UNAVAILABLE: ReadonlySet<string> = new Set<ComputerUseUnavailable>([
+  "not-in-this-build",
+  "unsupported-platform",
+  "macos-too-old",
+  "missing",
+  "could-not-start",
+  "ended-early",
+  "no-answer",
+  "capability-off",
+  "provider-unavailable",
+  "failed",
+  "kept-ending",
+  "gateway-address-refused",
+]);
+const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
+  "no-socket-configured",
+  "insecure-socket",
+  "enrolment-refused",
+  "secure-store",
+  "sign-in-again",
+  "server-unavailable",
+  "server-refused",
+]);
+const PLATFORMS: ReadonlySet<string> = new Set<ComputerUsePlatform>(["macos", "linux", "other"]);
+const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off", "unconfirmed"]);
+const RELAYS: ReadonlySet<string> = new Set(["connecting", "attached", "offline"]);
+
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): v is string => typeof v === "string";
+
+function grantOf(raw: unknown): ComputerUseGrant | undefined {
+  if (!isRec(raw) || !isRec(raw.mode)) return undefined;
+  const { agentId, resource, actions, expiresAtMs, mode } = raw;
+  if (!str(agentId) || !str(resource) || !Array.isArray(actions) || typeof expiresAtMs !== "number") return undefined;
+  if (!str(mode.access) || !str(mode.presence)) return undefined;
+  return { agentId, resource, actions: actions.filter(str), expiresAtMs, mode: { access: mode.access, presence: mode.presence } };
+}
+
+/** The host's view, checked: anything it does not know reads as off or is left out. */
+export function parseComputerUseView(raw: unknown): ComputerUseView | null {
+  if (!isRec(raw) || typeof raw.optIn !== "boolean" || !str(raw.status) || !STATUSES.has(raw.status)) return null;
+  const view: ComputerUseView = {
+    platform: str(raw.platform) && PLATFORMS.has(raw.platform) ? (raw.platform as ComputerUsePlatform) : "other",
+    optIn: raw.optIn,
+    serverSwitch:
+      str(raw.serverSwitch) && SWITCHES.has(raw.serverSwitch) ? (raw.serverSwitch as ComputerUseView["serverSwitch"]) : "unknown",
+    status: raw.status as ComputerUseStatus,
+    stopped: raw.stopped === true,
+    paused: raw.paused === true,
+  };
+  if (str(raw.unavailable)) view.unavailable = UNAVAILABLE.has(raw.unavailable) ? (raw.unavailable as ComputerUseUnavailable) : "failed";
+  if (view.status === "unavailable" && !view.unavailable) view.unavailable = "failed";
+  if (str(raw.relay) && RELAYS.has(raw.relay)) view.relay = raw.relay as ComputerUseView["relay"];
+  if (str(raw.notConnected) && NOT_CONNECTED.has(raw.notConnected)) view.notConnected = raw.notConnected as ComputerUseNotConnected;
+  const grant = grantOf(raw.activeGrant);
+  if (grant) view.activeGrant = grant;
+  if (isRec(raw.lastActivity) && str(raw.lastActivity.action) && typeof raw.lastActivity.atMs === "number") {
+    view.lastActivity = { action: raw.lastActivity.action, atMs: raw.lastActivity.atMs };
+  }
+  return view;
+}
+
+/** Follows the host's view. */
+export function useComputerUseView(host: ComputerUseHost): ComputerUseView {
+  return useSyncExternalStore(
+    (cb) => host.subscribe(cb),
+    () => host.view(),
+  );
+}

@@ -1,0 +1,1108 @@
+//! The supervisor against a fake broker (in-memory pipes, or a real short-lived process
+//! where the operating system's part matters), a fake server and a fake consent prompt.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+use tokio::sync::mpsc;
+
+use super::consent::{Dismiss, Done, Locale, Prompt, Prompter};
+use super::gateway::{Gateway, GatewayFailure, Pending};
+use super::opt_in::OptInStore;
+use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
+use super::supervisor::{start, Backoff, Command, Config, Deps, Handle, MAX_SWITCH_FAILURES};
+use super::view::{ComputerUseView, NotConnected, ServerSwitch, Status, Unavailable};
+use crate::auth::secret::Secret;
+use crate::auth::session::ComputerTicket;
+
+const WORKSPACE: &str = "ws_acme";
+const DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
+const RELAY_KEY: &str = "dcr_relay_key_value";
+const WAIT: Duration = Duration::from_secs(5);
+
+/// The broker's ends of its pipes, and whether the host ended it.
+struct FakeBroker {
+    from_host: BufReader<ReadHalf<DuplexStream>>,
+    to_host: WriteHalf<DuplexStream>,
+    killed: Arc<AtomicBool>,
+}
+
+impl FakeBroker {
+    /// The host's next line.
+    async fn recv(&mut self) -> Value {
+        let mut line = String::new();
+        let read = tokio::time::timeout(WAIT, self.from_host.read_line(&mut line))
+            .await
+            .expect("a line from the host in time")
+            .unwrap();
+        assert!(read > 0, "the host closed stdin");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Whether the host wrote nothing more within a short wait.
+    async fn quiet(&mut self) -> bool {
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_millis(150),
+            self.from_host.read_line(&mut line),
+        )
+        .await
+        .is_err()
+    }
+
+    async fn send(&mut self, message: Value) {
+        let line = format!("{message}\n");
+        self.to_host.write_all(line.as_bytes()).await.unwrap();
+        self.to_host.flush().await.unwrap();
+    }
+
+    /// Reads `hello`, answers `ready`, and reads the `public_key` request that follows.
+    async fn start(&mut self) -> Value {
+        let hello = self.recv().await;
+        assert_eq!(hello["type"], "hello");
+        self.send(
+            json!({"type": "ready", "broker_version": "0.1.0", "actions": ["screen.capture"]}),
+        )
+        .await;
+        assert_eq!(self.recv().await, json!({"type": "public_key"}));
+        hello
+    }
+}
+
+struct FakeProcess(Arc<AtomicBool>);
+
+impl Process for FakeProcess {
+    fn kill(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Hands each launched broker's ends to the test.
+struct FakeLauncher {
+    brokers: mpsc::UnboundedSender<FakeBroker>,
+    launches: AtomicUsize,
+}
+
+impl Launcher for FakeLauncher {
+    fn launch(&self) -> Result<Launched, LaunchError> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        let (host, broker) = tokio::io::duplex(256 * 1024);
+        let (host_read, host_write) = tokio::io::split(host);
+        let (broker_read, broker_write) = tokio::io::split(broker);
+        let killed = Arc::new(AtomicBool::new(false));
+        let _ = self.brokers.send(FakeBroker {
+            from_host: BufReader::new(broker_read),
+            to_host: broker_write,
+            killed: killed.clone(),
+        });
+        Ok(Launched {
+            output: Box::new(BufReader::new(host_read)),
+            input: Box::new(host_write),
+            process: Box::new(FakeProcess(killed)),
+        })
+    }
+}
+
+/// The server's switch and answers, and what was asked of it.
+struct ServerState {
+    session: Option<String>,
+    /// Bumped by each sign-in or refresh.
+    sign_in_mark: u64,
+    switch_on: bool,
+    /// Switch reads that fail before one answers.
+    switch_failures: u32,
+    ticket_failure: Option<GatewayFailure>,
+    ws_url: Option<&'static str>,
+    enrol: Result<(), GatewayFailure>,
+    enrolled_keys: Vec<String>,
+    tickets: usize,
+}
+
+struct FakeGateway(Arc<Mutex<ServerState>>);
+
+impl Gateway for FakeGateway {
+    fn session(&self) -> Option<String> {
+        self.0.lock().unwrap().session.clone()
+    }
+
+    fn sign_in_mark(&self) -> u64 {
+        self.0.lock().unwrap().sign_in_mark
+    }
+
+    fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
+        assert_eq!(workspace_id, WORKSPACE);
+        let mut s = self.0.lock().unwrap();
+        let result = if s.switch_failures > 0 {
+            s.switch_failures -= 1;
+            Err(GatewayFailure::Unavailable {
+                retry_after_ms: None,
+            })
+        } else {
+            Ok(s.switch_on)
+        };
+        Box::pin(async move { result })
+    }
+
+    fn enroll(
+        &self,
+        workspace_id: String,
+        public_key: String,
+        platform: &'static str,
+        broker_version: String,
+    ) -> Pending<Result<String, GatewayFailure>> {
+        assert_eq!(
+            (workspace_id.as_str(), platform, broker_version.as_str()),
+            (WORKSPACE, "linux", "0.1.0")
+        );
+        let mut s = self.0.lock().unwrap();
+        s.enrolled_keys.push(public_key);
+        let result = s.enrol.map(|()| DEVICE.to_string());
+        Box::pin(async move { result })
+    }
+
+    fn ticket(
+        &self,
+        workspace_id: String,
+        device_id: String,
+    ) -> Pending<Result<ComputerTicket, GatewayFailure>> {
+        assert_eq!(
+            (workspace_id.as_str(), device_id.as_str()),
+            (WORKSPACE, DEVICE)
+        );
+        let mut s = self.0.lock().unwrap();
+        s.tickets += 1;
+        if let Some(failure) = s.ticket_failure {
+            return Box::pin(async move { Err(failure) });
+        }
+        let ticket = ComputerTicket {
+            device_id,
+            relay_key: Secret::new(RELAY_KEY.into()),
+            ws_url: s.ws_url.map(str::to_string),
+        };
+        Box::pin(async move { Ok(ticket) })
+    }
+}
+
+/// Consent prompts shown, and their answers still to give.
+#[derive(Default)]
+struct FakePrompter {
+    shown: Mutex<Vec<Prompt>>,
+    answers: Mutex<Vec<Done>>,
+    /// Prompts shown and closed, in order: `show 1`, `close 1`, ...
+    events: Arc<Mutex<Vec<String>>>,
+}
+
+impl Prompter for FakePrompter {
+    fn ask(&self, prompt: Prompt, done: Done) -> Dismiss {
+        let mut shown = self.shown.lock().unwrap();
+        shown.push(prompt);
+        let n = shown.len();
+        self.answers.lock().unwrap().push(done);
+        let events = self.events.clone();
+        events.lock().unwrap().push(format!("show {n}"));
+        Dismiss::new(move || events.lock().unwrap().push(format!("close {n}")))
+    }
+}
+
+impl FakePrompter {
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn answer_first(&self, allow: bool) {
+        let done = self.answers.lock().unwrap().remove(0);
+        done(allow);
+    }
+}
+
+struct Harness {
+    handle: Handle,
+    server: Arc<Mutex<ServerState>>,
+    prompter: Arc<FakePrompter>,
+    brokers: mpsc::UnboundedReceiver<FakeBroker>,
+    launcher: Option<Arc<FakeLauncher>>,
+    events: Arc<Mutex<Vec<ComputerUseView>>>,
+    dir: PathBuf,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn temp_dir() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("dewee-cu-sup-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+struct Setup {
+    os: Os,
+    gateway: bool,
+    launcher: Option<Arc<dyn Launcher>>,
+    ready_timeout: Duration,
+    consent_timeout: Duration,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            os: Os::Linux,
+            gateway: true,
+            launcher: None,
+            ready_timeout: Duration::from_secs(30),
+            consent_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+fn harness(setup: Setup) -> Harness {
+    let dir = temp_dir();
+    let (tx, brokers) = mpsc::unbounded_channel();
+    let fake = Arc::new(FakeLauncher {
+        brokers: tx,
+        launches: AtomicUsize::new(0),
+    });
+    let (launcher, fake): (Arc<dyn Launcher>, _) = match setup.launcher {
+        Some(launcher) => (launcher, None),
+        None => (fake.clone(), Some(fake)),
+    };
+    let server = Arc::new(Mutex::new(ServerState {
+        session: Some("acct_lan".into()),
+        sign_in_mark: 1,
+        switch_on: true,
+        switch_failures: 0,
+        ticket_failure: None,
+        ws_url: Some("wss://gateway.example/ws"),
+        enrol: Ok(()),
+        enrolled_keys: Vec::new(),
+        tickets: 0,
+    }));
+    let prompter = Arc::new(FakePrompter::default());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let seen = events.clone();
+    let mut cfg = Config::new(
+        "sh.dewee.desktop.beta".into(),
+        Some(dir.join("computer-use")),
+        setup.os,
+    );
+    cfg.ready_timeout = setup.ready_timeout;
+    cfg.consent_timeout = setup.consent_timeout;
+    cfg.backoff = Backoff {
+        first: Duration::from_millis(20),
+        max: Duration::from_millis(80),
+        attempts: 2,
+        stable_after: Duration::from_secs(60),
+    };
+    cfg.ticket_gap = Duration::from_millis(20);
+    cfg.session_poll = Duration::from_millis(30);
+    cfg.switch_poll = Duration::from_millis(60);
+    let deps = Deps {
+        launcher,
+        gateway: setup
+            .gateway
+            .then(|| Arc::new(FakeGateway(server.clone())) as Arc<dyn Gateway>),
+        prompter: prompter.clone(),
+        opt_in: OptInStore::new(Some(dir.join("opt-in.json"))),
+        notify: Arc::new(move |view: &ComputerUseView| seen.lock().unwrap().push(view.clone())),
+    };
+    Harness {
+        handle: start(cfg, deps),
+        server,
+        prompter,
+        brokers,
+        launcher: fake,
+        events,
+        dir,
+    }
+}
+
+impl Harness {
+    async fn wait(&self, what: &str, test: impl Fn(&ComputerUseView) -> bool) -> ComputerUseView {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let view = self.handle.view();
+            if test(&view) {
+                return view;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{what}: still {view:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn opt_in(&self, on: bool) {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.handle.send(Command::SetOptIn(on, reply));
+        answer.await.unwrap().unwrap();
+    }
+
+    fn sync(&self, workspace: Option<&str>) {
+        self.handle.send(Command::Sync {
+            workspace_id: workspace.map(str::to_string),
+            locale: Locale::En,
+        });
+    }
+
+    /// Opted in, with the workspace open: the broker starts.
+    async fn switch_on(&mut self) -> FakeBroker {
+        self.opt_in(true).await;
+        self.sync(Some(WORKSPACE));
+        self.next_broker().await
+    }
+
+    async fn next_broker(&mut self) -> FakeBroker {
+        tokio::time::timeout(WAIT, self.brokers.recv())
+            .await
+            .expect("a broker started in time")
+            .unwrap()
+    }
+
+    fn launches(&self) -> usize {
+        self.launcher
+            .as_ref()
+            .map_or(0, |l| l.launches.load(Ordering::SeqCst))
+    }
+
+    /// A broker that is ready, enrolled and connected.
+    async fn connected(&mut self) -> FakeBroker {
+        let mut broker = self.switch_on().await;
+        broker.start().await;
+        broker
+            .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+            .await;
+        let connect = broker.recv().await;
+        assert_eq!(connect["type"], "connect");
+        broker
+    }
+
+    /// The rest of the app is unaffected: the host still answers and nothing is left running.
+    async fn still_answers(&self) {
+        self.handle.send(Command::Stop);
+        self.handle.send(Command::Resume);
+        self.sync(Some(WORKSPACE));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = self.handle.view();
+    }
+}
+
+// The broker never says `ready`: Computer Use shows as unavailable, says why, is not started
+// again on its own, and the rest of the app keeps working.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_broker_shows_as_unavailable() {
+    let launcher = Arc::new(SidecarLauncher {
+        program: temp_dir().join("dewee-device-broker"),
+        args: Vec::new(),
+    });
+    let h = harness(Setup {
+        launcher: Some(launcher),
+        ..Setup::default()
+    });
+    h.opt_in(true).await;
+    h.sync(Some(WORKSPACE));
+    let view = h.wait("missing", |v| v.status == Status::Unavailable).await;
+    assert_eq!(view.unavailable, Some(Unavailable::Missing));
+    assert_eq!(view.server_switch, ServerSwitch::On);
+    assert!(view.opt_in);
+    h.still_answers().await;
+    assert_eq!(h.handle.view().unavailable, Some(Unavailable::Missing));
+}
+
+/// A broker the system refuses to load (on Linux, a glibc older than the one it was built
+/// against): it starts, then ends at once with nothing on stdout.
+fn refused_by_the_loader() -> SidecarLauncher {
+    if cfg!(windows) {
+        SidecarLauncher {
+            program: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+            args: vec!["/C".into(), "exit 1".into()],
+        }
+    } else {
+        SidecarLauncher {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                "echo \"dewee-device-broker: version 'GLIBC_2.39' not found\" >&2; exit 1".into(),
+            ],
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_the_loader_refuses_shows_as_unavailable() {
+    let h = harness(Setup {
+        launcher: Some(Arc::new(refused_by_the_loader())),
+        ..Setup::default()
+    });
+    h.opt_in(true).await;
+    h.sync(Some(WORKSPACE));
+    let view = h
+        .wait("loader refused", |v| v.status == Status::Unavailable)
+        .await;
+    assert_eq!(view.unavailable, Some(Unavailable::EndedEarly));
+    h.still_answers().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_that_ends_before_ready_shows_as_unavailable() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.switch_on().await;
+    h.wait("starting", |v| v.status == Status::Starting).await;
+    assert_eq!(broker.recv().await["type"], "hello");
+    drop(broker);
+    let view = h
+        .wait("ended early", |v| v.status == Status::Unavailable)
+        .await;
+    assert_eq!(view.unavailable, Some(Unavailable::EndedEarly));
+    h.still_answers().await;
+    assert_eq!(h.launches(), 1, "not started again on its own");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_that_never_says_ready_is_ended_and_shows_as_unavailable() {
+    let mut h = harness(Setup {
+        ready_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.switch_on().await;
+    assert_eq!(broker.recv().await["type"], "hello");
+    let view = h
+        .wait("no ready", |v| v.status == Status::Unavailable)
+        .await;
+    assert_eq!(view.unavailable, Some(Unavailable::NoAnswer));
+    assert!(broker.killed.load(Ordering::SeqCst), "the broker was ended");
+    h.still_answers().await;
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_that_refuses_to_start_says_why() {
+    for (code, reason) in [
+        ("unsupported_platform", Unavailable::UnsupportedPlatform),
+        ("provider_unavailable", Unavailable::NoDesktopAccess),
+        ("capability_off", Unavailable::CapabilityOff),
+        ("state_unavailable", Unavailable::Failed),
+        ("unexpected", Unavailable::Failed),
+        ("malformed", Unavailable::Failed),
+        ("a_code_from_a_later_broker", Unavailable::Failed),
+    ] {
+        let mut h = harness(Setup::default());
+        let mut broker = h.switch_on().await;
+        assert_eq!(broker.recv().await["type"], "hello");
+        broker
+            .send(json!({"type": "error", "code": code, "message": "fixed text"}))
+            .await;
+        let view = h.wait(code, |v| v.status == Status::Unavailable).await;
+        assert_eq!(view.unavailable, Some(reason), "{code}");
+        drop(broker);
+        h.still_answers().await;
+        assert_eq!(h.launches(), 1, "{code}: not started again");
+        assert_eq!(h.handle.view().unavailable, Some(reason));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn macos_before_12_3_never_starts_the_broker() {
+    let h = harness(Setup {
+        os: Os::Mac(Some((12, 2))),
+        ..Setup::default()
+    });
+    // Unavailable whatever the switches say, so settings can say why.
+    let view = h.wait("too old", |v| v.status == Status::Unavailable).await;
+    assert_eq!(view.unavailable, Some(Unavailable::MacosTooOld));
+    h.opt_in(true).await;
+    h.sync(Some(WORKSPACE));
+    h.still_answers().await;
+    assert_eq!(h.handle.view().unavailable, Some(Unavailable::MacosTooOld));
+    assert_eq!(h.launches(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn windows_and_builds_without_sign_in_never_start_the_broker() {
+    let h = harness(Setup {
+        os: Os::Other,
+        ..Setup::default()
+    });
+    h.opt_in(true).await;
+    h.sync(Some(WORKSPACE));
+    h.still_answers().await;
+    let view = h.handle.view();
+    assert_eq!(view.unavailable, Some(Unavailable::UnsupportedPlatform));
+    assert_eq!(h.launches(), 0);
+
+    let h = harness(Setup {
+        gateway: false,
+        ..Setup::default()
+    });
+    h.opt_in(true).await;
+    h.sync(Some(WORKSPACE));
+    h.still_answers().await;
+    assert_eq!(
+        h.handle.view().unavailable,
+        Some(Unavailable::NotInThisBuild)
+    );
+    assert_eq!(h.launches(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_starts_the_broker_once_more() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.switch_on().await;
+    assert_eq!(broker.recv().await["type"], "hello");
+    drop(broker);
+    h.wait("ended early", |v| v.status == Status::Unavailable)
+        .await;
+    h.handle.send(Command::Retry);
+    let mut again = h.next_broker().await;
+    again.start().await;
+    h.wait("running", |v| v.status == Status::Running).await;
+}
+
+// Supervision under both switches.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_only_while_both_switches_are_on_and_says_hello_for_this_build() {
+    let mut h = harness(Setup::default());
+    // Off by default: nothing starts, even with the server's switch on.
+    h.sync(Some(WORKSPACE));
+    h.wait("server on", |v| v.server_switch == ServerSwitch::On)
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.launches(), 0);
+    assert_eq!(h.handle.view().status, Status::Off);
+    assert!(!h.handle.view().opt_in);
+
+    h.opt_in(true).await;
+    let mut broker = h.next_broker().await;
+    let hello = broker.start().await;
+    assert_eq!(hello["build"], "sh.dewee.desktop.beta");
+    assert_eq!(hello["platform"], "linux");
+    assert_eq!(hello["server_switch_on"], true);
+    assert_eq!(hello["device_opt_in"], true);
+    assert!(PathBuf::from(hello["data_dir"].as_str().unwrap()).is_absolute());
+    h.wait("running", |v| v.status == Status::Running).await;
+
+    // The opt-in turned off: the broker is told to shut down and its stdin closes.
+    h.opt_in(false).await;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("off", |v| v.status == Status::Off).await;
+    let mut rest = String::new();
+    assert_eq!(broker.from_host.read_line(&mut rest).await.unwrap(), 0);
+    assert!(h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|v| v.status == Status::Running));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_switch_turning_off_stops_the_broker() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    // Nothing tells the host: it reads the switch again on its own.
+    h.server.lock().unwrap().switch_on = false;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    let view = h.wait("off", |v| v.status == Status::Off).await;
+    assert_eq!(view.server_switch, ServerSwitch::Off);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_that_fails_leaves_the_broker_running() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().switch_failures = MAX_SWITCH_FAILURES - 1;
+    // Fewer reads than the limit fail: the broker keeps running on the last answer.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(broker.quiet().await);
+    let view = h.handle.view();
+    assert_eq!(
+        (view.status, view.server_switch),
+        (Status::Running, ServerSwitch::On)
+    );
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_success_between_failed_switch_reads_starts_the_count_again() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    for _ in 0..2 {
+        h.server.lock().unwrap().switch_failures = MAX_SWITCH_FAILURES - 1;
+        // Wait for those reads to fail and one more to answer.
+        h.wait("read again", |_| {
+            h.server.lock().unwrap().switch_failures == 0
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert!(broker.quiet().await);
+    assert_eq!(h.handle.view().status, Status::Running);
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_that_cannot_be_read_for_a_while_stops_the_broker_until_it_can() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().switch_failures = u32::MAX;
+    // The limit's read fails: the switch is unconfirmed and the broker stops.
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    let view = h
+        .wait("unconfirmed", |v| {
+            v.server_switch == ServerSwitch::Unconfirmed && v.status == Status::Off
+        })
+        .await;
+    assert!(view.opt_in);
+    // A read answers again with the switch on: the broker starts again on its own.
+    h.server.lock().unwrap().switch_failures = 0;
+    let mut again = h.next_broker().await;
+    again.start().await;
+    h.wait("running", |v| v.status == Status::Running).await;
+    assert_eq!(h.handle.view().server_switch, ServerSwitch::On);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_again_as_off_keeps_the_broker_stopped() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().switch_failures = u32::MAX;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("unconfirmed", |v| {
+        v.server_switch == ServerSwitch::Unconfirmed
+    })
+    .await;
+    {
+        let mut server = h.server.lock().unwrap();
+        server.switch_on = false;
+        server.switch_failures = 0;
+    }
+    let view = h
+        .wait("off", |v| v.server_switch == ServerSwitch::Off)
+        .await;
+    assert_eq!(view.status, Status::Off);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(h.launches(), 1, "not started again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_address_the_broker_refuses_stops_for_good() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().ws_url = Some("ws://localhost:18790/ws");
+    let mut broker = h.connected().await;
+    // The broker refuses the `connect` line and ends.
+    broker
+        .send(json!({"type": "error", "code": "malformed", "message": "malformed message"}))
+        .await;
+    drop(broker);
+    let view = h.wait("refused", |v| v.status == Status::Unavailable).await;
+    assert_eq!(view.unavailable, Some(Unavailable::GatewayAddressRefused));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.launches(), 1, "not started again");
+    assert_eq!(h.server.lock().unwrap().tickets, 1, "no new relay key");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_the_server_refuses_for_good_is_not_tried_again() {
+    for failure in [GatewayFailure::Refused, GatewayFailure::DeviceUnknown] {
+        let mut h = harness(Setup::default());
+        h.server.lock().unwrap().enrol = Err(failure);
+        let mut broker = h.switch_on().await;
+        broker.start().await;
+        broker
+            .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+            .await;
+        let view = h.wait("refused", |v| v.not_connected.is_some()).await;
+        assert_eq!(
+            view.not_connected,
+            Some(NotConnected::ServerRefused),
+            "{failure:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(broker.quiet().await);
+        assert_eq!(
+            h.server.lock().unwrap().enrolled_keys.len(),
+            1,
+            "{failure:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_or_changing_workspace_stops_the_broker() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().session = None;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("off", |v| v.status == Status::Off).await;
+
+    h.server.lock().unwrap().session = Some("acct_minh".into());
+    h.sync(Some(WORKSPACE));
+    let mut broker = h.next_broker().await;
+    broker.start().await;
+    h.sync(None);
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("off", |v| v.status == Status::Off).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_that_ends_while_running_is_restarted_a_bounded_number_of_times() {
+    let mut h = harness(Setup::default());
+    let broker = h.connected().await;
+    drop(broker);
+    // Restarted after a delay, with a fresh hello.
+    let mut second = h.next_broker().await;
+    second.start().await;
+    drop(second);
+    let mut third = h.next_broker().await;
+    third.start().await;
+    drop(third);
+    // Two restarts allowed in a row; the third end leaves it unavailable.
+    let view = h
+        .wait("kept ending", |v| v.status == Status::Unavailable)
+        .await;
+    assert_eq!(view.unavailable, Some(Unavailable::KeptEnding));
+    assert_eq!(h.launches(), 3);
+}
+
+// Enrolment and relay keys.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enrols_the_brokers_key_and_hands_it_only_the_relay_key_socket_and_device() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let connect = broker.recv().await;
+    assert_eq!(
+        connect,
+        json!({"type": "connect", "ws_url": "wss://gateway.example/ws", "relay_key": RELAY_KEY, "device_id": DEVICE})
+    );
+    assert_eq!(h.server.lock().unwrap().enrolled_keys, ["ed25519:KEY="]);
+    // The relay key never reaches what the WebView sees.
+    broker
+        .send(json!({"type": "state", "relay": "attached", "stopped": false, "paused": false}))
+        .await;
+    let view = h
+        .wait("attached", |v| {
+            v.relay == Some(super::wire::Relay::Attached)
+        })
+        .await;
+    assert!(!serde_json::to_string(&view).unwrap().contains(RELAY_KEY));
+    for seen in h.events.lock().unwrap().iter() {
+        assert!(!serde_json::to_string(seen).unwrap().contains(RELAY_KEY));
+    }
+
+    // An expired key or a closed socket: a new relay key for the same device.
+    broker.send(json!({"type": "need_ticket"})).await;
+    assert_eq!(broker.recv().await["type"], "connect");
+    assert_eq!(h.server.lock().unwrap().tickets, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_without_a_secure_socket_leaves_the_device_not_connected() {
+    for (ws_url, reason) in [
+        (None, NotConnected::NoSocketConfigured),
+        (Some(""), NotConnected::NoSocketConfigured),
+        (
+            Some("ws://gateway.example/ws"),
+            NotConnected::InsecureSocket,
+        ),
+        (
+            Some("ws://localhost.evil.example/ws"),
+            NotConnected::InsecureSocket,
+        ),
+    ] {
+        let mut h = harness(Setup::default());
+        h.server.lock().unwrap().ws_url = ws_url;
+        let mut broker = h.switch_on().await;
+        broker.start().await;
+        broker
+            .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+            .await;
+        let view = h.wait("not connected", |v| v.not_connected.is_some()).await;
+        assert_eq!(view.not_connected, Some(reason), "{ws_url:?}");
+        assert_eq!(view.status, Status::Running);
+        assert!(broker.quiet().await, "{ws_url:?}: no connect was sent");
+    }
+    // A Gateway run on this computer, for development.
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().ws_url = Some("ws://127.0.0.1:18790/ws");
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    assert_eq!(broker.recv().await["ws_url"], "ws://127.0.0.1:18790/ws");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_the_server_refuses_is_shown_and_not_retried() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().enrol = Err(GatewayFailure::EnrolmentRefused);
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let view = h.wait("refused", |v| v.not_connected.is_some()).await;
+    assert_eq!(view.not_connected, Some(NotConnected::EnrolmentRefused));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.server.lock().unwrap().enrolled_keys.len(), 1);
+    assert_eq!(h.server.lock().unwrap().tickets, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_switched_off_at_enrolment_stops_the_broker() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().enrol = Err(GatewayFailure::Off);
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("off", |v| v.server_switch == ServerSwitch::Off)
+        .await;
+}
+
+// Consent, stop and resume.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_consent_request_gets_a_native_prompt_and_its_answer() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    let request = |id: &str| {
+        json!({"type": "consent_request", "request_id": id, "agent_name": "Billing Bot",
+            "reason": "Fill in the form", "mode": {"access": "control", "presence": "foreground"},
+            "resource": "desktop:dev-1", "actions": ["pointer.click"]})
+    };
+    broker.send(request("req-1")).await;
+    broker.send(request("req-2")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    // One prompt at a time.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.prompter.shown.lock().unwrap().len(), 1);
+    assert!(h.prompter.shown.lock().unwrap()[0]
+        .message
+        .starts_with("Billing Bot asks to use this computer."));
+
+    h.prompter.answer_first(true);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "allow"})
+    );
+    // Dismissed or refused is a deny.
+    h.wait("second prompt", |_| {
+        h.prompter.shown.lock().unwrap().len() == 2
+    })
+    .await;
+    h.prompter.answer_first(false);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-2", "answer": "deny"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_prompt_is_a_deny_and_a_late_answer_is_dropped() {
+    let mut h = harness(Setup {
+        consent_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.connected().await;
+    broker
+        .send(
+            json!({"type": "consent_request", "request_id": "req-1", "agent_name": "Bot",
+            "mode": {"access": "observe", "presence": "background"},
+            "resource": "desktop:dev-1", "actions": ["screen.capture"]}),
+        )
+        .await;
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+    );
+    h.prompter.answer_first(true);
+    assert!(broker.quiet().await, "the late allow is dropped");
+}
+
+fn consent_request(id: &str) -> Value {
+    json!({"type": "consent_request", "request_id": id, "agent_name": "Bot",
+        "mode": {"access": "observe", "presence": "background"},
+        "resource": "desktop:dev-1", "actions": ["screen.capture"]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_timed_out_is_closed_before_the_next_shows() {
+    let mut h = harness(Setup {
+        consent_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(consent_request("req-2")).await;
+    assert_eq!(broker.recv().await["request_id"], "req-1");
+    assert_eq!(broker.recv().await["request_id"], "req-2");
+    // Never two on screen: each is closed before the next is shown.
+    let events = h.prompter.events();
+    assert_eq!(events, ["show 1", "close 1", "show 2", "close 2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_prompt_is_closed_and_the_next_is_shown() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(consent_request("req-2")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    h.prompter.answer_first(true);
+    assert_eq!(broker.recv().await["answer"], "allow");
+    h.wait("second", |_| h.prompter.shown.lock().unwrap().len() == 2)
+        .await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1", "show 2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_closes_the_prompt_and_shows_none_queued() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(consent_request("req-2")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.handle.send(Command::Stop);
+    assert_eq!(broker.recv().await, json!({"type": "stop", "scope": "all"}));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_opt_in_off_closes_the_prompt() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    h.opt_in(false).await;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("closed", |_| h.prompter.events().len() == 2).await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.handle.send(Command::Stop);
+    assert_eq!(broker.recv().await, json!({"type": "stop", "scope": "all"}));
+    broker
+        .send(json!({"type": "state", "relay": "attached", "stopped": true, "paused": false}))
+        .await;
+    h.wait("stopped", |v| v.stopped).await;
+    h.handle.send(Command::Resume);
+    assert_eq!(broker.recv().await, json!({"type": "resume"}));
+    broker
+        .send(
+            json!({"type": "state", "relay": "attached", "stopped": false, "paused": true,
+            "active_grant": {"grant_id": "g-1", "agent_id": "agent-1",
+                "mode": {"access": "control", "presence": "foreground"},
+                "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9}}),
+        )
+        .await;
+    let view = h.wait("paused", |v| v.paused).await;
+    assert!(!view.stopped);
+    assert_eq!(view.active_grant.as_ref().unwrap().agent_id, "agent-1");
+    let shown = serde_json::to_value(&view).unwrap();
+    assert_eq!(shown["activeGrant"]["agentId"], "agent-1");
+    assert_eq!(shown["activeGrant"]["expiresAtMs"], 9);
+    broker
+        .send(
+            json!({"type": "activity", "command_id": "c-1", "action": "pointer.click", "at_ms": 5}),
+        )
+        .await;
+    let view = h.wait("activity", |v| v.last_activity.is_some()).await;
+    assert_eq!(view.last_activity.unwrap().action, "pointer.click");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_computer_use_asks_to_sign_in_again_and_keeps_the_app_working() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().enrol = Err(GatewayFailure::SignInAgain);
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let view = h.wait("sign in again", |v| v.not_connected.is_some()).await;
+    assert_eq!(view.not_connected, Some(NotConnected::SignInAgain));
+    // Nothing is signed out or stopped, and it is not retried on its own.
+    assert_eq!(view.status, Status::Running);
+    assert!(broker.quiet().await);
+    assert_eq!(h.server.lock().unwrap().enrolled_keys.len(), 1);
+    assert_eq!(
+        h.server.lock().unwrap().session.as_deref(),
+        Some("acct_lan")
+    );
+
+    // The same person signs in again, now with Computer Use: the same broker connects.
+    {
+        let mut server = h.server.lock().unwrap();
+        server.sign_in_mark += 1;
+        server.enrol = Ok(());
+    }
+    assert_eq!(broker.recv().await["type"], "connect");
+    let view = h.wait("connected", |v| v.not_connected.is_none()).await;
+    assert_eq!(view.status, Status::Running);
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_refresh_of_the_same_account_keeps_the_broker_running() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().sign_in_mark += 1;
+    // The session poll runs and finds the same account: nothing is ended or sent.
+    assert!(broker.quiet().await);
+    assert_eq!(h.handle.view().status, Status::Running);
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_the_server_no_longer_knows_is_enrolled_again_once() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().ticket_failure = Some(GatewayFailure::DeviceUnknown);
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let view = h.wait("refused", |v| v.not_connected.is_some()).await;
+    assert_eq!(view.not_connected, Some(NotConnected::EnrolmentRefused));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let server = h.server.lock().unwrap();
+    assert_eq!((server.enrolled_keys.len(), server.tickets), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_that_failed_is_read_again() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().switch_failures = 1;
+    // The retry waits six relay-key gaps (120 ms here) before reading again.
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    h.wait("running", |v| v.status == Status::Running).await;
+}

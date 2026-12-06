@@ -1,0 +1,92 @@
+import { COMPUTER_USE_OFF, type ComputerUseHost, type ComputerUseView, parseComputerUseView } from "@dewee/app-core";
+import type { Locale, ServerCapabilities } from "@dewee/core";
+import type { HostBridge } from "./desktop-session";
+
+/** The event the host sends on every Computer Use change (`computer_use::EVENT`). */
+export const COMPUTER_USE_EVENT = "dewee://computer-use";
+
+/**
+ * Computer Use as the native host runs it. The host decides when the broker runs (its own
+ * capability read, the opt-in, the signed-in session) and shows the consent prompt itself;
+ * this only shows its state and passes on the person's opt-in, stop and resume.
+ */
+export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | "listen">): Promise<ComputerUseHost> {
+  const listeners = new Set<() => void>();
+  let current: ComputerUseView = COMPUTER_USE_OFF;
+  const take = (raw: unknown) => {
+    const next = parseComputerUseView(raw);
+    if (!next || JSON.stringify(next) === JSON.stringify(current)) return;
+    current = next;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("A Computer Use listener failed", error);
+      }
+    }
+  };
+  await bridge.listen<unknown>(COMPUTER_USE_EVENT, take);
+  take(await bridge.invoke<unknown>("computer_use_view"));
+  const send = (command: string) => {
+    bridge.invoke(command).catch((error: unknown) => console.warn(`Dewee could not ${command}`, error));
+  };
+  return {
+    view: () => current,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async setOptIn(on) {
+      await bridge.invoke("computer_use_set_opt_in", { on });
+    },
+    stop: () => send("computer_use_stop"),
+    resume: () => send("computer_use_resume"),
+    retry: () => send("computer_use_retry"),
+  };
+}
+
+/**
+ * Tells the host which workspace is open, whatever the capability map says: the host reads
+ * that workspace's switch itself, on every change here and periodically, so it can say
+ * "your workspace has not turned it on" and stop the broker when the switch turns off. A
+ * workspace that cannot be looked up for now (a network failure) changes nothing, so a
+ * passing failure never stops the broker. This never starts anything on its own.
+ * Returns a function that stops following.
+ */
+export function followWorkspace(
+  bridge: Pick<HostBridge, "invoke">,
+  capabilities: Pick<ServerCapabilities, "subscribe">,
+  workspace: (signal: AbortSignal) => Promise<string>,
+  locale: () => Locale,
+): () => void {
+  let last: string | null = null;
+  let pending: AbortController | null = null;
+  const sync = (workspaceId: string | null) => {
+    const key = JSON.stringify([workspaceId, locale()]);
+    if (key === last) return;
+    last = key;
+    bridge
+      .invoke("computer_use_sync", { workspaceId, locale: locale() })
+      .catch((error: unknown) => console.warn("Dewee could not update Computer Use", error));
+  };
+  const check = () => {
+    pending?.abort();
+    pending = null;
+    const controller = new AbortController();
+    pending = controller;
+    workspace(controller.signal).then(
+      (id) => {
+        if (pending === controller) sync(id);
+      },
+      () => {
+        // Keep the workspace the host was last told; signing out is followed by the host.
+      },
+    );
+  };
+  const stop = capabilities.subscribe(check);
+  check();
+  return () => {
+    stop();
+    pending?.abort();
+  };
+}

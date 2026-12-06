@@ -28,7 +28,15 @@ Goal: in a beta build on macOS and Linux, an agent can use the person's computer
 | W3 host integration | `apps/desktop/src-tauri/src/computer_use/**` (new), `apps/desktop/src-tauri/src/lib.rs`, `apps/desktop/src-tauri/Cargo.toml` and lock, `apps/desktop/src-tauri/capabilities/**`, `apps/desktop/src/**`, `packages/app-core/src/features/computer-use/**`, `packages/core/src/server-capabilities.ts` | W1 merged (IPC contract) | W2, W4 |
 | W4 packaging | `apps/desktop/src-tauri/tauri*.conf.json`, macOS `Info.plist` and entitlements (new), `.github/workflows/release.yml`, `.github/scripts/**` | W1 merged (binary name) | W2, W3 |
 
-Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`), in review. W2 implemented (module `relay` in `dewee-device-host`), in review. W3 and W4 not started.
+Status: W1 merged (#310), W4 merged (#309) and W2 merged (#313: module `relay` in `dewee-device-host`, which also takes `ws://` to the loopback). W3 (host module `apps/desktop/src-tauri/src/computer_use`, Settings section and stop bar) in review in #312.
+
+W3 notes, checked against the upstream client API and ADR-039, and recorded as decisions on #12:
+- The server switch is the top-level `computer_use: {state}` of the capability read, beside `features`; the wording `computer.state` above is corrected to `computer_use.state`. It does not depend on the sign-in's scopes.
+- Enrolment answers `{device: {id, ...}, created}` with no socket URL. Only the relay key (ticket) may carry `ws_url`, which the Gateway builds from its Gateway public URL.
+- Decided: the host derives no socket. A ticket without `ws_url` leaves the device not connected (the Gateway has no public URL). The host and the broker take `wss://`, and `ws://` only to `localhost`, `127.0.0.1` or `::1`. An address the broker refuses anyway stops Computer Use for good until the person tries again.
+- No unenrol route exists yet; a device stays enrolled until it is removed on the server. An upstream issue tracks the route.
+- The desktop sign-in asks for `workspaces chat computer`. The upstream OAuth scope flags grant `computer` only while the workspace has Computer Use on and drop it otherwise; the enrol and relay-key routes require it and answer 403 `scope_required` without it. A refresh sends no scope and keeps the original grant, so a sign-in made without it shows "sign in again to use Computer Use" and nothing else changes.
+- The host reads the switch again every 30 seconds while a workspace is open. One failed read changes nothing; after 4 in a row (about 2 minutes) the broker stops until a read confirms the switch is on.
 
 ## IPC contract (host to broker, set by W1)
 

@@ -64,6 +64,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "spend-caps": ["usage.caps", "usage.caps_write"],
   // The status read of a conversation's run in flight, which a reopened conversation re-attaches to.
   "run-status": ["chat.run_status"],
+  // The workspace's Computer Use switch. The server reports it at the top level of the read,
+  // beside `features`, as `computer_use: {state}`; `parseCapabilityRead` files it under this name.
+  "computer-use": ["computer_use"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -96,6 +99,10 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
     out[name] = stateOf(entry);
     for (const [child, state] of childEntries(name, entry)) out[child] = state;
   }
+  // The server reports Computer Use beside `features`, not inside it. It wins over any
+  // `features.computer_use`, which the server does not send. Missing stays unreported (gated).
+  if (isRec(raw.computer_use)) out.computer_use = stateOf(raw.computer_use);
+  else delete out.computer_use;
   return out;
 }
 
