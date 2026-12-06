@@ -242,7 +242,7 @@ jobs:
             {
               printf '\n## About this beta\n\n'
               if [ "$MACOS_SIGNING" = true ]; then
-                printf -- '- Built from `dev`. The macOS app is signed and notarized.\n'
+                printf -- '- Built from `dev`. The macOS app is signed and notarized; the Windows and Linux installers are unsigned in this channel.\n'
               else
                 printf -- '- Built from `dev`. Desktop installers are unsigned in this channel; signing starts with the stable channel.\n'
               fi
