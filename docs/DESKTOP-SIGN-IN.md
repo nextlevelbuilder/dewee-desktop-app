@@ -477,7 +477,9 @@ Both are fixed when they are built; nothing at run time changes either.
   identifier. They do not update in place: the app has no updater, and the new beta installs
   as a separate app (on Windows, a separate install folder). People sign in to beta once. The
   old demo install can be uninstalled; it holds no sign-in.
-- **macOS.** Beta is not signed, so the Keychain may ask for access to the beta's entries after
+- **macOS.** Beta is signed with the stable Developer ID once the six `APPLE_*` repository
+  secrets are set ([#297](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/297)).
+  Until then beta is not signed, so the Keychain may ask for access to the beta's entries after
   each new build.
 
 ## Chat in the app
