@@ -126,8 +126,11 @@ async function expectRetryInPlace(held: { fail?: () => void }, scope: () => HTML
 }
 
 afterEach(() => {
-  cleanup();
-  vi.useRealTimers();
+  try {
+    cleanup();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe("work reads follow the shared read rule", () => {
