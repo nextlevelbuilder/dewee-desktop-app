@@ -5,8 +5,8 @@ use crate::backend::{Backend, CaptureRequest, Flags, InputEvent, MouseButton, MA
 use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, Bounds, Button, CaptureTarget, DesktopAction, DesktopProvider,
-    FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
-    ProviderInfo, Region, TakeoverSupport,
+    DisplayInfo, FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, Permission,
+    ProviderError, ProviderInfo, Region, TakeoverSupport,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -48,6 +48,9 @@ pub struct MacProvider<B: Backend> {
     held_keys: BTreeMap<u16, Option<i32>>,
     /// Buttons pressed and not yet released, with the process they were posted to.
     held_buttons: BTreeMap<MouseButton, Option<i32>>,
+    /// Where this provider last put the pointer. Events posted to one app's process move
+    /// no cursor, so a button is released here, not where the cursor is.
+    pointer: Option<OsPoint>,
     interrupt: Option<Arc<StopLane>>,
 }
 
@@ -75,6 +78,7 @@ impl<B: Backend> MacProvider<B> {
             backend,
             held_keys: BTreeMap::new(),
             held_buttons: BTreeMap::new(),
+            pointer: None,
             interrupt: None,
         }
     }
@@ -180,6 +184,7 @@ impl<B: Backend> MacProvider<B> {
             return Err(e);
         }
         progress.started = true;
+        self.note_pointer(&event);
         match event {
             InputEvent::MouseDown { button, .. } => {
                 self.held_buttons.insert(button, progress.to);
@@ -198,6 +203,28 @@ impl<B: Backend> MacProvider<B> {
             | InputEvent::Scroll { .. }
             | InputEvent::Unicode { .. } => {}
         }
+        Ok(())
+    }
+
+    /// Records where a posted pointer event put the pointer.
+    fn note_pointer(&mut self, event: &InputEvent) {
+        match event {
+            InputEvent::MouseMove { at }
+            | InputEvent::MouseDrag { at }
+            | InputEvent::MouseDown { at, .. }
+            | InputEvent::MouseUp { at, .. } => self.pointer = Some(*at),
+            InputEvent::KeyDown { .. }
+            | InputEvent::KeyUp { .. }
+            | InputEvent::Scroll { .. }
+            | InputEvent::Unicode { .. } => {}
+        }
+    }
+
+    /// Moves the pointer with the button held, unchecked; a drag's step.
+    fn drag_to(&mut self, at: OsPoint, to: Option<i32>) -> Result<(), ProviderError> {
+        let event = InputEvent::MouseDrag { at };
+        self.backend.post(&event, to)?;
+        self.note_pointer(&event);
         Ok(())
     }
 
@@ -703,7 +730,10 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
     }
 
     fn release_all(&mut self) {
-        let at = self.backend.cursor().unwrap_or(OsPoint { x: 0.0, y: 0.0 });
+        let at = self
+            .pointer
+            .or_else(|| self.backend.cursor())
+            .unwrap_or(OsPoint { x: 0.0, y: 0.0 });
         for (button, to) in std::mem::take(&mut self.held_buttons) {
             let up = InputEvent::MouseUp {
                 button,
@@ -792,8 +822,8 @@ struct Dragging<'a, B: Backend> {
 }
 
 impl<B: Backend> Drag for Dragging<'_, B> {
-    fn reachable(&self, at: OsPoint) -> bool {
-        dewee_provider_shared::on_a_display(&self.provider.backend.displays(), at)
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.provider.backend.displays()
     }
 
     fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError> {
@@ -825,13 +855,16 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     }
 
     fn may_continue(&mut self) -> Result<(), ProviderError> {
-        Ok(())
+        if self.provider.backend.permission_prompt_on_screen() {
+            Err(ProviderError::PermissionPrompt)
+        } else {
+            Ok(())
+        }
     }
 
     fn step(&mut self, at: OsPoint) -> Result<(), ProviderError> {
         self.provider
-            .backend
-            .post(&InputEvent::MouseDrag { at }, self.progress.to)
+            .drag_to(at, self.progress.to)
             .map_err(|_| ProviderError::FailedAfterStart)
     }
 
@@ -840,10 +873,7 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     }
 
     fn drop_back(&mut self, from: OsPoint, reason: ProviderError) -> ProviderError {
-        let _ = self
-            .provider
-            .backend
-            .post(&InputEvent::MouseDrag { at: from }, self.progress.to);
+        let _ = self.provider.drag_to(from, self.progress.to);
         self.abort(reason)
     }
 

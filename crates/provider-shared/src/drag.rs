@@ -35,8 +35,9 @@ pub fn on_a_display(displays: &[DisplayInfo], at: OsPoint) -> bool {
 
 /// What a provider does for each part of a drag; [`drag`] puts the parts in order.
 pub trait Drag {
-    /// The pointer can be put at `at`: it lies on a screen the provider can reach.
-    fn reachable(&self, at: OsPoint) -> bool;
+    /// The screens the pointer can be put on: the displays (on Wayland, the shared
+    /// screens). Read once per drag.
+    fn displays(&self) -> Vec<DisplayInfo>;
     /// Input may land at the drop point `to` now.
     fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError>;
     /// Moves the pointer to `from` and presses the button, each event checked. On failure,
@@ -63,8 +64,8 @@ pub trait Drag {
 
 /// Drags from `from` to `to` in [`DRAG_STEPS`] steps.
 ///
-/// - Before the button goes down: every point of the path is reachable (none in a gap
-///   between screens or off them), and a drop at `to` is allowed, as a drop on another
+/// - Before the button goes down: every point of the path lies on one of the displays,
+///   read once (none in a gap between two, or off them), and a drop at `to` is allowed, as a drop on another
 ///   app's window is input there. A refusal sends nothing.
 /// - Between two steps: a stop releases the button where the pointer is, with no move:
 ///   it is the person's emergency stop, and they may be holding the mouse. Anything else
@@ -73,7 +74,8 @@ pub trait Drag {
 ///   it; if it may not drop, the drag ends back at `from`.
 pub fn drag(d: &mut impl Drag, from: OsPoint, to: OsPoint) -> Result<(), ProviderError> {
     let path = drag_path(from, to, DRAG_STEPS);
-    if !path.iter().all(|at| d.reachable(*at)) {
+    let displays = d.displays();
+    if !path.iter().all(|at| on_a_display(&displays, *at)) {
         return Err(d.abort(ProviderError::TargetGone));
     }
     if let Err(reason) = d.drop_allowed(to) {
@@ -114,6 +116,8 @@ mod tests {
         sent: Vec<Sent>,
         /// The right edge of the only screen.
         screen_width: f64,
+        /// How often the displays were read.
+        display_reads: std::cell::Cell<usize>,
         /// Drop checks that pass before one fails; `None` for all.
         drops_allowed: Option<usize>,
         /// Steps sent before the lane is stopped, or one fails, or a prompt comes.
@@ -132,8 +136,19 @@ mod tests {
     }
 
     impl Drag for Fake {
-        fn reachable(&self, at: OsPoint) -> bool {
-            at.x >= 0.0 && at.x < self.screen_width
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.display_reads.set(self.display_reads.get() + 1);
+            vec![DisplayInfo {
+                id: dewee_desktop_control::DisplayId::new("1").unwrap(),
+                bounds: dewee_desktop_control::Bounds {
+                    x: 0,
+                    y: 0,
+                    width: self.screen_width as u32,
+                    height: 1000,
+                },
+                scale_factor: 1.0,
+                primary: true,
+            }]
         }
         fn drop_allowed(&mut self, _to: OsPoint) -> Result<(), ProviderError> {
             match self.drops_allowed {
@@ -231,6 +246,7 @@ mod tests {
         assert_eq!(d.sent[d.sent.len() - 2], Sent::Step(at(200.0)));
         assert_eq!(d.sent.last(), Some(&Sent::Release(at(200.0))));
         assert_eq!(d.pauses, DRAG_STEPS as usize);
+        assert_eq!(d.display_reads.get(), 1);
     }
 
     #[test]

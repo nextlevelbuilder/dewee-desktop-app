@@ -215,9 +215,6 @@ impl Backend for TestBackend {
     fn windows(&self) -> Vec<WindowInfo> {
         self.windows.borrow().clone()
     }
-    fn reachable(&self, at: OsPoint) -> bool {
-        dewee_provider_shared::on_a_display(&self.displays, at)
-    }
     fn window_at(&self, at: OsPoint) -> Hit {
         if self.tree_unreadable {
             return Hit::Unreadable;
