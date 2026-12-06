@@ -127,7 +127,8 @@ impl<B: Backend> LinuxProvider<B> {
     }
 
     /// Before every event but a release: no authentication prompt is on screen, read now,
-    /// as one can appear in the middle of an action.
+    /// as one can appear in the middle of an action. On X11 this costs one round trip for
+    /// the client list and two per managed window, before every event.
     fn no_prompt(&self) -> Result<(), ProviderError> {
         if self.backend.permission_prompt_on_screen() {
             Err(ProviderError::PermissionPrompt)
@@ -143,6 +144,11 @@ impl<B: Backend> LinuxProvider<B> {
     /// - the window with keyboard focus belongs to the same process as that menu;
     /// - under `app:`, that is the app, and it has focus; under `window:`, the menu belongs
     ///   to the process owning the window, and that window has focus.
+    ///
+    /// One case passes that should not: the focused app shows a menu that does not hold
+    /// the grab, while another client, not a known lock screen or prompt, holds the
+    /// keyboard or pointer without taking focus. Input then goes to that client. X11 gives
+    /// no way to tell the two apart.
     fn grab_ok(&self, focus: &FocusConstraint) -> bool {
         let Some(popup) = self.backend.grab_owner() else {
             return false;
