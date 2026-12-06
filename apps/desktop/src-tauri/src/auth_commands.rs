@@ -44,6 +44,12 @@ impl Session {
     fn relay(&self) -> Result<&SessionManager, ClientError> {
         self.0.as_deref().ok_or_else(ClientError::not_in_this_build)
     }
+
+    /// The session manager, for host features that act as the signed-in person; none in a
+    /// build without sign-in.
+    pub(crate) fn manager(&self) -> Option<Arc<SessionManager>> {
+        self.0.clone()
+    }
 }
 
 /// Development builds, and any build with `VITE_DEWEE_DEMO=1`, show labelled sample data in

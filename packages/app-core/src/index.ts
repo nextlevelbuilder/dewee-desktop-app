@@ -1,4 +1,11 @@
 export { App, createRouter } from "./app";
+export {
+  COMPUTER_USE_OFF,
+  type ComputerUseHost,
+  type ComputerUseView,
+  parseComputerUseView,
+} from "./features/computer-use/host";
+export { ComputerUseBar } from "./features/computer-use/host-controls";
 export { SIGN_OUT_CHANNEL } from "./features/conversation/verified-key";
 export { endAccountOnDevice } from "./features/start/end-account-on-device";
 export {

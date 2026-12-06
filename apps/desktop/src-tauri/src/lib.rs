@@ -13,6 +13,7 @@ mod app_view_scheme;
 mod auth;
 mod auth_commands;
 mod browser;
+mod computer_use;
 mod end_session;
 
 use app_menu::{QUIT_MENU_ID, SETTINGS_MENU_ID};
@@ -210,6 +211,9 @@ pub fn run() {
             // Before any page can report unsent work.
             app.manage(end_session::Unsent::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
+            // Computer Use runs only under the signed-in session; a build that cannot sign
+            // in shows it as unavailable.
+            app.manage(computer_use::init(app.handle(), session.manager()));
             app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
@@ -251,6 +255,12 @@ pub fn run() {
             auth_commands::client_upload,
             end_session::open_page,
             end_session::report_unsent,
+            computer_use::computer_use_view,
+            computer_use::computer_use_sync,
+            computer_use::computer_use_set_opt_in,
+            computer_use::computer_use_stop,
+            computer_use::computer_use_resume,
+            computer_use::computer_use_retry,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]

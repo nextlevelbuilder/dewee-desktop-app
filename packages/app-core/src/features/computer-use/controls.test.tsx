@@ -76,8 +76,8 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("dark and default-off", () => {
-  it("has no server entry and is dark in the demo map, so no build turns it live", () => {
-    expect(SERVER_ENTRIES["computer-use"]).toBeUndefined();
+  it("turns live only from the server's own switch, and is dark in the demo map", () => {
+    expect(SERVER_ENTRIES["computer-use"]).toEqual(["computer_use"]);
     expect(DEMO_CAPABILITIES["computer-use"]).toBe("dark");
   });
 

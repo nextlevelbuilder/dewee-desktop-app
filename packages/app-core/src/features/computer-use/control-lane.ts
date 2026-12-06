@@ -52,10 +52,10 @@ export interface ConsentRequest {
 export type ConsentAnswer = "allow" | "deny";
 
 /**
- * Dark and default-off. The controls render only in Dewee Desktop and only when the
- * `computer-use` capability is `live`. Nothing turns it live today: it has no server
- * entry in `SERVER_ENTRIES`, so a server-read map keeps it `gated`, and the demo map holds
- * it `dark`. A browser tab never renders them, whatever the map says.
+ * Default-off. The controls render only in Dewee Desktop and only when the `computer-use`
+ * capability is `live`, which a server-read map reports only while the workspace's own
+ * Computer Use switch is `on`; the demo map holds it `dark`. A browser tab never renders
+ * them, whatever the map says.
  */
 export function controlsEnabled(platform: Platform, availability: Availability): boolean {
   return platform === "desktop" && availability === "live";

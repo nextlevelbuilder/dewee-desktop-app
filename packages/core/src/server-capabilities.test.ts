@@ -227,6 +227,31 @@ describe("resolving an id from a read", () => {
   });
 });
 
+describe("the Computer Use switch", () => {
+  const read = (extra: Record<string, unknown>) => ({ contract_version: "2026-12-02", features: { chat: { state: "on" } }, ...extra });
+
+  it("is read beside the features, as the server reports it", () => {
+    const on = parseCapabilityRead(read({ computer_use: { state: "on" } }));
+    expect(on).toEqual({ chat: "on", computer_use: "on" });
+    expect(resolveFeature("computer-use", on ?? {})).toEqual({ availability: "live" });
+    const off = parseCapabilityRead(read({ computer_use: { state: "off", reason: "client_unavailable" } }));
+    expect(resolveFeature("computer-use", off ?? {})).toEqual({ availability: "gated", reason: "off" });
+  });
+
+  it("stays gated when the server does not report it, or reports it in another shape", () => {
+    for (const extra of [{}, { computer_use: "on" }, { computer: { state: "on" } }, { computer_use: { state: "ON" } }]) {
+      const parsed = parseCapabilityRead(read(extra)) ?? {};
+      expect(resolveFeature("computer-use", parsed).availability, JSON.stringify(extra)).toBe("gated");
+    }
+    // Only the top-level entry counts: one inside `features` is not the server's switch.
+    const inside = parseCapabilityRead({ features: { chat: { state: "on" }, computer_use: { state: "on" } } }) ?? {};
+    expect(inside.computer_use).toBeUndefined();
+    expect(resolveFeature("computer-use", inside).availability).toBe("gated");
+    // An older server without the capability read gets the legacy chat map, which never includes it.
+    expect(resolveFeature("computer-use", LEGACY_FEATURES).availability).toBe("gated");
+  });
+});
+
 describe("the server capability map", () => {
   it("is signed out until a scope exists, then pending until the read answers", async () => {
     const s = source(null);

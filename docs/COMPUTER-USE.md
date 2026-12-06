@@ -36,8 +36,20 @@ Owner test on the macOS beta:
 2. The broker session runs off the main thread: the app stays responsive while the agent captures and types.
 3. No Dock icon appears for the broker.
 4. An unsigned beta may ask again for Screen Recording and Accessibility after each update ([#297](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/297)).
+5. The consent prompt is a system alert. Ask for consent from an agent and check that the alert appears, that it comes to the front over other apps, that Allow and Don't allow each give the expected answer, and that an unanswered alert closes by itself after 2 minutes and counts as a refusal.
 
 Owner test on the Linux beta: start the AppImage on a real Ubuntu 22.04 desktop. The app works as before, and Computer Use shows as unavailable because PipeWire is older than 1.0. On Ubuntu 24.04, Computer Use can be opted in ([#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315)).
+
+Owner test of the consent prompt on Linux: the prompt is a GTK dialog that does not block Dewee's window. On Ubuntu 24.04 with GNOME, under both Wayland and X11, ask for consent from an agent and check:
+
+1. The dialog appears.
+2. Whether it comes to the front. On Wayland it may open behind other windows.
+3. Stop in Dewee still works while the dialog is open.
+4. An unanswered dialog closes by itself after 2 minutes and counts as a refusal.
+
+Dewee shows the stop shortcut as the default, Ctrl+Alt+Super+. on Linux. On Wayland the shortcut is bound through the desktop's global shortcuts portal, where the person may be asked to approve it and can change it, so the shortcut in use may differ from the default Dewee shows. Note the shortcut the desktop actually uses in the results.
+
+Record the results of both consent prompt tests on [#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315).
 
 Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI and the existing Browser Relay where they fit; otherwise capture plus pointer and keyboard within the grant, with semantic accessibility actions where useful; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
 
@@ -70,3 +82,9 @@ Remote broker same typed protocol inside independent guest/VM trust domain. Sepa
 P0 [#15](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/15) compare pinned Cua Driver, native OS APIs and computer-use-rs/verified alternative on physical macOS/Windows/Linux including named Wayland compositors, same tasks/models/fixtures. Measure success, sample sizes, observe/stop latency, CPU/RAM, model tokens/cost, licenses, packaging/private API/IPC risks. Proposed targets: >=99% primitive, >=95% simple workflow, observe p95 <=500 ms under declared workload, local stop p95 <=250 ms for preventing new dispatch, zero unauthorized effects/duplicate effects/leaks in negative tests, no elevated broker. Weights security 25%, background 20%, reliability 20%, concurrency 15%, cross-platform 10%, maintenance 5%, performance 5%; hard safety/license gates outrank score. P0 measured them on physical Windows only (see the P0 report linked from ADR 0007); macOS and Linux are physically unmeasured (VM/CI runs only). Test Vietnamese/Unicode, modal, stale handles, DPI/multimonitor, simultaneous human activity, independent/conflicting agents, lock/revoke/crash/disconnect, protected surfaces, screen injection and IPC. Stop/fallback to reviewed native or disable unsafe capability if isolation, stop, signing/licensing or maintainability fails. Independent review and owner dependency decision required.
 
 P1 foundation [#16](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/16), collaborative [#17](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/17), P2 [#18](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/18), P3 [#19](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/19); two upstream requests. Every stage independently demoable, real hardware before release, negative tests, independent review and default-off gates. C not an A/B or core MVP blocker. See [evidence ledger](../plans/EVIDENCE.md). No runtime or platform support claimed here.
+
+## Self-hosting: the Gateway socket
+
+Dewee Desktop connects Computer Use to the Gateway socket that the server names in each relay key it hands out (`ws_url`). The Gateway names that socket only when its Gateway public URL is configured: an `https` URL gives `wss://<host>/ws`. Dewee Desktop and its broker accept only `wss://`, plus `ws://` to `localhost`, `127.0.0.1` or `::1` for a Gateway run on the same computer during development. With no public URL, or one over plain `http` to another host, Computer Use shows as not connected and the device does nothing. If the broker refuses the address anyway, Computer Use shows as unavailable and is not started again until the person tries again.
+
+Dewee Desktop reads the workspace's Computer Use switch again every 30 seconds while the broker can run. When the switch is turned off on the server, the broker stops within about 30 seconds. One failed read changes nothing. If reads keep failing (4 in a row, about 2 minutes), the broker stops and Settings says Dewee can't confirm that Computer Use is on. When a read answers again with the switch on, the broker starts again on its own. The Gateway checks the switch on its side regardless.
