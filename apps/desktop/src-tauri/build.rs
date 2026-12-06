@@ -1,5 +1,5 @@
 /// Every app command. Each is denied to a webview unless a file in `capabilities/` grants it.
-const COMMANDS: [&str; 29] = [
+const COMMANDS: [&str; 30] = [
     "open_external",
     "app_view_origin",
     "auth_session",
@@ -29,6 +29,7 @@ const COMMANDS: [&str; 29] = [
     "computer_use_stop",
     "computer_use_resume",
     "computer_use_retry",
+    "computer_use_dismiss_grant_failed",
 ];
 
 fn main() {

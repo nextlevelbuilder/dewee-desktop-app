@@ -53,19 +53,21 @@ describe("the host's Computer Use", () => {
     });
   });
 
-  it("passes on the opt-in, stop, resume and try again, and nothing that answers consent", async () => {
+  it("passes on the opt-in, stop, resume, try again and dismiss, and nothing that answers consent", async () => {
     const host = bridge(RUNNING);
     const cu = await createComputerUseHost(host);
     await cu.setOptIn(true);
     cu.stop();
     cu.resume();
     cu.retry();
+    cu.dismissGrantFailed();
     expect(host.calls.map(([c]) => c)).toEqual([
       "computer_use_view",
       "computer_use_set_opt_in",
       "computer_use_stop",
       "computer_use_resume",
       "computer_use_retry",
+      "computer_use_dismiss_grant_failed",
     ]);
     expect(host.calls[1]?.[1]).toEqual({ on: true });
   });

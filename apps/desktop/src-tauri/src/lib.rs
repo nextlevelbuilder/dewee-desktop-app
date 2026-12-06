@@ -261,6 +261,7 @@ pub fn run() {
             computer_use::computer_use_stop,
             computer_use::computer_use_resume,
             computer_use::computer_use_retry,
+            computer_use::computer_use_dismiss_grant_failed,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]

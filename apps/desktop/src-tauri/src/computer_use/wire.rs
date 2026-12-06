@@ -210,6 +210,12 @@ pub enum BrokerEvent {
     Error {
         code: String,
     },
+    /// The person's approval did not take effect. Only the code is read: what the person
+    /// is told depends on it alone, in the host's own words. (`grant_not_created` also names
+    /// the consent request, which the host does not need: that prompt is already closed.)
+    GrantFailed {
+        code: String,
+    },
     /// A message of a type this host does not know, or one it could not read.
     Unknown,
 }
@@ -264,6 +270,9 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
         }),
         "need_ticket" => Some(BrokerEvent::NeedTicket),
         "error" => body::<ErrorWire>(line).map(|w| BrokerEvent::Error { code: w.code }),
+        "grant_failed" => {
+            body::<ErrorWire>(line).map(|w| BrokerEvent::GrantFailed { code: w.code })
+        }
         _ => None,
     };
     event.unwrap_or(BrokerEvent::Unknown)
@@ -386,6 +395,30 @@ mod tests {
             BrokerEvent::Error {
                 code: "capability_off".into()
             }
+        );
+        assert_eq!(
+            p(
+                json!({"type": "grant_failed", "request_id": "req-1", "code": "grant_not_created", "message": "gateway text"})
+            ),
+            BrokerEvent::GrantFailed {
+                code: "grant_not_created".into()
+            }
+        );
+        assert_eq!(
+            p(json!({"type": "grant_failed", "code": "lease_behind"})),
+            BrokerEvent::GrantFailed {
+                code: "lease_behind".into()
+            }
+        );
+        assert_eq!(
+            p(json!({"type": "grant_failed", "request_id": "a b", "code": "grant_not_created"})),
+            BrokerEvent::GrantFailed {
+                code: "grant_not_created".into()
+            }
+        );
+        assert_eq!(
+            p(json!({"type": "grant_failed", "request_id": "req-1"})),
+            BrokerEvent::Unknown
         );
         assert_eq!(p(json!({"type": "later"})), BrokerEvent::Unknown);
         assert_eq!(parse_broker_line(b"not json"), BrokerEvent::Unknown);
