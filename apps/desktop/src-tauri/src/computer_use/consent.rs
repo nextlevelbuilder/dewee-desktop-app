@@ -1,0 +1,229 @@
+//! The native consent prompt. It is a system dialog the host shows, never a WebView
+//! page, and nothing the WebView can call answers it. The answer goes only to the broker;
+//! the Gateway issues the grant and the broker checks it again before anything runs.
+
+use tauri::AppHandle;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use super::wire::ConsentRequest;
+
+/// The app's language for the prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Locale {
+    #[default]
+    En,
+    Vi,
+}
+
+impl Locale {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw {
+            Some("vi") => Locale::Vi,
+            _ => Locale::En,
+        }
+    }
+}
+
+/// What the prompt shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub title: String,
+    pub message: String,
+    pub allow: String,
+    pub deny: String,
+}
+
+/// The longest agent name shown.
+const MAX_NAME_CHARS: usize = 80;
+/// The longest part of the agent's reason shown.
+const MAX_REASON_CHARS: usize = 400;
+/// The most actions listed.
+const MAX_ACTIONS: usize = 12;
+
+/// Text from the Gateway or the agent, made safe to show as one plain paragraph: no
+/// control, format (bidi, zero-width) or line-separator characters, and at most `max`
+/// characters.
+fn plain(text: &str, max: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !is_format(*c))
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(max).collect();
+    if collapsed.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// Unicode format characters that can reorder or hide text.
+fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// The prompt for a request, in the app's language. The agent's name and the request come
+/// from the Gateway; the reason is the agent's own words and is labelled so.
+pub fn prompt(request: &ConsentRequest, locale: Locale, stop_keys: &str) -> Prompt {
+    let agent = plain(&request.agent_name, MAX_NAME_CHARS);
+    let agent = if agent.is_empty() {
+        match locale {
+            Locale::En => "An agent".to_string(),
+            Locale::Vi => "Một agent".to_string(),
+        }
+    } else {
+        agent
+    };
+    let control = request.mode.access == "control";
+    let foreground = request.mode.presence == "foreground";
+    let actions: Vec<String> = request
+        .actions
+        .iter()
+        .take(MAX_ACTIONS)
+        .map(|a| plain(a, 64))
+        .collect();
+    let reason = request
+        .reason
+        .as_deref()
+        .map(|r| plain(r, MAX_REASON_CHARS))
+        .filter(|r| !r.is_empty());
+    let mut lines = Vec::new();
+    match locale {
+        Locale::En => {
+            lines.push(if control {
+                format!("{agent} asks to use this computer.")
+            } else {
+                format!("{agent} asks to see this computer.")
+            });
+            if !actions.is_empty() {
+                lines.push(format!("It wants to: {}.", actions.join(", ")));
+            }
+            lines.push(
+                if foreground {
+                    "It takes over the screen. You can take it back at any time."
+                } else {
+                    "It works in the background. You can keep working."
+                }
+                .to_string(),
+            );
+            lines.push("For up to 60 minutes.".to_string());
+            if let Some(reason) = reason {
+                lines.push(format!(
+                    "The agent says (its own words, not checked by Dewee): {reason}"
+                ));
+            }
+            lines.push(format!(
+                "You can stop it at any time with Stop in Dewee or {stop_keys}."
+            ));
+            Prompt {
+                title: "Allow Computer Use?".into(),
+                message: lines.join("\n\n"),
+                allow: "Allow".into(),
+                deny: "Don’t allow".into(),
+            }
+        }
+        Locale::Vi => {
+            lines.push(if control {
+                format!("{agent} xin sử dụng máy tính này.")
+            } else {
+                format!("{agent} xin xem máy tính này.")
+            });
+            if !actions.is_empty() {
+                lines.push(format!("Trợ lý muốn: {}.", actions.join(", ")));
+            }
+            lines.push(
+                if foreground {
+                    "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào."
+                } else {
+                    "Chạy nền. Bạn vẫn làm việc bình thường."
+                }
+                .to_string(),
+            );
+            lines.push("Tối đa 60 phút.".to_string());
+            if let Some(reason) = reason {
+                lines.push(format!(
+                    "Agent nói (do agent tự viết, Dewee không kiểm chứng): {reason}"
+                ));
+            }
+            lines.push(format!(
+                "Bạn có thể dừng bất cứ lúc nào bằng nút Dừng trong Dewee hoặc {stop_keys}."
+            ));
+            Prompt {
+                title: "Cho phép điều khiển máy tính?".into(),
+                message: lines.join("\n\n"),
+                allow: "Cho phép".into(),
+                deny: "Không cho phép".into(),
+            }
+        }
+    }
+}
+
+/// Shows consent prompts. `done` gets true only for Allow; closing the prompt is a deny.
+pub trait Prompter: Send + Sync {
+    fn ask(&self, prompt: Prompt, done: Box<dyn FnOnce(bool) + Send>);
+}
+
+/// The system dialog.
+pub struct DialogPrompter(pub AppHandle);
+
+impl Prompter for DialogPrompter {
+    fn ask(&self, prompt: Prompt, done: Box<dyn FnOnce(bool) + Send>) {
+        self.0
+            .dialog()
+            .message(prompt.message)
+            .title(prompt.title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(prompt.allow, prompt.deny))
+            .show(done);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::computer_use::wire::Mode;
+
+    fn request(reason: Option<&str>) -> ConsentRequest {
+        ConsentRequest {
+            request_id: "req-1".into(),
+            agent_name: "Billing\u{202E}Bot\n".into(),
+            reason: reason.map(str::to_string),
+            mode: Mode {
+                access: "control".into(),
+                presence: "foreground".into(),
+            },
+            resource: "desktop:dev-1".into(),
+            actions: vec!["pointer.click".into(), "keyboard.type".into()],
+        }
+    }
+
+    #[test]
+    fn says_who_asks_for_what_and_keeps_the_agents_words_apart() {
+        let p = prompt(&request(Some("Fill in\nthe form")), Locale::En, "Ctrl+Shift+.");
+        assert_eq!(p.title, "Allow Computer Use?");
+        assert!(p.message.starts_with("BillingBot asks to use this computer."), "{}", p.message);
+        assert!(p.message.contains("It wants to: pointer.click, keyboard.type."));
+        assert!(p.message.contains("takes over the screen"));
+        assert!(p
+            .message
+            .contains("The agent says (its own words, not checked by Dewee): Fill in the form"));
+        assert!(p.message.contains("Ctrl+Shift+."));
+        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Allow", "Don’t allow"));
+        let vi = prompt(&request(None), Locale::Vi, "Ctrl+Shift+.");
+        assert!(vi.message.starts_with("BillingBot xin sử dụng máy tính này."));
+        assert!(!vi.message.contains("Agent nói"));
+    }
+
+    #[test]
+    fn untrusted_text_is_bounded_and_plain() {
+        let long = "a".repeat(1000);
+        let p = prompt(&request(Some(&long)), Locale::En, "k");
+        assert!(p.message.contains(&format!("{}…", "a".repeat(MAX_REASON_CHARS))));
+        assert!(!p.message.contains(&"a".repeat(MAX_REASON_CHARS + 1)));
+        assert_eq!(plain("a\u{200B}b\u{2066}c\td", 10), "abc d");
+        assert_eq!(Locale::parse(Some("vi")), Locale::Vi);
+        assert_eq!(Locale::parse(Some("fr")), Locale::En);
+    }
+}

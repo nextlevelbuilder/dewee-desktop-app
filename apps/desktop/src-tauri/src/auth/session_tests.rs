@@ -2777,3 +2777,47 @@ async fn a_stored_account_whose_sign_in_cannot_be_read_is_not_signed_out() {
         .any(|a| a.id == lan.id));
     assert_eq!(h.server.with(|s| s.live_families()), 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
+    use super::fake_server::FAKE_DEVICE;
+    use super::session::ComputerEnrollment;
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let enrollment = ComputerEnrollment {
+        public_key: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        platform: "macos",
+        broker_version: "0.1.0",
+    };
+    let device = h
+        .manager
+        .computer_enroll("ws_acme", &enrollment)
+        .await
+        .unwrap();
+    assert_eq!(device, FAKE_DEVICE);
+
+    let ticket = h.manager.computer_ticket("ws_acme", &device).await.unwrap();
+    assert_eq!(ticket.device_id, FAKE_DEVICE);
+    assert_eq!(ticket.relay_key.expose(), "dcr_relay_key_value");
+    assert_eq!(ticket.ws_url.as_deref(), Some("wss://gateway.example/ws"));
+    assert!(!format!("{ticket:?}").contains("dcr_relay_key_value"));
+
+    // A Gateway with no public URL names no socket.
+    h.server.with(|s| s.ticket_ws_url = None);
+    let ticket = h.manager.computer_ticket("ws_acme", &device).await.unwrap();
+    assert_eq!(ticket.ws_url, None);
+
+    // A device id that could name another path never leaves the host.
+    let bad = h.manager.computer_ticket("ws_acme", "a/b").await.unwrap_err();
+    assert_eq!(bad.code, "INVALID_REQUEST");
+
+    // Switched off: the codes say so, in fixed words.
+    h.server.with(|s| s.gateway_on = false);
+    let off = h.manager.computer_ticket("ws_acme", &device).await.unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(off.message, "The server refused the Computer Use request.");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
+}

@@ -34,7 +34,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 futures-util = { version = "0.3", default-features = false }
 bytes = "1"
 mime_guess = { version = "2", default-features = false }
-tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt"] }
+# `process` runs the Computer Use broker as a child with private pipes.
+tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt", "process"] }
 # Refresh tokens live only in the OS secure store: macOS Keychain, Windows Credential
 # Manager, Linux Secret Service. No plaintext or mock fallback is enabled.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }

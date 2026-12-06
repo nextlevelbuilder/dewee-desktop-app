@@ -1,0 +1,229 @@
+//! What the supervisor asks of the server, as the signed-in person: the workspace's
+//! Computer Use switch, enrolment and relay keys. The person's access token stays inside the
+//! session manager; the supervisor only ever holds the relay key, which goes to the broker.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::auth::session::{
+    ClientError, ComputerEnrollment, ComputerTicket, SessionManager, SessionView,
+};
+
+/// A future the supervisor can run on its own task.
+pub type Pending<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// Why a server call did not give what was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayFailure {
+    /// Nobody is signed in, or the account changed meanwhile.
+    SignedOut,
+    /// Computer Use is off for this workspace or this sign-in.
+    Off,
+    /// The installation is not known (any more): enrol again.
+    DeviceUnknown,
+    /// The install key is enrolled elsewhere, or the installation limit was reached.
+    EnrolmentRefused,
+    /// The server could not be reached or refused for now; try again later.
+    Unavailable {
+        /// When the server said to come back, if it did.
+        retry_after_ms: Option<u64>,
+    },
+}
+
+/// The server, as the supervisor uses it.
+pub trait Gateway: Send + Sync {
+    /// The session's generation while someone is signed in; it changes on every session
+    /// change.
+    fn session(&self) -> Option<u64>;
+    /// Whether the workspace reports Computer Use `on`.
+    fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>>;
+    /// Enrols the install key and answers the device id.
+    fn enroll(
+        &self,
+        workspace_id: String,
+        public_key: String,
+        platform: &'static str,
+        broker_version: String,
+    ) -> Pending<Result<String, GatewayFailure>>;
+    /// A relay key for the device.
+    fn ticket(
+        &self,
+        workspace_id: String,
+        device_id: String,
+    ) -> Pending<Result<ComputerTicket, GatewayFailure>>;
+}
+
+/// Whether a capability read reports Computer Use `on`. The server reports it at the top
+/// level, beside `features`, as `computer_use: {state}`; anything else is off.
+pub fn switch_from_read(read: &Value) -> bool {
+    read.get("computer_use")
+        .and_then(|entry| entry.get("state"))
+        .and_then(Value::as_str)
+        == Some("on")
+}
+
+fn relay_code(error: &ClientError) -> &str {
+    error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("relay_code"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+fn status(error: &ClientError) -> Option<u64> {
+    error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("status"))
+        .and_then(Value::as_u64)
+}
+
+/// What a relay failure means for Computer Use.
+pub fn failure_of(error: &ClientError) -> GatewayFailure {
+    match (error.code, relay_code(error), status(error)) {
+        ("UNAUTHENTICATED" | "ACCOUNT_CHANGED", _, _) => GatewayFailure::SignedOut,
+        (_, "client_unavailable", _) | ("NOT_IMPLEMENTED" | "PERMISSION_DENIED", _, _) => {
+            GatewayFailure::Off
+        }
+        ("TENANT_ACCESS_REVOKED", _, _) => GatewayFailure::Off,
+        (_, _, Some(409)) => GatewayFailure::EnrolmentRefused,
+        ("NOT_FOUND", _, _) => GatewayFailure::DeviceUnknown,
+        _ => GatewayFailure::Unavailable {
+            retry_after_ms: error.retry_after_ms,
+        },
+    }
+}
+
+/// The server through the signed-in session.
+pub struct SessionGateway(pub Arc<SessionManager>);
+
+impl Gateway for SessionGateway {
+    fn session(&self) -> Option<u64> {
+        let snapshot = self.0.snapshot();
+        matches!(snapshot.session, SessionView::SignedIn { .. }).then_some(snapshot.generation)
+    }
+
+    fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
+        let manager = self.0.clone();
+        Box::pin(async move {
+            match manager.capabilities(&workspace_id, None).await {
+                Ok(read) => Ok(switch_from_read(&read)),
+                // A server without the capability route has no Computer Use.
+                Err(e) if relay_code(&e) == "not_json" => Ok(false),
+                Err(e) => match failure_of(&e) {
+                    GatewayFailure::DeviceUnknown | GatewayFailure::EnrolmentRefused => {
+                        Err(GatewayFailure::Off)
+                    }
+                    other => Err(other),
+                },
+            }
+        })
+    }
+
+    fn enroll(
+        &self,
+        workspace_id: String,
+        public_key: String,
+        platform: &'static str,
+        broker_version: String,
+    ) -> Pending<Result<String, GatewayFailure>> {
+        let manager = self.0.clone();
+        Box::pin(async move {
+            let enrollment = ComputerEnrollment {
+                public_key: &public_key,
+                platform,
+                broker_version: &broker_version,
+            };
+            manager
+                .computer_enroll(&workspace_id, &enrollment)
+                .await
+                .map_err(|e| failure_of(&e))
+        })
+    }
+
+    fn ticket(
+        &self,
+        workspace_id: String,
+        device_id: String,
+    ) -> Pending<Result<ComputerTicket, GatewayFailure>> {
+        let manager = self.0.clone();
+        Box::pin(async move {
+            manager
+                .computer_ticket(&workspace_id, &device_id)
+                .await
+                .map_err(|e| failure_of(&e))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::api::ApiError;
+    use crate::auth::session::map_api_error;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_switch_at_the_top_level_and_anything_else_is_off() {
+        assert!(switch_from_read(
+            &json!({ "features": {}, "computer_use": { "state": "on" } })
+        ));
+        for read in [
+            json!({ "features": {}, "computer_use": { "state": "off", "reason": "client_unavailable" } }),
+            json!({ "features": { "computer_use": { "state": "on" } } }),
+            json!({ "features": {}, "computer": { "state": "on" } }),
+            json!({ "features": {}, "computer_use": { "state": "ON" } }),
+            json!({ "features": {}, "computer_use": "on" }),
+            json!({ "features": {} }),
+        ] {
+            assert!(!switch_from_read(&read), "{read}");
+        }
+    }
+
+    fn refused(status: u16, code: &str, retry: Option<u64>) -> GatewayFailure {
+        failure_of(&map_api_error(
+            &ApiError::Status {
+                status,
+                code: code.into(),
+                message: String::new(),
+                retry_after_seconds: retry,
+                reason: None,
+            },
+            true,
+        ))
+    }
+
+    #[test]
+    fn tells_an_off_switch_from_a_failure() {
+        assert_eq!(refused(404, "client_unavailable", None), GatewayFailure::Off);
+        assert_eq!(refused(403, "scope_required", None), GatewayFailure::Off);
+        assert_eq!(refused(401, "unauthenticated", None), GatewayFailure::SignedOut);
+        assert_eq!(refused(404, "not_found", None), GatewayFailure::DeviceUnknown);
+        assert_eq!(
+            refused(409, "failed_precondition", None),
+            GatewayFailure::EnrolmentRefused
+        );
+        assert_eq!(
+            refused(429, "rate_limited", Some(7)),
+            GatewayFailure::Unavailable {
+                retry_after_ms: Some(7000)
+            }
+        );
+        assert_eq!(
+            refused(503, "", None),
+            GatewayFailure::Unavailable {
+                retry_after_ms: None
+            }
+        );
+        assert_eq!(
+            failure_of(&map_api_error(&ApiError::Network, true)),
+            GatewayFailure::Unavailable {
+                retry_after_ms: None
+            }
+        );
+    }
+}

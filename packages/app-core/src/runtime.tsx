@@ -16,6 +16,7 @@ import { UiLocaleContext } from "@dewee/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
+import type { ComputerUseHost } from "./features/computer-use/host";
 import type { ManagedServer } from "./features/start/managed-server";
 import type { PwaHost } from "./shell/pwa";
 
@@ -56,6 +57,11 @@ export interface Runtime {
    * host read it at start. The host enforces it; screens only show it. Unset: no policy.
    */
   managedServer?: ManagedServer;
+  /**
+   * Desktop only: Computer Use as the native host runs it (the device opt-in, its state, stop
+   * and resume). The host keeps the consent prompt itself. Unset: no Computer Use.
+   */
+  computerUse?: ComputerUseHost;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);

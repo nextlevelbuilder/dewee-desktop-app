@@ -45,6 +45,8 @@ pub struct State {
     pub capabilities_page: Option<u16>,
     /// The state the capability read reports for `tls_server_trust`, when it reports one.
     pub tls_server_trust: Option<&'static str>,
+    /// The socket a Computer Use ticket names; none as for a Gateway with no public URL.
+    pub ticket_ws_url: Option<&'static str>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -157,6 +159,7 @@ impl FakeServer {
                 gateway_on: true,
                 suspended: false,
                 capabilities_page: None,
+                ticket_ws_url: Some("wss://gateway.example/ws"),
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -462,6 +465,23 @@ impl FakeServer {
                 }
                 respond(stream, 200, &json!({ "features": features })).await
             }
+            // Computer Use, shaped as the server answers: an enrolment names its device, and a
+            // ticket carries `ws_url` only when the Gateway has a public URL.
+            ("POST", Some("computer/enroll")) => {
+                let device = json!({ "id": FAKE_DEVICE, "name": "Dewee Desktop on macOS", "platform": "macos", "broker_version": "0.1.0", "created_at": "2026-12-06T00:00:00Z" });
+                respond(stream, 201, &json!({ "device": device, "created": true })).await
+            }
+            ("POST", Some("computer/ticket")) => {
+                let asked: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                if asked["device_id"] != FAKE_DEVICE {
+                    return respond(stream, 404, &error("not_found", "Not found.")).await;
+                }
+                let mut ticket = json!({ "device_id": FAKE_DEVICE, "api_key": { "id": "key_1", "key": "dcr_relay_key_value", "expires_at": "2026-12-06T00:10:00Z" } });
+                if let Some(url) = self.with(|s| s.ticket_ws_url) {
+                    ticket["ws_url"] = json!(url);
+                }
+                respond(stream, 200, &ticket).await
+            }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
             // The run status of one conversation, under its encoded key: `old` stands for a
             // server whose Gateway cannot tell, and any other key for another member's session.
@@ -544,6 +564,9 @@ impl FakeServer {
         let _ = stream.shutdown().await;
     }
 }
+
+/// The device id the fake server enrols every installation as.
+pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
 
 fn error(code: &str, message: &str) -> Value {
     json!({ "error": { "code": code, "message": message } })

@@ -1,0 +1,385 @@
+//! The host's side of the broker's private IPC: one JSON object per line on the broker's
+//! stdin and stdout (`crates/device-host/src/ipc.rs` sets the contract).
+//!
+//! Lines to the broker are checked against the broker's own bounds before they are written,
+//! because the broker ends on any line it refuses. Lines from the broker are read leniently:
+//! a message this host does not know is skipped, never answered.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::auth::secret::Secret;
+
+/// The longest line either side sends, in bytes, without its line break.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+/// The longest `build` name the broker takes.
+const MAX_BUILD_CHARS: usize = 128;
+/// The longest `data_dir` the broker takes, in bytes.
+const MAX_DATA_DIR_BYTES: usize = 4096;
+/// The longest `ws_url` the broker takes.
+pub const MAX_WS_URL_BYTES: usize = 2048;
+/// The longest relay key the broker takes.
+pub const MAX_RELAY_KEY_BYTES: usize = 4096;
+/// The longest id the broker takes (device and request ids).
+const MAX_ID_BYTES: usize = 128;
+
+/// A line to the broker, with its `\n`. It may carry the relay key, so it has no `Debug`
+/// and is never logged.
+pub struct HostLine(String);
+
+impl HostLine {
+    fn new(value: Value) -> Option<Self> {
+        let mut line = value.to_string();
+        if line.len() > MAX_LINE_BYTES {
+            return None;
+        }
+        line.push('\n');
+        Some(Self(line))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+/// `hello`'s fields.
+pub struct Hello<'a> {
+    pub build: &'a str,
+    pub platform: &'a str,
+    pub data_dir: &'a std::path::Path,
+    pub server_switch_on: bool,
+    pub device_opt_in: bool,
+}
+
+fn valid_build(build: &str) -> bool {
+    (1..=MAX_BUILD_CHARS).contains(&build.len())
+        && build
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// An id the broker takes: ASCII letters, digits and `.` `_` `:` `-`, at most 128 bytes.
+pub fn valid_id(id: &str) -> bool {
+    (1..=MAX_ID_BYTES).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `hello`, or none when a field is outside what the broker takes.
+pub fn hello(h: &Hello<'_>) -> Option<HostLine> {
+    let dir = h.data_dir.to_str()?;
+    let platform_ok = matches!(h.platform, "macos" | "linux" | "windows");
+    if !valid_build(h.build)
+        || !platform_ok
+        || dir.is_empty()
+        || dir.len() > MAX_DATA_DIR_BYTES
+        || dir.contains('\0')
+        || !h.data_dir.is_absolute()
+    {
+        return None;
+    }
+    HostLine::new(json!({
+        "type": "hello",
+        "build": h.build,
+        "platform": h.platform,
+        "data_dir": dir,
+        "server_switch_on": h.server_switch_on,
+        "device_opt_in": h.device_opt_in,
+    }))
+}
+
+pub fn public_key() -> HostLine {
+    HostLine(String::from("{\"type\":\"public_key\"}\n"))
+}
+
+/// `connect`, or none when a field is outside what the broker takes. `ws_url` has passed
+/// the host's own socket rule (`relay_url`) already.
+pub fn connect(ws_url: &str, relay_key: &Secret, device_id: &str) -> Option<HostLine> {
+    let key = relay_key.expose();
+    let url_ok = ws_url.len() <= MAX_WS_URL_BYTES && ws_url.bytes().all(|b| b.is_ascii_graphic());
+    let key_ok = (1..=MAX_RELAY_KEY_BYTES).contains(&key.len())
+        && key.bytes().all(|b| b.is_ascii_graphic());
+    if !url_ok || !key_ok || !valid_id(device_id) {
+        return None;
+    }
+    HostLine::new(json!({
+        "type": "connect",
+        "ws_url": ws_url,
+        "relay_key": key,
+        "device_id": device_id,
+    }))
+}
+
+/// The person's answer to a consent request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    Deny,
+}
+
+pub fn consent(request_id: &str, answer: Answer) -> Option<HostLine> {
+    if !valid_id(request_id) {
+        return None;
+    }
+    let answer = match answer {
+        Answer::Allow => "allow",
+        Answer::Deny => "deny",
+    };
+    HostLine::new(json!({ "type": "consent", "request_id": request_id, "answer": answer }))
+}
+
+pub fn stop() -> HostLine {
+    HostLine(String::from("{\"type\":\"stop\",\"scope\":\"all\"}\n"))
+}
+
+pub fn resume() -> HostLine {
+    HostLine(String::from("{\"type\":\"resume\"}\n"))
+}
+
+pub fn shutdown() -> HostLine {
+    HostLine(String::from("{\"type\":\"shutdown\"}\n"))
+}
+
+/// A grant's mode, as the broker reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mode {
+    pub access: String,
+    pub presence: String,
+}
+
+/// The grant the broker shows as active.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct ActiveGrant {
+    pub grant_id: String,
+    pub agent_id: String,
+    pub mode: Mode,
+    pub resource: String,
+    pub actions: Vec<String>,
+    pub expires_at_ms: u64,
+}
+
+/// The relay's connection, as the broker reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Relay {
+    Connecting,
+    Attached,
+    Offline,
+}
+
+/// `state`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct BrokerState {
+    pub relay: Relay,
+    pub stopped: bool,
+    pub paused: bool,
+    #[serde(default)]
+    pub active_grant: Option<ActiveGrant>,
+}
+
+/// `consent_request`. `reason` is the agent's own words: untrusted, shown apart.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ConsentRequest {
+    pub request_id: String,
+    pub agent_name: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub mode: Mode,
+    pub resource: String,
+    pub actions: Vec<String>,
+}
+
+/// A message from the broker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrokerEvent {
+    Ready { broker_version: String },
+    PublicKey { key: String },
+    State(BrokerState),
+    ConsentRequest(ConsentRequest),
+    Activity { action: String, at_ms: u64 },
+    NeedTicket,
+    Error { code: String },
+    /// A message of a type this host does not know, or one it could not read.
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct ReadyWire {
+    broker_version: String,
+}
+
+#[derive(Deserialize)]
+struct KeyWire {
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct ActivityWire {
+    action: String,
+    at_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct ErrorWire {
+    code: String,
+}
+
+/// Reads one broker line (without its line break).
+pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
+    fn body<T: serde::de::DeserializeOwned>(line: &[u8]) -> Option<T> {
+        serde_json::from_slice(line).ok()
+    }
+    let Some(tag) = body::<Tag>(line) else {
+        return BrokerEvent::Unknown;
+    };
+    let event = match tag.kind.as_str() {
+        "ready" => body::<ReadyWire>(line).map(|w| BrokerEvent::Ready {
+            broker_version: w.broker_version,
+        }),
+        "public_key" => body::<KeyWire>(line).map(|w| BrokerEvent::PublicKey { key: w.key }),
+        "state" => body::<BrokerState>(line).map(BrokerEvent::State),
+        "consent_request" => body::<ConsentRequest>(line)
+            .filter(|c| valid_id(&c.request_id))
+            .map(BrokerEvent::ConsentRequest),
+        "activity" => body::<ActivityWire>(line).map(|w| BrokerEvent::Activity {
+            action: w.action,
+            at_ms: w.at_ms,
+        }),
+        "need_ticket" => Some(BrokerEvent::NeedTicket),
+        "error" => body::<ErrorWire>(line).map(|w| BrokerEvent::Error { code: w.code }),
+        _ => None,
+    };
+    event.unwrap_or(BrokerEvent::Unknown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn text(line: Option<HostLine>) -> Value {
+        let line = line.expect("a line");
+        let s = std::str::from_utf8(line.as_bytes()).unwrap();
+        assert!(s.ends_with('\n') && !s[..s.len() - 1].contains('\n'));
+        serde_json::from_str(s).unwrap()
+    }
+
+    fn data_dir() -> PathBuf {
+        std::env::temp_dir().join("computer-use")
+    }
+
+    #[test]
+    fn writes_each_host_message_in_the_brokers_shape() {
+        let dir = data_dir();
+        let hello_line = text(hello(&Hello {
+            build: "sh.dewee.desktop.beta",
+            platform: "macos",
+            data_dir: &dir,
+            server_switch_on: true,
+            device_opt_in: true,
+        }));
+        assert_eq!(hello_line["type"], "hello");
+        assert_eq!(hello_line["build"], "sh.dewee.desktop.beta");
+        assert_eq!(hello_line["data_dir"], dir.to_str().unwrap());
+        assert_eq!(hello_line.as_object().unwrap().len(), 6);
+        assert_eq!(text(Some(public_key())), json!({"type": "public_key"}));
+        let key = Secret::new("rk_value".into());
+        assert_eq!(
+            text(connect("wss://gw.example/ws", &key, "dev-1")),
+            json!({"type": "connect", "ws_url": "wss://gw.example/ws", "relay_key": "rk_value", "device_id": "dev-1"})
+        );
+        assert_eq!(
+            text(consent("req-1", Answer::Deny)),
+            json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+        );
+        assert_eq!(text(Some(stop())), json!({"type": "stop", "scope": "all"}));
+        assert_eq!(text(Some(resume())), json!({"type": "resume"}));
+        assert_eq!(text(Some(shutdown())), json!({"type": "shutdown"}));
+    }
+
+    #[test]
+    fn never_writes_a_line_the_broker_would_refuse() {
+        let dir = data_dir();
+        let base = |build, platform, data_dir| {
+            hello(&Hello {
+                build,
+                platform,
+                data_dir,
+                server_switch_on: true,
+                device_opt_in: true,
+            })
+        };
+        assert!(base("a b", "macos", &dir).is_none());
+        assert!(base("", "macos", &dir).is_none());
+        assert!(base("x", "plan9", &dir).is_none());
+        assert!(base("x", "linux", std::path::Path::new("relative")).is_none());
+        let key = Secret::new("rk".into());
+        assert!(connect("wss://a b", &key, "dev-1").is_none());
+        assert!(connect("wss://gw/ws", &Secret::new("has space".into()), "dev-1").is_none());
+        assert!(connect("wss://gw/ws", &Secret::new(String::new()), "dev-1").is_none());
+        assert!(connect("wss://gw/ws", &key, "dev/1").is_none());
+        assert!(consent("req 1", Answer::Allow).is_none());
+    }
+
+    #[test]
+    fn reads_each_broker_message() {
+        let p = |v: Value| parse_broker_line(v.to_string().as_bytes());
+        assert_eq!(
+            p(json!({"type": "ready", "broker_version": "0.1.0", "actions": []})),
+            BrokerEvent::Ready {
+                broker_version: "0.1.0".into()
+            }
+        );
+        assert_eq!(
+            p(json!({"type": "public_key", "key": "ed25519:AA=="})),
+            BrokerEvent::PublicKey {
+                key: "ed25519:AA==".into()
+            }
+        );
+        let BrokerEvent::State(state) = p(json!({"type": "state", "relay": "attached", "stopped": false, "paused": true,
+            "active_grant": {"grant_id": "g-1", "agent_id": "a-1", "mode": {"access": "control", "presence": "foreground"},
+            "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9}}))
+        else {
+            panic!("state")
+        };
+        assert_eq!(state.relay, Relay::Attached);
+        assert!(state.paused && !state.stopped);
+        assert_eq!(state.active_grant.unwrap().agent_id, "a-1");
+        let BrokerEvent::ConsentRequest(c) = p(json!({"type": "consent_request", "request_id": "req-1",
+            "agent_name": "Bot", "mode": {"access": "observe", "presence": "background"},
+            "resource": "desktop:dev-1", "actions": ["screen.capture"]}))
+        else {
+            panic!("consent")
+        };
+        assert_eq!((c.request_id.as_str(), c.reason), ("req-1", None));
+        assert_eq!(
+            p(json!({"type": "activity", "command_id": "c", "action": "pointer.click", "at_ms": 5})),
+            BrokerEvent::Activity {
+                action: "pointer.click".into(),
+                at_ms: 5
+            }
+        );
+        assert_eq!(p(json!({"type": "need_ticket"})), BrokerEvent::NeedTicket);
+        assert_eq!(
+            p(json!({"type": "error", "code": "capability_off", "message": "computer use is off"})),
+            BrokerEvent::Error {
+                code: "capability_off".into()
+            }
+        );
+        assert_eq!(p(json!({"type": "later"})), BrokerEvent::Unknown);
+        assert_eq!(parse_broker_line(b"not json"), BrokerEvent::Unknown);
+        assert_eq!(
+            p(json!({"type": "consent_request", "request_id": "a b", "agent_name": "x",
+                "mode": {"access": "observe", "presence": "background"}, "resource": "r", "actions": []})),
+            BrokerEvent::Unknown
+        );
+    }
+}

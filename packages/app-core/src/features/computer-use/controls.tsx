@@ -89,7 +89,7 @@ export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; 
  * Only with no shell session is the key marked handled, so the shell does not also announce
  * that nothing was running.
  */
-function useLaneStopShortcut(onStop: () => void) {
+export function useLaneStopShortcut(onStop: () => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Never skip on defaultPrevented: another indicator (or anything else) marking the

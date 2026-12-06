@@ -142,6 +142,8 @@ export interface DesktopSession {
   /** Built from the server's capability read for the signed-in account and its workspace. */
   capabilities: ServerCapabilities;
   relay: ClientRelay;
+  /** The workspace the signed-in account works in: its own, else the first open one listed. */
+  workspace(signal?: AbortSignal): Promise<string>;
 }
 
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
@@ -515,5 +517,6 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     // for this account and workspace; every other feature stays gated until it is wired.
     capabilities: map,
     relay: clientRelay,
+    workspace: (signal) => conversation.workspace(signal),
   };
 }

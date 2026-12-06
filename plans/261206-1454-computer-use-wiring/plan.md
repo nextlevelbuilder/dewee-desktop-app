@@ -28,7 +28,13 @@ Goal: in a beta build on macOS and Linux, an agent can use the person's computer
 | W3 host integration | `apps/desktop/src-tauri/src/computer_use/**` (new), `apps/desktop/src-tauri/src/lib.rs`, `apps/desktop/src-tauri/Cargo.toml` and lock, `apps/desktop/src-tauri/capabilities/**`, `apps/desktop/src/**`, `packages/app-core/src/features/computer-use/**`, `packages/core/src/server-capabilities.ts` | W1 merged (IPC contract) | W2, W4 |
 | W4 packaging | `apps/desktop/src-tauri/tauri*.conf.json`, macOS `Info.plist` and entitlements (new), `.github/workflows/release.yml`, `.github/scripts/**` | W1 merged (binary name) | W2, W3 |
 
-Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`), in review. W2, W3 and W4 not started.
+Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`), in review. W3 implemented (host module `apps/desktop/src-tauri/src/computer_use`, Settings section and stop bar), draft PR in review. W2 and W4 not started.
+
+W3 notes, checked against the Dewee repository's `origin/dev`:
+- The server switch is the top-level `computer_use: {state}` of the capability read, beside `features`; the wording `computer.state` above is corrected to `computer_use.state` (`apps/dewee-app/src/pages/api/client/v1/workspaces/[workspaceId]/capabilities.ts:45`, `apps/dewee-app/src/lib/client-api/client-api-features.ts:154`).
+- Enrolment answers `{device: {id, ...}, created}` with no socket URL (`apps/dewee-app/src/lib/client-api/client-api-computer-use.ts:143-153`). Only the ticket may carry `ws_url` (same file, line 171), which the Gateway builds from its public URL (`internal/http/provisioning_computer_use.go:466`, `internal/http/provisioning_browser_relay.go:343-363`).
+- Decision to confirm: the host derives no socket. A ticket without `ws_url` leaves the device not connected (the Gateway has no public URL); the host takes `wss://`, and `ws://` only to `localhost`, `127.0.0.1` or `::1`. The broker's `connect` takes only `wss://` until it gets the same loopback rule.
+- No unenrol route exists; a device stays enrolled until it is removed on the server.
 
 ## IPC contract (host to broker, set by W1)
 

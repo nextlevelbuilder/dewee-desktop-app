@@ -1,0 +1,912 @@
+//! Runs the broker while, and only while, Computer Use may run: someone is signed in, the
+//! open workspace reports Computer Use `on`, and the person opted in on this device. When
+//! either switch turns off, or the account or workspace changes, the broker is stopped.
+//!
+//! One task owns all state and handles one input at a time: the WebView's commands, the
+//! broker's lines, server answers, the person's consent answers and timers. Every input
+//! from a broker run carries that run's number, so nothing of an earlier run acts on a
+//! later one.
+//!
+//! A broker that never says `ready` leaves Computer Use unavailable, with the reason, and is
+//! not started again until something changes (the opt-in, the workspace, the account) or
+//! the person asks to try again. A broker that ends after `ready` is started again with a
+//! growing delay, a bounded number of times.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{mpsc, oneshot};
+
+use super::consent::{self, Locale, Prompter};
+use super::gateway::{Gateway, GatewayFailure};
+use super::opt_in::OptInStore;
+use super::process::{read_line, Launched, LaunchError, Launcher, Os, Process, Read};
+use super::relay_url::{self, SocketRefused};
+use super::view::{ComputerUseView, LastActivity, NotConnected, ServerSwitch, Status, Unavailable};
+use super::wire::{self, Answer, BrokerEvent, ConsentRequest, HostLine};
+use crate::auth::session::ComputerTicket;
+
+/// How long the broker may take to say `ready`. On Linux the desktop portal asks the
+/// person to share the screen before the provider starts, so this allows for an answer.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a consent prompt waits for an answer before it counts as a deny.
+pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a stopped broker has to end on its own before it is ended.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// The most consent requests kept waiting behind the one shown; more are denied.
+const MAX_QUEUED_CONSENTS: usize = 8;
+/// The keys the WebView's stop shortcut uses, as the prompt names them.
+#[cfg(target_os = "macos")]
+const STOP_KEYS: &str = "⌘⇧.";
+#[cfg(not(target_os = "macos"))]
+const STOP_KEYS: &str = "Ctrl+Shift+.";
+
+/// Restarts after the broker ended while it ran.
+#[derive(Clone, Copy, Debug)]
+pub struct Backoff {
+    /// The first delay; each next one doubles, up to `max`.
+    pub first: Duration,
+    pub max: Duration,
+    /// How many restarts in a row before Computer Use shows as unavailable.
+    pub attempts: u32,
+    /// A run at least this long resets the count.
+    pub stable_after: Duration,
+}
+
+impl Backoff {
+    fn delay(&self, attempt: u32) -> Duration {
+        let factor = 1u32 << attempt.saturating_sub(1).min(16);
+        self.first.saturating_mul(factor).min(self.max)
+    }
+}
+
+/// Timings and the system the supervisor works with.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// This build's identifier: `hello`'s `build`, which also names the broker's secure-store
+    /// service.
+    pub build: String,
+    /// The broker's own data folder, for its grant journal.
+    pub data_dir: Option<PathBuf>,
+    pub os: Os,
+    pub ready_timeout: Duration,
+    pub consent_timeout: Duration,
+    pub backoff: Backoff,
+    /// The shortest time between two relay keys, and the wait after a server failure.
+    pub ticket_gap: Duration,
+    /// How often the session is checked for an account change.
+    pub session_poll: Duration,
+}
+
+impl Config {
+    pub fn new(build: String, data_dir: Option<PathBuf>, os: Os) -> Self {
+        Self {
+            build,
+            data_dir,
+            os,
+            ready_timeout: READY_TIMEOUT,
+            consent_timeout: CONSENT_TIMEOUT,
+            backoff: Backoff {
+                first: Duration::from_secs(1),
+                max: Duration::from_secs(60),
+                attempts: 5,
+                stable_after: Duration::from_secs(120),
+            },
+            // The server allows 20 relay keys a minute per person.
+            ticket_gap: Duration::from_secs(5),
+            session_poll: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What the supervisor works through.
+pub struct Deps {
+    pub launcher: Arc<dyn Launcher>,
+    /// None in a build without sign-in.
+    pub gateway: Option<Arc<dyn Gateway>>,
+    pub prompter: Arc<dyn Prompter>,
+    pub opt_in: OptInStore,
+    /// Told of every view change.
+    pub notify: Arc<dyn Fn(&ComputerUseView) + Send + Sync>,
+}
+
+/// The WebView's requests. None of them can answer consent or grant anything.
+pub enum Command {
+    /// The open workspace (none when signed out or none is open) and the app's language.
+    /// Sent on every change; the host reads the workspace's switch itself.
+    Sync {
+        workspace_id: Option<String>,
+        locale: Locale,
+    },
+    SetOptIn(bool, oneshot::Sender<Result<(), String>>),
+    Stop,
+    Resume,
+    /// Try again after Computer Use showed as unavailable.
+    Retry,
+    /// End the broker (the app is closing).
+    Shutdown(oneshot::Sender<()>),
+}
+
+/// The handle the app keeps.
+#[derive(Clone)]
+pub struct Handle {
+    tx: mpsc::UnboundedSender<Input>,
+    view: Arc<Mutex<ComputerUseView>>,
+}
+
+impl Handle {
+    pub fn send(&self, command: Command) {
+        let _ = self.tx.send(Input::Command(command));
+    }
+
+    pub fn view(&self) -> ComputerUseView {
+        self.view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+enum Input {
+    Command(Command),
+    Line { run: u64, read: Read },
+    ReadyTimeout { run: u64 },
+    Restart { run: u64 },
+    Switch { epoch: u64, result: Result<bool, GatewayFailure> },
+    Enrolled { run: u64, result: Result<String, GatewayFailure> },
+    RetryEnrol { run: u64 },
+    Ticket { run: u64, result: Result<ComputerTicket, GatewayFailure> },
+    TicketDue { run: u64 },
+    Consent { run: u64, request_id: String, allow: bool },
+    ConsentTimeout { run: u64, request_id: String },
+    Poll,
+}
+
+/// A broker run.
+struct Broker {
+    run: u64,
+    writer: mpsc::UnboundedSender<HostLine>,
+    process: Box<dyn Process>,
+    platform: &'static str,
+    ready_at: Option<Instant>,
+    broker_version: String,
+    public_key: Option<String>,
+    device_id: Option<String>,
+    ticket_in_flight: bool,
+    ticket_due: bool,
+    last_ticket: Option<Instant>,
+    shown_consent: Option<String>,
+    queued_consents: VecDeque<ConsentRequest>,
+}
+
+impl Broker {
+    fn send(&self, line: HostLine) {
+        let _ = self.writer.send(line);
+    }
+}
+
+struct Actor {
+    cfg: Config,
+    deps: Deps,
+    tx: mpsc::UnboundedSender<Input>,
+    shared: Arc<Mutex<ComputerUseView>>,
+    view: ComputerUseView,
+    opt_in: bool,
+    locale: Locale,
+    workspace: Option<String>,
+    session: Option<u64>,
+    epoch: u64,
+    server_on: Option<bool>,
+    broker: Option<Broker>,
+    runs: u64,
+    unavailable: Option<Unavailable>,
+    crashes: u32,
+    restart_pending: bool,
+}
+
+/// Starts the supervisor on the current Tokio runtime.
+pub fn start(cfg: Config, deps: Deps) -> Handle {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let opt_in = deps.opt_in.load();
+    let view = ComputerUseView::off(opt_in);
+    let shared = Arc::new(Mutex::new(view.clone()));
+    let mut actor = Actor {
+        cfg,
+        deps,
+        tx: tx.clone(),
+        shared: shared.clone(),
+        view,
+        opt_in,
+        locale: Locale::En,
+        workspace: None,
+        session: None,
+        epoch: 0,
+        server_on: None,
+        broker: None,
+        runs: 0,
+        unavailable: None,
+        crashes: 0,
+        restart_pending: false,
+    };
+    actor.publish();
+    let poll = actor.cfg.session_poll;
+    let poller = tx.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(poll).await;
+            if poller.send(Input::Poll).is_err() {
+                return;
+            }
+        }
+    });
+    tokio::spawn(actor.run(rx));
+    Handle { tx, view: shared }
+}
+
+/// Sends `input` after `delay`.
+fn later(tx: &mpsc::UnboundedSender<Input>, delay: Duration, input: Input) {
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let _ = tx.send(input);
+    });
+}
+
+impl Actor {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Input>) {
+        while let Some(input) = rx.recv().await {
+            let shutdown = self.handle(input);
+            self.publish();
+            if let Some(done) = shutdown {
+                let _ = done.send(());
+            }
+        }
+        self.end_broker();
+    }
+
+    fn current(&self, run: u64) -> Option<&Broker> {
+        self.broker.as_ref().filter(|b| b.run == run)
+    }
+
+    fn current_mut(&mut self, run: u64) -> Option<&mut Broker> {
+        self.broker.as_mut().filter(|b| b.run == run)
+    }
+
+    /// Why Computer Use can never run in this build or on this system.
+    fn fixed_unavailable(&self) -> Option<Unavailable> {
+        if self.deps.gateway.is_none() {
+            return Some(Unavailable::NotInThisBuild);
+        }
+        self.cfg.os.hello_platform().err()
+    }
+
+    fn wanted(&self) -> bool {
+        self.opt_in
+            && self.session.is_some()
+            && self.workspace.is_some()
+            && self.server_on == Some(true)
+            && self.fixed_unavailable().is_none()
+    }
+
+    /// Forgets what made the broker unavailable, so it may start again.
+    fn reset(&mut self) {
+        self.unavailable = None;
+        self.crashes = 0;
+        self.restart_pending = false;
+    }
+
+    fn handle(&mut self, input: Input) -> Option<oneshot::Sender<()>> {
+        match input {
+            Input::Command(command) => return self.command(command),
+            Input::Line { run, read } => self.line(run, read),
+            Input::ReadyTimeout { run } => {
+                if self.current(run).is_some_and(|b| b.ready_at.is_none()) {
+                    eprintln!("Computer Use: the broker did not say it was ready in time");
+                    self.fail_before_ready(Unavailable::NoAnswer);
+                }
+            }
+            Input::Restart { run } => {
+                if self.runs == run && self.restart_pending {
+                    self.restart_pending = false;
+                }
+            }
+            Input::Switch { epoch, result } => {
+                if epoch == self.epoch {
+                    match result {
+                        Ok(on) => self.server_on = Some(on),
+                        Err(GatewayFailure::SignedOut) => self.session = None,
+                        Err(GatewayFailure::Unavailable { .. }) => {}
+                        Err(_) => self.server_on = Some(false),
+                    }
+                }
+            }
+            Input::Enrolled { run, result } => self.enrolled(run, result),
+            Input::RetryEnrol { run } => self.enrol(run),
+            Input::Ticket { run, result } => self.ticket(run, result),
+            Input::TicketDue { run } => {
+                if let Some(b) = self.current_mut(run) {
+                    b.ticket_due = false;
+                }
+                self.fetch_ticket(run);
+            }
+            Input::Consent {
+                run,
+                request_id,
+                allow,
+            } => self.answer(run, &request_id, if allow { Answer::Allow } else { Answer::Deny }),
+            Input::ConsentTimeout { run, request_id } => self.answer(run, &request_id, Answer::Deny),
+            Input::Poll => {
+                let session = self.deps.gateway.as_ref().and_then(|g| g.session());
+                if session != self.session && self.session.is_some() {
+                    // Another account, or signed out: nothing of the previous one runs on.
+                    self.change_scope(None, session);
+                }
+            }
+        }
+        self.reconcile();
+        None
+    }
+
+    fn command(&mut self, command: Command) -> Option<oneshot::Sender<()>> {
+        match command {
+            Command::Sync {
+                workspace_id,
+                locale,
+            } => {
+                self.locale = locale;
+                let session = self.deps.gateway.as_ref().and_then(|g| g.session());
+                let workspace = workspace_id.filter(|_| session.is_some());
+                if workspace != self.workspace || session != self.session {
+                    self.change_scope(workspace, session);
+                }
+                self.read_switch();
+            }
+            Command::SetOptIn(on, reply) => {
+                let saved = self.deps.opt_in.save(on);
+                if saved.is_ok() {
+                    self.opt_in = on;
+                    self.reset();
+                }
+                let _ = reply.send(saved);
+            }
+            Command::Stop => {
+                // Shown consent prompts no longer matter: a stopped device takes no answer.
+                if let Some(b) = self.broker.as_mut() {
+                    b.shown_consent = None;
+                    b.queued_consents.clear();
+                    if b.ready_at.is_some() {
+                        b.send(wire::stop());
+                    }
+                }
+            }
+            Command::Resume => {
+                if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
+                    b.send(wire::resume());
+                }
+            }
+            Command::Retry => {
+                self.reset();
+                self.read_switch();
+            }
+            Command::Shutdown(done) => {
+                self.opt_in_off_for_exit();
+                self.reconcile();
+                return Some(done);
+            }
+        }
+        self.reconcile();
+        None
+    }
+
+    /// At exit the broker ends; nothing starts again.
+    fn opt_in_off_for_exit(&mut self) {
+        self.workspace = None;
+        self.end_broker();
+    }
+
+    fn change_scope(&mut self, workspace: Option<String>, session: Option<u64>) {
+        self.workspace = workspace;
+        self.session = session;
+        self.epoch += 1;
+        self.server_on = None;
+        self.end_broker();
+        self.reset();
+    }
+
+    /// Reads the open workspace's switch again.
+    fn read_switch(&mut self) {
+        let (Some(gateway), Some(workspace)) = (self.deps.gateway.clone(), self.workspace.clone())
+        else {
+            return;
+        };
+        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        tokio::spawn(async move {
+            let result = gateway.server_switch(workspace).await;
+            let _ = tx.send(Input::Switch { epoch, result });
+        });
+    }
+
+    /// Starts or stops the broker to match the switches.
+    fn reconcile(&mut self) {
+        if !self.wanted() {
+            self.end_broker();
+            return;
+        }
+        if self.broker.is_none() && self.unavailable.is_none() && !self.restart_pending {
+            self.launch();
+        }
+    }
+
+    fn launch(&mut self) {
+        let platform = match self.cfg.os.hello_platform() {
+            Ok(p) => p,
+            Err(reason) => {
+                self.unavailable = Some(reason);
+                return;
+            }
+        };
+        let hello = self.cfg.data_dir.as_deref().and_then(|dir| {
+            wire::hello(&wire::Hello {
+                build: &self.cfg.build,
+                platform,
+                data_dir: dir,
+                server_switch_on: true,
+                device_opt_in: true,
+            })
+        });
+        let Some(hello) = hello else {
+            eprintln!("Computer Use: this app has no usable data folder for the broker");
+            self.unavailable = Some(Unavailable::Failed);
+            return;
+        };
+        let Launched {
+            output,
+            input,
+            process,
+        } = match self.deps.launcher.launch() {
+            Ok(launched) => launched,
+            Err(LaunchError::Missing) => {
+                eprintln!("Computer Use: the broker is not part of this build");
+                self.unavailable = Some(Unavailable::Missing);
+                return;
+            }
+            Err(LaunchError::Failed) => {
+                eprintln!("Computer Use: the broker could not be started");
+                self.unavailable = Some(Unavailable::CouldNotStart);
+                return;
+            }
+        };
+        self.runs += 1;
+        let run = self.runs;
+        // Lines are written in order by one task, so a broker that stops reading never
+        // holds up the supervisor.
+        let (writer, mut lines) = mpsc::unbounded_channel::<HostLine>();
+        tokio::spawn(async move {
+            let mut input = input;
+            while let Some(line) = lines.recv().await {
+                if input.write_all(line.as_bytes()).await.is_err() || input.flush().await.is_err()
+                {
+                    return;
+                }
+            }
+            // The channel closed: stdin closes, which ends the broker.
+            let _ = input.shutdown().await;
+        });
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let mut output = output;
+            loop {
+                let read = read_line(&mut output).await;
+                let last = !matches!(read, Read::Line(_));
+                if tx.send(Input::Line { run, read }).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let broker = Broker {
+            run,
+            writer,
+            process,
+            platform,
+            ready_at: None,
+            broker_version: String::new(),
+            public_key: None,
+            device_id: None,
+            ticket_in_flight: false,
+            ticket_due: false,
+            last_ticket: None,
+            shown_consent: None,
+            queued_consents: VecDeque::new(),
+        };
+        broker.send(hello);
+        self.broker = Some(broker);
+        later(&self.tx, self.cfg.ready_timeout, Input::ReadyTimeout { run });
+    }
+
+    /// Ends the running broker, if any: `shutdown`, stdin closed, and after a grace period
+    /// the process is ended if it is still there.
+    fn end_broker(&mut self) {
+        let Some(broker) = self.broker.take() else {
+            return;
+        };
+        let Broker {
+            writer,
+            mut process,
+            ready_at,
+            ..
+        } = broker;
+        if ready_at.is_some() {
+            let _ = writer.send(wire::shutdown());
+        }
+        drop(writer);
+        tokio::spawn(async move {
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+            process.kill();
+        });
+        self.view.clear_broker();
+    }
+
+    /// The broker failed before `ready`: it is ended and Computer Use is unavailable.
+    fn fail_before_ready(&mut self, reason: Unavailable) {
+        if let Some(mut broker) = self.broker.take() {
+            broker.process.kill();
+        }
+        self.view.clear_broker();
+        self.unavailable = Some(reason);
+    }
+
+    /// The broker ended while it ran: start it again after a delay, a bounded number of
+    /// times in a row.
+    fn ended_while_running(&mut self, ready_at: Instant) {
+        if let Some(mut broker) = self.broker.take() {
+            broker.process.kill();
+        }
+        self.view.clear_broker();
+        let backoff = self.cfg.backoff;
+        if ready_at.elapsed() >= backoff.stable_after {
+            self.crashes = 0;
+        }
+        self.crashes += 1;
+        if self.crashes > backoff.attempts {
+            eprintln!("Computer Use: the broker kept ending, so it is not started again");
+            self.unavailable = Some(Unavailable::KeptEnding);
+            return;
+        }
+        let delay = backoff.delay(self.crashes);
+        eprintln!(
+            "Computer Use: the broker ended; starting it again in {} ms",
+            delay.as_millis()
+        );
+        self.restart_pending = true;
+        later(&self.tx, delay, Input::Restart { run: self.runs });
+    }
+
+    fn line(&mut self, run: u64, read: Read) {
+        let Some(broker) = self.current(run) else {
+            return;
+        };
+        let ready_at = broker.ready_at;
+        let line = match read {
+            Read::Line(line) => line,
+            Read::TooLong | Read::End => {
+                if matches!(read, Read::TooLong) {
+                    eprintln!("Computer Use: the broker sent a line over the limit");
+                }
+                match ready_at {
+                    None => {
+                        eprintln!("Computer Use: the broker ended before it was ready");
+                        self.fail_before_ready(Unavailable::EndedEarly);
+                    }
+                    Some(at) => self.ended_while_running(at),
+                }
+                return;
+            }
+        };
+        match wire::parse_broker_line(&line) {
+            BrokerEvent::Ready { broker_version } if ready_at.is_none() => {
+                if let Some(b) = self.current_mut(run) {
+                    b.ready_at = Some(Instant::now());
+                    b.broker_version = broker_version;
+                    b.send(wire::public_key());
+                }
+            }
+            BrokerEvent::Error { code } if ready_at.is_none() => {
+                let reason = match code.as_str() {
+                    "unsupported_platform" => Unavailable::UnsupportedPlatform,
+                    "provider_unavailable" => Unavailable::ProviderUnavailable,
+                    "capability_off" => Unavailable::CapabilityOff,
+                    _ => Unavailable::Failed,
+                };
+                eprintln!("Computer Use: the broker refused to start ({})", code_text(&code));
+                self.fail_before_ready(reason);
+            }
+            // Nothing but `ready` or `error` is expected before `ready`.
+            _ if ready_at.is_none() => {}
+            BrokerEvent::Error { code } => {
+                eprintln!("Computer Use: the broker reported {}", code_text(&code));
+                if code == "secure_store" {
+                    self.view.not_connected = Some(NotConnected::SecureStore);
+                }
+            }
+            BrokerEvent::PublicKey { key } => {
+                if let Some(b) = self.current_mut(run) {
+                    b.public_key = Some(key);
+                }
+                self.enrol(run);
+            }
+            BrokerEvent::State(state) => {
+                self.view.relay = Some(state.relay);
+                self.view.stopped = state.stopped;
+                self.view.paused = state.paused;
+                self.view.active_grant = state.active_grant;
+            }
+            BrokerEvent::ConsentRequest(request) => self.consent_request(run, request),
+            BrokerEvent::Activity { action, at_ms } => {
+                self.view.last_activity = Some(LastActivity { action, at_ms });
+            }
+            BrokerEvent::NeedTicket => self.fetch_ticket(run),
+            BrokerEvent::Ready { .. } | BrokerEvent::Unknown => {}
+        }
+    }
+
+    fn enrol(&mut self, run: u64) {
+        let (Some(gateway), Some(workspace)) = (self.deps.gateway.clone(), self.workspace.clone())
+        else {
+            return;
+        };
+        let Some(b) = self.current(run) else {
+            return;
+        };
+        let Some(key) = b.public_key.clone() else {
+            return;
+        };
+        let (platform, version) = (b.platform, b.broker_version.clone());
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = gateway.enroll(workspace, key, platform, version).await;
+            let _ = tx.send(Input::Enrolled { run, result });
+        });
+    }
+
+    /// After a failure the server may tell when to come back; never sooner than the gap.
+    fn retry_delay(&self, failure: GatewayFailure) -> Duration {
+        let after = match failure {
+            GatewayFailure::Unavailable {
+                retry_after_ms: Some(ms),
+            } => Duration::from_millis(ms),
+            _ => Duration::ZERO,
+        };
+        after.max(self.cfg.ticket_gap.saturating_mul(6))
+    }
+
+    fn server_failure(&mut self, failure: GatewayFailure) -> bool {
+        match failure {
+            GatewayFailure::SignedOut => {
+                self.session = None;
+                true
+            }
+            GatewayFailure::Off => {
+                self.server_on = Some(false);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn enrolled(&mut self, run: u64, result: Result<String, GatewayFailure>) {
+        if self.current(run).is_none() {
+            return;
+        }
+        match result {
+            Ok(device_id) => {
+                if let Some(b) = self.current_mut(run) {
+                    b.device_id = Some(device_id);
+                }
+                self.fetch_ticket(run);
+            }
+            Err(failure) if self.server_failure(failure) => {}
+            Err(GatewayFailure::EnrolmentRefused) => {
+                eprintln!("Computer Use: the server refused to enrol this device");
+                self.view.not_connected = Some(NotConnected::EnrolmentRefused);
+            }
+            Err(failure) => {
+                eprintln!("Computer Use: enrolment failed; trying again");
+                self.view.not_connected = Some(NotConnected::ServerUnavailable);
+                later(&self.tx, self.retry_delay(failure), Input::RetryEnrol { run });
+            }
+        }
+    }
+
+    /// Fetches a relay key, at most one at a time and never two within the gap.
+    fn fetch_ticket(&mut self, run: u64) {
+        let (Some(gateway), Some(workspace)) = (self.deps.gateway.clone(), self.workspace.clone())
+        else {
+            return;
+        };
+        let gap = self.cfg.ticket_gap;
+        let tx = self.tx.clone();
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        let Some(device_id) = b.device_id.clone() else {
+            return;
+        };
+        if b.ticket_in_flight || b.ticket_due {
+            return;
+        }
+        if let Some(wait) = b.last_ticket.map(|at| gap.saturating_sub(at.elapsed())) {
+            if !wait.is_zero() {
+                b.ticket_due = true;
+                later(&tx, wait, Input::TicketDue { run });
+                return;
+            }
+        }
+        b.ticket_in_flight = true;
+        b.last_ticket = Some(Instant::now());
+        tokio::spawn(async move {
+            let result = gateway.ticket(workspace, device_id).await;
+            let _ = tx.send(Input::Ticket { run, result });
+        });
+    }
+
+    fn ticket(&mut self, run: u64, result: Result<ComputerTicket, GatewayFailure>) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        b.ticket_in_flight = false;
+        let ticket = match result {
+            Ok(ticket) => ticket,
+            Err(failure) if self.server_failure(failure) => return,
+            Err(GatewayFailure::DeviceUnknown) => {
+                // The installation was removed: enrol the same key again.
+                if let Some(b) = self.current_mut(run) {
+                    b.device_id = None;
+                }
+                self.enrol(run);
+                return;
+            }
+            Err(failure) => {
+                eprintln!("Computer Use: no relay key; trying again");
+                self.view.not_connected = Some(NotConnected::ServerUnavailable);
+                let delay = self.retry_delay(failure);
+                if let Some(b) = self.current_mut(run) {
+                    b.ticket_due = true;
+                }
+                later(&self.tx, delay, Input::TicketDue { run });
+                return;
+            }
+        };
+        let same_device = self
+            .current(run)
+            .is_some_and(|b| b.device_id.as_deref() == Some(ticket.device_id.as_str()));
+        if !same_device {
+            return;
+        }
+        let line = match relay_url::check(ticket.ws_url.as_deref()) {
+            Ok(url) => wire::connect(&url, &ticket.relay_key, &ticket.device_id),
+            Err(SocketRefused::NotConfigured) => {
+                eprintln!("Computer Use: the Gateway has no public URL configured, so the device is not connected");
+                self.view.not_connected = Some(NotConnected::NoSocketConfigured);
+                return;
+            }
+            Err(SocketRefused::Insecure) => None,
+        };
+        let Some(line) = line else {
+            eprintln!("Computer Use: the Gateway's socket is not secure, so the device is not connected");
+            self.view.not_connected = Some(NotConnected::InsecureSocket);
+            return;
+        };
+        if let Some(b) = self.current(run) {
+            b.send(line);
+        }
+        self.view.not_connected = None;
+    }
+
+    fn consent_request(&mut self, run: u64, request: ConsentRequest) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        if b.shown_consent.is_some() {
+            if b.queued_consents.len() >= MAX_QUEUED_CONSENTS {
+                if let Some(line) = wire::consent(&request.request_id, Answer::Deny) {
+                    b.send(line);
+                }
+            } else {
+                b.queued_consents.push_back(request);
+            }
+            return;
+        }
+        self.show_consent(run, request);
+    }
+
+    fn show_consent(&mut self, run: u64, request: ConsentRequest) {
+        let prompt = consent::prompt(&request, self.locale, STOP_KEYS);
+        let request_id = request.request_id.clone();
+        if let Some(b) = self.current_mut(run) {
+            b.shown_consent = Some(request_id.clone());
+        }
+        let tx = self.tx.clone();
+        let id = request_id.clone();
+        self.deps.prompter.ask(
+            prompt,
+            Box::new(move |allow| {
+                let _ = tx.send(Input::Consent {
+                    run,
+                    request_id: id,
+                    allow,
+                });
+            }),
+        );
+        later(
+            &self.tx,
+            self.cfg.consent_timeout,
+            Input::ConsentTimeout { run, request_id },
+        );
+    }
+
+    /// The answer to the prompt shown; an answer to anything else (a late one, after a
+    /// timeout or a stop) is dropped.
+    fn answer(&mut self, run: u64, request_id: &str, answer: Answer) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        if b.shown_consent.as_deref() != Some(request_id) {
+            return;
+        }
+        b.shown_consent = None;
+        if let Some(line) = wire::consent(request_id, answer) {
+            b.send(line);
+        }
+        if let Some(next) = b.queued_consents.pop_front() {
+            self.show_consent(run, next);
+        }
+    }
+
+    fn publish(&mut self) {
+        let mut view = self.view.clone();
+        view.opt_in = self.opt_in;
+        view.server_switch = match self.server_on {
+            None => ServerSwitch::Unknown,
+            Some(true) => ServerSwitch::On,
+            Some(false) => ServerSwitch::Off,
+        };
+        let (status, unavailable) = if let Some(fixed) = self.fixed_unavailable() {
+            (Status::Unavailable, Some(fixed))
+        } else if !self.wanted() {
+            (Status::Off, None)
+        } else if let Some(reason) = self.unavailable {
+            (Status::Unavailable, Some(reason))
+        } else if self.broker.as_ref().is_some_and(|b| b.ready_at.is_some()) {
+            (Status::Running, None)
+        } else {
+            (Status::Starting, None)
+        };
+        view.status = status;
+        view.unavailable = unavailable;
+        if status != Status::Running {
+            view.clear_broker();
+        }
+        self.view = view.clone();
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *shared != view {
+            *shared = view.clone();
+            drop(shared);
+            (self.deps.notify)(&view);
+        }
+    }
+}
+
+/// A broker error code for the log: only the contract's code alphabet, never other text.
+fn code_text(code: &str) -> &str {
+    if !code.is_empty() && code.len() <= 32 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        code
+    } else {
+        "an unknown error"
+    }
+}
