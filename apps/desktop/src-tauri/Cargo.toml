@@ -36,6 +36,10 @@ bytes = "1"
 mime_guess = { version = "2", default-features = false }
 # `process` runs the Computer Use broker as a child with private pipes.
 tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt", "process"] }
+# The broker's Gateway address rule, so the host refuses exactly the addresses the broker
+# would. Pure and I/O-free (only `http` 1.x, already in the tree); the one crate from
+# `crates/` the host links.
+dewee-relay-url = { path = "../../../crates/relay-url" }
 # Refresh tokens live only in the OS secure store: macOS Keychain, Windows Credential
 # Manager, Linux Secret Service. No plaintext or mock fallback is enabled.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
