@@ -2,15 +2,18 @@
 //! only effect path. Parse-time refusals are checked in the protocol crate.
 
 use dewee_device_broker::{
-    decide, execute_guarded, AuthorityContext, GovernanceMode, Grant, GrantStore, Policy,
-    PolicyLayer, PolicyRequest, ResolveTarget, Resolved, Risk, TargetState, UsedApprovals,
+    execute_guarded, Approval, ApproverKind, AuthorityContext, ConsentScope, GovernanceMode, Grant,
+    GrantError, GrantStore, MemoryJournal, Policy, PolicyLayer, PolicyRequest, ResolveTarget,
+    Resolved, Risk, TargetState, MAX_GRANT_DURATION_MS,
 };
 use dewee_device_protocol::{
-    params_digest, parse_command, ActionName, CommandEnvelope, CommandId, FailureCode, TargetId,
+    params_digest, parse_command, ActionName, CommandEnvelope, CommandId, FailureCode, PrincipalId,
+    TargetId,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/fixtures/v1")
@@ -55,6 +58,15 @@ fn execute_refusal(name: &str) -> String {
 
 /// A store holding a grant for exactly `cmd`, and the authority context at its issue time.
 fn granted(cmd: &CommandEnvelope, desktop: &Desktop) -> (GrantStore, AuthorityContext) {
+    grant_into(GrantStore::new(), cmd, desktop)
+}
+
+/// `store`, given a grant for exactly `cmd`, and the authority context at its issue time.
+fn grant_into(
+    mut store: GrantStore,
+    cmd: &CommandEnvelope,
+    desktop: &Desktop,
+) -> (GrantStore, AuthorityContext) {
     let now = cmd.issued_at_ms;
     let ctx = AuthorityContext {
         tenant_id: cmd.tenant_id.clone(),
@@ -66,32 +78,53 @@ fn granted(cmd: &CommandEnvelope, desktop: &Desktop) -> (GrantStore, AuthorityCo
         target: desktop.resolve(&cmd.target_id),
         capability_enabled: true,
     };
-    let mut store = GrantStore::new();
     // Leases start at generation 0; advance to the fixture's generation first.
     while store.generation(&cmd.resource) < cmd.lease_generation {
         store.fence(&cmd.resource);
     }
-    store
-        .insert(
-            Grant {
-                grant_id: cmd.grant_id.clone(),
-                tenant_id: cmd.tenant_id.clone(),
-                principal_id: cmd.principal_id.clone(),
-                device_id: cmd.device_id.clone(),
-                agent_id: cmd.agent_id.clone(),
-                session_id: cmd.session_id.clone(),
-                mode: cmd.mode,
-                resource: cmd.resource.clone(),
-                actions: BTreeSet::from([ActionName::new(cmd.action.as_str()).unwrap()]),
-                issued_at_ms: now,
-                expires_at_ms: now + 600_000,
-                policy_epoch: cmd.policy_epoch,
-                lease_generation: cmd.lease_generation,
-            },
-            &ctx,
-        )
-        .unwrap();
+    insert_consented(
+        &mut store,
+        Grant {
+            grant_id: cmd.grant_id.clone(),
+            tenant_id: cmd.tenant_id.clone(),
+            principal_id: cmd.principal_id.clone(),
+            device_id: cmd.device_id.clone(),
+            agent_id: cmd.agent_id.clone(),
+            session_id: cmd.session_id.clone(),
+            mode: cmd.mode,
+            resource: cmd.resource.clone(),
+            actions: BTreeSet::from([ActionName::new(cmd.action.as_str()).unwrap()]),
+            issued_at_ms: now,
+            expires_at_ms: now + 600_000,
+            policy_epoch: cmd.policy_epoch,
+            lease_generation: cmd.lease_generation,
+        },
+        &ctx,
+    )
+    .unwrap();
     (store, ctx)
+}
+
+/// Inserts `grant` through a consent minted for exactly it on `store`'s consent window,
+/// which this takes.
+fn insert_consented(
+    store: &mut GrantStore,
+    grant: Grant,
+    ctx: &AuthorityContext,
+) -> Result<(), GrantError> {
+    let window = store
+        .consent_window()
+        .expect("the consent window is taken once");
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
+    };
+    let consent = store.mint_consent(&window, scope, ctx.now_ms).unwrap();
+    store.insert(grant, consent.as_str(), ctx)
 }
 
 /// Asks policy for `cmd` after admitting it, then runs it through the guarded path.
@@ -101,15 +134,31 @@ fn run(
     cmd: &CommandEnvelope,
     ctx: &AuthorityContext,
 ) -> Result<(), FailureCode> {
+    run_under(store, desktop, cmd, ctx, None)
+}
+
+/// [`run`] with `approval`. A command with one is high risk under strict governance, so it
+/// needs it; one without is low risk under adaptive governance, so it needs none.
+fn run_under(
+    store: &GrantStore,
+    desktop: &Desktop,
+    cmd: &CommandEnvelope,
+    ctx: &AuthorityContext,
+    approval: Option<&Approval>,
+) -> Result<(), FailureCode> {
+    let (mode, risk) = match approval {
+        Some(_) => (GovernanceMode::Strict, Risk::High),
+        None => (GovernanceMode::Adaptive, Risk::Low),
+    };
     let policy = Policy {
         epoch: cmd.policy_epoch,
         layers: vec![PolicyLayer {
-            mode: Some(GovernanceMode::Adaptive),
+            mode: Some(mode),
             ..Default::default()
         }],
     };
     let admission = store.admit(cmd).unwrap();
-    let pass = decide(
+    let pass = store.decide(
         &policy,
         &PolicyRequest {
             command_id: cmd.command_id.clone(),
@@ -118,16 +167,15 @@ fn run(
             device: cmd.device_id.clone(),
             resource: cmd.resource.clone(),
             action: cmd.action.clone(),
-            risk: Risk::Low,
+            risk,
             params_digest: params_digest(&cmd.args),
             within_session_grant: false,
         },
-        None,
-        &mut UsedApprovals::new(),
+        &admission,
+        approval,
         cmd.issued_at_ms,
-    )
-    .unwrap();
-    execute_guarded(store, admission, pass, desktop, cmd, ctx, |_| ())
+    )?;
+    execute_guarded(store, pass, desktop, cmd, ctx, |_| ())
 }
 
 #[test]
@@ -183,4 +231,62 @@ fn a_control_command_while_another_is_in_flight_is_busy() {
     assert!(code.is_retryable());
     drop(held);
     assert!(store.control_slot().begin(&cmd.command_id).is_ok());
+}
+
+#[test]
+fn an_approval_whose_use_cannot_be_recorded_is_refused_at_execute() {
+    let name = "refused.command.broker_state_unavailable.json";
+    let want = execute_refusal(name);
+    let expect: Value = serde_json::from_slice(&read(
+        "refused.command.broker_state_unavailable.expect.json",
+    ))
+    .unwrap();
+    assert_eq!(expect["given"]["used_approval_store"], "write_fails");
+    assert_ne!(expect["retryable"], true);
+    let cmd = parse_command(&read(name)).unwrap();
+    let carried = cmd.approval.as_ref().unwrap();
+    assert_eq!(expect["given"]["approval"], carried.approval_id.as_str());
+    let approval = Approval {
+        approver_id: PrincipalId::new(cmd.principal_id.as_str()).unwrap(),
+        approver_kind: ApproverKind::Human,
+        command_id: cmd.command_id.clone(),
+        step_up: false,
+        workspace: cmd.tenant_id.clone(),
+        agent: cmd.agent_id.clone(),
+        device: cmd.device_id.clone(),
+        resource: cmd.resource.clone(),
+        action: cmd.action.clone(),
+        params_digest: carried.params_digest.clone(),
+        policy_epoch: cmd.policy_epoch,
+        expires_at_ms: cmd.issued_at_ms + 60_000,
+    };
+
+    // A store first run long enough ago, then shut down cleanly: every approval that
+    // could have been used before its first, unclean, run has expired.
+    let journal = Arc::new(MemoryJournal::new());
+    let long_ago = cmd.issued_at_ms - MAX_GRANT_DURATION_MS;
+    let (mut first, _) = GrantStore::open(journal.clone(), long_ago).unwrap();
+    first.shutdown(long_ago).unwrap();
+    let (store, _) = GrantStore::open(journal.clone(), cmd.issued_at_ms).unwrap();
+    let screen = Desktop(Resolved::Screen);
+    let (store, ctx) = grant_into(store, &cmd, &screen);
+
+    journal.fail_writes(true);
+    let code = run_under(&store, &screen, &cmd, &ctx, Some(&approval)).unwrap_err();
+    assert_eq!(code, FailureCode::BrokerStateUnavailable);
+    assert_eq!(code.as_str(), want);
+    assert!(!code.is_retryable());
+
+    // The approval was not used: once the journal is whole again, it runs once.
+    journal.fail_writes(false);
+    let mut store = store;
+    store.compact(cmd.issued_at_ms).unwrap();
+    assert_eq!(
+        run_under(&store, &screen, &cmd, &ctx, Some(&approval)),
+        Ok(())
+    );
+    assert_eq!(
+        run_under(&store, &screen, &cmd, &ctx, Some(&approval)),
+        Err(FailureCode::ApprovalRequired)
+    );
 }

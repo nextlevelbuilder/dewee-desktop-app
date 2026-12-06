@@ -7,8 +7,8 @@ use crate::{
     FAKE_TYPE_CHUNK,
 };
 use dewee_device_broker::{
-    Approval, ApproverKind, AuthorityContext, GovernanceMode, Grant, GrantError, GrantStore,
-    LaneState, Policy, PolicyLayer, Resolved, Risk, TargetState, UsedApprovals,
+    Approval, ApproverKind, AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant,
+    GrantError, GrantStore, LaneState, Policy, PolicyLayer, Resolved, Risk, TargetState,
 };
 use dewee_device_protocol::{
     params_digest, Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode,
@@ -16,7 +16,6 @@ use dewee_device_protocol::{
     MAX_CAPTURE_IMAGE_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 const NOW: u64 = 5_000_000;
@@ -183,15 +182,34 @@ const ALL_OBSERVE: &[&str] = &[
     "observe.wait",
 ];
 
+/// Inserts `grant` through a consent minted for exactly it with `window`.
+fn insert_consented(
+    store: &mut GrantStore,
+    window: &ConsentWindow,
+    grant: Grant,
+    ctx: &AuthorityContext,
+) -> Result<(), GrantError> {
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
+    };
+    let consent = store.mint_consent(window, scope, ctx.now_ms).unwrap();
+    store.insert(grant, consent.as_str(), ctx)
+}
+
 struct Env {
     store: GrantStore,
     policy: Policy,
-    used: RefCell<UsedApprovals>,
 }
 
 impl Env {
     fn new() -> Self {
         let mut store = GrantStore::new();
+        let window = store.consent_window().unwrap();
         let ctx = context(NOW, true);
         for g in [
             grant("g-control", control(), ALL_CONTROL),
@@ -218,12 +236,11 @@ impl Env {
                 ],
             ),
         ] {
-            store.insert(g, &ctx).unwrap();
+            insert_consented(&mut store, &window, g, &ctx).unwrap();
         }
         Self {
             store,
             policy: session_policy(),
-            used: RefCell::new(UsedApprovals::new()),
         }
     }
 
@@ -248,7 +265,6 @@ impl Env {
         approval: Option<&Approval>,
     ) -> Result<ActionOutput, RunError> {
         let ctx = context(received.at_ms(), true);
-        let mut used = self.used.borrow_mut();
         s.run(Request {
             received,
             cmd,
@@ -256,7 +272,6 @@ impl Env {
             store: &self.store,
             policy,
             approval,
-            used: &mut used,
             gateway_risk: Risk::Low,
             within_session_grant: true,
         })
@@ -571,7 +586,6 @@ fn enablement_needs_all_three_conditions() {
         store: &env.store,
         policy: &env.policy,
         approval: None,
-        used: &mut UsedApprovals::new(),
         gateway_risk: Risk::Low,
         within_session_grant: true,
     });
@@ -704,7 +718,10 @@ fn an_action_outside_the_grant_is_refused() {
 fn clipboard_needs_a_grant_of_its_own() {
     let env = Env::new();
     let mut store = GrantStore::new();
-    let r = store.insert(
+    let window = store.consent_window().unwrap();
+    let r = insert_consented(
+        &mut store,
+        &window,
         grant("g-mixed", control(), &["clipboard.read", "pointer.click"]),
         &context(NOW, true),
     );
@@ -866,7 +883,6 @@ fn a_stop_prevents_the_effect_and_releases_held_input() {
         store: &env.store,
         policy: &env.policy,
         approval: None,
-        used: &mut UsedApprovals::new(),
         gateway_risk: Risk::Low,
         within_session_grant: true,
     });
@@ -1080,7 +1096,6 @@ fn the_target_is_resolved_by_the_provider_not_taken_from_the_context() {
         store: &env.store,
         policy: &env.policy,
         approval: None,
-        used: &mut UsedApprovals::new(),
         gateway_risk: Risk::Low,
         within_session_grant: true,
     });
@@ -1595,7 +1610,6 @@ fn the_session_takes_both_times_from_the_received_clock() {
                 store: &env.store,
                 policy: &env.policy,
                 approval: None,
-                used: &mut UsedApprovals::new(),
                 gateway_risk: Risk::Low,
                 within_session_grant: true,
             })
