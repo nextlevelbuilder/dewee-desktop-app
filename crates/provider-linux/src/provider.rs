@@ -126,11 +126,15 @@ impl<B: Backend> LinuxProvider<B> {
         progress.fail(reason)
     }
 
-    /// Before every event but a release: no authentication prompt is on screen, read now,
-    /// as one can appear in the middle of an action. On X11 this costs one round trip for
-    /// the client list and two per managed window, before every event.
-    fn no_prompt(&self) -> Result<(), ProviderError> {
-        if self.backend.permission_prompt_on_screen() {
+    /// Before every event but a release: the stop hotkey is still active (on Wayland the
+    /// person or the compositor can unbind it at any time), and no authentication prompt
+    /// is on screen, read now, as one can appear in the middle of an action. On X11 the
+    /// prompt costs one round trip for the client list and two per managed window, before
+    /// every event.
+    fn may_continue(&self) -> Result<(), ProviderError> {
+        if !self.backend.stop_hotkey_active() {
+            Err(ProviderError::UnsupportedEnvironment)
+        } else if self.backend.permission_prompt_on_screen() {
             Err(ProviderError::PermissionPrompt)
         } else {
             Ok(())
@@ -243,14 +247,15 @@ impl<B: Backend> LinuxProvider<B> {
             event,
             InputEvent::KeyUp { .. } | InputEvent::ButtonUp { .. }
         );
-        let verdict = if release { Ok(()) } else { self.no_prompt() }.and_then(|()| match check {
-            None => Ok(()),
-            Some(Check::Keys) => self.keys_ok(focus, &event),
-            Some(Check::Point(at)) => self.point_ok(focus, at),
-            Some(Check::KeysAndPoint(at)) => self
-                .keys_ok(focus, &event)
-                .and_then(|()| self.point_ok(focus, at)),
-        });
+        let verdict =
+            if release { Ok(()) } else { self.may_continue() }.and_then(|()| match check {
+                None => Ok(()),
+                Some(Check::Keys) => self.keys_ok(focus, &event),
+                Some(Check::Point(at)) => self.point_ok(focus, at),
+                Some(Check::KeysAndPoint(at)) => self
+                    .keys_ok(focus, &event)
+                    .and_then(|()| self.point_ok(focus, at)),
+            });
         if let Err(reason) = verdict {
             return Err(self.abort(progress, reason));
         }
@@ -315,6 +320,11 @@ impl<B: Backend> LinuxProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
+        // Every character is checked before any is typed: none is ever skipped.
+        let typable = |c: char| matches!(c, '\n' | '\r' | '\t') || keys::char_keysym(c).is_some();
+        if !text.chars().all(typable) {
+            return Err(self.abort(&progress, ProviderError::UnsupportedAction));
+        }
         // With Control, Meta, Alt, Super or Hyper held, typed characters would be
         // shortcuts: typing then is not supported.
         if self
@@ -413,7 +423,21 @@ impl<B: Backend> LinuxProvider<B> {
         focus: &FocusConstraint,
     ) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
-        // Both ends first: a drop on another app's window is input there.
+        let path: Vec<OsPoint> = (0..=DRAG_STEPS)
+            .map(|step| {
+                let t = f64::from(step) / f64::from(DRAG_STEPS);
+                OsPoint {
+                    x: from.x + (to.x - from.x) * t,
+                    y: from.y + (to.y - from.y) * t,
+                }
+            })
+            .collect();
+        // Before the button goes down: the pointer can reach both ends and every step in
+        // between (on Wayland, a step in a gap between shared screens cannot be sent), and
+        // the drop point is allowed, as a drop on another app's window is input there.
+        if !path.iter().all(|at| self.backend.reachable(*at)) {
+            return Err(self.abort(&progress, ProviderError::TargetGone));
+        }
         if let Err(reason) = self.point_ok(focus, to) {
             return Err(self.abort(&progress, reason));
         }
@@ -428,25 +452,27 @@ impl<B: Backend> LinuxProvider<B> {
             button: MouseButton::Left,
         };
         self.send(down, at_from, focus, &mut progress)?;
-        for step in 1..=DRAG_STEPS {
-            let t = f64::from(step) / f64::from(DRAG_STEPS);
-            let at = OsPoint {
-                x: from.x + (to.x - from.x) * t,
-                y: from.y + (to.y - from.y) * t,
-            };
+        for at in path.into_iter().skip(1) {
             self.backend.sleep_ms(DRAG_STEP_MS);
+            // After a stop, nothing but releases goes out: the button is let go where it is.
+            if self.interrupted() {
+                return Err(self.abort(&progress, ProviderError::TargetGone));
+            }
             // With the button held, the pointer is grabbed by the window the drag started
-            // in, so the steps between the ends go there; only a stop and a prompt are
-            // checked. A prompt ends the drag where it started, not under the prompt.
-            if let Err(reason) = self.no_prompt() {
+            // in, so the steps between the ends go there; only a stop, the hotkey and a
+            // prompt are checked. Any failure ends the drag where it started, not under a
+            // prompt or wherever the pointer was left.
+            if let Err(reason) = self.may_continue() {
                 return Err(self.drop_back(from, &progress, reason));
             }
-            self.send(InputEvent::PointerMove { at }, None, focus, &mut progress)?;
+            if self.backend.post(&InputEvent::PointerMove { at }).is_err() {
+                return Err(self.drop_back(from, &progress, ProviderError::FailedAfterStart));
+            }
         }
         let up = InputEvent::ButtonUp {
             button: MouseButton::Left,
         };
-        if let Err(reason) = self.no_prompt().and_then(|()| self.point_ok(focus, to)) {
+        if let Err(reason) = self.may_continue().and_then(|()| self.point_ok(focus, to)) {
             // Another window came under the drop point during the drag, or a prompt came
             // up.
             return Err(self.drop_back(from, &progress, reason));

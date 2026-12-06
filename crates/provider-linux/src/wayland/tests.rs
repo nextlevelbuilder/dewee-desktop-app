@@ -23,6 +23,8 @@ struct State {
     closed: Cell<bool>,
     unbound: Cell<bool>,
     locked: Cell<Option<bool>>,
+    /// Motions that succeed before one fails, once.
+    motions_before_failure: Cell<Option<usize>>,
 }
 
 /// A portal recording every call, shared with the test after the backend took it.
@@ -33,13 +35,21 @@ impl Portal for FakePortal {
     fn session_closed(&self) -> bool {
         self.0.closed.get()
     }
-    fn stop_hotkey_bound(&self) -> bool {
-        !self.0.unbound.get()
+    fn stop_hotkey_trigger(&self) -> Option<String> {
+        (!self.0.unbound.get()).then(|| "Ctrl+Alt+Super+.".into())
     }
     fn locked(&self) -> Option<bool> {
         self.0.locked.get()
     }
     fn pointer_motion_absolute(&self, node: u32, x: f64, y: f64) -> Result<(), PortalError> {
+        match self.0.motions_before_failure.get() {
+            Some(0) => {
+                self.0.motions_before_failure.set(None);
+                return Err(PortalError("motion refused".into()));
+            }
+            Some(n) => self.0.motions_before_failure.set(Some(n - 1)),
+            None => {}
+        }
         self.0.calls.borrow_mut().push(Call::Motion(node, x, y));
         Ok(())
     }
@@ -324,4 +334,100 @@ fn captures_are_not_served_yet() {
         p.perform(&capture, &[], &FocusConstraint::Device),
         Err(ProviderError::UnsupportedEnvironment)
     );
+}
+
+#[test]
+fn the_stop_hotkey_s_trigger_is_reported_and_input_stops_when_it_goes() {
+    let (mut p, state) = provider();
+    assert_eq!(
+        p.backend().stop_hotkey_trigger().as_deref(),
+        Some("Ctrl+Alt+Super+.")
+    );
+    assert_eq!(p.backend().hotkey_problem(), None);
+    p.perform(&type_text("a"), &[], &FocusConstraint::Device)
+        .unwrap();
+    calls(&state);
+    // Unbound between preflight and an event: that event and the rest are not sent.
+    state.unbound.set(true);
+    assert!(p.backend().hotkey_problem().is_some());
+    assert_eq!(
+        p.perform(&type_text("bc"), &[], &FocusConstraint::Device),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+    assert!(calls(&state).is_empty());
+}
+
+fn drag(from: OsPoint, to: OsPoint) -> (DesktopAction, [OsPoint; 2]) {
+    let capture = dewee_desktop_control::CaptureId::new("c").unwrap();
+    let origin = dewee_desktop_control::PixelPoint { x: 0, y: 0 };
+    (
+        DesktopAction::PointerDrag {
+            capture,
+            from: origin,
+            to: origin,
+        },
+        [from, to],
+    )
+}
+
+#[test]
+fn a_drag_is_refused_before_anything_is_sent_unless_every_step_is_on_a_shared_screen() {
+    let (mut p, state) = provider();
+    // From the left screen to the right one, which is shorter: the steps cross the gap
+    // below the right screen's bottom edge.
+    let (action, points) = drag(at(1900.0, 1070.0), at(1940.0, 1000.0));
+    assert_eq!(
+        p.perform(&action, &points, &FocusConstraint::Device),
+        Err(ProviderError::TargetGone)
+    );
+    // A drop point on no shared screen.
+    let (action, points) = drag(at(100.0, 100.0), at(5000.0, 100.0));
+    assert_eq!(
+        p.perform(&action, &points, &FocusConstraint::Device),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(calls(&state).is_empty());
+    // Across the shared edge, every step lies on a screen.
+    let (action, points) = drag(at(1900.0, 500.0), at(1940.0, 500.0));
+    p.perform(&action, &points, &FocusConstraint::Device)
+        .unwrap();
+    let sent = calls(&state);
+    assert_eq!(sent.first(), Some(&Call::Motion(41, 1900.0, 500.0)));
+    assert_eq!(sent.last(), Some(&Call::Button(0x110, false)));
+    assert_eq!(sent[sent.len() - 2], Call::Motion(42, 20.0, 500.0));
+}
+
+#[test]
+fn a_drag_step_that_fails_after_the_press_drops_back_where_it_started() {
+    let (mut p, state) = provider();
+    // The move to the start and two steps go out; the third step fails.
+    state.motions_before_failure.set(Some(3));
+    let (action, points) = drag(at(100.0, 100.0), at(200.0, 100.0));
+    assert_eq!(
+        p.perform(&action, &points, &FocusConstraint::Device),
+        Err(ProviderError::FailedAfterStart)
+    );
+    let sent = calls(&state);
+    assert_eq!(
+        sent,
+        [
+            Call::Motion(41, 100.0, 100.0),
+            Call::Button(0x110, true),
+            Call::Motion(41, 110.0, 100.0),
+            Call::Motion(41, 120.0, 100.0),
+            // Back to the start, and released there.
+            Call::Motion(41, 100.0, 100.0),
+            Call::Button(0x110, false),
+        ]
+    );
+}
+
+#[test]
+fn text_with_a_character_that_cannot_be_typed_is_refused_before_any_is_typed() {
+    let (mut p, state) = provider();
+    assert_eq!(
+        p.perform(&type_text("ab\u{7}c"), &[], &FocusConstraint::Device),
+        Err(ProviderError::UnsupportedAction)
+    );
+    assert!(calls(&state).is_empty());
 }

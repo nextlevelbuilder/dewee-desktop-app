@@ -1133,9 +1133,11 @@ mod linux {
         ));
         out.push((
             "stop hotkey bound",
-            match system.hotkey_problem() {
-                None => Outcome::Pass(format!("asked for {STOP_SHORTCUT_TRIGGER}")),
-                Some(p) => Outcome::Fail(p),
+            match (system.stop_hotkey_trigger(), system.hotkey_problem()) {
+                (Some(t), None) => Outcome::Pass(format!(
+                    "the compositor reports {t} (asked for {STOP_SHORTCUT_TRIGGER})"
+                )),
+                (_, p) => Outcome::Fail(p.unwrap_or_default()),
             },
         ));
         let first = system.streams()[0];
@@ -1169,6 +1171,38 @@ mod linux {
                 other => Outcome::Fail(format!("{other:?}")),
             },
         ));
+        // The compositor turns each keysym into key presses; whether every character comes
+        // out as sent, on every compositor and layout, is only seen on screen.
+        let sample = "Dewee aZ09 !@#$%^&*()_+ é ß € 日本";
+        println!(
+            "selftest: click into an empty text field now (within 10 s); the test then types:              {sample}"
+        );
+        std::thread::sleep(Duration::from_secs(10));
+        let typing = DesktopAction::TypeText {
+            text: sample.into(),
+        };
+        let typed = p
+            .preflight(&typing)
+            .and_then(|()| p.perform(&typing, &[], &FocusConstraint::Device));
+        out.push((
+            "type.text compared on screen",
+            match typed {
+                Ok(_) => {
+                    println!("selftest: does the field show exactly the text above? [y/N]");
+                    let mut line = String::new();
+                    match std::io::stdin().read_line(&mut line) {
+                        Ok(n) if n > 0 && line.trim().eq_ignore_ascii_case("y") => {
+                            Outcome::Pass("the person saw the text as sent".into())
+                        }
+                        Ok(n) if n > 0 => {
+                            Outcome::Fail("the person saw other text than was sent".into())
+                        }
+                        _ => Outcome::Skip(format!("no answer on stdin; compare by eye: {sample}")),
+                    }
+                }
+                Err(e) => Outcome::Fail(format!("{e:?}")),
+            },
+        ));
         let app = FocusConstraint::App(AppId::new("org.example.App").expect("app id"));
         let typed = p.perform(&DesktopAction::TypeText { text: "x".into() }, &[], &app);
         out.push((
@@ -1196,7 +1230,8 @@ mod linux {
             },
         ));
         if p.backend().hotkey_problem().is_none() {
-            println!("selftest: press the stop hotkey now (within 15 s)");
+            let trigger = p.backend().stop_hotkey_trigger().unwrap_or_default();
+            println!("selftest: press the stop hotkey ({trigger}) now (within 15 s)");
             let deadline = Instant::now() + Duration::from_secs(15);
             while Instant::now() < deadline && !pressed.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(50));

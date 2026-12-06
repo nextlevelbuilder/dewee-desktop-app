@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
+use zbus::message::Message;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::MatchRule;
 
@@ -86,9 +88,9 @@ pub struct DbusPortal {
     session: OwnedObjectPath,
     shortcuts_session: Option<OwnedObjectPath>,
     closed: Arc<AtomicBool>,
-    hotkey: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
+    hotkey: Arc<Mutex<HotkeyState>>,
     logind: Option<Proxy<'static>>,
+    _watcher: Watcher,
 }
 
 impl fmt::Debug for DbusPortal {
@@ -96,9 +98,22 @@ impl fmt::Debug for DbusPortal {
         f.debug_struct("DbusPortal")
             .field("session", &self.session.as_str())
             .field("closed", &self.closed.load(Ordering::SeqCst))
-            .field("hotkey", &self.hotkey.load(Ordering::SeqCst))
+            .field("hotkey", &lock(&self.hotkey).trigger)
             .finish_non_exhaustive()
     }
+}
+
+/// The stop hotkey as the portal last reported it.
+#[derive(Debug, Default)]
+struct HotkeyState {
+    /// Its trigger, while it is bound with one and its session is open.
+    trigger: Option<String>,
+    /// A signal set `trigger`: `BindShortcuts`' own answer is no newer then.
+    signalled: bool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Unique tokens for request and session handles.
@@ -204,24 +219,53 @@ fn streams(results: &Results) -> Vec<Stream> {
         .collect()
 }
 
-/// True when `BindShortcuts`' results hold the stop hotkey.
-fn binds_stop(results: &Results) -> bool {
-    results
-        .get("shortcuts")
-        .and_then(|v| v.try_clone().ok())
-        .and_then(|v| <Vec<(String, HashMap<String, OwnedValue>)>>::try_from(v).ok())
-        .is_some_and(|list| list.iter().any(|(id, _)| id == STOP_SHORTCUT_ID))
+/// Shortcuts as the portal lists them: each id with its properties.
+type Shortcuts = Vec<(String, HashMap<String, OwnedValue>)>;
+
+/// The stop hotkey's trigger in `list`, when it is there with a non-empty
+/// `trigger_description`: a shortcut with no trigger cannot be pressed.
+fn stop_trigger(list: &Shortcuts) -> Option<String> {
+    let (_, props) = list.iter().find(|(id, _)| id == STOP_SHORTCUT_ID)?;
+    let trigger = String::try_from(props.get("trigger_description")?.try_clone().ok()?).ok()?;
+    let trigger = trigger.trim();
+    (!trigger.is_empty()).then(|| trigger.to_owned())
+}
+
+/// The stop hotkey's trigger in `BindShortcuts`' results.
+fn bound_trigger(results: &Results) -> Option<String> {
+    let list = Shortcuts::try_from(results.get("shortcuts")?.try_clone().ok()?).ok()?;
+    stop_trigger(&list)
+}
+
+/// Closes the portal session at `path`; best effort.
+fn close_session(conn: &Connection, path: &OwnedObjectPath) {
+    if let Ok(p) = Proxy::new(conn, DESKTOP, path.as_str().to_owned(), SESSION) {
+        let _ = p.call_method("Close", &());
+    }
 }
 
 /// Starts a RemoteDesktop session with keyboard and pointer on the monitors the person
 /// picks, binds the stop hotkey, and returns the backend with the restore token to store.
 /// `restore` is a token from an earlier approval. `on_stop` is called, from a thread of
-/// its own, every time the stop hotkey is pressed.
+/// its own, every time the stop hotkey is pressed; presses that come while it runs count
+/// as one more press. On failure every connection opened is closed again.
 pub fn connect(
     restore: Option<RestoreToken>,
     on_stop: impl Fn() + Send + 'static,
 ) -> Result<(WaylandSystem<DbusPortal>, Option<RestoreToken>), ConnectError> {
     let conn = Connection::session().map_err(bus)?;
+    start(&conn, restore, on_stop).inspect_err(|_| {
+        // Ends any thread still waiting on an unanswered request.
+        let _ = conn.clone().close();
+    })
+}
+
+fn start(
+    conn: &Connection,
+    restore: Option<RestoreToken>,
+    on_stop: impl Fn() + Send + 'static,
+) -> Result<(WaylandSystem<DbusPortal>, Option<RestoreToken>), ConnectError> {
+    let conn = conn.clone();
     let remote = Proxy::new(&conn, DESKTOP, DESKTOP_PATH, REMOTE_DESKTOP).map_err(bus)?;
     let screen_cast = Proxy::new(&conn, DESKTOP, DESKTOP_PATH, SCREEN_CAST).map_err(bus)?;
 
@@ -235,9 +279,7 @@ pub fn connect(
     })?;
     let session = session_handle(&created)?;
     let close_on_error = |e: ConnectError| {
-        if let Ok(p) = Proxy::new(&conn, DESKTOP, session.as_str().to_owned(), SESSION) {
-            let _ = p.call_method("Close", &());
-        }
+        close_session(&conn, &session);
         e
     };
 
@@ -278,22 +320,46 @@ pub fn connect(
     let new_token = result::<String>(&started, "restore_token").map(RestoreToken::new);
 
     let closed = Arc::new(AtomicBool::new(false));
-    let hotkey = Arc::new(AtomicBool::new(false));
-    let quit = Arc::new(AtomicBool::new(false));
-    let shortcuts_session = bind_stop_hotkey(&conn).ok();
-    if shortcuts_session.is_some() {
-        hotkey.store(true, Ordering::SeqCst);
-    }
-    watch(
-        &conn,
-        session.clone(),
-        shortcuts_session.clone(),
-        Arc::clone(&closed),
-        Arc::clone(&hotkey),
-        Arc::clone(&quit),
-        on_stop,
-    )
-    .map_err(close_on_error)?;
+    let hotkey = Arc::new(Mutex::new(HotkeyState::default()));
+    let shortcuts = Proxy::new(&conn, DESKTOP, DESKTOP_PATH, GLOBAL_SHORTCUTS).ok();
+    let shortcuts_session = shortcuts
+        .as_ref()
+        .and_then(|proxy| create_shortcuts_session(&conn, proxy).ok());
+    // Watched before binding, so no change to the binding can be missed.
+    let watcher = Connection::session()
+        .map_err(bus)
+        .and_then(|watch_conn| {
+            watch(
+                watch_conn,
+                session.clone(),
+                shortcuts_session.clone(),
+                Arc::clone(&closed),
+                Arc::clone(&hotkey),
+                on_stop,
+            )
+        })
+        .map_err(|e| {
+            if let Some(s) = &shortcuts_session {
+                close_session(&conn, s);
+            }
+            close_on_error(e)
+        })?;
+    let shortcuts_session = match (&shortcuts, shortcuts_session) {
+        (Some(proxy), Some(s)) => match bind_stop_hotkey(&conn, proxy, &s) {
+            Some(trigger) => {
+                let mut state = lock(&hotkey);
+                if !state.signalled {
+                    state.trigger = Some(trigger);
+                }
+                Some(s)
+            }
+            None => {
+                close_session(&conn, &s);
+                None
+            }
+        },
+        _ => None,
+    };
 
     // Read anew on every call: a cached property would only follow `PropertiesChanged`,
     // which logind sends from the session's own path, not from `auto`.
@@ -316,16 +382,17 @@ pub fn connect(
         shortcuts_session,
         closed,
         hotkey,
-        quit,
         logind,
+        _watcher: watcher,
     };
     Ok((WaylandSystem::new(portal, shared, granted), new_token))
 }
 
-/// Creates a GlobalShortcuts session and binds the stop hotkey in it. `Err` when the
-/// portal has no GlobalShortcuts, or the binding did not come back.
-fn bind_stop_hotkey(conn: &Connection) -> Result<OwnedObjectPath, ConnectError> {
-    let shortcuts = Proxy::new(conn, DESKTOP, DESKTOP_PATH, GLOBAL_SHORTCUTS).map_err(bus)?;
+/// Creates a GlobalShortcuts session; `Err` when the portal has no GlobalShortcuts.
+fn create_shortcuts_session(
+    conn: &Connection,
+    shortcuts: &Proxy<'_>,
+) -> Result<OwnedObjectPath, ConnectError> {
     let created = request(conn, REQUEST_TIMEOUT, |handle| {
         let session_token = token("shortcuts");
         let options: HashMap<&str, Value<'_>> = HashMap::from([
@@ -334,7 +401,16 @@ fn bind_stop_hotkey(conn: &Connection) -> Result<OwnedObjectPath, ConnectError> 
         ]);
         shortcuts.call("CreateSession", &(options,))
     })?;
-    let session = session_handle(&created)?;
+    session_handle(&created)
+}
+
+/// Binds the stop hotkey in the GlobalShortcuts `session`; its trigger, or `None` when it
+/// was not bound or has no trigger.
+fn bind_stop_hotkey(
+    conn: &Connection,
+    shortcuts: &Proxy<'_>,
+    session: &OwnedObjectPath,
+) -> Option<String> {
     let bound = request(conn, DIALOG_TIMEOUT, |handle| {
         let props: HashMap<&str, Value<'_>> = HashMap::from([
             (
@@ -346,83 +422,130 @@ fn bind_stop_hotkey(conn: &Connection) -> Result<OwnedObjectPath, ConnectError> 
         let list = vec![(STOP_SHORTCUT_ID, props)];
         let options: HashMap<&str, Value<'_>> =
             HashMap::from([("handle_token", Value::from(handle))]);
-        shortcuts.call("BindShortcuts", &(&session, list, "", options))
+        shortcuts.call("BindShortcuts", &(session, list, "", options))
     });
-    let ours = bound.as_ref().is_ok_and(binds_stop);
-    if ours {
-        Ok(session)
-    } else {
-        if let Ok(p) = Proxy::new(conn, DESKTOP, session.as_str().to_owned(), SESSION) {
-            let _ = p.call_method("Close", &());
+    bound.ok().as_ref().and_then(bound_trigger)
+}
+
+/// A portal signal the backend acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Signal {
+    /// The stop hotkey was pressed.
+    Stop,
+    /// The RemoteDesktop session was closed.
+    SessionClosed,
+    /// The stop hotkey's trigger is now this, or it has none.
+    Hotkey(Option<String>),
+}
+
+/// What `message` means for the sessions, if anything.
+fn signal(
+    message: &Message,
+    session: &OwnedObjectPath,
+    shortcuts_session: Option<&OwnedObjectPath>,
+) -> Option<Signal> {
+    let header = message.header();
+    let path = header.path().map(ObjectPath::as_str);
+    let member = header.member().map(|m| m.as_str());
+    let interface = header.interface().map(|i| i.as_str());
+    let shortcuts_session = shortcuts_session.map(|s| s.as_str());
+    let ours = |s: &OwnedObjectPath| Some(s.as_str()) == shortcuts_session;
+    match (interface?, member?) {
+        (GLOBAL_SHORTCUTS, "Activated") => {
+            let (s, id, _, _) = message
+                .body()
+                .deserialize::<(OwnedObjectPath, String, u64, Results)>()
+                .ok()?;
+            (ours(&s) && id == STOP_SHORTCUT_ID).then_some(Signal::Stop)
         }
-        Err(bound
-            .err()
-            .unwrap_or_else(|| ConnectError::Portal("the stop hotkey was not bound".into())))
+        (GLOBAL_SHORTCUTS, "ShortcutsChanged") => {
+            let (s, list) = message
+                .body()
+                .deserialize::<(OwnedObjectPath, Shortcuts)>()
+                .ok()?;
+            ours(&s).then(|| Signal::Hotkey(stop_trigger(&list)))
+        }
+        (SESSION, "Closed") if path == Some(session.as_str()) => Some(Signal::SessionClosed),
+        (SESSION, "Closed") if path.is_some() && path == shortcuts_session => {
+            Some(Signal::Hotkey(None))
+        }
+        _ => None,
     }
 }
 
-/// Watches the portal's signals on a thread of its own: the stop hotkey's `Activated`,
-/// and `Closed` for either session. It ends once both sessions are closed after `quit`.
+/// Reads the portal's signals on a bus connection of its own, on one thread, and runs the
+/// stop callback on another, so a slow callback never holds the signals up. Dropping it
+/// closes its connection, which ends the reading thread, and waits for that thread.
+struct Watcher {
+    conn: Connection,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.conn.clone().close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Starts watching, on `conn`, the stop hotkey's `Activated` and `ShortcutsChanged` and
+/// `Closed` for either session. Once the connection ends, the session counts as closed
+/// and the hotkey as unbound: nothing more can be seen, so nothing more may be sent.
 fn watch(
-    conn: &Connection,
+    conn: Connection,
     session: OwnedObjectPath,
     shortcuts_session: Option<OwnedObjectPath>,
     closed: Arc<AtomicBool>,
-    hotkey: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
+    hotkey: Arc<Mutex<HotkeyState>>,
     on_stop: impl Fn() + Send + 'static,
-) -> Result<(), ConnectError> {
+) -> Result<Watcher, ConnectError> {
     let rule = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender(DESKTOP)
         .map_err(bus)?
         .build();
-    let messages = MessageIterator::for_match_rule(rule, conn, Some(64)).map_err(bus)?;
+    let messages = MessageIterator::for_match_rule(rule, &conn, Some(64)).map_err(bus)?;
+    let spawn_error = |e: std::io::Error| ConnectError::Portal(e.to_string());
+    // At most one press waits while the callback runs: more presses are the same stop.
+    let (press, presses) = mpsc::sync_channel::<()>(1);
     std::thread::Builder::new()
+        .name("dewee-stop-hotkey".into())
+        .spawn(move || {
+            for () in presses {
+                on_stop();
+            }
+        })
+        .map_err(spawn_error)?;
+    let thread = std::thread::Builder::new()
         .name("dewee-portal-signals".into())
         .spawn(move || {
             for message in messages {
                 let Ok(message) = message else {
                     break;
                 };
-                let header = message.header();
-                let path = header.path().map(ObjectPath::as_str);
-                let member = header.member().map(|m| m.as_str());
-                let interface = header.interface().map(|i| i.as_str());
-                match (interface, member) {
-                    (Some(GLOBAL_SHORTCUTS), Some("Activated")) => {
-                        let fired = message
-                            .body()
-                            .deserialize::<(OwnedObjectPath, String, u64, Results)>()
-                            .is_ok_and(|(s, id, _, _)| {
-                                Some(&s) == shortcuts_session.as_ref() && id == STOP_SHORTCUT_ID
-                            });
-                        if fired {
-                            on_stop();
-                        }
+                match signal(&message, &session, shortcuts_session.as_ref()) {
+                    Some(Signal::Stop) => {
+                        let _ = press.try_send(());
                     }
-                    (Some(SESSION), Some("Closed")) => {
-                        if path == Some(session.as_str()) {
-                            closed.store(true, Ordering::SeqCst);
-                        }
-                        if path.is_some() && path == shortcuts_session.as_ref().map(|s| s.as_str())
-                        {
-                            hotkey.store(false, Ordering::SeqCst);
-                        }
+                    Some(Signal::SessionClosed) => closed.store(true, Ordering::SeqCst),
+                    Some(Signal::Hotkey(trigger)) => {
+                        let mut state = lock(&hotkey);
+                        state.trigger = trigger;
+                        state.signalled = true;
                     }
-                    _ => {}
-                }
-                let done = closed.load(Ordering::SeqCst) && !hotkey.load(Ordering::SeqCst);
-                if quit.load(Ordering::SeqCst) && done {
-                    break;
+                    None => {}
                 }
             }
-            // The stream ended: nothing more can be seen, so nothing more may be sent.
             closed.store(true, Ordering::SeqCst);
-            hotkey.store(false, Ordering::SeqCst);
+            lock(&hotkey).trigger = None;
         })
-        .map(|_| ())
-        .map_err(|e| ConnectError::Portal(e.to_string()))
+        .map_err(spawn_error)?;
+    Ok(Watcher {
+        conn,
+        thread: Some(thread),
+    })
 }
 
 impl DbusPortal {
@@ -443,21 +566,17 @@ impl DbusPortal {
     fn options() -> HashMap<&'static str, Value<'static>> {
         HashMap::new()
     }
-
-    fn close(&self, path: &OwnedObjectPath) {
-        if let Ok(p) = Proxy::new(&self.conn, DESKTOP, path.as_str().to_owned(), SESSION) {
-            let _ = p.call_method("Close", &());
-        }
-    }
 }
 
 impl Drop for DbusPortal {
+    /// Closes both sessions and the connection; the watcher then closes its own
+    /// connection and ends.
     fn drop(&mut self) {
-        self.quit.store(true, Ordering::SeqCst);
         if let Some(s) = &self.shortcuts_session {
-            self.close(s);
+            close_session(&self.conn, s);
         }
-        self.close(&self.session);
+        close_session(&self.conn, &self.session);
+        let _ = self.conn.clone().close();
     }
 }
 
@@ -466,8 +585,8 @@ impl Portal for DbusPortal {
         self.closed.load(Ordering::SeqCst)
     }
 
-    fn stop_hotkey_bound(&self) -> bool {
-        self.hotkey.load(Ordering::SeqCst)
+    fn stop_hotkey_trigger(&self) -> Option<String> {
+        lock(&self.hotkey).trigger.clone()
     }
 
     fn locked(&self) -> Option<bool> {
@@ -578,21 +697,170 @@ mod tests {
         assert!(session_handle(&bad).is_err());
     }
 
+    fn shortcut(
+        id: &'static str,
+        trigger: Option<&'static str>,
+    ) -> (&'static str, HashMap<&'static str, Value<'static>>) {
+        let mut props = HashMap::from([("description", Value::from("d"))]);
+        if let Some(t) = trigger {
+            props.insert("trigger_description", Value::from(t));
+        }
+        (id, props)
+    }
+
     #[test]
-    fn the_stop_hotkey_counts_as_bound_only_when_the_portal_returns_it() {
-        let shortcut = |id: &'static str| {
-            let props: HashMap<&str, Value<'_>> =
-                HashMap::from([("trigger_description", Value::from("Ctrl+Alt+Super+."))]);
-            (id, props)
-        };
-        let with = |ids: Vec<&'static str>| -> Results {
-            let list: Vec<_> = ids.into_iter().map(shortcut).collect();
+    fn the_stop_hotkey_counts_as_bound_only_with_a_trigger() {
+        let with = |list: Vec<(&'static str, HashMap<&'static str, Value<'static>>)>| -> Results {
             HashMap::from([("shortcuts".to_owned(), owned(Value::from(list)))])
         };
-        assert!(binds_stop(&with(vec!["other", STOP_SHORTCUT_ID])));
-        assert!(!binds_stop(&with(vec!["other"])));
-        assert!(!binds_stop(&with(Vec::new())));
-        assert!(!binds_stop(&HashMap::new()));
+        let trigger = Some("Ctrl+Alt+Super+.");
+        assert_eq!(
+            bound_trigger(&with(vec![
+                shortcut("other", trigger),
+                shortcut(STOP_SHORTCUT_ID, trigger)
+            ]))
+            .as_deref(),
+            trigger
+        );
+        // Bound with no trigger, or an empty one: it cannot be pressed.
+        assert_eq!(
+            bound_trigger(&with(vec![shortcut(STOP_SHORTCUT_ID, None)])),
+            None
+        );
+        assert_eq!(
+            bound_trigger(&with(vec![shortcut(STOP_SHORTCUT_ID, Some(" "))])),
+            None
+        );
+        assert_eq!(bound_trigger(&with(vec![shortcut("other", trigger)])), None);
+        assert_eq!(bound_trigger(&with(Vec::new())), None);
+        assert_eq!(bound_trigger(&HashMap::new()), None);
+    }
+
+    const REMOTE: &str = "/org/freedesktop/portal/desktop/session/1_7/dewee_session_1_0";
+    const KEYS: &str = "/org/freedesktop/portal/desktop/session/1_7/dewee_shortcuts_1_1";
+
+    fn path(p: &str) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(p).unwrap()
+    }
+
+    fn activated(session: &str, id: &str) -> Message {
+        Message::signal(DESKTOP_PATH, GLOBAL_SHORTCUTS, "Activated")
+            .unwrap()
+            .build(&(path(session), id, 7u64, HashMap::<&str, Value<'_>>::new()))
+            .unwrap()
+    }
+
+    fn changed(session: &str, trigger: Option<&'static str>) -> Message {
+        Message::signal(DESKTOP_PATH, GLOBAL_SHORTCUTS, "ShortcutsChanged")
+            .unwrap()
+            .build(&(path(session), vec![shortcut(STOP_SHORTCUT_ID, trigger)]))
+            .unwrap()
+    }
+
+    fn closed(session: &str) -> Message {
+        Message::signal(session, SESSION, "Closed")
+            .unwrap()
+            .build(&(HashMap::<&str, Value<'_>>::new(),))
+            .unwrap()
+    }
+
+    #[test]
+    fn portal_signals_are_read_for_the_backend_s_own_sessions_only() {
+        let (remote, keys) = (path(REMOTE), path(KEYS));
+        let read = |m: Message| signal(&m, &remote, Some(&keys));
+        assert_eq!(read(activated(KEYS, STOP_SHORTCUT_ID)), Some(Signal::Stop));
+        assert_eq!(read(activated(KEYS, "other")), None);
+        assert_eq!(read(activated(REMOTE, STOP_SHORTCUT_ID)), None);
+        assert_eq!(
+            read(changed(KEYS, Some("Super+Escape"))),
+            Some(Signal::Hotkey(Some("Super+Escape".into())))
+        );
+        assert_eq!(read(changed(KEYS, Some(""))), Some(Signal::Hotkey(None)));
+        assert_eq!(read(changed(KEYS, None)), Some(Signal::Hotkey(None)));
+        assert_eq!(read(changed(REMOTE, Some("Super+Escape"))), None);
+        assert_eq!(read(closed(REMOTE)), Some(Signal::SessionClosed));
+        assert_eq!(read(closed(KEYS)), Some(Signal::Hotkey(None)));
+        assert_eq!(
+            read(closed("/org/freedesktop/portal/desktop/session/1_7/x")),
+            None
+        );
+        // Without a hotkey session, no hotkey signal is anyone's.
+        assert_eq!(
+            signal(&activated(KEYS, STOP_SHORTCUT_ID), &remote, None),
+            None
+        );
+    }
+
+    /// The threads of this process whose name starts with `prefix`.
+    fn threads(prefix: &str) -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok())
+            .filter(|name| name.starts_with(prefix))
+            .count()
+    }
+
+    fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Plays the portal on a private session bus: run it with
+    /// `dbus-run-session -- cargo test -p dewee-provider-linux --lib -- --ignored`.
+    #[test]
+    #[ignore = "needs a private session bus: run under dbus-run-session"]
+    fn the_watcher_follows_the_portal_and_leaves_nothing_behind_when_dropped() {
+        let portal = Connection::session().unwrap();
+        // Fails on a desktop session, where the real portal owns the name.
+        portal.request_name(DESKTOP).unwrap();
+        let dbus = zbus::blocking::fdo::DBusProxy::new(&portal).unwrap();
+        let emit = |m: Message| portal.send(&m).unwrap();
+        let before = (threads("dewee-"), threads("zbus"));
+        for _ in 0..20 {
+            let closed_flag = Arc::new(AtomicBool::new(false));
+            let hotkey = Arc::new(Mutex::new(HotkeyState::default()));
+            let (tx, rx) = mpsc::channel();
+            let watcher = watch(
+                Connection::session().unwrap(),
+                path(REMOTE),
+                Some(path(KEYS)),
+                Arc::clone(&closed_flag),
+                Arc::clone(&hotkey),
+                move || {
+                    let _ = tx.send(());
+                },
+            )
+            .unwrap();
+            let name = watcher.conn.unique_name().unwrap().to_owned();
+            emit(changed(KEYS, Some("Super+Escape")));
+            eventually("the trigger is read", || {
+                lock(&hotkey).trigger.as_deref() == Some("Super+Escape")
+            });
+            emit(activated(KEYS, STOP_SHORTCUT_ID));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            emit(changed(KEYS, None));
+            eventually("the lost trigger is seen", || {
+                lock(&hotkey).trigger.is_none()
+            });
+            emit(closed(REMOTE));
+            eventually("the closed session is seen", || {
+                closed_flag.load(Ordering::SeqCst)
+            });
+            let (dropped, done) = mpsc::channel();
+            std::thread::spawn(move || {
+                drop(watcher);
+                let _ = dropped.send(());
+            });
+            done.recv_timeout(Duration::from_secs(5))
+                .expect("dropping the watcher ends its thread");
+            assert!(!dbus.name_has_owner(name.as_ref().into()).unwrap());
+        }
+        eventually("every thread ended", || {
+            (threads("dewee-"), threads("zbus")) == before
+        });
     }
 
     #[test]

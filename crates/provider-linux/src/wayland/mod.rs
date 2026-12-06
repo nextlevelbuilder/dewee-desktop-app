@@ -110,9 +110,9 @@ pub trait Portal {
     /// The RemoteDesktop session was closed, by the person or the compositor: no more
     /// input can be sent, and none may be.
     fn session_closed(&self) -> bool;
-    /// The stop hotkey is bound through the GlobalShortcuts portal and its session is
-    /// open.
-    fn stop_hotkey_bound(&self) -> bool;
+    /// The stop hotkey's trigger as the compositor reports it, while it is bound through
+    /// the GlobalShortcuts portal with a non-empty trigger and its session is open.
+    fn stop_hotkey_trigger(&self) -> Option<String>;
     /// logind's `LockedHint` for this session, `None` when it cannot be read.
     fn locked(&self) -> Option<bool>;
     /// `NotifyPointerMotionAbsolute` on stream `node`, at `(x, y)` within it.
@@ -171,8 +171,16 @@ impl<P: Portal> WaylandSystem<P> {
 
     /// Why the stop hotkey is not active, or `None` when it is.
     pub fn hotkey_problem(&self) -> Option<String> {
-        (!self.portal.stop_hotkey_bound())
-            .then(|| "the stop hotkey is not bound through the GlobalShortcuts portal".into())
+        self.stop_hotkey_trigger().is_none().then(|| {
+            "the stop hotkey is not bound through the GlobalShortcuts portal with a trigger".into()
+        })
+    }
+
+    /// The stop hotkey's trigger as the compositor reports it (the person may have picked
+    /// another than the one asked for), for the host to show; `None` while it is not
+    /// active. It can change or go away at any time.
+    pub fn stop_hotkey_trigger(&self) -> Option<String> {
+        self.portal.stop_hotkey_trigger()
     }
 
     fn keysym(&mut self, key: Keysym, pressed: bool) -> Result<(), ProviderError> {
@@ -222,7 +230,7 @@ impl<P: Portal> Backend for WaylandSystem<P> {
     }
 
     fn stop_hotkey_active(&self) -> bool {
-        self.portal.stop_hotkey_bound()
+        self.stop_hotkey_trigger().is_some()
     }
 
     fn takeover_support(&self) -> TakeoverSupport {
@@ -269,6 +277,8 @@ impl<P: Portal> Backend for WaylandSystem<P> {
                 Some(DisplayInfo {
                     id: DisplayId::new(s.node.to_string()).ok()?,
                     bounds: s.bounds(),
+                    // TODO(wayland-capture): the portal gives no scale; set it from the
+                    // ratio of a captured frame's pixels to the stream's logical size.
                     scale_factor: 1.0,
                     primary: i == 0,
                 })
@@ -278,6 +288,10 @@ impl<P: Portal> Backend for WaylandSystem<P> {
 
     fn windows(&self) -> Vec<WindowInfo> {
         Vec::new()
+    }
+
+    fn reachable(&self, at: OsPoint) -> bool {
+        self.streams.iter().any(|s| s.local(at).is_some())
     }
 
     fn window_at(&self, _at: OsPoint) -> Hit {

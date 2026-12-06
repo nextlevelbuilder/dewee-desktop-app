@@ -13,8 +13,10 @@
 //!   screens they shared ([`wayland`]), and listing or focusing windows and apps is
 //!   `unsupported_environment`. Captures are not served there yet.
 //! - Input needs the stop hotkey (Ctrl+Alt+Super+Period; on Wayland bound through the
-//!   GlobalShortcuts portal): without it every input action is refused as
-//!   `unsupported_environment`; capture and observing still work.
+//!   GlobalShortcuts portal, and active there only while the compositor reports a
+//!   trigger for it): without it every input action is refused as
+//!   `unsupported_environment`, checked before every event; capture and observing still
+//!   work.
 
 mod backend;
 mod ids;
