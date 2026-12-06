@@ -121,11 +121,10 @@ fn open_capture(screen_cast: &Proxy<'_>, session: &OwnedObjectPath, shared: &[St
         super::pipewire::Remote::Portal(fd.into()),
         nodes.clone(),
     )?;
-    // Each stream's first frame, so the displays' scale is known before they are first
-    // listed and stays the same after; a stream with none yet is read later.
-    for node in nodes {
-        let _ = capturer.frame(node, None);
-    }
+    // Each stream's first frame, all within one deadline, so the displays' scale is known
+    // before they are first listed and stays the same after; a stream with none yet is
+    // read later.
+    capturer.wait_first(&nodes);
     Ok(capturer)
 }
 
@@ -671,7 +670,11 @@ impl Portal for DbusPortal {
     }
 
     #[cfg(feature = "wayland-capture")]
-    fn frame(&self, node: u32, newer: Option<NewerThan>) -> Result<RawFrame, PortalError> {
+    fn frame(
+        &self,
+        node: u32,
+        newer: Option<NewerThan>,
+    ) -> Result<std::sync::Arc<RawFrame>, PortalError> {
         let capturer = self.capture.as_ref().map_err(|e| PortalError(e.clone()))?;
         capturer.frame(node, newer).map_err(PortalError)
     }
@@ -687,7 +690,11 @@ impl Portal for DbusPortal {
     }
 
     #[cfg(not(feature = "wayland-capture"))]
-    fn frame(&self, _node: u32, _newer: Option<NewerThan>) -> Result<RawFrame, PortalError> {
+    fn frame(
+        &self,
+        _node: u32,
+        _newer: Option<NewerThan>,
+    ) -> Result<std::sync::Arc<RawFrame>, PortalError> {
         Err(PortalError(
             "built without the wayland-capture feature".into(),
         ))

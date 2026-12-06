@@ -19,6 +19,7 @@ png = "0.17"
 x11rb = { version = "0.13", default-features = false, features = ["randr", "shape", "xinput", "xtest", "res", "screensaver"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 serde = { workspace = true }
+rustix = { version = "1", features = ["net"] }
 pipewire = { version = "0.10", optional = true }
 
 [features]
@@ -29,6 +30,7 @@ wayland-capture = ["dep:pipewire"]
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -162,7 +162,11 @@ pub trait Portal {
     fn can_capture(&self) -> bool;
     /// The latest frame of stream `node`, waiting a short while for the first one, and
     /// with `newer`, until `newer.until` for one numbered above `newer.seq`.
-    fn frame(&self, node: u32, newer: Option<NewerThan>) -> Result<RawFrame, PortalError>;
+    fn frame(
+        &self,
+        node: u32,
+        newer: Option<NewerThan>,
+    ) -> Result<std::sync::Arc<RawFrame>, PortalError>;
     /// The number of stream `node`'s latest frame, counting from 1; 0 before the first.
     fn frame_seq(&self, node: u32) -> u64;
     /// The pixel size of the latest frame of stream `node`, without waiting.
@@ -280,12 +284,17 @@ impl<P: Portal> WaylandSystem<P> {
         image
             .put_packed(0, f.height, f.stride, &f.data, f.layout)
             .ok_or(ProviderError::TargetGone)?;
+        if f.width == 0 || f.height == 0 || s.size.0 <= 0 || s.size.1 <= 0 {
+            return Err(ProviderError::TargetGone);
+        }
+        // The area in the frame's pixels: scaled as real numbers, then the top left corner
+        // rounded down and the bottom right one up, so every pixel the area touches is in.
         let kx = f64::from(f.width) / f64::from(s.size.0);
         let ky = f64::from(f.height) / f64::from(s.size.1);
-        let px = |v: i64, k: f64| (v as f64 * k).round() as i64;
-        let (x0, y0) = (px(area.x, kx), px(area.y, ky));
-        let x1 = px(area.x + i64::from(area.width), kx);
-        let y1 = px(area.y + i64::from(area.height), ky);
+        let x0 = (area.x as f64 * kx).floor() as i64;
+        let y0 = (area.y as f64 * ky).floor() as i64;
+        let x1 = ((area.x + i64::from(area.width)) as f64 * kx).ceil() as i64;
+        let y1 = ((area.y + i64::from(area.height)) as f64 * ky).ceil() as i64;
         Ok(image.crop(x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32))
     }
 

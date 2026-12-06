@@ -447,8 +447,10 @@ dependencies = [
  "jpeg-encoder",
  "pipewire",
  "png",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "x11rb",
  "zbus",
 ]

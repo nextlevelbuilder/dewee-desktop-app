@@ -80,13 +80,17 @@ impl Portal for FakePortal {
     fn can_capture(&self) -> bool {
         self.0.frames.borrow().is_some()
     }
-    fn frame(&self, node: u32, newer: Option<NewerThan>) -> Result<RawFrame, PortalError> {
+    fn frame(
+        &self,
+        node: u32,
+        newer: Option<NewerThan>,
+    ) -> Result<std::sync::Arc<RawFrame>, PortalError> {
         self.0.frames_asked.borrow_mut().push((node, newer));
         self.0
             .frames
             .borrow()
             .as_ref()
-            .and_then(|f| f.get(&node).cloned())
+            .and_then(|f| f.get(&node).cloned().map(std::sync::Arc::new))
             .ok_or_else(|| PortalError("no frame".into()))
     }
     fn frame_seq(&self, node: u32) -> u64 {
@@ -666,5 +670,34 @@ fn a_capture_after_input_asks_for_a_frame_newer_than_the_input_for_a_short_while
     for (_, newer) in asked {
         let until = newer.unwrap().until;
         assert!(until >= before + SETTLE_AFTER_INPUT && until <= after + SETTLE_AFTER_INPUT);
+    }
+}
+
+#[test]
+fn an_area_covers_every_frame_pixel_it_touches_at_fractional_and_double_scale() {
+    let stream = Stream {
+        node: 7,
+        position: (0, 0),
+        size: (4, 2),
+    };
+    let area = Bounds {
+        x: 1,
+        y: 1,
+        width: 1,
+        height: 1,
+    };
+    // At 1.5 the point at (1, 1) spans frame pixels 1.5 to 3.0: pixels 1 and 2 each way.
+    // At 2.0 it spans pixels 2 and 3.
+    for (frame_size, corner, size) in [((6, 3), 1, 2), ((8, 4), 2, 2)] {
+        let (w, state) = screens();
+        state
+            .frames
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .insert(7, frame(7, frame_size.0, frame_size.1));
+        let rgb = w.read(&stream, area).unwrap();
+        assert_eq!((rgb.width, rgb.height), (size, size), "{frame_size:?}");
+        assert_eq!(rgb.data[..3], colour(corner, corner, 7), "{frame_size:?}");
     }
 }
