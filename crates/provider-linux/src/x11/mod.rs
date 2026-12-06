@@ -312,11 +312,7 @@ impl Backend for X11System {
     }
 
     fn reachable(&self, at: OsPoint) -> bool {
-        let root = &self.conn.conn.setup().roots[self.conn.screen];
-        at.x >= 0.0
-            && at.y >= 0.0
-            && at.x < f64::from(root.width_in_pixels)
-            && at.y < f64::from(root.height_in_pixels)
+        dewee_provider_shared::on_a_display(&self.conn.displays(), at)
     }
 
     fn window_at(&self, at: OsPoint) -> Hit {

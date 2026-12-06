@@ -11,7 +11,9 @@ use dewee_desktop_control::{
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 pub use dewee_provider_shared::{app_id, is_unbundled, unbundled_app_id};
-use dewee_provider_shared::{cursor_pixel, hit_allowed, keys_allowed, plan_capture, topmost_at};
+use dewee_provider_shared::{
+    cursor_pixel, hit_allowed, keys_allowed, plan_capture, topmost_at, Drag,
+};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -20,8 +22,6 @@ use std::sync::Arc;
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "macos-native";
 
-/// Steps of a drag between its two ends.
-const DRAG_STEPS: u32 = 10;
 /// Pause between two steps of a drag, so apps see a movement.
 const DRAG_STEP_MS: u64 = 8;
 /// Longest single sleep of `observe.wait`, so a stop ends it early.
@@ -152,17 +152,21 @@ impl<B: Backend> MacProvider<B> {
         at: OsPoint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
-        let allowed = match focus {
+        if (progress.started && self.interrupted()) || !self.point_allowed(focus, at) {
+            return Err(self.abort(progress));
+        }
+        Ok(())
+    }
+
+    /// The topmost window under `at`, across every layer, is allowed.
+    fn point_allowed(&self, focus: &FocusConstraint, at: OsPoint) -> bool {
+        match focus {
             FocusConstraint::Device => true,
             _ => self
                 .backend
                 .window_stack()
                 .is_some_and(|stack| hit_allowed(focus, topmost_at(&stack, at))),
-        };
-        if (progress.started && self.interrupted()) || !allowed {
-            return Err(self.abort(progress));
         }
-        Ok(())
     }
 
     /// Posts one event and tracks what it holds. A failure after any input was sent is an
@@ -326,38 +330,16 @@ impl<B: Backend> MacProvider<B> {
         to: OsPoint,
         focus: &FocusConstraint,
     ) -> Result<(), ProviderError> {
-        let mut progress = self.start(focus)?;
-        // Both ends first: a drop on another app's window is input there.
-        self.guard_point(focus, from, &progress)?;
-        self.guard_point(focus, to, &progress)?;
-        self.post(InputEvent::MouseMove { at: from }, &mut progress)?;
-        let down = InputEvent::MouseDown {
-            button: MouseButton::Left,
-            at: from,
-            clicks: 1,
-            flags: Flags::default(),
-        };
-        self.post(down, &mut progress)?;
-        for step in 1..=DRAG_STEPS {
-            let t = f64::from(step) / f64::from(DRAG_STEPS);
-            let at = OsPoint {
-                x: from.x + (to.x - from.x) * t,
-                y: from.y + (to.y - from.y) * t,
-            };
-            if self.interrupted() {
-                return Err(self.abort(&progress));
-            }
-            self.backend.sleep_ms(DRAG_STEP_MS);
-            self.post(InputEvent::MouseDrag { at }, &mut progress)?;
-        }
-        self.guard_point(focus, to, &progress)?;
-        let up = InputEvent::MouseUp {
-            button: MouseButton::Left,
-            at: to,
-            clicks: 1,
-            flags: Flags::default(),
-        };
-        self.post(up, &mut progress)
+        let progress = self.start(focus)?;
+        dewee_provider_shared::drag(
+            &mut Dragging {
+                provider: self,
+                focus,
+                progress,
+            },
+            from,
+            to,
+        )
     }
 
     fn pointer(
@@ -799,6 +781,80 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
 impl<B: Backend> Drop for MacProvider<B> {
     fn drop(&mut self) {
         self.release_all();
+    }
+}
+
+/// A drag in progress, in the order [`dewee_provider_shared::drag`] gives.
+struct Dragging<'a, B: Backend> {
+    provider: &'a mut MacProvider<B>,
+    focus: &'a FocusConstraint,
+    progress: Progress,
+}
+
+impl<B: Backend> Drag for Dragging<'_, B> {
+    fn reachable(&self, at: OsPoint) -> bool {
+        dewee_provider_shared::on_a_display(&self.provider.backend.displays(), at)
+    }
+
+    fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError> {
+        self.provider
+            .point_allowed(self.focus, to)
+            .then_some(())
+            .ok_or(ProviderError::TargetGone)
+    }
+
+    fn press(&mut self, from: OsPoint) -> Result<(), ProviderError> {
+        let p = &mut *self.provider;
+        p.guard_point(self.focus, from, &self.progress)?;
+        p.post(InputEvent::MouseMove { at: from }, &mut self.progress)?;
+        let down = InputEvent::MouseDown {
+            button: MouseButton::Left,
+            at: from,
+            clicks: 1,
+            flags: Flags::default(),
+        };
+        p.post(down, &mut self.progress)
+    }
+
+    fn pause(&mut self) {
+        self.provider.backend.sleep_ms(DRAG_STEP_MS);
+    }
+
+    fn stopped(&self) -> bool {
+        self.provider.interrupted()
+    }
+
+    fn may_continue(&mut self) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
+    fn step(&mut self, at: OsPoint) -> Result<(), ProviderError> {
+        self.provider
+            .backend
+            .post(&InputEvent::MouseDrag { at }, self.progress.to)
+            .map_err(|_| ProviderError::FailedAfterStart)
+    }
+
+    fn abort(&mut self, _reason: ProviderError) -> ProviderError {
+        self.provider.abort(&self.progress)
+    }
+
+    fn drop_back(&mut self, from: OsPoint, reason: ProviderError) -> ProviderError {
+        let _ = self
+            .provider
+            .backend
+            .post(&InputEvent::MouseDrag { at: from }, self.progress.to);
+        self.abort(reason)
+    }
+
+    fn release(&mut self, to: OsPoint) -> Result<(), ProviderError> {
+        let up = InputEvent::MouseUp {
+            button: MouseButton::Left,
+            at: to,
+            clicks: 1,
+            flags: Flags::default(),
+        };
+        self.provider.post(up, &mut self.progress)
     }
 }
 

@@ -1,0 +1,291 @@
+//! The order of a drag, the same on every OS: everything that can be checked is checked
+//! before the button goes down; once it is down, a failure ends the drag back where it
+//! started, except a stop, after which nothing but releases goes out.
+
+use dewee_desktop_control::{DisplayInfo, OsPoint, ProviderError};
+
+/// Steps of a drag between its two ends.
+pub const DRAG_STEPS: u32 = 10;
+
+/// The points a drag passes: `from`, the `steps - 1` points between, and `to`.
+pub fn drag_path(from: OsPoint, to: OsPoint, steps: u32) -> Vec<OsPoint> {
+    let steps = steps.max(1);
+    (0..=steps)
+        .map(|step| {
+            let t = f64::from(step) / f64::from(steps);
+            OsPoint {
+                x: from.x + (to.x - from.x) * t,
+                y: from.y + (to.y - from.y) * t,
+            }
+        })
+        .collect()
+}
+
+/// `at` lies on one of `displays`: not off them, nor in a gap between two of different
+/// sizes.
+pub fn on_a_display(displays: &[DisplayInfo], at: OsPoint) -> bool {
+    displays.iter().any(|d| {
+        let b = d.bounds;
+        at.x >= b.x as f64
+            && at.y >= b.y as f64
+            && at.x < (b.x + i64::from(b.width)) as f64
+            && at.y < (b.y + i64::from(b.height)) as f64
+    })
+}
+
+/// What a provider does for each part of a drag; [`drag`] puts the parts in order.
+pub trait Drag {
+    /// The pointer can be put at `at`: it lies on a screen the provider can reach.
+    fn reachable(&self, at: OsPoint) -> bool;
+    /// Input may land at the drop point `to` now.
+    fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError>;
+    /// Moves the pointer to `from` and presses the button, each event checked. On failure,
+    /// everything held is already released.
+    fn press(&mut self, from: OsPoint) -> Result<(), ProviderError>;
+    /// Waits between two steps, so apps see a movement.
+    fn pause(&mut self);
+    /// The person stopped the lane.
+    fn stopped(&self) -> bool;
+    /// What must still hold between two steps besides no stop, such as no authentication
+    /// prompt on screen.
+    fn may_continue(&mut self) -> Result<(), ProviderError>;
+    /// Moves the pointer, with the button held, to `at`. With the button held, the
+    /// pointer belongs to the window the drag started in, so this is not checked.
+    fn step(&mut self, at: OsPoint) -> Result<(), ProviderError>;
+    /// Releases everything held where the pointer is; the error to return for `reason`.
+    fn abort(&mut self, reason: ProviderError) -> ProviderError;
+    /// Moves the pointer, with the button held, back to `from`, where the drag was
+    /// allowed to start, then releases everything there; the error to return for `reason`.
+    fn drop_back(&mut self, from: OsPoint, reason: ProviderError) -> ProviderError;
+    /// Releases the button at `to`.
+    fn release(&mut self, to: OsPoint) -> Result<(), ProviderError>;
+}
+
+/// Drags from `from` to `to` in [`DRAG_STEPS`] steps.
+///
+/// - Before the button goes down: every point of the path is reachable (none in a gap
+///   between screens or off them), and a drop at `to` is allowed, as a drop on another
+///   app's window is input there. A refusal sends nothing.
+/// - Between two steps: a stop releases the button where the pointer is, with no move:
+///   it is the person's emergency stop, and they may be holding the mouse. Anything else
+///   that fails ends the drag back at `from`.
+/// - Before the release: the drop is checked again, as another window may have come under
+///   it; if it may not drop, the drag ends back at `from`.
+pub fn drag(d: &mut impl Drag, from: OsPoint, to: OsPoint) -> Result<(), ProviderError> {
+    let path = drag_path(from, to, DRAG_STEPS);
+    if !path.iter().all(|at| d.reachable(*at)) {
+        return Err(d.abort(ProviderError::TargetGone));
+    }
+    if let Err(reason) = d.drop_allowed(to) {
+        return Err(d.abort(reason));
+    }
+    d.press(from)?;
+    for at in path.into_iter().skip(1) {
+        d.pause();
+        if d.stopped() {
+            return Err(d.abort(ProviderError::TargetGone));
+        }
+        if let Err(reason) = d.may_continue().and_then(|()| d.step(at)) {
+            return Err(d.drop_back(from, reason));
+        }
+    }
+    if let Err(reason) = d.may_continue().and_then(|()| d.drop_allowed(to)) {
+        return Err(d.drop_back(from, reason));
+    }
+    d.release(to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Sent {
+        Press(OsPoint),
+        Step(OsPoint),
+        Back(OsPoint),
+        Release(OsPoint),
+        ReleaseAll,
+    }
+
+    /// A provider recording what goes out, with each check set by the test.
+    #[derive(Default)]
+    struct Fake {
+        sent: Vec<Sent>,
+        /// The right edge of the only screen.
+        screen_width: f64,
+        /// Drop checks that pass before one fails; `None` for all.
+        drops_allowed: Option<usize>,
+        /// Steps sent before the lane is stopped, or one fails, or a prompt comes.
+        stop_after: Option<usize>,
+        fail_step_after: Option<usize>,
+        prompt_after: Option<usize>,
+        pauses: usize,
+    }
+
+    fn at(x: f64) -> OsPoint {
+        OsPoint { x, y: 10.0 }
+    }
+
+    fn steps(sent: &[Sent]) -> usize {
+        sent.iter().filter(|s| matches!(s, Sent::Step(_))).count()
+    }
+
+    impl Drag for Fake {
+        fn reachable(&self, at: OsPoint) -> bool {
+            at.x >= 0.0 && at.x < self.screen_width
+        }
+        fn drop_allowed(&mut self, _to: OsPoint) -> Result<(), ProviderError> {
+            match self.drops_allowed {
+                Some(0) => Err(ProviderError::TargetGone),
+                Some(n) => {
+                    self.drops_allowed = Some(n - 1);
+                    Ok(())
+                }
+                None => Ok(()),
+            }
+        }
+        fn press(&mut self, from: OsPoint) -> Result<(), ProviderError> {
+            self.sent.push(Sent::Press(from));
+            Ok(())
+        }
+        fn pause(&mut self) {
+            self.pauses += 1;
+        }
+        fn stopped(&self) -> bool {
+            self.stop_after.is_some_and(|n| steps(&self.sent) >= n)
+        }
+        fn may_continue(&mut self) -> Result<(), ProviderError> {
+            match self.prompt_after {
+                Some(n) if steps(&self.sent) >= n => Err(ProviderError::PermissionPrompt),
+                _ => Ok(()),
+            }
+        }
+        fn step(&mut self, at: OsPoint) -> Result<(), ProviderError> {
+            if self.fail_step_after.is_some_and(|n| steps(&self.sent) >= n) {
+                return Err(ProviderError::FailedAfterStart);
+            }
+            self.sent.push(Sent::Step(at));
+            Ok(())
+        }
+        fn abort(&mut self, reason: ProviderError) -> ProviderError {
+            if !self.sent.is_empty() {
+                self.sent.push(Sent::ReleaseAll);
+            }
+            reason
+        }
+        fn drop_back(&mut self, from: OsPoint, reason: ProviderError) -> ProviderError {
+            self.sent.push(Sent::Back(from));
+            self.abort(reason)
+        }
+        fn release(&mut self, to: OsPoint) -> Result<(), ProviderError> {
+            self.sent.push(Sent::Release(to));
+            Ok(())
+        }
+    }
+
+    fn fake() -> Fake {
+        Fake {
+            screen_width: 1000.0,
+            ..Fake::default()
+        }
+    }
+
+    #[test]
+    fn a_point_is_on_a_display_only_inside_one() {
+        use dewee_desktop_control::{Bounds, DisplayId};
+        let display = |id: &str, x: i64, width: u32, height: u32| DisplayInfo {
+            id: DisplayId::new(id).unwrap(),
+            bounds: Bounds {
+                x,
+                y: 0,
+                width,
+                height,
+            },
+            scale_factor: 1.0,
+            primary: false,
+        };
+        let displays = [display("1", 0, 1440, 900), display("2", 1440, 1280, 800)];
+        let on = |x, y| on_a_display(&displays, OsPoint { x, y });
+        assert!(on(0.0, 0.0) && on(1439.5, 899.5) && on(1440.0, 799.0));
+        // Below the shorter display, beside the taller one: a gap.
+        assert!(!on(1500.0, 850.0));
+        assert!(!on(-1.0, 10.0) && !on(2720.0, 10.0) && !on(10.0, 900.0));
+        assert!(!on_a_display(&[], OsPoint { x: 0.0, y: 0.0 }));
+    }
+
+    #[test]
+    fn the_path_runs_from_one_end_to_the_other_in_even_steps() {
+        let path = drag_path(at(0.0), at(100.0), 4);
+        let xs: Vec<f64> = path.iter().map(|p| p.x).collect();
+        assert_eq!(xs, [0.0, 25.0, 50.0, 75.0, 100.0]);
+        assert_eq!(drag_path(at(5.0), at(5.0), 0).len(), 2);
+    }
+
+    #[test]
+    fn a_drag_moves_in_steps_and_releases_at_the_drop_point() {
+        let mut d = fake();
+        drag(&mut d, at(100.0), at(200.0)).unwrap();
+        assert_eq!(d.sent.first(), Some(&Sent::Press(at(100.0))));
+        assert_eq!(steps(&d.sent), DRAG_STEPS as usize);
+        assert_eq!(d.sent[d.sent.len() - 2], Sent::Step(at(200.0)));
+        assert_eq!(d.sent.last(), Some(&Sent::Release(at(200.0))));
+        assert_eq!(d.pauses, DRAG_STEPS as usize);
+    }
+
+    #[test]
+    fn nothing_is_sent_unless_every_point_is_reachable_and_the_drop_allowed() {
+        // Leaving the screen on the way, or ending off it.
+        for to in [at(1500.0), at(-1.0)] {
+            let mut d = fake();
+            assert_eq!(drag(&mut d, at(100.0), to), Err(ProviderError::TargetGone));
+            assert!(d.sent.is_empty());
+        }
+        let mut d = Fake {
+            drops_allowed: Some(0),
+            ..fake()
+        };
+        assert_eq!(
+            drag(&mut d, at(100.0), at(200.0)),
+            Err(ProviderError::TargetGone)
+        );
+        assert!(d.sent.is_empty());
+    }
+
+    #[test]
+    fn a_stop_releases_where_the_pointer_is_without_moving_it() {
+        let mut d = Fake {
+            stop_after: Some(3),
+            ..fake()
+        };
+        assert!(drag(&mut d, at(100.0), at(200.0)).is_err());
+        assert_eq!(steps(&d.sent), 3);
+        assert_eq!(d.sent.last(), Some(&Sent::ReleaseAll));
+        assert!(!d.sent.iter().any(|s| matches!(s, Sent::Back(_))));
+    }
+
+    #[test]
+    fn any_other_failure_after_the_press_drops_back_where_the_drag_started() {
+        let failing = [
+            Fake {
+                fail_step_after: Some(2),
+                ..fake()
+            },
+            Fake {
+                prompt_after: Some(2),
+                ..fake()
+            },
+            // The drop point is allowed before the press and refused before the release.
+            Fake {
+                drops_allowed: Some(1),
+                ..fake()
+            },
+        ];
+        for mut d in failing {
+            assert!(drag(&mut d, at(100.0), at(200.0)).is_err());
+            let n = d.sent.len();
+            assert_eq!(d.sent[n - 2..], [Sent::Back(at(100.0)), Sent::ReleaseAll]);
+            assert!(!d.sent.iter().any(|s| matches!(s, Sent::Release(_))));
+        }
+    }
+}
