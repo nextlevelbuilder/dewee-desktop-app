@@ -37,6 +37,7 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       version: ${{ steps.v.outputs.version }}
       channel: ${{ steps.v.outputs.channel }}
+      macos_signing: ${{ steps.signing.outputs.macos_signing }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -110,6 +111,25 @@ jobs:
             echo "version=$VERSION"
             echo "tag=v$VERSION"
           } >> "$GITHUB_OUTPUT"
+      - name: macOS signing secrets are set
+        # Beta signs macOS with the stable Developer ID only when all six APPLE_* secrets
+        # are set. This job and the desktop job have no environment, so both read the same
+        # repository and organization secrets, and the beta release notes match the build.
+        # Only presence is checked; no value is printed.
+        id: signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          SIGNING=true
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || SIGNING=false
+          done
+          echo "macos_signing=$SIGNING" >> "$GITHUB_OUTPUT"
 
   full-suite:
     needs: version
@@ -192,6 +212,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
           CHANNEL: ${{ needs.version.outputs.channel }}
+          MACOS_SIGNING: ${{ needs.version.outputs.macos_signing }}
         run: |
           set -euo pipefail
           # The notes link pull requests, so git-cliff calls the GitHub API here and
@@ -220,7 +241,11 @@ jobs:
             notes ${PREV:+"$PREV..HEAD"} --tag "$TAG" --strip all
             {
               printf '\n## About this beta\n\n'
-              printf -- '- Built from `dev`. Desktop installers are unsigned in this channel; signing starts with the stable channel.\n'
+              if [ "$MACOS_SIGNING" = true ]; then
+                printf -- '- Built from `dev`. The macOS app is signed and notarized.\n'
+              else
+                printf -- '- Built from `dev`. Desktop installers are unsigned in this channel; signing starts with the stable channel.\n'
+              fi
               printf -- '- Features without a live server path are shown as unavailable with the reason, privileged features ship turned off, and sample data is labelled DEMO DATA.\n'
               printf -- '- Current status of every design feature: https://github.com/%s/issues/1\n' "$GITHUB_REPOSITORY"
             } >> notes.md
@@ -423,13 +448,16 @@ jobs:
           [ -f "$FILE" ] || { ls -l apps/desktop/src-tauri/binaries; echo "::error::$FILE is missing from the device-broker-linux artifact"; exit 1; }
           chmod +x "$FILE"
           ls -l "$FILE"
-      - name: Signing variables (stable macOS only)
+      - name: Signing variables (macOS)
         # Tauri treats a defined but empty APPLE_* variable as configured and fails,
         # so they are exported only where they are used, right before the build so
-        # setup and install steps never see them. full-suite checked them.
-        if: needs.version.outputs.channel == 'stable' && runner.os == 'macOS'
+        # setup and install steps never see them, and only when all six are set.
+        # Stable needs them (full-suite checked them). Beta without them builds
+        # unsigned with a warning, and its release notes say so.
+        if: runner.os == 'macOS'
         shell: bash
         env:
+          CHANNEL: ${{ needs.version.outputs.channel }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -437,7 +465,20 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          NAMES="APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID"
+          MISSING=""
+          for v in $NAMES; do
+            [ -n "${!v}" ] || MISSING="$MISSING $v"
+          done
+          if [ -n "$MISSING" ]; then
+            if [ "$CHANNEL" = stable ]; then
+              echo "::error::Stable macOS builds need these repository secrets:$MISSING"
+              exit 1
+            fi
+            echo "::warning::This beta macOS build is unsigned; these repository secrets are not set:$MISSING"
+            exit 0
+          fi
+          for v in $NAMES; do
             DELIM="EOF_$(openssl rand -hex 16)"
             { echo "$v<<$DELIM"; printf '%s\n' "${!v}"; echo "$DELIM"; } >> "$GITHUB_ENV"
           done

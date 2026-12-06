@@ -35,7 +35,7 @@ Owner test on the macOS beta:
 1. The stop hotkey (Control-Option-Command-Period) registers while the broker runs and stops the agent.
 2. The broker session runs off the main thread: the app stays responsive while the agent captures and types.
 3. No Dock icon appears for the broker.
-4. An unsigned beta may ask again for Screen Recording and Accessibility after each update ([#297](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/297)).
+4. The macOS beta is signed with the stable Developer ID and notarized once the six `APPLE_*` repository secrets are set; until then it is unsigned, its release notes say so, and it may ask again for Screen Recording and Accessibility after each update. With a signed beta, check that both grants remain after updating to the next signed beta ([#297](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/297)).
 5. The consent prompt is a system alert. Ask for consent from an agent and check that the alert appears, that it comes to the front over other apps, that Allow and Don't allow each give the expected answer, and that an unanswered alert closes by itself after 2 minutes and counts as a refusal.
 
 Owner test on the Linux beta: start the AppImage on a real Ubuntu 22.04 desktop. The app works as before, and Computer Use shows as unavailable because PipeWire is older than 1.0. On Ubuntu 24.04, Computer Use can be opted in ([#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315)).
