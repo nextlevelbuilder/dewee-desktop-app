@@ -1042,23 +1042,32 @@ fn refused_keys_are_spaced_by_the_backoff_until_an_attach() {
     let key = broker.public_key();
     let gateway = Gateway::new();
     // The host answers every `need_ticket` with a new key at once; the relay still waits.
-    let refused_after = |broker: &mut Broker| -> Duration {
+    // The Gateway refuses the key, or (`memberless`) accepts the socket without naming the
+    // key's member, as a development Gateway without auth does.
+    let refused_after = |broker: &mut Broker, memberless: bool| -> Duration {
         let asked = Instant::now();
         broker.connect(&gateway.url());
         let mut peer = gateway.accept();
         let waited = asked.elapsed();
         let connect = peer.expect("connect");
-        peer.fail(&connect, "UNAUTHORIZED");
+        if memberless {
+            peer.ok(
+                &connect,
+                json!({"protocol": 3, "role": "operator", "user_id": ""}),
+            );
+        } else {
+            peer.fail(&connect, "UNAUTHORIZED");
+        }
         broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
         waited
     };
-    let first = refused_after(&mut broker);
+    let first = refused_after(&mut broker, false);
     assert!(first < Duration::from_millis(200), "{first:?}");
-    let second = refused_after(&mut broker);
+    let second = refused_after(&mut broker, true);
     assert!(second >= Duration::from_millis(200), "{second:?}");
-    let third = refused_after(&mut broker);
+    let third = refused_after(&mut broker, true);
     assert!(third >= Duration::from_millis(440), "{third:?}");
-    let fourth = refused_after(&mut broker);
+    let fourth = refused_after(&mut broker, false);
     assert!(fourth >= Duration::from_millis(440), "{fourth:?}");
 
     // An attach resets it: the next refusal waits the shortest backoff again.
@@ -1071,7 +1080,7 @@ fn refused_keys_are_spaced_by_the_backoff_until_an_attach() {
     let heartbeat = peer.expect("computer.device.heartbeat");
     peer.fail(&heartbeat, "UNAUTHORIZED");
     broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
-    let after_attach = refused_after(&mut broker);
+    let after_attach = refused_after(&mut broker, true);
     assert!(
         after_attach >= Duration::from_millis(200) && after_attach < Duration::from_millis(440),
         "{after_attach:?}"

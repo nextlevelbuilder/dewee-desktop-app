@@ -7,6 +7,7 @@ use dewee_device_broker::{
 };
 use dewee_device_host::broker::{
     Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
+    CONSENT_REQUEST_TTL_MS,
 };
 use dewee_device_host::ipc::{Answer, ConsentAnswer};
 use dewee_device_protocol::{
@@ -286,6 +287,66 @@ fn an_observation_sent_again_runs_again_and_no_capture_is_kept() {
         env.broker.session().provider().performed,
         ["screen.capture", "screen.capture"]
     );
+}
+
+#[test]
+fn input_waits_while_a_consent_prompt_is_open() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let typing = |env: &mut Env| {
+        let bytes = env.command_bytes(&grant, "keyboard.type", json!({"text": "hi"}));
+        failure(&env.run_bytes(&bytes))
+    };
+    let request = |env: &mut Env, id: &str| {
+        env.broker
+            .consent_request(&Env::request_bytes(id, "dev-1"))
+            .unwrap();
+    };
+    assert_eq!(typing(&mut env), None);
+
+    // While a prompt is open no input runs, so an agent cannot answer it by clicking or
+    // typing; an observation still runs.
+    request(&mut env, "req-2");
+    assert_eq!(typing(&mut env).as_deref(), Some("busy"));
+    assert_eq!(failure(&env.run(&grant, "displays.list")), None);
+    // Denied: input runs again.
+    env.answer("req-2", Answer::Deny, None).unwrap();
+    assert_eq!(typing(&mut env), None);
+
+    // Allowed: input runs again, under the earlier grant and the new one.
+    request(&mut env, "req-3");
+    assert_eq!(typing(&mut env).as_deref(), Some("busy"));
+    let create = env
+        .answer("req-3", Answer::Allow, Some(600))
+        .unwrap()
+        .unwrap();
+    env.gateway_grants(&create);
+    assert_eq!(typing(&mut env), None);
+
+    // Unanswered: the request ends with the Gateway's request lifetime, and input runs
+    // again; a late answer finds nothing to grant.
+    request(&mut env, "req-4");
+    env.now
+        .fetch_add(CONSENT_REQUEST_TTL_MS - 1, Ordering::SeqCst);
+    assert_eq!(typing(&mut env).as_deref(), Some("busy"));
+    env.now.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(typing(&mut env), None);
+    assert!(env.broker.pending_consents().is_empty());
+    assert!(matches!(
+        env.answer("req-4", Answer::Allow, Some(600)),
+        Err(ConsentAnswerError::UnknownRequest)
+    ));
+
+    // No input reached the desktop while a prompt was open.
+    let typed = env
+        .broker
+        .session()
+        .provider()
+        .performed
+        .iter()
+        .filter(|a| **a == "keyboard.type")
+        .count();
+    assert_eq!(typed, 4);
 }
 
 #[test]

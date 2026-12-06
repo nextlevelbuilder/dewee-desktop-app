@@ -33,6 +33,18 @@ use std::sync::{Arc, Mutex};
 /// The most grant requests waiting for the person's answer. A new one beyond it replaces
 /// the oldest, whose prompt the host then no longer can answer.
 pub const MAX_PENDING_CONSENTS: usize = 8;
+
+/// How long a consent request stays pending without an answer: the Gateway's own grant
+/// request lifetime, after which it no longer creates the grant either.
+pub const CONSENT_REQUEST_TTL_MS: u64 = 120_000;
+
+/// A grant request waiting for the person's answer in the consent prompt.
+#[derive(Debug)]
+struct PendingConsent {
+    request: GrantRequest,
+    /// Broker time after which it has ended unanswered.
+    until_ms: u64,
+}
 /// How many answered control commands are remembered, so one sent again is answered with
 /// its first outcome instead of acting twice. Observe commands are not remembered: they
 /// have no effect, so one sent again runs again, and no capture is kept in memory.
@@ -210,7 +222,9 @@ pub struct Broker<P: DesktopProvider> {
     switch: StopSwitch,
     device_id: Option<DeviceId>,
     connection: Option<Connection>,
-    pending: VecDeque<GrantRequest>,
+    /// While any is pending, no input action runs: an agent must never answer the consent
+    /// prompt itself by clicking or typing into it.
+    pending: VecDeque<PendingConsent>,
     grants: Vec<Grant>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
@@ -409,10 +423,11 @@ impl<P: DesktopProvider> Broker<P> {
         if self.device_id.as_ref() != Some(&request.device_id) {
             return Err(FailureCode::WrongDevice);
         }
+        self.end_unanswered_consents();
         if self
             .pending
             .iter()
-            .any(|p| p.request_id == request.request_id)
+            .any(|p| p.request.request_id == request.request_id)
         {
             return Err(FailureCode::InvalidCommand);
         }
@@ -427,7 +442,8 @@ impl<P: DesktopProvider> Broker<P> {
             resource: request.resource.clone(),
             actions: request.actions.clone(),
         };
-        self.pending.push_back(request);
+        let until_ms = self.clock.now_ms().saturating_add(CONSENT_REQUEST_TTL_MS);
+        self.pending.push_back(PendingConsent { request, until_ms });
         Ok(prompt)
     }
 
@@ -440,10 +456,11 @@ impl<P: DesktopProvider> Broker<P> {
         answer: &ConsentAnswer,
     ) -> Result<Option<GrantCreate>, ConsentAnswerError> {
         self.sync_stop();
+        self.end_unanswered_consents();
         let index = self
             .pending
             .iter()
-            .position(|p| p.request_id == answer.request_id)
+            .position(|p| p.request.request_id == answer.request_id)
             .ok_or(ConsentAnswerError::UnknownRequest)?;
         if self.is_stopped() {
             return Err(ConsentAnswerError::Stopped);
@@ -454,11 +471,11 @@ impl<P: DesktopProvider> Broker<P> {
             Access::Observe => MAX_GRANT_TTL_SECONDS,
         };
         if answer.answer == Answer::Allow
-            && !(MIN_GRANT_TTL_SECONDS..=limit(&self.pending[index])).contains(&ttl)
+            && !(MIN_GRANT_TTL_SECONDS..=limit(&self.pending[index].request)).contains(&ttl)
         {
             return Err(ConsentAnswerError::Lifetime);
         }
-        let Some(request) = self.pending.remove(index) else {
+        let Some(PendingConsent { request, .. }) = self.pending.remove(index) else {
             return Err(ConsentAnswerError::UnknownRequest);
         };
         if answer.answer == Answer::Deny {
@@ -491,8 +508,26 @@ impl<P: DesktopProvider> Broker<P> {
     }
 
     /// The pending consent requests' ids, oldest first.
-    pub fn pending_consents(&self) -> Vec<RequestId> {
-        self.pending.iter().map(|p| p.request_id.clone()).collect()
+    pub fn pending_consents(&mut self) -> Vec<RequestId> {
+        self.end_unanswered_consents();
+        self.pending
+            .iter()
+            .map(|p| p.request.request_id.clone())
+            .collect()
+    }
+
+    /// Drops the consent requests whose time ran out unanswered.
+    fn end_unanswered_consents(&mut self) {
+        let now = self.clock.now_ms();
+        self.pending.retain(|p| now < p.until_ms);
+    }
+
+    /// True while a consent prompt waits for the person and `cmd` would press or move
+    /// input: the prompt is the person's alone to answer.
+    fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
+        self.end_unanswered_consents();
+        !self.pending.is_empty()
+            && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
     }
 
     /// A grant the Gateway created from the consent `consent_id`. The store accepts it
@@ -608,7 +643,11 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
+        // Refused `busy` (try again later): it runs once the consent is answered, denied
+        // or timed out.
+        let consent_pending = self.input_waits_for_consent(parsed.command());
         let result = match (&self.connection, &self.device_id) {
+            _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
             (Some(connection), Some(device_id)) => {
                 let ctx = self.context(connection, device_id);
                 self.session.run(Request {
