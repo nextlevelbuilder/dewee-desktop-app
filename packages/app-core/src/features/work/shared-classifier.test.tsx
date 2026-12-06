@@ -125,7 +125,10 @@ async function expectRetryInPlace(held: { fail?: () => void }, scope: () => HTML
   expect(document.activeElement).toBe(button);
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("work reads follow the shared read rule", () => {
   it("asks again once after an unflagged INTERNAL, then offers Try again, which sends one request", async () => {
@@ -174,15 +177,24 @@ describe("work reads follow the shared read rule", () => {
   });
 
   it("leaves a server wait over 5 s to the person: no automatic retry, and Try again counts down", async () => {
+    // The clock and every timer move only when the test moves them, so a busy machine
+    // cannot hold a tick back. Timers due now (the query cache notifies on one) run
+    // without moving the clock.
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { request } = renderInbox({ "exec.approval.list": rpc("RATE_LIMITED", { retryable: true, retryAfterMs: 9000 }) });
-    const button = await screen.findByRole("button", { name: "Try again" });
+    for (let i = 0; i < 50 && !screen.queryByRole("button", { name: "Try again" }); i++) {
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    }
+    const button = screen.getByRole("button", { name: "Try again" });
     expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(reasonOf(button)).toMatch(/^You can try again in [89] s\.$/);
+    expect(reasonOf(button)).toBe("You can try again in 9 s.");
     fireEvent.click(button);
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    // The countdown moves on without a re-render from outside: one tick a second.
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(reasonOf(button)).toBe("You can try again in 8 s.");
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(reasonOf(button)).toBe("You can try again in 7 s.");
     expect(calls(request, "exec.approval.list")).toBe(1);
-    // The countdown moves on without a re-render from outside.
-    expect(reasonOf(button)).toMatch(/^You can try again in [78] s\.$/);
   });
 
   it("offers Try again on the tasks board's teams notice only when asking again can help", async () => {
