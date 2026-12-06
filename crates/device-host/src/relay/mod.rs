@@ -51,6 +51,12 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 /// How many cancelled command ids are remembered until the command arrives.
 pub const MAX_CANCELLED: usize = 256;
 
+/// Gateway events kept while the attach is answered: the Gateway registers the
+/// installation just before it answers, so a command or grant request can arrive first.
+/// Past this many, later ones are dropped (a command never acknowledged ends
+/// `device_offline` at the Gateway, not run).
+pub const MAX_EARLY_EVENTS: usize = 32;
+
 /// The relay's timings.
 #[derive(Debug, Clone)]
 pub struct RelayOptions {

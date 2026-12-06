@@ -9,7 +9,7 @@ use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
 use dewee_device_host::ipc::parse_host_message;
-use dewee_device_host::relay::{RelayOptions, RelaySetup};
+use dewee_device_host::relay::{RelayOptions, RelaySetup, MAX_EARLY_EVENTS};
 use dewee_device_protocol::{attach_message, params_digest, DeviceId};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{json, Value};
@@ -372,6 +372,18 @@ impl Peer {
 
     /// Plays connect, challenge and attach, checking the proof against `key`.
     fn attach(&mut self, key: &VerifyingKey, generation: u64, state: &str, grants: Value) {
+        let attach = self.attach_request(key);
+        self.ok(
+            &attach,
+            json!({"device_id": DEVICE, "policy_epoch": EPOCH,
+                   "lease": {"generation": generation, "state": state},
+                   "grants": grants, "server_time_ms": now()}),
+        );
+    }
+
+    /// Answers `connect` and the challenge, checks the signed attach request and returns
+    /// it, unanswered.
+    fn attach_request(&mut self, key: &VerifyingKey) -> Value {
         let connect = self.expect("connect");
         assert_eq!(connect["params"], json!({"token": RELAY_KEY}));
         self.ok(
@@ -403,12 +415,7 @@ impl Peer {
         let message = attach_message(&DeviceId::new(DEVICE).unwrap(), nonce).unwrap();
         key.verify(&message, &Signature::from_bytes(&signature))
             .expect("the attach signature verifies against the install key");
-        self.ok(
-            &attach,
-            json!({"device_id": DEVICE, "policy_epoch": EPOCH,
-                   "lease": {"generation": generation, "state": state},
-                   "grants": grants, "server_time_ms": now()}),
-        );
+        attach
     }
 }
 
@@ -1141,6 +1148,153 @@ fn input_is_refused_while_a_consent_prompt_is_open() {
     broker.host(json!({"type": "consent", "request_id": "req-2", "answer": "deny"}));
     let outcome = send(&mut peer, "cmd-3", "keyboard.type", json!({"text": "hi"}));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    broker.finish();
+}
+
+/// An attached broker holding a consented grant for `keyboard.type` and `displays.list`,
+/// whose socket then dropped: the next socket is accepted but not yet attached.
+fn reconnecting() -> (Broker, Gateway, Peer, VerifyingKey, String) {
+    let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type", "displays.list"]),
+        GENERATION,
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l.get("active_grant").is_some()
+    });
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let peer = gateway.accept();
+    (broker, gateway, peer, key, grant_id)
+}
+
+/// The attach answer listing `grant_id` as still authorizing.
+fn attach_answer(grant_id: &str) -> Value {
+    json!({"device_id": DEVICE, "policy_epoch": EPOCH,
+           "lease": {"generation": GENERATION, "state": "running"},
+           "grants": [{"grant_id": grant_id, "device_id": DEVICE, "agent_id": "agent-1",
+                "session_id": "sess-1", "mode": {"access": "control", "presence": "foreground"},
+                "resource": "desktop:dev-1", "actions": ["keyboard.type", "displays.list"],
+                "consent_id": "cns-x", "policy_epoch": EPOCH, "lease_generation": GENERATION,
+                "issued_at_ms": now(), "expires_at_ms": now() + 600_000}],
+           "server_time_ms": now()})
+}
+
+#[test]
+fn events_before_the_attach_answer_are_handled_after_it_in_order() {
+    let (mut broker, _gateway, mut peer, key, grant_id) = reconnecting();
+    let attach = peer.attach_request(&key);
+    // The Gateway registers the installation just before it answers: a command and then a
+    // grant request reach the socket first.
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-early",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": "req-early", "agent_id": "agent-2",
+               "agent_name": "Another agent", "session_id": "sess-2",
+               "mode": {"access": "observe", "presence": "foreground"},
+               "resource": "desktop:dev-1", "actions": ["displays.list"]}),
+    );
+    peer.ok(&attach, attach_answer(&grant_id));
+
+    // The command runs under the attached session, checked like any other, and before the
+    // grant request that came after it (which would hold input while it waits).
+    let ack = peer.expect("computer.command.ack");
+    assert_eq!(ack["params"]["command_id"], "cmd-early");
+    let result = peer.expect("computer.command.result");
+    assert_eq!(result["params"]["command_id"], "cmd-early");
+    assert_eq!(
+        result["params"]["outcome"]["status"], "succeeded",
+        "{result}"
+    );
+    peer.ok(&ack, json!({}));
+    peer.ok(&result, json!({}));
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "consent_request" && l["request_id"] == "req-early"
+    });
+    broker.finish();
+}
+
+#[test]
+fn events_before_a_failed_attach_are_discarded() {
+    let (mut broker, gateway, mut peer, key, grant_id) = reconnecting();
+    let attach = peer.attach_request(&key);
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-lost",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    peer.fail(&attach, "INTERNAL");
+    // Never acknowledged, so the Gateway ends it `device_offline`; it never runs, on this
+    // socket or the next.
+    peer.quiet(Duration::from_millis(300));
+    let mut peer = gateway.accept();
+    peer.attach(
+        &key,
+        GENERATION,
+        "running",
+        attach_answer(&grant_id)["grants"].clone(),
+    );
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.quiet(Duration::from_millis(800));
+    broker.finish();
+}
+
+#[test]
+fn events_before_the_attach_answer_are_bounded() {
+    let (broker, _gateway, mut peer, key, grant_id) = reconnecting();
+    let attach = peer.attach_request(&key);
+    let sent = MAX_EARLY_EVENTS + 3;
+    for i in 0..sent {
+        peer.event(
+            "computer.command",
+            command(
+                &format!("cmd-{i}"),
+                &grant_id,
+                "control",
+                "displays.list",
+                json!({}),
+                EPOCH,
+                GENERATION,
+            ),
+        );
+    }
+    peer.ok(&attach, attach_answer(&grant_id));
+    // The first ones run in order; the rest were dropped and are never acknowledged.
+    for i in 0..MAX_EARLY_EVENTS {
+        let ack = peer.expect("computer.command.ack");
+        assert_eq!(ack["params"]["command_id"], format!("cmd-{i}"));
+        let result = peer.expect("computer.command.result");
+        assert_eq!(result["params"]["command_id"], format!("cmd-{i}"));
+        assert_eq!(
+            result["params"]["outcome"]["status"], "succeeded",
+            "{result}"
+        );
+        peer.ok(&ack, json!({}));
+        peer.ok(&result, json!({}));
+    }
+    peer.quiet(Duration::from_millis(800));
     broker.finish();
 }
 
