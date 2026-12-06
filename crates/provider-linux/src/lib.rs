@@ -11,7 +11,8 @@
 //! - On Wayland it sees neither windows nor focus: input is allowed only on the whole
 //!   computer, through the RemoteDesktop portal session the person approved and on the
 //!   screens they shared ([`wayland`]), and listing or focusing windows and apps is
-//!   `unsupported_environment`. Captures are not served there yet.
+//!   `unsupported_environment`. Captures read the shared screens' PipeWire streams
+//!   (the `wayland-capture` feature, on by default).
 //! - Input needs the stop hotkey (Ctrl+Alt+Super+Period; on Wayland bound through the
 //!   GlobalShortcuts portal, and active there only while the compositor reports a
 //!   trigger for it): without it every input action is refused as

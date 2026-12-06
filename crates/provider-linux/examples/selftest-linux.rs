@@ -1220,13 +1220,39 @@ mod linux {
             max_width: None,
             format: ImageFormat::Png,
         };
+        println!("selftest: capturing every shared screen through PipeWire");
         out.push((
             "screen.capture",
             match p.perform(&capture, &[], &FocusConstraint::Device) {
-                Err(ProviderError::UnsupportedEnvironment) => {
-                    Outcome::Skip("not served before the PipeWire capture".into())
-                }
-                other => Outcome::Fail(format!("{other:?}")),
+                Ok(dewee_desktop_control::ActionOutput::Frame(f)) => Outcome::Pass(format!(
+                    "{}x{} PNG, {} bytes; scale per screen {:?}; {}",
+                    f.transform.width,
+                    f.transform.height,
+                    f.data.len(),
+                    p.backend()
+                        .displays()
+                        .iter()
+                        .map(|d| d.scale_factor)
+                        .collect::<Vec<_>>(),
+                    {
+                        let path = std::env::temp_dir().join("dewee-selftest-wayland.png");
+                        match std::fs::write(&path, &f.data) {
+                            Ok(()) => format!(
+                                "open {} to check it shows the shared screens",
+                                path.display()
+                            ),
+                            Err(e) => format!("the image could not be saved: {e}"),
+                        }
+                    }
+                )),
+                Err(e) => Outcome::Fail(format!(
+                    "{e:?}: {}",
+                    p.backend()
+                        .portal()
+                        .capture_problem()
+                        .unwrap_or("no reason given")
+                )),
+                Ok(other) => Outcome::Fail(format!("{other:?}")),
             },
         ));
         if p.backend().hotkey_problem().is_none() {

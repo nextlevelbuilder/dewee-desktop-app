@@ -25,6 +25,8 @@ struct State {
     locked: Cell<Option<bool>>,
     /// Motions that succeed before one fails, once.
     motions_before_failure: Cell<Option<usize>>,
+    /// The streams' latest frames; captures are available only when set.
+    frames: RefCell<Option<std::collections::HashMap<u32, RawFrame>>>,
 }
 
 /// A portal recording every call, shared with the test after the backend took it.
@@ -70,6 +72,21 @@ impl Portal for FakePortal {
             .borrow_mut()
             .push(Call::Keysym(keysym, pressed));
         Ok(())
+    }
+    fn can_capture(&self) -> bool {
+        self.0.frames.borrow().is_some()
+    }
+    fn frame(&self, node: u32) -> Result<RawFrame, PortalError> {
+        self.0
+            .frames
+            .borrow()
+            .as_ref()
+            .and_then(|f| f.get(&node).cloned())
+            .ok_or_else(|| PortalError("no frame".into()))
+    }
+    fn frame_size(&self, node: u32) -> Option<(u32, u32)> {
+        let frames = self.0.frames.borrow();
+        frames.as_ref()?.get(&node).map(|f| (f.width, f.height))
     }
 }
 
@@ -321,19 +338,186 @@ fn the_provider_refuses_input_without_the_stop_hotkey_or_while_locked() {
     );
 }
 
+/// The colour of pixel `(x, y)` of a test frame: red is x, green is y, blue the node.
+fn colour(x: u32, y: u32, node: u32) -> [u8; 3] {
+    [x as u8 * 10, y as u8 * 10, node as u8]
+}
+
+/// A frame of `width` by `height` pixels in BGRx, a padded stride, each pixel its colour.
+fn frame(node: u32, width: u32, height: u32) -> RawFrame {
+    let stride = width as usize * 4 + 8;
+    let mut data = vec![0xee; stride * height as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let [r, g, b] = colour(x, y, node);
+            let i = y as usize * stride + x as usize * 4;
+            data[i..i + 4].copy_from_slice(&[b, g, r, 0xff]);
+        }
+    }
+    RawFrame {
+        width,
+        height,
+        stride,
+        layout: PixelLayout {
+            red: 0x00ff_0000,
+            green: 0x0000_ff00,
+            blue: 0x0000_00ff,
+            little_endian: true,
+        },
+        data,
+    }
+}
+
+/// Two shared screens side by side: node 7, 4 by 2 points at twice the pixels, and node 9,
+/// 2 by 2 points at one pixel each, both with frames.
+fn screens() -> (WaylandSystem<FakePortal>, Rc<State>) {
+    let state = Rc::new(State {
+        locked: Cell::new(Some(false)),
+        ..State::default()
+    });
+    *state.frames.borrow_mut() = Some(std::collections::HashMap::from([
+        (7, frame(7, 8, 4)),
+        (9, frame(9, 2, 2)),
+    ]));
+    let streams = vec![
+        Stream {
+            node: 7,
+            position: (0, 0),
+            size: (4, 2),
+        },
+        Stream {
+            node: 9,
+            position: (4, 0),
+            size: (2, 2),
+        },
+    ];
+    let w = WaylandSystem::new(FakePortal(Rc::clone(&state)), streams, BOTH);
+    (w, state)
+}
+
+fn request(source: CaptureSource, rect: (f64, f64, f64, f64), size: (u32, u32)) -> CaptureRequest {
+    CaptureRequest {
+        source,
+        rect: crate::backend::OsRect {
+            x: rect.0,
+            y: rect.1,
+            width: rect.2,
+            height: rect.3,
+        },
+        width: size.0,
+        height: size.1,
+        format: ImageFormat::Png,
+        quality: 100,
+    }
+}
+
+/// The RGB pixels of a PNG.
+fn pixels(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let mut reader = png::Decoder::new(png_bytes).read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
 #[test]
-fn captures_are_not_served_yet() {
-    let (mut p, _) = provider();
+fn a_display_capture_reads_its_stream_at_the_frame_s_resolution() {
+    let (mut w, _) = screens();
+    // Points (1, 0) to (3, 2) of node 7 are its pixels (2, 0) to (6, 4).
+    let png_bytes = w
+        .capture(&request(
+            CaptureSource::Display(7),
+            (1.0, 0.0, 2.0, 2.0),
+            (4, 4),
+        ))
+        .unwrap();
+    let (width, height, rgb) = pixels(&png_bytes);
+    assert_eq!((width, height), (4, 4));
+    assert_eq!(rgb[..3], colour(2, 0, 7));
+    assert_eq!(rgb[rgb.len() - 3..], colour(5, 3, 7));
+    // The scale is the frame's pixels per point.
+    let scales: Vec<f64> = w.displays().iter().map(|d| d.scale_factor).collect();
+    assert_eq!(scales, [2.0, 1.0]);
+}
+
+#[test]
+fn a_screen_capture_puts_every_shared_screen_in_its_place_at_one_pixel_per_point() {
+    let (mut w, _) = screens();
+    let png_bytes = w
+        .capture(&request(
+            CaptureSource::Screen(Vec::new()),
+            (0.0, 0.0, 6.0, 2.0),
+            (6, 2),
+        ))
+        .unwrap();
+    let (width, height, rgb) = pixels(&png_bytes);
+    assert_eq!((width, height), (6, 2));
+    let at = |x: usize, y: usize| rgb[(y * 6 + x) * 3..(y * 6 + x) * 3 + 3].to_vec();
+    // Node 7 halved: point (0, 0) averages its pixels (0..2, 0..2).
+    assert_eq!(at(0, 0), [5, 5, 7]);
+    // Node 9 as it is, from x 4.
+    assert_eq!(at(4, 0), colour(0, 0, 9));
+    assert_eq!(at(5, 1), colour(1, 1, 9));
+    // Past the screens' bottom: black.
+    let png_bytes = w
+        .capture(&request(
+            CaptureSource::Screen(Vec::new()),
+            (4.0, 1.0, 2.0, 2.0),
+            (2, 2),
+        ))
+        .unwrap();
+    let (_, _, rgb) = pixels(&png_bytes);
+    assert_eq!(rgb[6..], [0; 6]);
+}
+
+#[test]
+fn captures_fail_without_frames_a_session_or_a_known_display() {
+    let (mut w, state) = screens();
+    let display = |node| request(CaptureSource::Display(node), (0.0, 0.0, 2.0, 2.0), (2, 2));
+    assert_eq!(w.capture(&display(8)), Err(ProviderError::TargetGone));
+    assert_eq!(
+        w.capture(&request(
+            CaptureSource::Window(1),
+            (0.0, 0.0, 1.0, 1.0),
+            (1, 1)
+        )),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+    // A stream with no frame.
+    state.frames.borrow_mut().as_mut().unwrap().remove(&9);
+    assert_eq!(w.capture(&display(9)), Err(ProviderError::TargetGone));
+    state.closed.set(true);
+    assert_eq!(
+        w.capture(&display(7)),
+        Err(ProviderError::OsPermissionMissing(
+            Permission::ScreenCastPortal
+        ))
+    );
+    // Without the PipeWire remote, captures are not served at all.
+    let (mut w, _) = system(BOTH);
+    assert_eq!(
+        w.capture(&display(41)),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+}
+
+#[test]
+fn the_provider_plans_a_display_capture_at_the_stream_s_scale() {
+    let (w, _) = screens();
+    let mut p = LinuxProvider::new(w);
     let capture = DesktopAction::Capture {
-        target: CaptureTarget::Screen,
+        target: CaptureTarget::Display(DisplayId::new("7").unwrap()),
         region: None,
         max_width: None,
         format: ImageFormat::Png,
     };
-    assert_eq!(
-        p.perform(&capture, &[], &FocusConstraint::Device),
-        Err(ProviderError::UnsupportedEnvironment)
-    );
+    p.preflight(&capture).unwrap();
+    let Ok(ActionOutput::Frame(frame)) = p.perform(&capture, &[], &FocusConstraint::Device) else {
+        panic!("no frame");
+    };
+    assert_eq!((frame.transform.width, frame.transform.height), (8, 4));
+    let (_, _, rgb) = pixels(&frame.data);
+    assert_eq!(rgb[..3], colour(0, 0, 7));
 }
 
 #[test]

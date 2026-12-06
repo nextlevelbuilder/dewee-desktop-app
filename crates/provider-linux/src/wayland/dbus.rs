@@ -6,7 +6,7 @@
 //! from an earlier approval lets the portal skip it. The token is passed in and handed
 //! back only to the host; nothing here prints or logs it.
 
-use super::{devices, Portal, PortalError, RestoreToken, Stream, WaylandSystem};
+use super::{devices, Portal, PortalError, RawFrame, RestoreToken, Stream, WaylandSystem};
 use crate::LinuxProvider;
 use std::collections::HashMap;
 use std::fmt;
@@ -90,7 +90,31 @@ pub struct DbusPortal {
     closed: Arc<AtomicBool>,
     hotkey: Arc<Mutex<HotkeyState>>,
     logind: Option<Proxy<'static>>,
+    capture: Capture,
     _watcher: Watcher,
+}
+
+/// The shared screens' streams, read through the portal's PipeWire remote, or why they
+/// cannot be.
+#[cfg(feature = "wayland-capture")]
+type Capture = Result<super::pipewire::Capturer, String>;
+#[cfg(not(feature = "wayland-capture"))]
+type Capture = Result<std::convert::Infallible, String>;
+
+/// Opens the session's PipeWire remote and starts reading the `shared` streams.
+#[cfg(feature = "wayland-capture")]
+fn open_capture(screen_cast: &Proxy<'_>, session: &OwnedObjectPath, shared: &[Stream]) -> Capture {
+    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    let fd: zbus::zvariant::OwnedFd = screen_cast
+        .call("OpenPipeWireRemote", &(session, options))
+        .map_err(|e| format!("the portal did not open PipeWire: {e}"))?;
+    let nodes = shared.iter().map(|s| s.node).collect();
+    super::pipewire::Capturer::start(super::pipewire::Remote::Portal(fd.into()), nodes)
+}
+
+#[cfg(not(feature = "wayland-capture"))]
+fn open_capture(_: &Proxy<'_>, _: &OwnedObjectPath, _: &[Stream]) -> Capture {
+    Err("built without the wayland-capture feature".into())
 }
 
 impl fmt::Debug for DbusPortal {
@@ -318,6 +342,8 @@ fn start(
         return Err(close_on_error(ConnectError::NothingShared));
     }
     let new_token = result::<String>(&started, "restore_token").map(RestoreToken::new);
+    // Captures are optional: without them, input still works.
+    let capture = open_capture(&screen_cast, &session, &shared);
 
     let closed = Arc::new(AtomicBool::new(false));
     let hotkey = Arc::new(Mutex::new(HotkeyState::default()));
@@ -381,6 +407,7 @@ fn start(
         closed,
         hotkey,
         logind,
+        capture,
         _watcher: watcher,
     };
     Ok((WaylandSystem::new(portal, shared, granted), new_token))
@@ -548,6 +575,11 @@ fn watch(
 }
 
 impl DbusPortal {
+    /// Why captures are not available, or `None` when they are.
+    pub fn capture_problem(&self) -> Option<&str> {
+        self.capture.as_ref().err().map(String::as_str)
+    }
+
     /// Sends an input call; once the session is closed, only a release is still tried.
     fn notify<B>(&self, method: &str, body: &B, release: bool) -> Result<(), PortalError>
     where
@@ -615,6 +647,33 @@ impl Portal for DbusPortal {
             i32::try_from(keysym).map_err(|_| PortalError("keysym out of range".into()))?;
         let body = (&self.session, Self::options(), keysym, u32::from(pressed));
         self.notify("NotifyKeyboardKeysym", &body, !pressed)
+    }
+
+    fn can_capture(&self) -> bool {
+        self.capture.is_ok()
+    }
+
+    #[cfg(feature = "wayland-capture")]
+    fn frame(&self, node: u32) -> Result<RawFrame, PortalError> {
+        let capturer = self.capture.as_ref().map_err(|e| PortalError(e.clone()))?;
+        capturer.frame(node).map_err(PortalError)
+    }
+
+    #[cfg(not(feature = "wayland-capture"))]
+    fn frame(&self, _node: u32) -> Result<RawFrame, PortalError> {
+        Err(PortalError(
+            "built without the wayland-capture feature".into(),
+        ))
+    }
+
+    #[cfg(feature = "wayland-capture")]
+    fn frame_size(&self, node: u32) -> Option<(u32, u32)> {
+        self.capture.as_ref().ok()?.frame_size(node)
+    }
+
+    #[cfg(not(feature = "wayland-capture"))]
+    fn frame_size(&self, _node: u32) -> Option<(u32, u32)> {
+        None
     }
 }
 
