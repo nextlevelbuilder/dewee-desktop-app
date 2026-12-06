@@ -10,6 +10,8 @@ on:
     paths:
       - "apps/**"
       - "packages/**"
+      # The macOS and Linux apps ship the device broker built from crates/.
+      - "crates/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "cliff.toml"
@@ -225,6 +227,10 @@ jobs:
           else
             notes --unreleased --tag "$TAG" --strip all
           fi
+          {
+            printf '\n## Computer Use on Linux\n\n'
+            printf -- '- Needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later). On older systems the app runs, the device broker refuses to start, and Computer Use shows as unavailable. Ubuntu 22.04: https://github.com/%s/issues/311\n' "$GITHUB_REPOSITORY"
+          } >> notes.md
           cat notes.md
       - name: Create tag and draft release
         id: create
@@ -300,8 +306,45 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
         run: pnpm exec wrangler deploy --env staging
 
-  desktop:
+  # The Linux device broker sidecar is built on stock Ubuntu 24.04 against its PipeWire
+  # 1.0 headers, while the app itself is built on 22.04; the desktop job's Linux leg
+  # bundles this artifact. The broker needs PipeWire 1.0 at run time (docs/COMPUTER-USE.md);
+  # it may still load on older systems, checks the version itself and refuses to start.
+  device-broker-linux:
     needs: [version, draft]
+    if: ${{ !cancelled() && needs.draft.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Device broker build dependencies
+        timeout-minutes: 20
+        # The broker links libpipewire (its Wayland capture; bindgen needs clang) and libdbus
+        # (the secure store) from the distribution.
+        run: $GITHUB_WORKSPACE/.github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+      - name: Build the device broker sidecar
+        env:
+          CHANNEL: ${{ needs.version.outputs.channel }}
+        run: .github/scripts/build-device-broker.sh "$CHANNEL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-broker-linux
+          path: apps/desktop/src-tauri/binaries/
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    needs: [version, draft, device-broker-linux]
+    # The macOS and Windows legs do not wait on the Linux broker; the Linux leg fails at
+    # its download when the broker did not build.
     if: ${{ !cancelled() && needs.draft.result == 'success' }}
     permissions:
       contents: write
@@ -337,13 +380,49 @@ jobs:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: apps/desktop/src-tauri
+          workspaces: |
+            apps/desktop/src-tauri
+            crates
       - run: pnpm install --frozen-lockfile
       - name: Stamp version
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: node .github/scripts/stamp-desktop-version.mjs "$VERSION"
+      # The device broker sidecar is binaries/<name>-<target triple>, named per channel
+      # (dewee-device-broker on stable, dewee-device-broker-beta on beta); the matching
+      # tauri.sidecar[.beta].conf.json is passed to the build below on macOS and Linux only,
+      # so Windows ships without it (a platform config would make every host build on these
+      # OSes need the binary). Tauri signs the sidecar with the app when signing is
+      # configured. Both steps run before the signing variables are exported.
+      - name: Device broker sidecar (macOS)
+        # The macOS matrix entry builds --target universal-apple-darwin. CI runs the same script.
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.version.outputs.channel }}
+        run: .github/scripts/build-device-broker.sh "$CHANNEL" aarch64-apple-darwin x86_64-apple-darwin
+      - name: Device broker sidecar (Linux, built on Ubuntu 24.04)
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: device-broker-linux
+          path: apps/desktop/src-tauri/binaries
+      - name: Check the Linux device broker sidecar
+        # Artifacts do not keep file modes. The file must match the triple this build bundles.
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.version.outputs.channel }}
+        run: |
+          set -euo pipefail
+          NAME=dewee-device-broker
+          [ "$CHANNEL" = beta ] && NAME=dewee-device-broker-beta
+          TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+          FILE="apps/desktop/src-tauri/binaries/$NAME-$TRIPLE"
+          [ -f "$FILE" ] || { ls -l apps/desktop/src-tauri/binaries; echo "::error::$FILE is missing from the device-broker-linux artifact"; exit 1; }
+          chmod +x "$FILE"
+          ls -l "$FILE"
       - name: Signing variables (stable macOS only)
         # Tauri treats a defined but empty APPLE_* variable as configured and fails,
         # so they are exported only where they are used, right before the build so
@@ -400,10 +479,12 @@ jobs:
           releaseId: ${{ needs.draft.outputs.release_id }}
           # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only. Beta
           # builds take the beta identity, so they install beside stable, never over it.
+          # macOS and Linux bundle the device broker sidecar built above, named per channel.
           args: >-
             ${{ matrix.args }}
             ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
             ${{ needs.version.outputs.channel == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
+            ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.channel == 'beta' && '.beta' || '') || '' }}
 
   publish:
     needs: [version, draft, web, desktop]
