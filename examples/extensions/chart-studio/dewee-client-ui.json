@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "id": "com.example.chart-studio",
+  "version": "0.1.0-beta.1",
+  "publisher": "Analytics Team",
+  "engines": {
+    "deweeClient": ">=0.2.0 <1.0.0",
+    "deweeMobile": ">=0.2.0 <1.0.0",
+    "mcpApps": "2026-01-26"
+  },
+  "runtime": {
+    "mode": "webapp",
+    "egressTier": "none",
+    "egressOrigins": [],
+    "webmcpCompat": true
+  },
+  "surfaces": {
+    "rightSidebar": {
+      "id": "com.example.chart-studio.main",
+      "title": "Chart Studio",
+      "entry": "app/index.html",
+      "responsive": {
+        "displayModes": ["sidebar", "sheet", "fullscreen"],
+        "viewportClasses": ["compact", "medium", "expanded"],
+        "preferredWidthPx": 400
+      }
+    }
+  },
+  "tools": {
+    "consumes": [
+      {
+        "server": "analytics",
+        "tool": "query_metrics",
+        "class": "read",
+        "agentDrivenAllowed": false
+      }
+    ],
+    "exposes": [
+      {
+        "name": "set_chart_config",
+        "class": "write",
+        "description": "Update chart series, breakdown, and date range inside the open Chart Studio panel.",
+        "inputSchema": "schemas/set-chart-config.json",
+        "annotations": {
+          "readOnlyHint": false,
+          "consequentialHint": false
+        }
+      },
+      {
+        "name": "export_chart_snapshot",
+        "class": "read",
+        "description": "Render the current chart as a PNG image handle for user-confirmed posting to the conversation.",
+        "inputSchema": "schemas/export-snapshot.json",
+        "annotations": {
+          "readOnlyHint": true
+        }
+      }
+    ]
+  },
+  "permissions": {
+    "room": ["room.app_output.post", "room.model_context.update"],
+    "media": ["media.image.put"]
+  },
+  "distribution": {
+    "targetScope": "workspace",
+    "reusableWidgets": false
+  },
+  "textFallback": "Chart Studio visual output (open in Dewee or view attached snapshot)."
+}
