@@ -5,7 +5,7 @@ use crate::journal::{
     JournalError, JournalLink, JournalRecord, LaneScope, LoadError, LoadOutcome, PersistedLane,
     StoreJournal,
 };
-use crate::lease::LeaseTable;
+use crate::lease::{GenerationWentBack, LeaseTable};
 use crate::policy::{
     decide, Approval, Policy, PolicyPass, PolicyRequest, UsedApprovals, MAX_APPROVAL_LIFETIME_MS,
 };
@@ -1272,6 +1272,20 @@ impl GrantStore {
         self.leases.current(resource)
     }
 
+    /// Adopts the installation's lease generation the Gateway reported, on attach or in a
+    /// fence: from now on every resource is at least at it, so grants and commands issued
+    /// under an earlier one are stale. It only goes up: a lower generation is refused and
+    /// changes nothing. It is not journaled; the Gateway reports it again on every attach,
+    /// and a store opened afresh starts from the generations its journal kept.
+    pub fn adopt_generation(&mut self, generation: u64) -> Result<(), GenerationWentBack> {
+        self.leases.adopt(generation)
+    }
+
+    /// The installation's lease generation last adopted, 0 before any.
+    pub fn installation_generation(&self) -> u64 {
+        self.leases.installation()
+    }
+
     /// Checks that `cmd` is authorised right now. It trusts the command's mode to match its
     /// action: the action table refuses a control action under observe access
     /// (`wrong_mode`) before this check, and no provider may run without it.
@@ -1737,6 +1751,40 @@ mod tests {
                 "{deadline}"
             );
         }
+    }
+
+    #[test]
+    fn the_gateway_generation_is_adopted_and_never_goes_back() {
+        let mut s = GrantStore::new();
+        // The Gateway's installation is at generation 3: a grant made there is accepted.
+        assert_eq!(s.adopt_generation(3), Ok(()));
+        let mut current = grant();
+        current.lease_generation = 3;
+        assert_eq!(s.insert_fresh(current.clone(), &context()), Ok(()));
+        // A grant from an earlier generation is stale.
+        let mut stale = grant();
+        stale.grant_id = GrantId::new("grant-stale").unwrap();
+        stale.lease_generation = 2;
+        assert_eq!(
+            s.insert_fresh(stale, &context()),
+            Err(GrantError::Refused(FailureCode::StaleGeneration))
+        );
+        // A lower generation, from an attach or a fence, is refused and changes nothing.
+        assert_eq!(
+            s.adopt_generation(2),
+            Err(GenerationWentBack {
+                current: 3,
+                reported: 2
+            })
+        );
+        assert_eq!(s.installation_generation(), 3);
+        assert_eq!(s.generation(&current.resource), 3);
+        // A fence from the Gateway moves past every grant made before it.
+        assert_eq!(s.adopt_generation(4), Ok(()));
+        assert_eq!(
+            s.insert_fresh(current, &context()),
+            Err(GrantError::Refused(FailureCode::StaleGeneration))
+        );
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub use journal::{
     JournalError, JournalRecord, LaneScope, LoadError, LoadOutcome, MemoryJournal, PersistedLane,
     StoreJournal, JOURNAL_FORMAT_VERSION,
 };
-pub use lease::LeaseTable;
+pub use lease::{GenerationWentBack, LeaseTable};
 pub use policy::{
     evaluate, validate_approval, Approval, ApprovalError, ApproverKind, GovernanceMode, Matcher,
     Policy, PolicyLayer, PolicyPass, PolicyRequest, Restriction, Risk, Rule, UnknownRisk, Verdict,
