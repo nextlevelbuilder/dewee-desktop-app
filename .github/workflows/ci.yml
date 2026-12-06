@@ -53,6 +53,8 @@ jobs:
             # The shared Rust crates (their own Cargo workspace, not linked by the host).
             crates:
               - 'crates/**'
+              # Builds the device broker sidecar the macOS and Linux apps ship.
+              - '.github/scripts/build-device-broker.sh'
             # What the desktop escape test exercises: the app, the view proxy contract and
             # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
             # (it pins the Tauri packages), and the tests and their workflows.
@@ -299,7 +301,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # ubuntu-22.04 is the Linux release runner (the oldest libpipewire the app is built
+        # against).
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -312,6 +316,7 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates
@@ -334,6 +339,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo clippy --locked -p dewee-provider-linux --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked --all-features
+      # The Intel half of the universal macOS app, from the arm64 runner: lints and links.
+      - if: runner.os == 'macOS'
+        run: |
+          cargo clippy --locked --all-targets --all-features --target x86_64-apple-darwin -- -D warnings
+          cargo build --locked --all-targets --all-features --target x86_64-apple-darwin
       # The Wayland backend's portal signals on a private session bus, the test playing the
       # portal: the stop hotkey's trigger followed, nothing left running once dropped, and
       # a paste of the clipboard served. Bounded: a missed signal would wait forever.
@@ -398,6 +408,45 @@ jobs:
           rustc --version
           cargo test --locked --all-features
 
+  # The device broker sidecar, built and placed by the same script as the release workflow
+  # (which publishes; never dispatch it to test this), on the release's Linux runner and
+  # for both halves of the universal macOS app.
+  device-broker-sidecar:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            triples: ""
+          - os: macos-latest
+            triples: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: device-broker-${{ matrix.os }}
+      # The release job's packages: the WebView's and the broker's (libpipewire, clang).
+      - if: runner.os == 'Linux'
+        timeout-minutes: 20
+        run: >-
+          .github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev
+          librsvg2-dev patchelf libpipewire-0.3-dev clang pkg-config
+      # Both channels' names; the second run only copies, as cargo has already built.
+      - run: .github/scripts/build-device-broker.sh beta ${{ matrix.triples }}
+      - run: .github/scripts/build-device-broker.sh stable ${{ matrix.triples }}
+
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
   # exercises changes. A known gap, open or closed, is a warning here, not a failure.
   escape:
@@ -407,7 +456,7 @@ jobs:
 
   ci-ok:
     if: ${{ !cancelled() }}
-    needs: [changes, js, rust, crates, crates-msrv, escape]
+    needs: [changes, js, rust, crates, crates-msrv, device-broker-sidecar, escape]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
