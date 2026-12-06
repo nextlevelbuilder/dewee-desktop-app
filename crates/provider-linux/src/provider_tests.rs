@@ -6,6 +6,7 @@ use crate::backend::{CaptureSource, GrabOwner, KeyboardFocus, StackedWindow};
 use crate::ids::window_id;
 use dewee_desktop_control::TakeoverSupport;
 use dewee_desktop_control::{AppInfo, Bounds, DisplayId, DisplayInfo, KeyCombo, PixelPoint};
+use dewee_provider_shared::DRAG_STEPS;
 use std::cell::RefCell;
 
 const FIXTURE: &str = "dev.dewee.fixture";
@@ -44,6 +45,8 @@ struct TestBackend {
     stop_after: Option<(usize, Arc<StopLane>)>,
     /// Posts fail from this many posted events on.
     fail_from: Option<usize>,
+    /// The post after this many posted events fails, once.
+    fail_once_at: Option<usize>,
     /// Keys, with the modifiers held, that another client grabbed on the whole screen.
     global_shortcuts: Vec<(Keysym, Vec<Keysym>)>,
     hotkey: bool,
@@ -139,6 +142,7 @@ impl TestBackend {
             window_appears: None,
             stop_after: None,
             fail_from: None,
+            fail_once_at: None,
             global_shortcuts: Vec::new(),
             hotkey: true,
             capture_granted: true,
@@ -211,6 +215,9 @@ impl Backend for TestBackend {
     fn windows(&self) -> Vec<WindowInfo> {
         self.windows.borrow().clone()
     }
+    fn reachable(&self, at: OsPoint) -> bool {
+        dewee_provider_shared::on_a_display(&self.displays, at)
+    }
     fn window_at(&self, at: OsPoint) -> Hit {
         if self.tree_unreadable {
             return Hit::Unreadable;
@@ -251,6 +258,10 @@ impl Backend for TestBackend {
     }
     fn post(&mut self, event: &InputEvent) -> Result<(), ProviderError> {
         if self.fail_from.is_some_and(|n| self.posted.len() >= n) {
+            return Err(ProviderError::FailedAfterStart);
+        }
+        if self.fail_once_at == Some(self.posted.len()) {
+            self.fail_once_at = None;
             return Err(ProviderError::FailedAfterStart);
         }
         self.posted.push(event.clone());
@@ -607,6 +618,42 @@ fn a_reused_x_window_id_of_another_app_is_not_the_constrained_window() {
     assert_eq!(r, Err(ProviderError::TargetGone));
     let old = TargetId::new(format!("window:{}", fixture_window())).unwrap();
     assert_eq!(p.resolve(&old).resolved, Resolved::Missing);
+}
+
+#[test]
+fn a_drag_is_refused_before_anything_is_sent_unless_every_step_is_on_a_monitor() {
+    let mut p = provider();
+    let at = |x, y| OsPoint { x, y };
+    // From the first monitor to the second, which is shorter: the steps cross the gap
+    // below the second monitor's bottom edge.
+    for (from, to) in [
+        (at(1900.0, 1070.0), at(1940.0, 1000.0)),
+        // A drop point on no monitor.
+        (at(200.0, 200.0), at(5000.0, 200.0)),
+    ] {
+        let r = p.perform(&drag(), &[from, to], &FocusConstraint::Device);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+}
+
+#[test]
+fn a_drag_step_that_fails_after_the_press_drops_back_where_it_started() {
+    let mut p = provider();
+    // The move, the press and two steps go out; the third step fails.
+    p.backend.fail_once_at = Some(4);
+    let r = p.perform(&drag(), &[IN_FIXTURE, ALSO_IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let posted = &p.backend.posted;
+    assert_eq!(posted.len(), 6);
+    assert_eq!(posted[4], InputEvent::PointerMove { at: IN_FIXTURE });
+    assert_eq!(
+        posted[5],
+        InputEvent::ButtonUp {
+            button: MouseButton::Left
+        }
+    );
+    assert!(held_nothing(&p));
 }
 
 #[test]

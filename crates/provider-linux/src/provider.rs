@@ -11,7 +11,7 @@ use dewee_desktop_control::{
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
-use dewee_provider_shared::{cursor_pixel, hit_allowed, keys_allowed, plan_capture};
+use dewee_provider_shared::{cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -20,8 +20,6 @@ use std::sync::Arc;
 /// The provider's name, as the broker reports it on attach.
 pub const PROVIDER_NAME: &str = "linux-native";
 
-/// Steps of a drag between its two ends.
-const DRAG_STEPS: u32 = 10;
 /// Pause between two steps of a drag, so apps see a movement.
 const DRAG_STEP_MS: u64 = 8;
 /// Pause between the clicks of a double click, well inside any double-click time.
@@ -412,59 +410,16 @@ impl<B: Backend> LinuxProvider<B> {
         to: OsPoint,
         focus: &FocusConstraint,
     ) -> Result<(), ProviderError> {
-        let mut progress = self.start(focus)?;
-        // Both ends first: a drop on another app's window is input there.
-        if let Err(reason) = self.point_ok(focus, to) {
-            return Err(self.abort(&progress, reason));
-        }
-        let at_from = Some(Check::Point(from));
-        self.send(
-            InputEvent::PointerMove { at: from },
-            at_from,
-            focus,
-            &mut progress,
-        )?;
-        let down = InputEvent::ButtonDown {
-            button: MouseButton::Left,
-        };
-        self.send(down, at_from, focus, &mut progress)?;
-        for step in 1..=DRAG_STEPS {
-            let t = f64::from(step) / f64::from(DRAG_STEPS);
-            let at = OsPoint {
-                x: from.x + (to.x - from.x) * t,
-                y: from.y + (to.y - from.y) * t,
-            };
-            self.backend.sleep_ms(DRAG_STEP_MS);
-            // With the button held, the pointer is grabbed by the window the drag started
-            // in, so the steps between the ends go there; only a stop and a prompt are
-            // checked. A prompt ends the drag where it started, not under the prompt.
-            if let Err(reason) = self.no_prompt() {
-                return Err(self.drop_back(from, &progress, reason));
-            }
-            self.send(InputEvent::PointerMove { at }, None, focus, &mut progress)?;
-        }
-        let up = InputEvent::ButtonUp {
-            button: MouseButton::Left,
-        };
-        if let Err(reason) = self.no_prompt().and_then(|()| self.point_ok(focus, to)) {
-            // Another window came under the drop point during the drag, or a prompt came
-            // up.
-            return Err(self.drop_back(from, &progress, reason));
-        }
-        self.send(up, Some(Check::Point(to)), focus, &mut progress)
-    }
-
-    /// Ends a started drag that may not drop: the pointer goes back to where the drag
-    /// started, which was allowed, and the button is released there. The move is not
-    /// checked: with the button held, it goes to the window the drag holds.
-    fn drop_back(
-        &mut self,
-        from: OsPoint,
-        progress: &Progress,
-        reason: ProviderError,
-    ) -> ProviderError {
-        let _ = self.backend.post(&InputEvent::PointerMove { at: from });
-        self.abort(progress, reason)
+        let progress = self.start(focus)?;
+        dewee_provider_shared::drag(
+            &mut Dragging {
+                provider: self,
+                focus,
+                progress,
+            },
+            from,
+            to,
+        )
     }
 
     fn pointer(
@@ -813,6 +768,77 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
 impl<B: Backend> Drop for LinuxProvider<B> {
     fn drop(&mut self) {
         self.release_all();
+    }
+}
+
+/// A drag in progress, in the order [`dewee_provider_shared::drag`] gives.
+struct Dragging<'a, B: Backend> {
+    provider: &'a mut LinuxProvider<B>,
+    focus: &'a FocusConstraint,
+    progress: Progress,
+}
+
+impl<B: Backend> Drag for Dragging<'_, B> {
+    fn reachable(&self, at: OsPoint) -> bool {
+        self.provider.backend.reachable(at)
+    }
+
+    fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError> {
+        self.provider.point_ok(self.focus, to)
+    }
+
+    fn press(&mut self, from: OsPoint) -> Result<(), ProviderError> {
+        let at_from = Some(Check::Point(from));
+        let p = &mut *self.provider;
+        p.send(
+            InputEvent::PointerMove { at: from },
+            at_from,
+            self.focus,
+            &mut self.progress,
+        )?;
+        let down = InputEvent::ButtonDown {
+            button: MouseButton::Left,
+        };
+        p.send(down, at_from, self.focus, &mut self.progress)
+    }
+
+    fn pause(&mut self) {
+        self.provider.backend.sleep_ms(DRAG_STEP_MS);
+    }
+
+    fn stopped(&self) -> bool {
+        self.provider.interrupted()
+    }
+
+    fn may_continue(&mut self) -> Result<(), ProviderError> {
+        self.provider.no_prompt()
+    }
+
+    fn step(&mut self, at: OsPoint) -> Result<(), ProviderError> {
+        self.provider
+            .backend
+            .post(&InputEvent::PointerMove { at })
+            .map_err(|_| ProviderError::FailedAfterStart)
+    }
+
+    fn abort(&mut self, reason: ProviderError) -> ProviderError {
+        self.provider.abort(&self.progress, reason)
+    }
+
+    fn drop_back(&mut self, from: OsPoint, reason: ProviderError) -> ProviderError {
+        let _ = self
+            .provider
+            .backend
+            .post(&InputEvent::PointerMove { at: from });
+        self.abort(reason)
+    }
+
+    fn release(&mut self, to: OsPoint) -> Result<(), ProviderError> {
+        let up = InputEvent::ButtonUp {
+            button: MouseButton::Left,
+        };
+        self.provider
+            .send(up, Some(Check::Point(to)), self.focus, &mut self.progress)
     }
 }
 

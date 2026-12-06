@@ -311,6 +311,10 @@ impl Backend for X11System {
         self.conn.windows()
     }
 
+    fn reachable(&self, at: OsPoint) -> bool {
+        dewee_provider_shared::on_a_display(&self.conn.displays(), at)
+    }
+
     fn window_at(&self, at: OsPoint) -> Hit {
         self.conn.window_at(at)
     }
