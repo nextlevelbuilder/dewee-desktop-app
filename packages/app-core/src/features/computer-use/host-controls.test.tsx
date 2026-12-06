@@ -109,7 +109,9 @@ describe("the Computer Use setting", () => {
     const linux = mount(<ComputerUseSection />, {
       host: new TestHost({ platform: "linux", optIn: true, status: "unavailable", unavailable: "provider-unavailable" }),
     });
-    expect(screen.getByRole("status").textContent).toContain("PipeWire 1.0 or later (Ubuntu 24.04 or later)");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Computer Use on Linux needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later)",
+    );
     linux.unmount();
     mount(<ComputerUseSection />, {
       host: new TestHost({ platform: "macos", optIn: true, status: "unavailable", unavailable: "provider-unavailable" }),

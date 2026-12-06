@@ -49,7 +49,7 @@ export const computerUseMessages = defineMessages({
     "unavailable.provider-unavailable.macos":
       "Dewee cannot see or control the screen. Check screen recording and accessibility permissions, then try again.",
     "unavailable.provider-unavailable.linux":
-      "Dewee cannot see or control the screen. On Linux it needs PipeWire 1.0 or later (Ubuntu 24.04 or later) and the desktop portal.",
+      "Dewee cannot see or control the screen. Computer Use on Linux needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later).",
     "unavailable.failed": "Computer Use could not start.",
     "unavailable.kept-ending": "Computer Use stopped working, so Dewee turned it off for now.",
     "unavailable.gateway-address-refused":
@@ -118,7 +118,7 @@ export const computerUseMessages = defineMessages({
     "unavailable.provider-unavailable.macos":
       "Dewee không xem hoặc điều khiển được màn hình. Hãy kiểm tra quyền ghi màn hình và trợ năng, rồi thử lại.",
     "unavailable.provider-unavailable.linux":
-      "Dewee không xem hoặc điều khiển được màn hình. Trên Linux cần PipeWire 1.0 trở lên (Ubuntu 24.04 trở lên) và desktop portal.",
+      "Dewee không xem hoặc điều khiển được màn hình. Điều khiển máy tính trên Linux cần PipeWire 1.0 trở lên (Ubuntu 24.04, Fedora 40 trở lên).",
     "unavailable.failed": "Không khởi động được điều khiển máy tính.",
     "unavailable.kept-ending": "Điều khiển máy tính bị lỗi liên tục nên Dewee tạm tắt.",
     "unavailable.gateway-address-refused":
