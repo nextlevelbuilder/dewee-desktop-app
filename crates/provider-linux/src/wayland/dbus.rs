@@ -236,16 +236,21 @@ fn session_bus(timeout: Duration) -> zbus::Result<Connection> {
 }
 
 /// The portal surely did not take the call that failed with `e`: it answered with one of
-/// its own errors, which it sends before passing a call on, or no portal is on the bus.
-/// Any other failure, a timeout or a lost connection among them, leaves open whether the
-/// call arrived.
+/// its own errors or with access denied, which it sends before passing a call on (as does
+/// the bus when it denies the call), or no portal is on the bus. Any other failure, a
+/// timeout or a lost connection among them, leaves open whether the call arrived.
 fn refused_before_sent(e: &zbus::Error) -> bool {
     match e {
         zbus::Error::MethodError(name, ..) => {
-            name.as_str().starts_with("org.freedesktop.portal.Error.")
-                || name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+            let name = name.as_str();
+            name.starts_with("org.freedesktop.portal.Error.")
+                || name == "org.freedesktop.DBus.Error.ServiceUnknown"
+                || name == "org.freedesktop.DBus.Error.AccessDenied"
         }
-        zbus::Error::FDO(e) => matches!(**e, zbus::fdo::Error::ServiceUnknown(_)),
+        zbus::Error::FDO(e) => matches!(
+            **e,
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::AccessDenied(_)
+        ),
         _ => false,
     }
 }
@@ -1597,6 +1602,7 @@ mod tests {
         for name in [
             "org.freedesktop.portal.Error.Failed",
             "org.freedesktop.portal.Error.InvalidArgument",
+            "org.freedesktop.DBus.Error.AccessDenied",
         ] {
             let refused = set(Answer::Error(name), "two");
             assert!(
@@ -1609,7 +1615,7 @@ mod tests {
         // stays, served if a paste asks, and reads go to the portal.
         for answer in [
             Answer::Error("org.freedesktop.DBus.Error.NoReply"),
-            Answer::Error("org.freedesktop.DBus.Error.AccessDenied"),
+            Answer::Error("org.freedesktop.DBus.Error.Failed"),
             Answer::Never,
         ] {
             let started = Instant::now();
@@ -1701,6 +1707,30 @@ mod tests {
         let _ = client.close();
         let _ = portal.close();
         player.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_refusal_the_portal_or_bus_sends_before_passing_the_call_on_counts_as_not_sent() {
+        let timed_out = std::io::Error::new(std::io::ErrorKind::TimedOut, "late");
+        let fdo = |e: zbus::fdo::Error| zbus::Error::FDO(Box::new(e));
+        assert!(refused_before_sent(&fdo(zbus::fdo::Error::AccessDenied(
+            "no".into()
+        ))));
+        assert!(refused_before_sent(&fdo(zbus::fdo::Error::ServiceUnknown(
+            "no".into()
+        ))));
+        assert!(!refused_before_sent(&fdo(zbus::fdo::Error::NoReply(
+            "no".into()
+        ))));
+        assert!(!refused_before_sent(&fdo(zbus::fdo::Error::TimedOut(
+            "no".into()
+        ))));
+        assert!(!refused_before_sent(&fdo(zbus::fdo::Error::Disconnected(
+            "no".into()
+        ))));
+        assert!(!refused_before_sent(&zbus::Error::InputOutput(
+            timed_out.into()
+        )));
     }
 
     fn types() -> Option<Vec<String>> {
