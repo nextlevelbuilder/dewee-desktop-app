@@ -37,6 +37,8 @@ Owner test on the macOS beta:
 3. No Dock icon appears for the broker.
 4. An unsigned beta may ask again for Screen Recording and Accessibility after each update ([#297](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/297)).
 
+Owner test on the Linux beta: start the AppImage on a real Ubuntu 22.04 desktop. The app works as before, and Computer Use shows as unavailable because PipeWire is older than 1.0. On Ubuntu 24.04, Computer Use can be opted in ([#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315)).
+
 Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI and the existing Browser Relay where they fit; otherwise capture plus pointer and keyboard within the grant, with semantic accessibility actions where useful; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
 
 ## Grant and command contract (proposed)
