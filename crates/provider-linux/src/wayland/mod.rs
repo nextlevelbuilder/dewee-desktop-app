@@ -145,10 +145,11 @@ impl std::error::Error for PortalError {}
 /// Why the clipboard was not written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardWriteError {
-    /// Nothing was asked of the portal: the clipboard is as it was.
+    /// Nothing was asked of the portal, or it answered with an error, which it does only
+    /// before passing the call on to the compositor: the clipboard is as it was.
     NotSent(PortalError),
-    /// The portal was asked to take the selection and failed: it may have changed the
-    /// clipboard, in whole or in part.
+    /// The portal was asked to take the selection and gave no answer: it may have changed
+    /// the clipboard, in whole or in part.
     Unknown(PortalError),
 }
 

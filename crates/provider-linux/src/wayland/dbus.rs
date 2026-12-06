@@ -878,17 +878,27 @@ impl Portal for DbusPortal {
             )));
         }
         // Set before the call: the portal may ask for the text as soon as it takes it.
-        lock(&self.clipboard_state).text = Some(text.to_owned());
+        let previous = lock(&self.clipboard_state).text.replace(text.to_owned());
         let options: HashMap<&str, Value<'_>> =
             HashMap::from([("mime_types", Value::from(TEXT_TYPES.to_vec()))]);
-        if let Err(e) = self
+        match self
             .clipboard
             .call_method("SetSelection", &(&self.session, options))
         {
-            // The portal may still have taken the selection: the text stays, to be served
-            // if it asks, and reads go to the portal, as this session may not own it.
-            lock(&self.clipboard_state).owner = false;
-            return Err(ClipboardWriteError::Unknown(PortalError(e.to_string())));
+            Ok(_) => {}
+            // An error answer: the portal refuses before it passes the call on to the
+            // compositor, so the clipboard is as it was.
+            Err(e @ (zbus::Error::MethodError(..) | zbus::Error::FDO(_))) => {
+                lock(&self.clipboard_state).text = previous;
+                return Err(ClipboardWriteError::NotSent(PortalError(e.to_string())));
+            }
+            // No answer: the portal may still have taken the selection. The text stays,
+            // to be served if it asks, and reads go to the portal, as this session may not
+            // own it.
+            Err(e) => {
+                lock(&self.clipboard_state).owner = false;
+                return Err(ClipboardWriteError::Unknown(PortalError(e.to_string())));
+            }
         }
         let mut state = lock(&self.clipboard_state);
         state.owner = true;
@@ -1222,6 +1232,7 @@ mod tests {
         eventually("every thread ended", || {
             threads("dewee-") <= before.0 && threads("zbus") <= before.1
         });
+        portal.release_name(DESKTOP).unwrap();
     }
 
     /// Plays the portal's side of two pastes on a private session bus: run it with
@@ -1303,6 +1314,7 @@ mod tests {
             .unwrap();
         assert_eq!((serial, done), (8, false));
         drop(watcher);
+        portal.release_name(DESKTOP).unwrap();
     }
 
     #[test]

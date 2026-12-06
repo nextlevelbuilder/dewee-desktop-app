@@ -36,7 +36,7 @@ struct State {
     clipboard: RefCell<Option<String>>,
     /// The portal fails clipboard calls.
     clipboard_fails: Cell<bool>,
-    /// A write fails before anything is asked of the portal.
+    /// A write is refused, leaving the clipboard as it was.
     clipboard_write_not_sent: Cell<bool>,
 }
 
@@ -734,8 +734,8 @@ fn the_clipboard_goes_through_the_portal_once_the_person_allowed_it() {
         Ok(ActionOutput::Text("Dewee é".into()))
     );
 
-    // A failed read changed nothing; a write that failed once the portal was asked may
-    // have changed the clipboard, so its outcome is unknown; one that failed before is not.
+    // A failed read changed nothing. A write the portal left unanswered may have changed
+    // the clipboard, so its outcome is unknown; a refused one changed nothing.
     state.clipboard_fails.set(true);
     assert_eq!(perform(&mut p, &read), Err(ProviderError::TargetGone));
     assert_eq!(
