@@ -486,6 +486,11 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 relay.send(session, Outbound::GrantCreate(create));
             }
             self.next_display_check = Some(Instant::now() + self.display_poll());
+            // The relay posts a socket's end before the next socket's attach on this same
+            // queue, so the end was handled first and the displays were read again then,
+            // however late this broker got to it. The new socket attached with the list read
+            // before that; the link sends the latest only if it differs.
+            relay.send(session, Outbound::DisplaysChanged);
         }
         self.set_relay_state(RelayState::Attached)?;
         if lease_behind {

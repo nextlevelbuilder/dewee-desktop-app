@@ -707,12 +707,9 @@ impl Link {
     ) -> End {
         let lost = End::Retry { attached: true };
         let mut pending: HashMap<u64, Pending> = HashMap::new();
+        // The host asks for a comparison after every attach (`DisplaysChanged`), once it
+        // has read the displays again for the end of the last socket.
         let mut updates = DisplayUpdates::new(attached_with, &self.options);
-        // The list attached with may be older than the host's: it is refreshed when the
-        // host handles the end of the last socket, which can come after this attach when
-        // the host was busy. Once the debounce passes, the latest list is compared with
-        // the one attached with and sent only if they differ.
-        updates.changed(Instant::now());
         let heartbeat = self.options.heartbeat;
         let mut next_heartbeat = Instant::now() + heartbeat;
         let mut last_inbound = Instant::now();

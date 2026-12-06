@@ -1791,6 +1791,8 @@ fn displays_that_change_while_the_broker_is_busy_are_reported_after_the_next_att
     let mut peer = gateway.accept();
     peer.displays = reported(&first);
     peer.attach(&key, GENERATION, "running", json!([]));
+    // Nothing goes while the broker is busy, however long past the debounce.
+    peer.quiet(DEBOUNCE * 5);
 
     // Once the broker goes on, the latest list is sent once.
     live.release();
