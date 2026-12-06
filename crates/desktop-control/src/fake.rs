@@ -12,7 +12,7 @@ use crate::provider::{
 use dewee_device_broker::{Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 /// Something the fake is holding down.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,6 +21,75 @@ pub enum Held {
     Button(&'static str),
     /// A key or modifier.
     Key(String),
+}
+
+/// Displays a [`FakeProvider`] reports, shared with a test that changes them while the
+/// provider runs on another thread. Each change moves the generation on.
+#[derive(Debug, Clone, Default)]
+pub struct LiveDisplays(Arc<Live>);
+
+#[derive(Debug, Default)]
+struct Live {
+    displays: Mutex<(u64, Vec<DisplayInfo>)>,
+    held: Mutex<bool>,
+    released: Condvar,
+}
+
+impl LiveDisplays {
+    /// Starts at generation 0 with `displays`.
+    pub fn new(displays: Vec<DisplayInfo>) -> Self {
+        let live = Self::default();
+        *live
+            .0
+            .displays
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (0, displays);
+        live
+    }
+
+    /// Replaces the displays and moves the generation on.
+    pub fn set(&self, displays: Vec<DisplayInfo>) {
+        let mut live = self
+            .0
+            .displays
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        live.0 += 1;
+        live.1 = displays;
+    }
+
+    /// Until [`LiveDisplays::release`], reading the displays blocks the provider's thread,
+    /// as a slow call into the OS would. Changing them does not block.
+    pub fn hold(&self) {
+        *self.0.held.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    /// Lets reads go on.
+    pub fn release(&self) {
+        *self.0.held.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.released.notify_all();
+    }
+
+    fn read(&self) -> (u64, Vec<DisplayInfo>) {
+        let mut held = self.0.held.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held {
+            held = self
+                .0
+                .released
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(held);
+        self.read_now()
+    }
+
+    fn read_now(&self) -> (u64, Vec<DisplayInfo>) {
+        self.0
+            .displays
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// A fake provider with an in-memory desktop: displays, windows, apps, a cursor, a focused
@@ -65,6 +134,9 @@ pub struct FakeProvider {
     pub takeover: TakeoverSupport,
     /// Display-configuration generation it reports; tests bump it to change displays.
     pub display_generation: u64,
+    /// When set, what `displays` and `display_generation` report instead of the fields
+    /// above: a test on another thread changes them while the provider runs.
+    pub live_displays: Option<LiveDisplays>,
     /// When set, the next `preflight` stops this lane, once: a stop that lands after the
     /// command was admitted and before its effect.
     pub stop_during_preflight: Option<Arc<StopLane>>,
@@ -162,6 +234,7 @@ impl Default for FakeProvider {
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
             display_generation: 0,
+            live_displays: None,
             stop_during_preflight: None,
             stop_during_recapture: None,
             encoded_size: |_, _, _, _| 64,
@@ -566,10 +639,16 @@ impl DesktopProvider for FakeProvider {
     }
 
     fn display_generation(&self) -> u64 {
-        self.display_generation
+        match &self.live_displays {
+            Some(live) => live.read().0,
+            None => self.display_generation,
+        }
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {
-        self.displays.clone()
+        match &self.live_displays {
+            Some(live) => live.read().1,
+            None => self.displays.clone(),
+        }
     }
 }

@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.device.displays.displays_null.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

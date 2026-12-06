@@ -30,6 +30,8 @@ pub mod names {
     pub const ATTACH: &str = "computer.device.attach";
     /// Presence, every 20 s.
     pub const HEARTBEAT: &str = "computer.device.heartbeat";
+    /// The displays after a change, from an attached socket.
+    pub const DISPLAYS: &str = "computer.device.displays";
     /// The local stop lane's state.
     pub const CONTROL_STATE: &str = "computer.control.state";
     /// A grant after native consent.
@@ -61,6 +63,8 @@ pub mod codes {
     pub const UNAUTHORIZED: &str = "UNAUTHORIZED";
     /// The relay key's tenant access ended.
     pub const TENANT_ACCESS_REVOKED: &str = "TENANT_ACCESS_REVOKED";
+    /// Over a rate or count limit (`limit_reached`), or busy: try again later.
+    pub const RESOURCE_EXHAUSTED: &str = "RESOURCE_EXHAUSTED";
 }
 
 /// A frame from the Gateway. Members the relay does not read (`seq`, `stateVersion`) are
@@ -156,6 +160,16 @@ pub struct ConnectOk {
 pub struct DeviceRequest<'a> {
     /// This installation.
     pub device_id: &'a DeviceId,
+}
+
+/// The body of `computer.device.displays` (`DisplaysUpdate`): the attached installation's
+/// displays after a change. The list is always present, `[]` when there are none.
+#[derive(Debug, Serialize)]
+pub struct DisplaysRequest<'a> {
+    /// This installation.
+    pub device_id: &'a DeviceId,
+    /// The displays, filtered as [`displays`] does.
+    pub displays: &'a [Display],
 }
 
 /// The answer to `computer.device.challenge` (`ChallengeResponse`).
@@ -462,6 +476,90 @@ mod tests {
         );
         let fenced: LeaseFencedEvent = body(&fixture("event.computer.lease.fenced.json")).unwrap();
         assert_eq!(fenced.lease_generation, 4);
+    }
+
+    /// The displays of a request body, as a provider would list them; `None` for a
+    /// member a provider cannot report (a missing list, an id it would not name).
+    fn listed(body: &Value) -> Option<Vec<DisplayInfo>> {
+        use dewee_desktop_control::{Bounds, DisplayId};
+        body["displays"]
+            .as_array()?
+            .iter()
+            .map(|d| {
+                let b = &d["bounds"];
+                Some(DisplayInfo {
+                    id: DisplayId::new(d["id"].as_str()?).ok()?,
+                    bounds: Bounds {
+                        x: b["x"].as_i64()?,
+                        y: b["y"].as_i64()?,
+                        width: u32::try_from(b["width"].as_u64()?).ok()?,
+                        height: u32::try_from(b["height"].as_u64()?).ok()?,
+                    },
+                    scale_factor: d["scale_factor"].as_f64()?,
+                    primary: d["primary"].as_bool()?,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_display_update_matches_the_pinned_fixture() {
+        let want: Value =
+            serde_json::from_slice(&fixture("request.computer.device.displays.json")).unwrap();
+        let device = DeviceId::new(want["device_id"].as_str().unwrap()).unwrap();
+        let list = displays(&listed(&want).unwrap());
+        let ours = DisplaysRequest {
+            device_id: &device,
+            displays: &list,
+        };
+        assert_eq!(serde_json::to_value(ours).unwrap(), want);
+        let none = DisplaysRequest {
+            device_id: &device,
+            displays: &[],
+        };
+        assert_eq!(
+            serde_json::to_value(none).unwrap(),
+            json!({"device_id": want["device_id"], "displays": []})
+        );
+    }
+
+    #[test]
+    fn no_refused_display_update_can_be_sent() {
+        let dir = format!("{}/../protocol/fixtures/v1", env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if !name.starts_with("invalid.request.computer.device.displays.")
+                || name.ends_with(".expect.json")
+            {
+                continue;
+            }
+            let refused: Value = serde_json::from_slice(&fixture(&name)).unwrap();
+            let device = refused["device_id"]
+                .as_str()
+                .and_then(|d| DeviceId::new(d).ok())
+                .unwrap();
+            // Whatever the provider lists, what the relay sends is filtered first.
+            let list = displays(&listed(&refused).unwrap_or_default());
+            let ours = serde_json::to_value(DisplaysRequest {
+                device_id: &device,
+                displays: &list,
+            })
+            .unwrap();
+            assert_ne!(ours, refused, "{name}");
+            assert_eq!(ours.as_object().unwrap().len(), 2, "{name}");
+            let sent = ours["displays"].as_array().unwrap();
+            assert!(sent.len() <= MAX_DISPLAYS, "{name}");
+            for (i, d) in sent.iter().enumerate() {
+                assert!(sent[..i].iter().all(|o| o["id"] != d["id"]), "{name}");
+                assert!(d["bounds"]["width"].as_u64().unwrap() > 0, "{name}");
+                assert!(d["bounds"]["height"].as_u64().unwrap() > 0, "{name}");
+                let scale = d["scale_factor"].as_f64().unwrap();
+                assert!(scale > 0.0 && scale <= MAX_SCALE_FACTOR, "{name}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 7);
     }
 
     #[test]

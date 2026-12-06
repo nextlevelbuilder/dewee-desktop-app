@@ -640,6 +640,62 @@
       "sha256": "28e9247d72b7b26bcea2c1aebf58073a73d09333b392f62d07d7268ca2cc103a"
     },
     {
+      "file": "invalid.request.computer.device.displays.display_id_repeated.expect.json",
+      "sha256": "a473bb88c3ba49edf54e7d7e5bf509616b4818e3d1f99505592d587214a83f57"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.display_id_repeated.json",
+      "sha256": "8e2fb3488d7d3fee11e0e74287bad1572dd7eb10d80bd2e3948407e50f6cd54d"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.display_scale_out_of_range.expect.json",
+      "sha256": "199c16111c6db6e13c0a3108d07a0a47b9fd1428caf6153270f73231c4537223"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.display_scale_out_of_range.json",
+      "sha256": "339ae44c1c25b84d10ffd8224bfdd9f8b1a56a7f469e2a23513efdcb35ccb684"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.display_size_zero.expect.json",
+      "sha256": "389b206d1c75a4ca6e4d61e320db1ab11c037eecbfaa835e643bcdbbcbc93b73"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.display_size_zero.json",
+      "sha256": "91df64fc0f8accf8ae1b37e106ecfadce7db6e6b37a70b312050269a17229c19"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.displays_missing.expect.json",
+      "sha256": "cf1c478f5b9dfc3bc842c3986f42517a5d168831adaac6fba878437cea84a346"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.displays_missing.json",
+      "sha256": "ef3f1d0a7916eb7408785eced752c003e8426e8edb61378d68ba896119b28e9d"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.displays_null.expect.json",
+      "sha256": "5869995258d9d4761e45b871362526402d7bc9c3c471db56c515b5e32eb93174"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.displays_null.json",
+      "sha256": "be4e722ff4bbac2abdf41b677c5a14cc3e7e71ea1f57cb294ae5f6b7753e52f1"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.field_unknown.expect.json",
+      "sha256": "336bc25e050fc3abca44230e374a277682f3e333d48b91357f083265cc86fce2"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.field_unknown.json",
+      "sha256": "8b9acc4f2f892307514a0b02a31d8f4856e6c8e736ac614932c3f492c5849e06"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.too_many_displays.expect.json",
+      "sha256": "da20ef3567fbfb05c68376f2ef0a0f8d6b2df746a83548b56c7395307c4471a3"
+    },
+    {
+      "file": "invalid.request.computer.device.displays.too_many_displays.json",
+      "sha256": "3eb06dde9d288cf669733831b0bfa9392c3928e64741ad8fa11d520e4a22cc30"
+    },
+    {
       "file": "invalid.request.computer.grant.create.clipboard_mixed.expect.json",
       "sha256": "f6de17049258db3a4ea5d03d739ab10b97101028114ac5913ef7a85358c04d44"
     },
@@ -726,6 +782,10 @@
     {
       "file": "request.computer.device.challenge.json",
       "sha256": "ef3f1d0a7916eb7408785eced752c003e8426e8edb61378d68ba896119b28e9d"
+    },
+    {
+      "file": "request.computer.device.displays.json",
+      "sha256": "0cca1e417e1e2d43deea20c6e13ced9ab4fbfae35c45f704aff897ebcdb7dfdf"
     },
     {
       "file": "request.computer.grant.create.clipboard.json",
