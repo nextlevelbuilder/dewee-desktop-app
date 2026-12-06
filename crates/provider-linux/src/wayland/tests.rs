@@ -814,6 +814,29 @@ fn a_fractional_area_is_scaled_as_real_numbers_before_it_is_rounded() {
         pixel_area(area(-0.5, 2.25, 3.0, 0.5), 1.0, 1.0),
         Some(px(-1, 2, 4, 1))
     );
+    // An edge floating point puts just past or short of a whole pixel is on it, and takes
+    // no extra column or row: 0.1 + 0.2 points at 10 per point is 3.0000000000000004
+    // pixels, 0.07 at 100 is 7.000000000000001, and 0.29 at 100 is 28.999999999999996.
+    assert_eq!((0.1 + 0.2) * 10.0, 3.0000000000000004);
+    assert_eq!(
+        pixel_area(area(0.1, 0.1, 0.2, 0.2), 10.0, 10.0),
+        Some(px(1, 1, 2, 2))
+    );
+    assert_eq!(0.07 * 100.0, 7.000000000000001);
+    assert_eq!(
+        pixel_area(area(0.0, 0.0, 0.07, 0.07), 100.0, 100.0),
+        Some(px(0, 0, 7, 7))
+    );
+    assert_eq!(0.29 * 100.0, 28.999999999999996);
+    assert_eq!(
+        pixel_area(area(0.29, 0.29, 0.01, 0.01), 100.0, 100.0),
+        Some(px(29, 29, 1, 1))
+    );
+    // A real part of a pixel is still covered.
+    assert_eq!(
+        pixel_area(area(0.0, 0.0, 0.0701, 0.0701), 100.0, 100.0),
+        Some(px(0, 0, 8, 8))
+    );
     // A part of a point is not lost to rounding.
     assert_eq!(
         pixel_area(area(3.0, 3.0, 0.2, 0.2), 1.0, 1.0),
