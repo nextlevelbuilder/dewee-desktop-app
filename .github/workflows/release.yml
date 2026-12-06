@@ -229,7 +229,7 @@ jobs:
           fi
           {
             printf '\n## Computer Use on Linux\n\n'
-            printf -- '- Needs glibc 2.39 and PipeWire 1.0 (Ubuntu 24.04, Fedora 40 or later). On older systems the app runs, the system refuses to start the device broker, and Computer Use shows as unavailable. Ubuntu 22.04: https://github.com/%s/issues/311\n' "$GITHUB_REPOSITORY"
+            printf -- '- Needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later). On older systems the app runs, the device broker refuses to start, and Computer Use shows as unavailable. Ubuntu 22.04: https://github.com/%s/issues/311\n' "$GITHUB_REPOSITORY"
           } >> notes.md
           cat notes.md
       - name: Create tag and draft release
@@ -308,8 +308,8 @@ jobs:
 
   # The Linux device broker sidecar is built on stock Ubuntu 24.04 against its PipeWire
   # 1.0 headers, while the app itself is built on 22.04; the desktop job's Linux leg
-  # bundles this artifact. The broker needs glibc 2.39 and PipeWire 1.0 at run time
-  # (docs/COMPUTER-USE.md); on older systems the loader refuses it and the app runs on.
+  # bundles this artifact. The broker needs PipeWire 1.0 at run time (docs/COMPUTER-USE.md);
+  # it may still load on older systems, checks the version itself and refuses to start.
   device-broker-linux:
     needs: [version, draft]
     if: ${{ !cancelled() && needs.draft.result == 'success' }}

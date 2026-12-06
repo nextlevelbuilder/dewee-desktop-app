@@ -23,6 +23,7 @@ mod backend;
 mod ids;
 pub mod image;
 mod keys;
+pub mod pipewire_version;
 mod provider;
 
 pub mod wayland;
