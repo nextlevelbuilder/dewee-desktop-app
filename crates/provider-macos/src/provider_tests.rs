@@ -44,6 +44,8 @@ struct TestBackend {
     locked: bool,
     secure: bool,
     prompt: bool,
+    /// After this many posted events, a permission prompt comes up.
+    prompt_after: Option<usize>,
     captures: Vec<CaptureRequest>,
     cursor: Option<OsPoint>,
     clipboard: Option<String>,
@@ -205,6 +207,9 @@ impl Backend for TestBackend {
                 self.focus_moves = None;
                 self.focus(&to);
             }
+        }
+        if self.prompt_after.is_some_and(|after| n >= after) {
+            self.prompt = true;
         }
         if let Some((after, lane)) = self.stop_after.clone() {
             if n >= after {
@@ -548,10 +553,60 @@ fn a_drag_step_that_fails_after_the_press_drops_back_where_it_started() {
         posted[5],
         InputEvent::MouseUp {
             button: MouseButton::Left,
+            at,
             ..
-        }
+        } if at == IN_FIXTURE
     ));
     assert!(held_nothing(&p));
+}
+
+/// The last event posted, which must be the left button's release; where it was released.
+fn released_at(p: &MacProvider<TestBackend>) -> OsPoint {
+    match p.backend.posted.last() {
+        Some(InputEvent::MouseUp {
+            button: MouseButton::Left,
+            at,
+            ..
+        }) => *at,
+        other => panic!("not a release: {other:?}"),
+    }
+}
+
+#[test]
+fn a_stop_during_a_drag_releases_where_the_provider_last_put_the_pointer() {
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    // Posted to the fixture's process, the events moved no cursor: it is elsewhere.
+    p.backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+    // Stopped after the move, the press and two steps.
+    p.backend.stop_after = Some((4, Arc::clone(&lane)));
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let second_step = OsPoint {
+        x: IN_FIXTURE.x + (to.x - IN_FIXTURE.x) * 0.2,
+        y: IN_FIXTURE.y + (to.y - IN_FIXTURE.y) * 0.2,
+    };
+    // Released in place: no move back after a stop.
+    assert_eq!(p.backend.posted.len(), 5);
+    assert_eq!(released_at(&p), second_step);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_prompt_during_a_drag_drops_back_where_it_started() {
+    let mut p = provider();
+    p.backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+    p.backend.prompt_after = Some(3);
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let posted = &p.backend.posted;
+    assert!(matches!(
+        posted[posted.len() - 2],
+        InputEvent::MouseDrag { at } if at == IN_FIXTURE
+    ));
+    assert_eq!(released_at(&p), IN_FIXTURE);
 }
 
 #[test]
