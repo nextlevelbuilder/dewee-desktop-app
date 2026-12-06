@@ -459,8 +459,12 @@ impl GrantStore {
     /// The journal is then rewritten from the loaded state, marked as running, so a crash
     /// before [`GrantStore::shutdown`] makes the next load unclean. Fails, writing
     /// nothing, when the journal could not be read (an I/O error, which may pass: the host
-    /// retries or reports it) or a corrupt one could not be set aside; and fails when the
-    /// rewrite fails: the broker must not run without its journal.
+    /// retries or reports it), when it names a format version this broker does not read,
+    /// or a corrupt one could not be set aside; and fails when the rewrite fails: the
+    /// broker must not run without its journal. To tell an unreadable version apart, which
+    /// the host shows as "update Dewee" rather than as damage, the host calls
+    /// [`StoreJournal::load`] on the failed journal: it reports
+    /// [`LoadError::UnsupportedVersion`] and changes nothing.
     pub fn open(
         journal: Arc<dyn StoreJournal>,
         now_ms: u64,
@@ -473,7 +477,7 @@ impl GrantStore {
             Err(LoadError::Io(e)) => {
                 return Err(JournalError(format!("journal unreadable: {e}")));
             }
-            // A newer broker's journal: reading or replacing it could lose its stops.
+            // Another broker's format: reading or replacing it could lose its stops.
             Err(e @ LoadError::UnsupportedVersion { .. }) => {
                 return Err(JournalError(e.to_string()));
             }
