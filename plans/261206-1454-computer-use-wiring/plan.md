@@ -35,6 +35,7 @@ W3 notes, checked against the Dewee repository's `origin/dev`:
 - Enrolment answers `{device: {id, ...}, created}` with no socket URL (`apps/dewee-app/src/lib/client-api/client-api-computer-use.ts:143-153`). Only the ticket may carry `ws_url` (same file, line 171), which the Gateway builds from its public URL (`internal/http/provisioning_computer_use.go:466`, `internal/http/provisioning_browser_relay.go:343-363`).
 - Decision to confirm: the host derives no socket. A ticket without `ws_url` leaves the device not connected (the Gateway has no public URL); the host takes `wss://`, and `ws://` only to `localhost`, `127.0.0.1` or `::1`. The broker's `connect` takes only `wss://` until it gets the same loopback rule.
 - No unenrol route exists; a device stays enrolled until it is removed on the server.
+- The desktop sign-in now asks for `workspaces chat computer`. The server grants `computer` only while the workspace has Computer Use on and drops it otherwise (`apps/dewee-app/src/lib/client-oauth/client-oauth-scope-flags.ts:47-81`). A refresh sends no scope and keeps the original grant, so a sign-in made without it shows "sign in again to use Computer Use" and nothing else changes.
 
 ## IPC contract (host to broker, set by W1)
 

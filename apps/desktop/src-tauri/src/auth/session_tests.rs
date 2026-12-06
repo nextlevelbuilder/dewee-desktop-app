@@ -2829,3 +2829,69 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
         Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
     );
 }
+
+const ENROLMENT: super::session::ComputerEnrollment<'static> = super::session::ComputerEnrollment {
+    public_key: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    platform: "macos",
+    broker_version: "0.1.0",
+};
+
+#[tokio::test]
+async fn a_sign_in_granted_computer_use_keeps_it_across_a_refresh() {
+    use super::fake_server::FAKE_DEVICE;
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let device = h
+        .manager
+        .computer_enroll("ws_acme", &ENROLMENT)
+        .await
+        .unwrap();
+    assert_eq!(device, FAKE_DEVICE);
+
+    // The refresh sends no scope: the new token carries what the sign-in was granted.
+    h.server.with(|s| s.expire_access_tokens());
+    assert!(h.manager.workspaces(None).await.is_ok());
+    assert_eq!(h.server.with(|s| s.refresh_calls), 1);
+    let ticket = h.manager.computer_ticket("ws_acme", &device).await.unwrap();
+    assert_eq!(ticket.device_id, FAKE_DEVICE);
+}
+
+#[tokio::test]
+async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_everything_else() {
+    use super::fake_server::FAKE_DEVICE;
+    use crate::computer_use::gateway::{failure_of, GatewayFailure};
+    // Computer Use is off where the person signs in, so the server drops the scope; turning
+    // it on later does not add it to that sign-in.
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| s.computer_use_on = false);
+    h.sign_in().await;
+    h.server.with(|s| s.computer_use_on = true);
+
+    let refused = h
+        .manager
+        .computer_enroll("ws_acme", &ENROLMENT)
+        .await
+        .unwrap_err();
+    assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
+    let refused = h
+        .manager
+        .computer_ticket("ws_acme", FAKE_DEVICE)
+        .await
+        .unwrap_err();
+    assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
+
+    // Never a sign-out, and the rest keeps working, before and after a refresh.
+    assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+    assert!(h.manager.workspaces(None).await.is_ok());
+    assert!(h.manager.agents("ws_acme", None).await.is_ok());
+    h.server.with(|s| s.expire_access_tokens());
+    assert!(h.manager.workspaces(None).await.is_ok());
+    assert_eq!(h.server.with(|s| s.refresh_calls), 1);
+    let refused = h
+        .manager
+        .computer_enroll("ws_acme", &ENROLMENT)
+        .await
+        .unwrap_err();
+    assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
+    assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+}

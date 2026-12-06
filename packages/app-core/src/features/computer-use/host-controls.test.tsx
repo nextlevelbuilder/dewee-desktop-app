@@ -88,6 +88,22 @@ describe("the Computer Use setting", () => {
     expect(host.setOptIn).not.toHaveBeenCalled();
   });
 
+  it("keeps the opt-in usable when the broker is missing from the install", async () => {
+    const host = new TestHost({ optIn: true, serverSwitch: "on", status: "unavailable", unavailable: "missing" });
+    mount(<ComputerUseSection />, { host });
+    const toggle = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(host.setOptIn).toHaveBeenCalledWith(false);
+  });
+
+  it("asks to sign in again when the sign-in cannot use Computer Use", () => {
+    mount(<ComputerUseSection />, { host: new TestHost({ ...RUNNING, notConnected: "sign-in-again" }) });
+    expect(screen.getByRole("status").textContent).toContain("sign in again to use Computer Use");
+  });
+
   it("says the device is not connected when the server has no Gateway address", () => {
     mount(<ComputerUseSection />, { host: new TestHost({ ...RUNNING, notConnected: "no-socket-configured" }) });
     expect(screen.getByRole("status").textContent).toContain("no public Gateway address");

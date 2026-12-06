@@ -1008,7 +1008,9 @@ impl SessionManager {
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            .append_pair("scope", "workspaces chat");
+            // `computer` is granted only while the workspace has Computer Use on; otherwise
+            // the server drops it and every other feature works as before.
+            .append_pair("scope", "workspaces chat computer");
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {

@@ -30,8 +30,11 @@ function statusLine(view: ComputerUseView, t: T): string {
   return t("statusOff");
 }
 
-/** Whether the person can change the opt-in: not where Computer Use can never run. */
-const FIXED: ReadonlySet<string> = new Set(["not-in-this-build", "unsupported-platform", "macos-too-old", "missing"]);
+/**
+ * Whether the person can change the opt-in: not where Computer Use can never run. A missing
+ * broker is not one of them, since reinstalling the app brings it back.
+ */
+const FIXED: ReadonlySet<string> = new Set(["not-in-this-build", "unsupported-platform", "macos-too-old"]);
 
 /** Settings: the person's opt-in on this device, and where Computer Use stands. Desktop only. */
 export function ComputerUseSection() {

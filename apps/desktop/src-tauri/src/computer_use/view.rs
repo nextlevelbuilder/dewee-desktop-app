@@ -50,6 +50,8 @@ pub enum NotConnected {
     EnrolmentRefused,
     /// The secure store could not give the install key.
     SecureStore,
+    /// The sign-in does not include Computer Use: sign in again to use it.
+    SignInAgain,
     /// The server could not be reached, or refused for now; the host tries again.
     ServerUnavailable,
 }

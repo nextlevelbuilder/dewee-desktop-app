@@ -36,6 +36,8 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(180);
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a stopped broker has to end on its own before it is ended.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// How many times in a row a switch read that failed is read again.
+const MAX_SWITCH_RETRIES: u32 = 5;
 /// The most consent requests kept waiting behind the one shown; more are denied.
 const MAX_QUEUED_CONSENTS: usize = 8;
 /// The keys the WebView's stop shortcut uses, as the prompt names them.
@@ -164,6 +166,9 @@ enum Input {
         epoch: u64,
         result: Result<bool, GatewayFailure>,
     },
+    SwitchDue {
+        epoch: u64,
+    },
     Enrolled {
         run: u64,
         result: Result<String, GatewayFailure>,
@@ -200,6 +205,8 @@ struct Broker {
     broker_version: String,
     public_key: Option<String>,
     device_id: Option<String>,
+    /// The device was enrolled again in this run after the server no longer knew it.
+    reenrolled: bool,
     ticket_in_flight: bool,
     ticket_due: bool,
     last_ticket: Option<Instant>,
@@ -222,7 +229,9 @@ struct Actor {
     opt_in: bool,
     locale: Locale,
     workspace: Option<String>,
-    session: Option<u64>,
+    session: Option<String>,
+    /// Failed reads of the switch in a row, for the bounded re-read.
+    switch_retries: u32,
     epoch: u64,
     server_on: Option<bool>,
     broker: Option<Broker>,
@@ -248,6 +257,7 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         locale: Locale::En,
         workspace: None,
         session: None,
+        switch_retries: 0,
         epoch: 0,
         server_on: None,
         broker: None,
@@ -338,11 +348,26 @@ impl Actor {
             Input::Switch { epoch, result } => {
                 if epoch == self.epoch {
                     match result {
-                        Ok(on) => self.server_on = Some(on),
+                        Ok(on) => {
+                            self.server_on = Some(on);
+                            self.switch_retries = 0;
+                        }
                         Err(GatewayFailure::SignedOut) => self.session = None,
-                        Err(GatewayFailure::Unavailable { .. }) => {}
+                        Err(failure @ GatewayFailure::Unavailable { .. }) => {
+                            // Read again a few times; the next sync reads it anyway.
+                            if self.switch_retries < MAX_SWITCH_RETRIES {
+                                self.switch_retries += 1;
+                                let delay = self.retry_delay(failure);
+                                later(&self.tx, delay, Input::SwitchDue { epoch });
+                            }
+                        }
                         Err(_) => self.server_on = Some(false),
                     }
+                }
+            }
+            Input::SwitchDue { epoch } => {
+                if epoch == self.epoch {
+                    self.read_switch();
                 }
             }
             Input::Enrolled { run, result } => self.enrolled(run, result),
@@ -421,10 +446,11 @@ impl Actor {
         }
     }
 
-    fn change_scope(&mut self, workspace: Option<String>, session: Option<u64>) {
+    fn change_scope(&mut self, workspace: Option<String>, session: Option<String>) {
         self.workspace = workspace;
         self.session = session;
         self.epoch += 1;
+        self.switch_retries = 0;
         self.server_on = None;
         self.end_broker();
         self.reset();
@@ -528,6 +554,7 @@ impl Actor {
             broker_version: String::new(),
             public_key: None,
             device_id: None,
+            reenrolled: false,
             ticket_in_flight: false,
             ticket_due: false,
             last_ticket: None,
@@ -712,6 +739,11 @@ impl Actor {
                 self.server_on = Some(false);
                 true
             }
+            GatewayFailure::SignInAgain => {
+                eprintln!("Computer Use: this sign-in does not include Computer Use");
+                self.view.not_connected = Some(NotConnected::SignInAgain);
+                true
+            }
             _ => false,
         }
     }
@@ -785,11 +817,17 @@ impl Actor {
             Ok(ticket) => ticket,
             Err(failure) if self.server_failure(failure) => return,
             Err(GatewayFailure::DeviceUnknown) => {
-                // The installation was removed: enrol the same key again.
-                if let Some(b) = self.current_mut(run) {
+                // The installation was removed: enrol the same key again, once per run.
+                let again = self.current_mut(run).is_some_and(|b| {
                     b.device_id = None;
+                    !std::mem::replace(&mut b.reenrolled, true)
+                });
+                if again {
+                    self.enrol(run);
+                } else {
+                    eprintln!("Computer Use: the server no longer knows this device");
+                    self.view.not_connected = Some(NotConnected::EnrolmentRefused);
                 }
-                self.enrol(run);
                 return;
             }
             Err(failure) => {

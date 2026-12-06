@@ -40,10 +40,14 @@ async function loadSession(locale: () => Locale): Promise<DesktopSession | null>
 }
 
 /** Computer Use from the native host, following the open workspace; none if the host cannot say. */
-async function loadComputerUse(session: DesktopSession, locale: () => Locale): Promise<ComputerUseHost | null> {
+/**
+ * The host's Computer Use: shown whether or not someone is signed in (it then reads as off or
+ * unavailable), and told the open workspace only while someone is.
+ */
+async function loadComputerUse(session: DesktopSession | null, locale: () => Locale): Promise<ComputerUseHost | null> {
   try {
     const host = await createComputerUseHost(hostBridge);
-    followWorkspace(hostBridge, session.capabilities, (signal) => session.workspace(signal), locale);
+    if (session) followWorkspace(hostBridge, session.capabilities, (signal) => session.workspace(signal), locale);
     return host;
   } catch (error) {
     console.error("Dewee could not load Computer Use", error);
@@ -63,7 +67,7 @@ async function boot(): Promise<void> {
   const appViewOrigin = await loadAppViewOrigin(hostBridge, window.location.origin);
   // The organization's server policy, read by the host at start; a demo build keeps none.
   const managedServer = demo ? null : await loadManagedServer(hostBridge);
-  const computerUse = session ? await loadComputerUse(session, () => preferences.getState().locale) : null;
+  const computerUse = await loadComputerUse(session, () => preferences.getState().locale);
   const parts = demo
     ? (await import("@dewee/app-core/demo")).createDemoParts()
     : session

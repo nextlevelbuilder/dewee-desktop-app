@@ -53,6 +53,7 @@ export const computerUseMessages = defineMessages({
     "notConnected.enrolment-refused":
       "Not connected: this device could not be added. Remove an old device in your workspace, then try again.",
     "notConnected.secure-store": "Not connected: the system’s secure storage is not available.",
+    "notConnected.sign-in-again": "Not connected: sign in again to use Computer Use.",
     "notConnected.server-unavailable": "Not connected: the server cannot be reached. Dewee keeps trying.",
     relayConnecting: "Connecting…",
     relayOffline: "Offline",
@@ -113,6 +114,7 @@ export const computerUseMessages = defineMessages({
     "notConnected.insecure-socket": "Chưa kết nối: địa chỉ Gateway của máy chủ không an toàn.",
     "notConnected.enrolment-refused": "Chưa kết nối: không thêm được thiết bị này. Hãy gỡ một thiết bị cũ trong workspace rồi thử lại.",
     "notConnected.secure-store": "Chưa kết nối: kho bảo mật của hệ thống không dùng được.",
+    "notConnected.sign-in-again": "Chưa kết nối: hãy đăng nhập lại để dùng điều khiển máy tính.",
     "notConnected.server-unavailable": "Chưa kết nối: không liên lạc được máy chủ. Dewee vẫn đang thử lại.",
     relayConnecting: "Đang kết nối…",
     relayOffline: "Ngoại tuyến",

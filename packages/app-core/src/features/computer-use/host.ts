@@ -27,6 +27,7 @@ export type ComputerUseNotConnected =
   | "insecure-socket"
   | "enrolment-refused"
   | "secure-store"
+  | "sign-in-again"
   | "server-unavailable";
 
 export interface ComputerUseGrant {
@@ -85,6 +86,7 @@ const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
   "insecure-socket",
   "enrolment-refused",
   "secure-store",
+  "sign-in-again",
   "server-unavailable",
 ]);
 const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off"]);

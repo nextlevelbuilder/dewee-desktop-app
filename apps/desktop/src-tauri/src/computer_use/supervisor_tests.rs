@@ -109,8 +109,11 @@ impl Launcher for FakeLauncher {
 
 /// The server's switch and answers, and what was asked of it.
 struct ServerState {
-    session: Option<u64>,
+    session: Option<String>,
     switch_on: bool,
+    /// Switch reads that fail before one answers.
+    switch_failures: u32,
+    ticket_failure: Option<GatewayFailure>,
     ws_url: Option<&'static str>,
     enrol: Result<(), GatewayFailure>,
     enrolled_keys: Vec<String>,
@@ -120,14 +123,22 @@ struct ServerState {
 struct FakeGateway(Arc<Mutex<ServerState>>);
 
 impl Gateway for FakeGateway {
-    fn session(&self) -> Option<u64> {
-        self.0.lock().unwrap().session
+    fn session(&self) -> Option<String> {
+        self.0.lock().unwrap().session.clone()
     }
 
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
         assert_eq!(workspace_id, WORKSPACE);
-        let on = self.0.lock().unwrap().switch_on;
-        Box::pin(async move { Ok(on) })
+        let mut s = self.0.lock().unwrap();
+        let result = if s.switch_failures > 0 {
+            s.switch_failures -= 1;
+            Err(GatewayFailure::Unavailable {
+                retry_after_ms: None,
+            })
+        } else {
+            Ok(s.switch_on)
+        };
+        Box::pin(async move { result })
     }
 
     fn enroll(
@@ -158,6 +169,9 @@ impl Gateway for FakeGateway {
         );
         let mut s = self.0.lock().unwrap();
         s.tickets += 1;
+        if let Some(failure) = s.ticket_failure {
+            return Box::pin(async move { Err(failure) });
+        }
         let ticket = ComputerTicket {
             device_id,
             relay_key: Secret::new(RELAY_KEY.into()),
@@ -247,8 +261,10 @@ fn harness(setup: Setup) -> Harness {
         None => (fake.clone(), Some(fake)),
     };
     let server = Arc::new(Mutex::new(ServerState {
-        session: Some(1),
+        session: Some("acct_lan".into()),
         switch_on: true,
+        switch_failures: 0,
+        ticket_failure: None,
         ws_url: Some("wss://gateway.example/ws"),
         enrol: Ok(()),
         enrolled_keys: Vec::new(),
@@ -589,7 +605,7 @@ async fn signing_out_or_changing_workspace_stops_the_broker() {
     assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
     h.wait("off", |v| v.status == Status::Off).await;
 
-    h.server.lock().unwrap().session = Some(2);
+    h.server.lock().unwrap().session = Some("acct_minh".into());
     h.sync(Some(WORKSPACE));
     let mut broker = h.next_broker().await;
     broker.start().await;
@@ -815,4 +831,51 @@ async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
         .await;
     let view = h.wait("activity", |v| v.last_activity.is_some()).await;
     assert_eq!(view.last_activity.unwrap().action, "pointer.click");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_computer_use_asks_to_sign_in_again_and_keeps_the_app_working() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().enrol = Err(GatewayFailure::SignInAgain);
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let view = h.wait("sign in again", |v| v.not_connected.is_some()).await;
+    assert_eq!(view.not_connected, Some(NotConnected::SignInAgain));
+    // Nothing is signed out or stopped, and it is not retried on its own.
+    assert_eq!(view.status, Status::Running);
+    assert!(broker.quiet().await);
+    assert_eq!(h.server.lock().unwrap().enrolled_keys.len(), 1);
+    assert_eq!(
+        h.server.lock().unwrap().session.as_deref(),
+        Some("acct_lan")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_the_server_no_longer_knows_is_enrolled_again_once() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().ticket_failure = Some(GatewayFailure::DeviceUnknown);
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    broker
+        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+        .await;
+    let view = h.wait("refused", |v| v.not_connected.is_some()).await;
+    assert_eq!(view.not_connected, Some(NotConnected::EnrolmentRefused));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let server = h.server.lock().unwrap();
+    assert_eq!((server.enrolled_keys.len(), server.tickets), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_that_failed_is_read_again() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().switch_failures = 1;
+    // The retry waits six relay-key gaps (120 ms here) before reading again.
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    h.wait("running", |v| v.status == Status::Running).await;
 }

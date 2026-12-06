@@ -18,8 +18,10 @@ pub type Pending<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 /// Why a server call did not give what was asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GatewayFailure {
-    /// Nobody is signed in, or the account changed meanwhile.
+    /// Nobody is signed in.
     SignedOut,
+    /// The sign-in was made without the `computer` scope: sign in again to use it.
+    SignInAgain,
     /// Computer Use is off for this workspace or this sign-in.
     Off,
     /// The installation is not known (any more): enrol again.
@@ -35,9 +37,8 @@ pub enum GatewayFailure {
 
 /// The server, as the supervisor uses it.
 pub trait Gateway: Send + Sync {
-    /// The session's generation while someone is signed in; it changes on every session
-    /// change.
-    fn session(&self) -> Option<u64>;
+    /// The signed-in account, while someone is signed in.
+    fn session(&self) -> Option<String>;
     /// Whether the workspace reports Computer Use `on`.
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>>;
     /// Enrols the install key and answers the device id.
@@ -85,7 +86,8 @@ fn status(error: &ClientError) -> Option<u64> {
 /// What a relay failure means for Computer Use.
 pub fn failure_of(error: &ClientError) -> GatewayFailure {
     match (error.code, relay_code(error), status(error)) {
-        ("UNAUTHENTICATED" | "ACCOUNT_CHANGED", _, _) => GatewayFailure::SignedOut,
+        ("UNAUTHENTICATED", _, _) => GatewayFailure::SignedOut,
+        (_, "scope_required", _) => GatewayFailure::SignInAgain,
         (_, "client_unavailable", _) | ("NOT_IMPLEMENTED" | "PERMISSION_DENIED", _, _) => {
             GatewayFailure::Off
         }
@@ -102,9 +104,11 @@ pub fn failure_of(error: &ClientError) -> GatewayFailure {
 pub struct SessionGateway(pub Arc<SessionManager>);
 
 impl Gateway for SessionGateway {
-    fn session(&self) -> Option<u64> {
-        let snapshot = self.0.snapshot();
-        matches!(snapshot.session, SessionView::SignedIn { .. }).then_some(snapshot.generation)
+    fn session(&self) -> Option<String> {
+        match self.0.snapshot().session {
+            SessionView::SignedIn { account } => Some(account.id),
+            SessionView::SignedOut { .. } => None,
+        }
     }
 
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
@@ -115,9 +119,9 @@ impl Gateway for SessionGateway {
                 // A server without the capability route has no Computer Use.
                 Err(e) if relay_code(&e) == "not_json" => Ok(false),
                 Err(e) => match failure_of(&e) {
-                    GatewayFailure::DeviceUnknown | GatewayFailure::EnrolmentRefused => {
-                        Err(GatewayFailure::Off)
-                    }
+                    GatewayFailure::DeviceUnknown
+                    | GatewayFailure::EnrolmentRefused
+                    | GatewayFailure::SignInAgain => Err(GatewayFailure::Off),
                     other => Err(other),
                 },
             }
@@ -203,7 +207,11 @@ mod tests {
             refused(404, "client_unavailable", None),
             GatewayFailure::Off
         );
-        assert_eq!(refused(403, "scope_required", None), GatewayFailure::Off);
+        assert_eq!(refused(403, "forbidden", None), GatewayFailure::Off);
+        assert_eq!(
+            refused(403, "scope_required", None),
+            GatewayFailure::SignInAgain
+        );
         assert_eq!(
             refused(401, "unauthenticated", None),
             GatewayFailure::SignedOut
@@ -224,6 +232,13 @@ mod tests {
         );
         assert_eq!(
             refused(503, "", None),
+            GatewayFailure::Unavailable {
+                retry_after_ms: None
+            }
+        );
+        // A session change while the call ran is not a sign-out: the call is tried again.
+        assert_eq!(
+            failure_of(&ClientError::account_changed()),
             GatewayFailure::Unavailable {
                 retry_after_ms: None
             }

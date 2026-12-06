@@ -21,6 +21,7 @@ struct CodeGrant {
     challenge: String,
     redirect_uri: String,
     user: String,
+    computer: bool,
 }
 
 struct RefreshEntry {
@@ -28,9 +29,11 @@ struct RefreshEntry {
     used: bool,
 }
 
-/// A sign-in: its person.
+/// A sign-in: its person, and whether it was granted the `computer` scope. A refresh keeps
+/// the scope of the sign-in it continues.
 struct Family {
     user: String,
+    computer: bool,
 }
 
 /// Server state and the switches tests turn.
@@ -47,6 +50,9 @@ pub struct State {
     pub tls_server_trust: Option<&'static str>,
     /// The socket a Computer Use ticket names; none as for a Gateway with no public URL.
     pub ticket_ws_url: Option<&'static str>,
+    /// Computer Use is on where the person signs in, so the consent grants the `computer`
+    /// scope the client asks for; while it is off the scope is dropped without a word.
+    pub computer_use_on: bool,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -107,9 +113,15 @@ impl State {
                 used: false,
             },
         );
+        let computer = self.families.get(family).is_some_and(|f| f.computer);
+        let scope = if computer {
+            "workspaces chat computer"
+        } else {
+            "workspaces chat"
+        };
         json!({
             "access_token": access, "token_type": "Bearer", "expires_in": 900,
-            "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": "workspaces chat",
+            "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": scope,
         })
     }
 
@@ -160,6 +172,7 @@ impl FakeServer {
                 suspended: false,
                 capabilities_page: None,
                 ticket_ws_url: Some("wss://gateway.example/ws"),
+                computer_use_on: true,
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -225,7 +238,7 @@ impl FakeServer {
         let valid = q.get("response_type").map(String::as_str) == Some("code")
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
-            && q.get("scope").map(String::as_str) == Some("workspaces chat");
+            && q.get("scope").map(String::as_str) == Some("workspaces chat computer");
         let target = |query: String| format!("{}?{query}", "/callback");
         if !valid {
             return Some(target(format!("error=invalid_request&state={state}")));
@@ -241,6 +254,7 @@ impl FakeServer {
                     challenge: q["code_challenge"].clone(),
                     redirect_uri: redirect.clone(),
                     user: s.user.clone(),
+                    computer: s.computer_use_on,
                 },
             );
             code
@@ -307,8 +321,13 @@ impl FakeServer {
                 return None;
             }
             let family = s.token("family_");
-            s.families
-                .insert(family.clone(), Family { user: grant.user });
+            s.families.insert(
+                family.clone(),
+                Family {
+                    user: grant.user,
+                    computer: grant.computer,
+                },
+            );
             Some(s.issue(&family))
         });
         match answer {
@@ -390,9 +409,9 @@ impl FakeServer {
     ) {
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
-            s.families.get(family).map(|f| f.user.clone())
+            s.families.get(family).map(|f| (f.user.clone(), f.computer))
         });
-        let Some(user) = user else {
+        let Some((user, computer)) = user else {
             return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
         };
         let hold = self.with(|s| {
@@ -443,6 +462,14 @@ impl FakeServer {
             return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
         }
         let tail = route.strip_prefix("/api/client/v1/workspaces/ws_acme/");
+        if tail.is_some_and(|t| t.starts_with("computer/")) && !computer {
+            return respond(
+                stream,
+                403,
+                &error("scope_required", "This sign-in cannot use Computer Use."),
+            )
+            .await;
+        }
         match (method, tail) {
             ("GET", Some("agents")) => {
                 respond(

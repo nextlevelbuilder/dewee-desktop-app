@@ -10,7 +10,7 @@
 //! When the app ends, the broker's stdin closes with it, and the broker ends on its own.
 
 mod consent;
-mod gateway;
+pub(crate) mod gateway;
 mod opt_in;
 mod process;
 mod relay_url;
