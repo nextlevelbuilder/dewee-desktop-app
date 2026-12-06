@@ -51,8 +51,8 @@ mod linux {
     use std::time::{Duration, Instant};
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
-        AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
-        KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+        StackMode, Window, WindowClass, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
     };
     use x11rb::protocol::xtest::ConnectionExt as _;
     use x11rb::protocol::Event;
@@ -82,6 +82,8 @@ mod linux {
     const CLIPBOARD_ACTIONS: &[&str] = &["clipboard.read", "clipboard.write"];
     /// Set in the child run that opens another process's window.
     const CHILD_ROLE: &str = "DEWEE_SELFTEST_CHILD";
+    /// Where the child opens its popup: `x,y` on the root window.
+    const CHILD_AT: &str = "DEWEE_SELFTEST_CHILD_AT";
 
     enum Outcome {
         Pass(String),
@@ -194,6 +196,13 @@ mod linux {
             };
             set32(atom(b"_NET_WM_WINDOW_TYPE")?, AtomEnum::ATOM, &[atom(ty)?])?;
             conn.map_window(window).map_err(|e| e.to_string())?;
+            if popup {
+                // On top of every window, as a toolkit puts its menus: a window manager may
+                // have stacked its own frames above the place a new window maps at.
+                let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+                conn.configure_window(window, &above)
+                    .map_err(|e| e.to_string())?;
+            }
             conn.flush().map_err(|e| e.to_string())?;
             let conn = Arc::new(conn);
             let got = Arc::new(Mutex::new(Vec::new()));
@@ -254,6 +263,25 @@ mod linux {
             } else {
                 Err(format!("grab refused: {:?} {:?}", p.status, k.status))
             }
+        }
+
+        /// Where the window's top-left corner is on the root window now; a window manager
+        /// places a window where it wants, not where it asked.
+        fn origin(&self) -> Result<(i16, i16), String> {
+            let root = self
+                .conn
+                .query_tree(self.window)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .root;
+            let t = self
+                .conn
+                .translate_coordinates(self.window, root, 0, 0)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            Ok((t.dst_x, t.dst_y))
         }
 
         fn take(&self) -> Vec<Got> {
@@ -329,10 +357,12 @@ mod linux {
     }
 
     impl OtherProcess {
-        fn open(role: Role) -> Result<Self, String> {
+        /// Opens a popup of `role` with its top-left corner at `at` on the root window.
+        fn open(role: Role, at: (i16, i16)) -> Result<Self, String> {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let mut child = Command::new(exe)
                 .env(CHILD_ROLE, role.name())
+                .env(CHILD_AT, format!("{},{}", at.0, at.1))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -367,7 +397,15 @@ mod linux {
         } else {
             Kind::Menu
         };
-        let popup = match Fixture::open(150, 150, kind) {
+        let at = std::env::var(CHILD_AT).ok().and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some((x.parse().ok()?, y.parse().ok()?))
+        });
+        let Some((x, y)) = at else {
+            println!("error: no {CHILD_AT}");
+            return ExitCode::FAILURE;
+        };
+        let popup = match Fixture::open(x, y, kind) {
             Ok(p) => p,
             Err(e) => {
                 println!("error: {e}");
@@ -433,7 +471,13 @@ mod linux {
         for k in keys.iter().rev() {
             fake(KEY_RELEASE_EVENT, *k)?;
         }
-        conn.flush().map_err(|e| e.to_string())
+        // Wait until the server has handled the presses: a connection closed right after
+        // sending them can lose them.
+        conn.get_input_focus()
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     fn control() -> Mode {
@@ -809,7 +853,12 @@ mod linux {
             // A window of another process over the fixture: the click is refused, and
             // nothing reaches either window.
             let step = "click under another process's window";
-            match OtherProcess::open(Role::Popup) {
+            // Popups open over the fixture's middle, wherever the window manager put it.
+            let over = fixture
+                .origin()
+                .map(|(x, y)| (x.saturating_add(50), y.saturating_add(50)))
+                .unwrap_or((150, 150));
+            match OtherProcess::open(Role::Popup, over) {
                 Ok(other) => {
                     let click = r.run(
                         "pointer.click",
@@ -838,7 +887,7 @@ mod linux {
             // The fixture's own menu holds the pointer and keyboard: input under the
             // window's constraint goes to it.
             let step = "menu of the granted window holding a grab";
-            match Fixture::open(150, 150, Kind::Menu).and_then(|m| m.grab().map(|()| m)) {
+            match Fixture::open(over.0, over.1, Kind::Menu).and_then(|m| m.grab().map(|()| m)) {
                 Ok(menu) => {
                     std::thread::sleep(Duration::from_millis(100));
                     let click = r.run(
@@ -872,8 +921,8 @@ mod linux {
             // The fixture's own menu holds the grab, but a tooltip of another process is
             // the topmost popup: whose grab it is cannot be told, so input is refused.
             let step = "own menu's grab under another process's tooltip";
-            let menu = Fixture::open(150, 150, Kind::Menu).and_then(|m| m.grab().map(|()| m));
-            match menu.and_then(|m| OtherProcess::open(Role::Tooltip).map(|t| (m, t))) {
+            let menu = Fixture::open(over.0, over.1, Kind::Menu).and_then(|m| m.grab().map(|()| m));
+            match menu.and_then(|m| OtherProcess::open(Role::Tooltip, over).map(|t| (m, t))) {
                 Ok((menu, tooltip)) => {
                     std::thread::sleep(Duration::from_millis(100));
                     let click = r.run(
@@ -912,7 +961,7 @@ mod linux {
             // Another process's menu holds the grab: refused under the window's
             // constraint, nothing sent.
             let step = "grab by another process's menu";
-            match OtherProcess::open(Role::GrabbingMenu) {
+            match OtherProcess::open(Role::GrabbingMenu, over) {
                 Ok(other) => {
                     let click = r.run(
                         "pointer.click",

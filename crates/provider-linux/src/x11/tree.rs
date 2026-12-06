@@ -51,14 +51,6 @@ fn is_menu(types: &[u32], menus: &[u32]) -> bool {
     types.first().is_some_and(|t| menus.contains(t))
 }
 
-/// The first of `windows` the X server created itself rather than a client: its id has
-/// no client bits above the setup's `resource_id_mask`. Clients can only make ids inside
-/// their own base, so no client can pass for one. Among root children, only the
-/// compositor overlay is such a window.
-fn server_window(windows: impl IntoIterator<Item = Window>, mask: u32) -> Option<Window> {
-    windows.into_iter().find(|w| *w != NONE && w & !mask == 0)
-}
-
 /// `PointerRoot` as `GetInputFocus` reports it.
 const POINTER_ROOT: Window = 1;
 
@@ -557,50 +549,11 @@ impl Conn {
         out
     }
 
-    /// The compositing manager's overlay window, when one runs and already shows it: the
-    /// only window above every other that a capture does not treat as covering, as it
-    /// shows the composited screen itself. `GetOverlayWindow` creates and maps the overlay
-    /// when no client holds it, so it is asked only while a compositing manager owns
-    /// `_NET_WM_CM_S<screen>` and a mapped root child created by the server itself, which
-    /// only the overlay is, is on screen; and the answer counts only when it is that very
-    /// window. Otherwise there is no exception, and every window above counts as covering.
-    fn compositor_overlay(&self, tops: &[TopWindow]) -> Option<Window> {
-        let mask = self.conn.setup().resource_id_mask;
-        let candidate = server_window(tops.iter().map(|t| t.id), mask)?;
-        use x11rb::protocol::composite::ConnectionExt as _;
-        let name = format!("_NET_WM_CM_S{}", self.screen);
-        let atom = self
-            .conn
-            .intern_atom(false, name.as_bytes())
-            .ok()?
-            .reply()
-            .ok()?
-            .atom;
-        let owner = self
-            .conn
-            .get_selection_owner(atom)
-            .ok()?
-            .reply()
-            .ok()?
-            .owner;
-        if owner == NONE {
-            return None;
-        }
-        let overlay = self
-            .conn
-            .composite_get_overlay_window(self.root)
-            .ok()?
-            .reply()
-            .ok()
-            .map(|r| r.overlay_win);
-        // Only this client's reference is dropped; the compositing manager keeps its own.
-        let _ = self.conn.composite_release_overlay_window(self.root);
-        overlay.filter(|o| *o == candidate)
-    }
-
     /// The mapped root children above `client`'s root child that show something, as
-    /// rectangles: what covers it. Input-only windows show nothing; the compositor's
-    /// overlay shows the screen itself. Every other window counts, click-through or not.
+    /// rectangles: what covers it. Input-only windows show nothing; every other window
+    /// counts, click-through or not. A compositing manager's overlay window is not among
+    /// them: `QueryTree` does not list it, so nothing about it is asked, and asking for it
+    /// (`GetOverlayWindow`) would map it.
     pub fn covering(&self, client: Window) -> Option<Vec<Bounds>> {
         let mut top = client;
         loop {
@@ -612,11 +565,10 @@ impl Conn {
         }
         let tops = self.top_windows()?;
         let below = tops.iter().position(|t| t.id == top)?;
-        let overlay = self.compositor_overlay(&tops);
         Some(
             tops[..below]
                 .iter()
-                .filter(|t| !t.input_only && Some(t.id) != overlay)
+                .filter(|t| !t.input_only)
                 .map(|t| t.bounds)
                 .collect(),
         )
@@ -724,21 +676,6 @@ mod tests {
         assert!(!is_menu(&[tooltip], &menus));
         assert!(!is_menu(&[notification, popup], &menus));
         assert!(!is_menu(&[], &menus));
-    }
-
-    #[test]
-    fn only_a_window_the_server_created_can_be_the_compositor_overlay() {
-        let mask = 0x001f_ffff;
-        // Client windows carry their client's bits above the mask.
-        let clients = [0x0040_0001, 0x0060_0002, 0x0220_0005];
-        assert_eq!(server_window(clients, mask), None);
-        // With no mapped server window, no overlay is asked for, so none gets mapped.
-        assert_eq!(server_window([], mask), None);
-        assert_eq!(
-            server_window([0x0040_0001, 0x0000_0123, 0x0060_0002], mask),
-            Some(0x0000_0123)
-        );
-        assert_eq!(server_window([NONE], mask), None);
     }
 
     #[test]
