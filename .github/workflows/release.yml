@@ -339,7 +339,7 @@ jobs:
           name: device-broker-linux
           path: apps/desktop/src-tauri/binaries/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   desktop:
     needs: [version, draft, device-broker-linux]
