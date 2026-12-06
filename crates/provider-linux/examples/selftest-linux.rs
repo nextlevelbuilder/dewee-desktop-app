@@ -1255,6 +1255,64 @@ mod linux {
                 Ok(other) => Outcome::Fail(format!("{other:?}")),
             },
         ));
+        // The clipboard both ways through the portal: this session's text pasted in another
+        // app (the portal asks this session for it), and text copied in another app read
+        // here. Reading back this session's own text does not go through the portal.
+        let marker = "Dewee clipboard é €";
+        let write = DesktopAction::ClipboardWrite {
+            text: marker.into(),
+        };
+        match p.perform(&write, &[], &FocusConstraint::Device) {
+            Err(e) => out.push((
+                "clipboard.write",
+                Outcome::Fail(format!(
+                    "{e:?}: unsupported_environment means the clipboard was not allowed with the session"
+                )),
+            )),
+            Ok(_) => {
+                println!(
+                    "selftest: paste into a text field in another app, then answer: does it show exactly `{marker}`? [y/N]"
+                );
+                let mut line = String::new();
+                out.push((
+                    "clipboard.write pasted elsewhere",
+                    match std::io::stdin().read_line(&mut line) {
+                        Ok(n) if n > 0 && line.trim().eq_ignore_ascii_case("y") => {
+                            Outcome::Pass("the other app pasted the text as sent".into())
+                        }
+                        Ok(n) if n > 0 => {
+                            Outcome::Fail("the other app pasted other text than was sent".into())
+                        }
+                        _ => Outcome::Skip(format!("no answer on stdin; paste and compare: {marker}")),
+                    },
+                ));
+                println!("selftest: now copy some other text in another app (within 15 s)");
+                let deadline = Instant::now() + Duration::from_secs(15);
+                let mut read = None;
+                while Instant::now() < deadline && read.is_none() {
+                    match p.perform(&DesktopAction::ClipboardRead, &[], &FocusConstraint::Device) {
+                        Ok(dewee_desktop_control::ActionOutput::Text(t))
+                            if !t.is_empty() && t != marker =>
+                        {
+                            read = Some(Ok(t.chars().count()));
+                        }
+                        Ok(_) => std::thread::sleep(Duration::from_millis(200)),
+                        Err(e) => read = Some(Err(e)),
+                    }
+                }
+                out.push((
+                    "clipboard.read from another app",
+                    match read {
+                        // The text itself is the person's: only its length is shown.
+                        Some(Ok(chars)) => {
+                            Outcome::Pass(format!("read {chars} characters copied elsewhere"))
+                        }
+                        Some(Err(e)) => Outcome::Fail(format!("{e:?}")),
+                        None => Outcome::Fail("no other text was read within 15 s".into()),
+                    },
+                ));
+            }
+        }
         if p.backend().hotkey_problem().is_none() {
             let trigger = p.backend().stop_hotkey_trigger().unwrap_or_default();
             println!("selftest: press the stop hotkey ({trigger}) now (within 15 s)");

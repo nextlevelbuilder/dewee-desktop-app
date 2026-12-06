@@ -31,6 +31,13 @@ struct State {
     seqs: RefCell<std::collections::HashMap<u32, u64>>,
     /// The frames asked for, each with the newer frame it waits for.
     frames_asked: RefCell<Vec<(u32, Option<NewerThan>)>>,
+    /// The person allowed the clipboard.
+    clipboard_enabled: Cell<bool>,
+    clipboard: RefCell<Option<String>>,
+    /// The portal fails clipboard calls.
+    clipboard_fails: Cell<bool>,
+    /// A write fails before anything is asked of the portal.
+    clipboard_write_not_sent: Cell<bool>,
 }
 
 /// A portal recording every call, shared with the test after the backend took it.
@@ -95,6 +102,27 @@ impl Portal for FakePortal {
     fn frame_size(&self, node: u32) -> Option<(u32, u32)> {
         let frames = self.0.frames.borrow();
         frames.as_ref()?.get(&node).map(|f| (f.width, f.height))
+    }
+    fn clipboard_enabled(&self) -> bool {
+        self.0.clipboard_enabled.get()
+    }
+    fn clipboard_text(&self) -> Result<Option<String>, PortalError> {
+        if self.0.clipboard_fails.get() {
+            return Err(PortalError("read refused".into()));
+        }
+        Ok(self.0.clipboard.borrow().clone())
+    }
+    fn set_clipboard_text(&self, text: &str) -> Result<(), ClipboardWriteError> {
+        if self.0.clipboard_write_not_sent.get() {
+            return Err(ClipboardWriteError::NotSent(PortalError("not sent".into())));
+        }
+        if self.0.clipboard_fails.get() {
+            return Err(ClipboardWriteError::Unknown(PortalError(
+                "write refused".into(),
+            )));
+        }
+        *self.0.clipboard.borrow_mut() = Some(text.to_owned());
+        Ok(())
     }
 }
 
@@ -667,4 +695,58 @@ fn a_capture_after_input_asks_for_a_frame_newer_than_the_input_for_a_short_while
         let until = newer.unwrap().until;
         assert!(until >= before + SETTLE_AFTER_INPUT && until <= after + SETTLE_AFTER_INPUT);
     }
+}
+
+#[test]
+fn the_clipboard_goes_through_the_portal_once_the_person_allowed_it() {
+    let (mut p, state) = provider();
+    let read = DesktopAction::ClipboardRead;
+    let write = DesktopAction::ClipboardWrite {
+        text: "Dewee é".into(),
+    };
+    let perform = |p: &mut LinuxProvider<WaylandSystem<FakePortal>>, a: &DesktopAction| {
+        p.perform(a, &[], &FocusConstraint::Device)
+    };
+    // Not allowed with the session (or no Clipboard interface): not served.
+    assert_eq!(
+        perform(&mut p, &read),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+    assert_eq!(
+        perform(&mut p, &write),
+        Err(ProviderError::UnsupportedEnvironment)
+    );
+    assert!(state.clipboard.borrow().is_none());
+
+    state.clipboard_enabled.set(true);
+    assert_eq!(
+        perform(&mut p, &read),
+        Ok(ActionOutput::Text(String::new()))
+    );
+    assert_eq!(perform(&mut p, &write), Ok(ActionOutput::Done));
+    assert_eq!(state.clipboard.borrow().as_deref(), Some("Dewee é"));
+    assert_eq!(
+        perform(&mut p, &read),
+        Ok(ActionOutput::Text("Dewee é".into()))
+    );
+
+    // A failed read changed nothing; a write that failed once the portal was asked may
+    // have changed the clipboard, so its outcome is unknown; one that failed before is not.
+    state.clipboard_fails.set(true);
+    assert_eq!(perform(&mut p, &read), Err(ProviderError::TargetGone));
+    assert_eq!(
+        perform(&mut p, &write),
+        Err(ProviderError::FailedAfterStart)
+    );
+    state.clipboard_fails.set(false);
+    state.clipboard_write_not_sent.set(true);
+    assert_eq!(perform(&mut p, &write), Err(ProviderError::TargetGone));
+    state.clipboard_write_not_sent.set(false);
+
+    state.closed.set(true);
+    let closed = Err(ProviderError::OsPermissionMissing(
+        Permission::RemoteDesktopPortal,
+    ));
+    assert_eq!(perform(&mut p, &read), closed);
+    assert_eq!(perform(&mut p, &write), closed);
 }

@@ -447,6 +447,7 @@ dependencies = [
  "jpeg-encoder",
  "pipewire",
  "png",
+ "rustix",
  "serde",
  "serde_json",
  "x11rb",

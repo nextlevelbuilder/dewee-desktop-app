@@ -5,15 +5,19 @@
 //! The portal shows no windows, no focus and none of the person's own input, so the
 //! provider allows input only on the whole computer, and takeover is `None`: the person
 //! moving the mouse or typing does not stop the agent; the stop hotkey does. Captures read
-//! the shared screens' PipeWire streams (with the `wayland-capture` feature).
+//! the shared screens' PipeWire streams (with the `wayland-capture` feature), and the
+//! clipboard goes through the portal's Clipboard interface on the same session.
 //!
 //! [`WaylandSystem`] holds the backend's logic over a [`Portal`], so it is tested on every
 //! OS; the D-Bus portal itself is in `dbus` (Linux only).
 
+pub mod clipboard;
 #[cfg(target_os = "linux")]
 mod dbus;
 #[cfg(all(target_os = "linux", feature = "wayland-capture"))]
 mod pipewire;
+#[cfg(target_os = "linux")]
+mod transfer;
 
 #[cfg(target_os = "linux")]
 pub use dbus::{connect, ConnectError, DbusPortal, WaylandProvider, STOP_SHORTCUT_TRIGGER};
@@ -138,6 +142,16 @@ impl fmt::Display for PortalError {
 
 impl std::error::Error for PortalError {}
 
+/// Why the clipboard was not written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardWriteError {
+    /// Nothing was asked of the portal: the clipboard is as it was.
+    NotSent(PortalError),
+    /// The portal was asked to take the selection and failed: it may have changed the
+    /// clipboard, in whole or in part.
+    Unknown(PortalError),
+}
+
 /// The calls the Wayland backend makes. Input calls go to the approved RemoteDesktop
 /// session; nothing here asks the person anything.
 pub trait Portal {
@@ -167,6 +181,13 @@ pub trait Portal {
     fn frame_seq(&self, node: u32) -> u64;
     /// The pixel size of the latest frame of stream `node`, without waiting.
     fn frame_size(&self, node: u32) -> Option<(u32, u32)>;
+    /// The person allowed the clipboard with the session (`clipboard_enabled` in
+    /// `Start`'s results).
+    fn clipboard_enabled(&self) -> bool;
+    /// The clipboard's text, `None` when it is empty or holds no text.
+    fn clipboard_text(&self) -> Result<Option<String>, PortalError>;
+    /// Makes the clipboard hold `text`, served until another client takes it.
+    fn set_clipboard_text(&self, text: &str) -> Result<(), ClipboardWriteError>;
 }
 
 /// Linux evdev codes for the mouse buttons (`BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`).
@@ -214,6 +235,19 @@ impl<P: Portal> WaylandSystem<P> {
     /// The portal.
     pub fn portal(&self) -> &P {
         &self.portal
+    }
+
+    /// The clipboard may be used: the person allowed it, and the session is open.
+    fn clipboard_usable(&self) -> Result<(), ProviderError> {
+        if !self.portal.clipboard_enabled() {
+            return Err(ProviderError::UnsupportedEnvironment);
+        }
+        if self.portal.session_closed() {
+            return Err(ProviderError::OsPermissionMissing(
+                Permission::RemoteDesktopPortal,
+            ));
+        }
+        Ok(())
     }
 
     /// Physical pixels per logical point of stream `s`, from its latest frame; 1 before
@@ -520,11 +554,19 @@ impl<P: Portal> Backend for WaylandSystem<P> {
     }
 
     fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
-        Err(ProviderError::UnsupportedEnvironment)
+        self.clipboard_usable()?;
+        self.portal
+            .clipboard_text()
+            .map_err(|_| ProviderError::TargetGone)
     }
 
-    fn set_clipboard_text(&mut self, _text: &str) -> Result<(), ProviderError> {
-        Err(ProviderError::UnsupportedEnvironment)
+    fn set_clipboard_text(&mut self, text: &str) -> Result<(), ProviderError> {
+        self.clipboard_usable()?;
+        self.portal.set_clipboard_text(text).map_err(|e| match e {
+            ClipboardWriteError::NotSent(_) => ProviderError::TargetGone,
+            // Reported as an unknown outcome: the clipboard may have changed.
+            ClipboardWriteError::Unknown(_) => ProviderError::FailedAfterStart,
+        })
     }
 
     fn open_app(&mut self, _app: &AppId) -> Result<(), ProviderError> {
