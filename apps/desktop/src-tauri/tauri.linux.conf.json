@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "linux": {
+      "deb": { "depends": ["libpipewire-0.3-0"] },
+      "rpm": { "depends": ["pipewire-libs"] }
+    }
+  }
+}
