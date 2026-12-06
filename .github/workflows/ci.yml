@@ -316,21 +316,35 @@ jobs:
         with:
           workspaces: crates
           key: crates-${{ matrix.os }}
+      # The Linux provider's Wayland capture builds against libpipewire (bindgen needs
+      # clang); its self-tests need an X server, window and compositing managers, a private
+      # session bus, and a PipeWire daemon with a GStreamer test source.
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: >-
+          .github/scripts/apt-install.sh libpipewire-0.3-dev clang pkg-config xvfb openbox
+          picom dbus pipewire pipewire-bin wireplumber gstreamer1.0-pipewire
+          gstreamer1.0-tools gstreamer1.0-plugins-base jq
       - if: runner.os == 'Linux'
         run: cargo fmt --check
       # With and without the optional features, such as the broker's file journal.
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --all-features
-      # The Linux provider on a real X server (Xvfb, no window manager): XTest input into its
-      # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
+      # The Linux provider without its default Wayland capture.
       - if: runner.os == 'Linux'
-        working-directory: .
-        run: .github/scripts/apt-install.sh xvfb openbox picom dbus
+        run: cargo clippy --locked -p dewee-provider-linux --all-targets --no-default-features -- -D warnings
+      - run: cargo test --locked --all-features
       # The Wayland backend's portal signals on a private session bus, the test playing the
       # portal: the stop hotkey's trigger followed, and nothing left running once dropped.
       - if: runner.os == 'Linux'
-        run: dbus-run-session -- cargo test --locked -p dewee-provider-linux --lib -- --ignored
+        run: dbus-run-session -- cargo test --locked -p dewee-provider-linux --lib wayland::dbus -- --ignored
+      # The Wayland capture reader on a real PipeWire stream: a private daemon, with a
+      # GStreamer test source as the shared screen.
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: dbus-run-session -- .github/scripts/pipewire-capture-test.sh
+      # The Linux provider on a real X server (Xvfb, no window manager): XTest input into its
+      # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
       - if: runner.os == 'Linux'
         env:
           DEWEE_SELFTEST: "1"
@@ -374,6 +388,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev clang pkg-config
       - name: Build and test with the minimum version
         run: |
           rustc --version

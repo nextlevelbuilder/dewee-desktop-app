@@ -1107,6 +1107,26 @@ mod linux {
     /// The Wayland run, on a physical desktop: it asks the person, through the portal's
     /// own dialog, to share their screens and allow keyboard and pointer, then checks what
     /// the backend does with that session. It moves the pointer but types nothing.
+    /// Saves `data` as `name` in a new temporary directory only this user may open (0700),
+    /// the file only this user may read (0600): a capture shows the person's screens.
+    fn save_private(name: &str, data: &[u8]) -> std::io::Result<std::path::PathBuf> {
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let dir = tempfile::Builder::new()
+            .prefix("dewee-selftest-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?
+            .keep();
+        let path = dir.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(data)?;
+        Ok(path)
+    }
+
     fn wayland_steps() -> Vec<(&'static str, Outcome)> {
         use dewee_desktop_control::{CaptureTarget, FocusConstraint, ImageFormat, PixelPoint};
         use dewee_provider_linux::wayland::{self, STOP_SHORTCUT_TRIGGER};
@@ -1220,13 +1240,38 @@ mod linux {
             max_width: None,
             format: ImageFormat::Png,
         };
+        println!("selftest: capturing every shared screen through PipeWire");
         out.push((
             "screen.capture",
             match p.perform(&capture, &[], &FocusConstraint::Device) {
-                Err(ProviderError::UnsupportedEnvironment) => {
-                    Outcome::Skip("not served before the PipeWire capture".into())
-                }
-                other => Outcome::Fail(format!("{other:?}")),
+                Ok(dewee_desktop_control::ActionOutput::Frame(f)) => Outcome::Pass(format!(
+                    "{}x{} PNG, {} bytes; scale per screen {:?}; {}",
+                    f.transform.width,
+                    f.transform.height,
+                    f.data.len(),
+                    p.backend()
+                        .displays()
+                        .iter()
+                        .map(|d| d.scale_factor)
+                        .collect::<Vec<_>>(),
+                    {
+                        match save_private("dewee-selftest-wayland.png", &f.data) {
+                            Ok(path) => format!(
+                                "open {} to check it shows the shared screens",
+                                path.display()
+                            ),
+                            Err(e) => format!("the image could not be saved: {e}"),
+                        }
+                    }
+                )),
+                Err(e) => Outcome::Fail(format!(
+                    "{e:?}: {}",
+                    p.backend()
+                        .portal()
+                        .capture_problem()
+                        .unwrap_or("no reason given")
+                )),
+                Ok(other) => Outcome::Fail(format!("{other:?}")),
             },
         ));
         if p.backend().hotkey_problem().is_none() {

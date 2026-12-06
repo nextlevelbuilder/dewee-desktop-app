@@ -85,6 +85,26 @@ impl Rgb {
         Some(())
     }
 
+    /// The part `(x, y, width, height)` of this image, black where it lies outside.
+    pub fn crop(&self, x: i64, y: i64, width: u32, height: u32) -> Self {
+        let mut out = Self::black(width, height);
+        let x0 = x.clamp(0, i64::from(self.width));
+        let y0 = y.clamp(0, i64::from(self.height));
+        let x1 = (x + i64::from(width)).clamp(0, i64::from(self.width));
+        let y1 = (y + i64::from(height)).clamp(0, i64::from(self.height));
+        if x1 <= x0 || y1 <= y0 {
+            return out;
+        }
+        let (sw, ow) = (self.width as usize, width as usize);
+        let n = (x1 - x0) as usize * 3;
+        for row in y0..y1 {
+            let src = (row as usize * sw + x0 as usize) * 3;
+            let dst = ((row - y) as usize * ow + (x0 - x) as usize) * 3;
+            out.data[dst..dst + n].copy_from_slice(&self.data[src..src + n]);
+        }
+        out
+    }
+
     /// Copies `other` into this image with its top-left corner at `(x, y)`, clipped.
     pub fn paste(&mut self, other: &Rgb, x: u32, y: u32) {
         let w = self.width.saturating_sub(x).min(other.width) as usize;
@@ -219,6 +239,20 @@ mod tests {
         assert_eq!(&img.data[..9], &[7; 9]);
         assert_eq!(&img.data[9..15], &[0; 6]);
         assert_eq!(&img.data[15..], &[7; 3]);
+    }
+
+    #[test]
+    fn cropping_copies_the_part_and_leaves_the_outside_black() {
+        let mut img = Rgb::black(3, 2);
+        for (i, v) in img.data.iter_mut().enumerate() {
+            *v = i as u8 + 1;
+        }
+        let inside = img.crop(1, 0, 2, 2);
+        assert_eq!(inside.data, [4, 5, 6, 7, 8, 9, 13, 14, 15, 16, 17, 18]);
+        // One pixel off the top-left corner: the first row and column are outside.
+        let corner = img.crop(-1, -1, 2, 2);
+        assert_eq!(corner.data, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
+        assert_eq!(img.crop(5, 5, 2, 1).data, [0; 6]);
     }
 
     #[test]

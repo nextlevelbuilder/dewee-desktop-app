@@ -4,29 +4,33 @@
 //!
 //! The portal shows no windows, no focus and none of the person's own input, so the
 //! provider allows input only on the whole computer, and takeover is `None`: the person
-//! moving the mouse or typing does not stop the agent; the stop hotkey does. Captures are
-//! not served yet.
+//! moving the mouse or typing does not stop the agent; the stop hotkey does. Captures read
+//! the shared screens' PipeWire streams (with the `wayland-capture` feature).
 //!
 //! [`WaylandSystem`] holds the backend's logic over a [`Portal`], so it is tested on every
 //! OS; the D-Bus portal itself is in `dbus` (Linux only).
 
 #[cfg(target_os = "linux")]
 mod dbus;
+#[cfg(all(target_os = "linux", feature = "wayland-capture"))]
+mod pipewire;
 
 #[cfg(target_os = "linux")]
 pub use dbus::{connect, ConnectError, DbusPortal, WaylandProvider, STOP_SHORTCUT_TRIGGER};
 
 use crate::backend::{
-    Backend, CaptureRequest, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym, MouseButton,
-    SessionKind,
+    Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
+    MouseButton, OsRect, SessionKind,
 };
+use crate::image::{PixelLayout, Rgb};
 use crate::keys::char_keysym;
 use dewee_desktop_control::{
-    AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
-    WindowInfo,
+    AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, Permission, ProviderError,
+    TakeoverSupport, WindowInfo,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::time::{Duration, Instant};
 
 /// The token with which the portal restores the person's earlier approval without asking
 /// again. It is handed only to the host, to store; it is never printed or logged, so it
@@ -84,6 +88,36 @@ impl Stream {
     }
 }
 
+/// One frame of a shared screen as its PipeWire stream delivered it: packed 32-bit pixels,
+/// `stride` bytes a row, at the stream's own resolution, which is the screen's physical
+/// one and may be larger than its logical size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawFrame {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Bytes from one row to the next.
+    pub stride: usize,
+    /// How each pixel holds its colours.
+    pub layout: PixelLayout,
+    /// At least `stride * height` bytes.
+    pub data: Vec<u8>,
+}
+
+/// A frame to wait for: one numbered above `seq`, until `until`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewerThan {
+    /// The number of the stream's latest frame when the last input was sent.
+    pub seq: u64,
+    /// When to stop waiting and take the latest frame: the screen did not change.
+    pub until: Instant,
+}
+
+/// How long after an input a capture waits for the screen to show it. A stream sends a
+/// frame only when the screen changes, so no newer frame by then means it did not.
+pub const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(300);
+
 /// The devices the person allowed in the RemoteDesktop session: the portal's bit flags.
 pub mod devices {
     /// The keyboard.
@@ -123,6 +157,53 @@ pub trait Portal {
     fn pointer_axis_discrete(&self, axis: u32, steps: i32) -> Result<(), PortalError>;
     /// `NotifyKeyboardKeysym`.
     fn keyboard_keysym(&self, keysym: u32, pressed: bool) -> Result<(), PortalError>;
+    /// The shared screens' streams can be read: built with `wayland-capture`, and the
+    /// portal's PipeWire remote was opened.
+    fn can_capture(&self) -> bool;
+    /// The latest frame of stream `node`, waiting a short while for the first one, and
+    /// with `newer`, until `newer.until` for one numbered above `newer.seq`.
+    fn frame(
+        &self,
+        node: u32,
+        newer: Option<NewerThan>,
+    ) -> Result<std::sync::Arc<RawFrame>, PortalError>;
+    /// The number of stream `node`'s latest frame, counting from 1; 0 before the first.
+    fn frame_seq(&self, node: u32) -> u64;
+    /// The pixel size of the latest frame of stream `node`, without waiting.
+    fn frame_size(&self, node: u32) -> Option<(u32, u32)>;
+}
+
+/// The whole pixels `rect` touches once scaled by `kx` and `ky`: scaled as real numbers,
+/// the top left corner rounded down and the bottom right one up. `None` when the area is
+/// empty or not a finite size.
+fn pixel_area(rect: OsRect, kx: f64, ky: f64) -> Option<Bounds> {
+    let (x0, y0) = (snap(rect.x * kx).floor(), snap(rect.y * ky).floor());
+    let x1 = snap((rect.x + rect.width) * kx).ceil();
+    let y1 = snap((rect.y + rect.height) * ky).ceil();
+    let finite = [x0, y0, x1, y1].iter().all(|v| v.is_finite());
+    if !finite || x1 <= x0 || y1 <= y0 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return None;
+    }
+    Some(Bounds {
+        x: x0 as i64,
+        y: y0 as i64,
+        width: u32::try_from((x1 - x0) as i64).ok()?,
+        height: u32::try_from((y1 - y0) as i64).ok()?,
+    })
+}
+
+/// How far from a whole pixel an edge may land and still count as on it.
+const PIXEL_EPSILON: f64 = 1e-6;
+
+/// `v`, or the whole number it is within [`PIXEL_EPSILON`] of: an edge that floating point
+/// puts at 7.000000000000001 is on pixel 7, and rounding it out would take one more.
+fn snap(v: f64) -> f64 {
+    let whole = v.round();
+    if (v - whole).abs() < PIXEL_EPSILON {
+        whole
+    } else {
+        v
+    }
 }
 
 /// Linux evdev codes for the mouse buttons (`BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`).
@@ -144,6 +225,8 @@ pub struct WaylandSystem<P: Portal> {
     buttons_down: BTreeSet<MouseButton>,
     /// Where this backend last put the pointer; the portal does not tell.
     cursor: Option<OsPoint>,
+    /// Each stream's latest frame number when the last input was sent, and when that was.
+    last_input: Option<(HashMap<u32, u64>, Instant)>,
 }
 
 impl<P: Portal> WaylandSystem<P> {
@@ -156,6 +239,7 @@ impl<P: Portal> WaylandSystem<P> {
             keys_down: BTreeSet::new(),
             buttons_down: BTreeSet::new(),
             cursor: None,
+            last_input: None,
         }
     }
 
@@ -167,6 +251,16 @@ impl<P: Portal> WaylandSystem<P> {
     /// The portal.
     pub fn portal(&self) -> &P {
         &self.portal
+    }
+
+    /// Physical pixels per logical point of stream `s`, from its latest frame; 1 before
+    /// the first.
+    fn scale(&self, s: &Stream) -> f64 {
+        self.portal
+            .frame_size(s.node)
+            .map(|(w, _)| f64::from(w) / f64::from(s.size.0))
+            .filter(|k| k.is_finite() && *k > 0.0)
+            .unwrap_or(1.0)
     }
 
     /// Why the stop hotkey is not active, or `None` when it is.
@@ -205,6 +299,31 @@ impl<P: Portal> WaylandSystem<P> {
             self.buttons_down.remove(&b);
         }
         Ok(())
+    }
+
+    /// The pixels of `area`, in logical points relative to stream `s`, at the resolution
+    /// of its frames, black where it lies off the stream.
+    fn read(&self, s: &Stream, area: OsRect) -> Result<Rgb, ProviderError> {
+        // After an input, a frame that shows it, if the screen changes in time.
+        let newer = self.last_input.as_ref().map(|(seqs, at)| NewerThan {
+            seq: seqs.get(&s.node).copied().unwrap_or(0),
+            until: *at + SETTLE_AFTER_INPUT,
+        });
+        let f = self
+            .portal
+            .frame(s.node, newer)
+            .map_err(|_| ProviderError::TargetGone)?;
+        let mut image = Rgb::black(f.width, f.height);
+        image
+            .put_packed(0, f.height, f.stride, &f.data, f.layout)
+            .ok_or(ProviderError::TargetGone)?;
+        if f.width == 0 || f.height == 0 || s.size.0 <= 0 || s.size.1 <= 0 {
+            return Err(ProviderError::TargetGone);
+        }
+        let kx = f64::from(f.width) / f64::from(s.size.0);
+        let ky = f64::from(f.height) / f64::from(s.size.1);
+        let p = pixel_area(area, kx, ky).ok_or(ProviderError::TargetGone)?;
+        Ok(image.crop(p.x, p.y, p.width, p.height))
     }
 
     /// Releases every key and button this backend still holds.
@@ -277,9 +396,7 @@ impl<P: Portal> Backend for WaylandSystem<P> {
                 Some(DisplayInfo {
                     id: DisplayId::new(s.node.to_string()).ok()?,
                     bounds: s.bounds(),
-                    // TODO(wayland-capture): the portal gives no scale; set it from the
-                    // ratio of a captured frame's pixels to the stream's logical size.
-                    scale_factor: 1.0,
+                    scale_factor: self.scale(s),
                     primary: i == 0,
                 })
             })
@@ -310,8 +427,55 @@ impl<P: Portal> Backend for WaylandSystem<P> {
         None
     }
 
-    fn capture(&mut self, _request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
-        Err(ProviderError::UnsupportedEnvironment)
+    fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        if !self.portal.can_capture() {
+            return Err(ProviderError::UnsupportedEnvironment);
+        }
+        if self.portal.session_closed() {
+            return Err(ProviderError::OsPermissionMissing(
+                Permission::ScreenCastPortal,
+            ));
+        }
+        let image = match &request.source {
+            CaptureSource::Display(node) => {
+                let s = self
+                    .streams
+                    .iter()
+                    .find(|s| s.node == *node)
+                    .ok_or(ProviderError::TargetGone)?;
+                self.read(s, request.rect)?
+            }
+            // Every shared screen at one pixel per point, each at its place; black where
+            // none is.
+            CaptureSource::Screen(_) => {
+                let area = pixel_area(request.rect, 1.0, 1.0).ok_or(ProviderError::TargetGone)?;
+                let mut out = Rgb::black(area.width, area.height);
+                for s in &self.streams {
+                    let b = s.bounds();
+                    let x0 = area.x.max(b.x);
+                    let y0 = area.y.max(b.y);
+                    let x1 = (area.x + i64::from(area.width)).min(b.x + i64::from(b.width));
+                    let y1 = (area.y + i64::from(area.height)).min(b.y + i64::from(b.height));
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+                    let local = OsRect {
+                        x: (x0 - b.x) as f64,
+                        y: (y0 - b.y) as f64,
+                        width: f64::from(w),
+                        height: f64::from(h),
+                    };
+                    let part = self.read(s, local)?.scaled(w, h);
+                    out.paste(&part, (x0 - area.x) as u32, (y0 - area.y) as u32);
+                }
+                out
+            }
+            CaptureSource::Window(_) => return Err(ProviderError::UnsupportedEnvironment),
+        };
+        image
+            .scaled(request.width, request.height)
+            .encode(request.format, request.quality)
     }
 
     fn key_grabbed_elsewhere(&self, _key: Keysym, _held: &[Keysym]) -> bool {
@@ -329,6 +493,13 @@ impl<P: Portal> Backend for WaylandSystem<P> {
                 dewee_desktop_control::Permission::RemoteDesktopPortal,
             ));
         }
+        // Taken before the event goes out, so any frame after it counts as newer.
+        let seqs = self
+            .streams
+            .iter()
+            .map(|s| (s.node, self.portal.frame_seq(s.node)))
+            .collect();
+        self.last_input = Some((seqs, Instant::now()));
         match event {
             InputEvent::PointerMove { at } => {
                 let (node, (x, y)) = self
