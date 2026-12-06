@@ -28,8 +28,10 @@ pub enum Unavailable {
     /// The broker says this build does not offer Computer Use.
     CapabilityOff,
     /// The desktop could not be reached: screen recording or input is not available (on
-    /// Linux, a desktop portal or PipeWire 1.0 is missing; on macOS, a permission).
-    ProviderUnavailable,
+    /// Linux, a desktop portal or PipeWire 1.0 is missing; on macOS, a permission). Shown
+    /// as the broker's `provider_unavailable`.
+    #[serde(rename = "provider-unavailable")]
+    NoDesktopAccess,
     /// The broker failed in another way before it was ready.
     Failed,
     /// The broker kept ending while it ran, so the host stopped restarting it.

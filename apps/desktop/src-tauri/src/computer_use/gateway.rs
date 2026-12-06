@@ -199,10 +199,19 @@ mod tests {
 
     #[test]
     fn tells_an_off_switch_from_a_failure() {
-        assert_eq!(refused(404, "client_unavailable", None), GatewayFailure::Off);
+        assert_eq!(
+            refused(404, "client_unavailable", None),
+            GatewayFailure::Off
+        );
         assert_eq!(refused(403, "scope_required", None), GatewayFailure::Off);
-        assert_eq!(refused(401, "unauthenticated", None), GatewayFailure::SignedOut);
-        assert_eq!(refused(404, "not_found", None), GatewayFailure::DeviceUnknown);
+        assert_eq!(
+            refused(401, "unauthenticated", None),
+            GatewayFailure::SignedOut
+        );
+        assert_eq!(
+            refused(404, "not_found", None),
+            GatewayFailure::DeviceUnknown
+        );
         assert_eq!(
             refused(409, "failed_precondition", None),
             GatewayFailure::EnrolmentRefused

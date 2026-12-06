@@ -22,7 +22,12 @@ export type ComputerUseUnavailable =
   | "kept-ending";
 
 /** Why the device is not connected to the Gateway while Computer Use runs. */
-export type ComputerUseNotConnected = "no-socket-configured" | "insecure-socket" | "enrolment-refused" | "secure-store" | "server-unavailable";
+export type ComputerUseNotConnected =
+  | "no-socket-configured"
+  | "insecure-socket"
+  | "enrolment-refused"
+  | "secure-store"
+  | "server-unavailable";
 
 export interface ComputerUseGrant {
   agentId: string;
@@ -101,7 +106,8 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
   if (!isRec(raw) || typeof raw.optIn !== "boolean" || !str(raw.status) || !STATUSES.has(raw.status)) return null;
   const view: ComputerUseView = {
     optIn: raw.optIn,
-    serverSwitch: str(raw.serverSwitch) && SWITCHES.has(raw.serverSwitch) ? (raw.serverSwitch as ComputerUseView["serverSwitch"]) : "unknown",
+    serverSwitch:
+      str(raw.serverSwitch) && SWITCHES.has(raw.serverSwitch) ? (raw.serverSwitch as ComputerUseView["serverSwitch"]) : "unknown",
     status: raw.status as ComputerUseStatus,
     stopped: raw.stopped === true,
     paused: raw.paused === true,

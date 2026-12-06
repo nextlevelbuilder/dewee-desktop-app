@@ -64,8 +64,10 @@ impl FakeBroker {
     async fn start(&mut self) -> Value {
         let hello = self.recv().await;
         assert_eq!(hello["type"], "hello");
-        self.send(json!({"type": "ready", "broker_version": "0.1.0", "actions": ["screen.capture"]}))
-            .await;
+        self.send(
+            json!({"type": "ready", "broker_version": "0.1.0", "actions": ["screen.capture"]}),
+        )
+        .await;
         assert_eq!(self.recv().await, json!({"type": "public_key"}));
         hello
     }
@@ -150,7 +152,10 @@ impl Gateway for FakeGateway {
         workspace_id: String,
         device_id: String,
     ) -> Pending<Result<ComputerTicket, GatewayFailure>> {
-        assert_eq!((workspace_id.as_str(), device_id.as_str()), (WORKSPACE, DEVICE));
+        assert_eq!(
+            (workspace_id.as_str(), device_id.as_str()),
+            (WORKSPACE, DEVICE)
+        );
         let mut s = self.0.lock().unwrap();
         s.tickets += 1;
         let ticket = ComputerTicket {
@@ -162,15 +167,18 @@ impl Gateway for FakeGateway {
     }
 }
 
+/// The answer a prompt gives when the person answers.
+type Done = Box<dyn FnOnce(bool) + Send>;
+
 /// Consent prompts shown, and their answers still to give.
 #[derive(Default)]
 struct FakePrompter {
     shown: Mutex<Vec<Prompt>>,
-    answers: Mutex<Vec<Box<dyn FnOnce(bool) + Send>>>,
+    answers: Mutex<Vec<Done>>,
 }
 
 impl Prompter for FakePrompter {
-    fn ask(&self, prompt: Prompt, done: Box<dyn FnOnce(bool) + Send>) {
+    fn ask(&self, prompt: Prompt, done: Done) {
         self.shown.lock().unwrap().push(prompt);
         self.answers.lock().unwrap().push(done);
     }
@@ -370,9 +378,7 @@ async fn a_missing_broker_shows_as_unavailable() {
     });
     h.opt_in(true).await;
     h.sync(Some(WORKSPACE));
-    let view = h
-        .wait("missing", |v| v.status == Status::Unavailable)
-        .await;
+    let view = h.wait("missing", |v| v.status == Status::Unavailable).await;
     assert_eq!(view.unavailable, Some(Unavailable::Missing));
     assert_eq!(view.server_switch, ServerSwitch::On);
     assert!(view.opt_in);
@@ -385,9 +391,7 @@ async fn a_missing_broker_shows_as_unavailable() {
 fn refused_by_the_loader() -> SidecarLauncher {
     if cfg!(windows) {
         SidecarLauncher {
-            program: PathBuf::from(
-                std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()),
-            ),
+            program: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
             args: vec!["/C".into(), "exit 1".into()],
         }
     } else {
@@ -452,7 +456,7 @@ async fn a_broker_that_never_says_ready_is_ended_and_shows_as_unavailable() {
 async fn a_broker_that_refuses_to_start_says_why() {
     for (code, reason) in [
         ("unsupported_platform", Unavailable::UnsupportedPlatform),
-        ("provider_unavailable", Unavailable::ProviderUnavailable),
+        ("provider_unavailable", Unavailable::NoDesktopAccess),
         ("capability_off", Unavailable::CapabilityOff),
         ("state_unavailable", Unavailable::Failed),
     ] {
@@ -474,13 +478,11 @@ async fn a_broker_that_refuses_to_start_says_why() {
 #[tokio::test(flavor = "multi_thread")]
 async fn macos_before_12_3_never_starts_the_broker() {
     let h = harness(Setup {
-        os: Os::MacOs(Some((12, 2))),
+        os: Os::Mac(Some((12, 2))),
         ..Setup::default()
     });
     // Unavailable whatever the switches say, so settings can say why.
-    let view = h
-        .wait("too old", |v| v.status == Status::Unavailable)
-        .await;
+    let view = h.wait("too old", |v| v.status == Status::Unavailable).await;
     assert_eq!(view.unavailable, Some(Unavailable::MacosTooOld));
     h.opt_in(true).await;
     h.sync(Some(WORKSPACE));
@@ -522,7 +524,8 @@ async fn trying_again_starts_the_broker_once_more() {
     let mut broker = h.switch_on().await;
     assert_eq!(broker.recv().await["type"], "hello");
     drop(broker);
-    h.wait("ended early", |v| v.status == Status::Unavailable).await;
+    h.wait("ended early", |v| v.status == Status::Unavailable)
+        .await;
     h.handle.send(Command::Retry);
     let mut again = h.next_broker().await;
     again.start().await;
@@ -536,7 +539,8 @@ async fn starts_only_while_both_switches_are_on_and_says_hello_for_this_build() 
     let mut h = harness(Setup::default());
     // Off by default: nothing starts, even with the server's switch on.
     h.sync(Some(WORKSPACE));
-    h.wait("server on", |v| v.server_switch == ServerSwitch::On).await;
+    h.wait("server on", |v| v.server_switch == ServerSwitch::On)
+        .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(h.launches(), 0);
     assert_eq!(h.handle.view().status, Status::Off);
@@ -558,7 +562,12 @@ async fn starts_only_while_both_switches_are_on_and_says_hello_for_this_build() 
     h.wait("off", |v| v.status == Status::Off).await;
     let mut rest = String::new();
     assert_eq!(broker.from_host.read_line(&mut rest).await.unwrap(), 0);
-    assert!(h.events.lock().unwrap().iter().any(|v| v.status == Status::Running));
+    assert!(h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|v| v.status == Status::Running));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -630,7 +639,9 @@ async fn enrols_the_brokers_key_and_hands_it_only_the_relay_key_socket_and_devic
         .send(json!({"type": "state", "relay": "attached", "stopped": false, "paused": false}))
         .await;
     let view = h
-        .wait("attached", |v| v.relay == Some(super::wire::Relay::Attached))
+        .wait("attached", |v| {
+            v.relay == Some(super::wire::Relay::Attached)
+        })
         .await;
     assert!(!serde_json::to_string(&view).unwrap().contains(RELAY_KEY));
     for seen in h.events.lock().unwrap().iter() {
@@ -648,8 +659,14 @@ async fn a_ticket_without_a_secure_socket_leaves_the_device_not_connected() {
     for (ws_url, reason) in [
         (None, NotConnected::NoSocketConfigured),
         (Some(""), NotConnected::NoSocketConfigured),
-        (Some("ws://gateway.example/ws"), NotConnected::InsecureSocket),
-        (Some("ws://localhost.evil.example/ws"), NotConnected::InsecureSocket),
+        (
+            Some("ws://gateway.example/ws"),
+            NotConnected::InsecureSocket,
+        ),
+        (
+            Some("ws://localhost.evil.example/ws"),
+            NotConnected::InsecureSocket,
+        ),
     ] {
         let mut h = harness(Setup::default());
         h.server.lock().unwrap().ws_url = ws_url;
@@ -658,9 +675,7 @@ async fn a_ticket_without_a_secure_socket_leaves_the_device_not_connected() {
         broker
             .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
             .await;
-        let view = h
-            .wait("not connected", |v| v.not_connected.is_some())
-            .await;
+        let view = h.wait("not connected", |v| v.not_connected.is_some()).await;
         assert_eq!(view.not_connected, Some(reason), "{ws_url:?}");
         assert_eq!(view.status, Status::Running);
         assert!(broker.quiet().await, "{ws_url:?}: no connect was sent");
@@ -685,9 +700,7 @@ async fn an_enrolment_the_server_refuses_is_shown_and_not_retried() {
     broker
         .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
         .await;
-    let view = h
-        .wait("refused", |v| v.not_connected.is_some())
-        .await;
+    let view = h.wait("refused", |v| v.not_connected.is_some()).await;
     assert_eq!(view.not_connected, Some(NotConnected::EnrolmentRefused));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(h.server.lock().unwrap().enrolled_keys.len(), 1);
@@ -704,7 +717,8 @@ async fn the_server_switched_off_at_enrolment_stops_the_broker() {
         .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
         .await;
     assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
-    h.wait("off", |v| v.server_switch == ServerSwitch::Off).await;
+    h.wait("off", |v| v.server_switch == ServerSwitch::Off)
+        .await;
 }
 
 // Consent, stop and resume.
@@ -735,8 +749,10 @@ async fn each_consent_request_gets_a_native_prompt_and_its_answer() {
         json!({"type": "consent", "request_id": "req-1", "answer": "allow"})
     );
     // Dismissed or refused is a deny.
-    h.wait("second prompt", |_| h.prompter.shown.lock().unwrap().len() == 2)
-        .await;
+    h.wait("second prompt", |_| {
+        h.prompter.shown.lock().unwrap().len() == 2
+    })
+    .await;
     h.prompter.answer_first(false);
     assert_eq!(
         broker.recv().await,
@@ -752,9 +768,11 @@ async fn an_unanswered_prompt_is_a_deny_and_a_late_answer_is_dropped() {
     });
     let mut broker = h.connected().await;
     broker
-        .send(json!({"type": "consent_request", "request_id": "req-1", "agent_name": "Bot",
+        .send(
+            json!({"type": "consent_request", "request_id": "req-1", "agent_name": "Bot",
             "mode": {"access": "observe", "presence": "background"},
-            "resource": "desktop:dev-1", "actions": ["screen.capture"]}))
+            "resource": "desktop:dev-1", "actions": ["screen.capture"]}),
+        )
         .await;
     assert_eq!(
         broker.recv().await,
@@ -777,10 +795,12 @@ async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
     h.handle.send(Command::Resume);
     assert_eq!(broker.recv().await, json!({"type": "resume"}));
     broker
-        .send(json!({"type": "state", "relay": "attached", "stopped": false, "paused": true,
+        .send(
+            json!({"type": "state", "relay": "attached", "stopped": false, "paused": true,
             "active_grant": {"grant_id": "g-1", "agent_id": "agent-1",
                 "mode": {"access": "control", "presence": "foreground"},
-                "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9}}))
+                "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9}}),
+        )
         .await;
     let view = h.wait("paused", |v| v.paused).await;
     assert!(!view.stopped);
@@ -789,7 +809,9 @@ async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
     assert_eq!(shown["activeGrant"]["agentId"], "agent-1");
     assert_eq!(shown["activeGrant"]["expiresAtMs"], 9);
     broker
-        .send(json!({"type": "activity", "command_id": "c-1", "action": "pointer.click", "at_ms": 5}))
+        .send(
+            json!({"type": "activity", "command_id": "c-1", "action": "pointer.click", "at_ms": 5}),
+        )
         .await;
     let view = h.wait("activity", |v| v.last_activity.is_some()).await;
     assert_eq!(view.last_activity.unwrap().action, "pointer.click");

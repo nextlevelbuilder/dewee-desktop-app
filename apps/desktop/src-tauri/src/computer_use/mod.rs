@@ -91,7 +91,10 @@ pub fn computer_use_sync(
     workspace_id: Option<String>,
     locale: Option<String>,
 ) -> Result<(), String> {
-    if workspace_id.as_deref().is_some_and(|id| !valid_workspace_id(id)) {
+    if workspace_id
+        .as_deref()
+        .is_some_and(|id| !valid_workspace_id(id))
+    {
         return Err("invalid workspace id".into());
     }
     state.0.send(Command::Sync {

@@ -2086,7 +2086,10 @@ mod computer_tests {
         };
         let refused = computer_error(map_api_error(&server, true));
         assert_eq!(refused.code, "NOT_IMPLEMENTED");
-        assert_eq!(refused.message, "The server refused the Computer Use request.");
+        assert_eq!(
+            refused.message,
+            "The server refused the Computer Use request."
+        );
         assert_eq!(
             refused.details,
             Some(json!({ "relay_code": "client_unavailable", "status": 404 }))

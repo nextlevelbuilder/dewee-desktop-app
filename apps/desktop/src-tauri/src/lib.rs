@@ -211,11 +211,10 @@ pub fn run() {
             // Before any page can report unsent work.
             app.manage(end_session::Unsent::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
-            app.manage(Started(refused.is_none()));
             // Computer Use runs only under the signed-in session; a build that cannot sign
             // in shows it as unavailable.
-            let computer_use = computer_use::init(app.handle(), session.manager());
-            app.manage(computer_use);
+            app.manage(computer_use::init(app.handle(), session.manager()));
+            app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);

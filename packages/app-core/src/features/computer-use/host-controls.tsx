@@ -101,7 +101,9 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
       : view.notConnected
         ? t(`notConnected.${view.notConnected}`)
         : grant
-          ? t(grant.mode.access === "control" ? "barGrantControl" : "barGrantObserve", { time: formatTime(new Date(grant.expiresAtMs), locale) })
+          ? t(grant.mode.access === "control" ? "barGrantControl" : "barGrantObserve", {
+              time: formatTime(new Date(grant.expiresAtMs), locale),
+            })
           : view.relay === "connecting"
             ? t("relayConnecting")
             : view.relay === "offline"
@@ -125,7 +127,13 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
           </Button>
         )}
         {!view.stopped && (
-          <button type="button" className="cu-stop row" style={{ gap: 6 }} onClick={stop} aria-keyshortcuts={ariaKeyShortcut(STOP_SHORTCUT)}>
+          <button
+            type="button"
+            className="cu-stop row"
+            style={{ gap: 6 }}
+            onClick={stop}
+            aria-keyshortcuts={ariaKeyShortcut(STOP_SHORTCUT)}
+          >
             <Icon name="stop" size={14} />
             {t("stop")}
             <span className="mono small" aria-hidden="true">

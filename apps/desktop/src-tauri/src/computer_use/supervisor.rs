@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::consent::{self, Locale, Prompter};
 use super::gateway::{Gateway, GatewayFailure};
 use super::opt_in::OptInStore;
-use super::process::{read_line, Launched, LaunchError, Launcher, Os, Process, Read};
+use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Read};
 use super::relay_url::{self, SocketRefused};
 use super::view::{ComputerUseView, LastActivity, NotConnected, ServerSwitch, Status, Unavailable};
 use super::wire::{self, Answer, BrokerEvent, ConsentRequest, HostLine};
@@ -126,8 +126,6 @@ pub enum Command {
     Resume,
     /// Try again after Computer Use showed as unavailable.
     Retry,
-    /// End the broker (the app is closing).
-    Shutdown(oneshot::Sender<()>),
 }
 
 /// The handle the app keeps.
@@ -152,16 +150,43 @@ impl Handle {
 
 enum Input {
     Command(Command),
-    Line { run: u64, read: Read },
-    ReadyTimeout { run: u64 },
-    Restart { run: u64 },
-    Switch { epoch: u64, result: Result<bool, GatewayFailure> },
-    Enrolled { run: u64, result: Result<String, GatewayFailure> },
-    RetryEnrol { run: u64 },
-    Ticket { run: u64, result: Result<ComputerTicket, GatewayFailure> },
-    TicketDue { run: u64 },
-    Consent { run: u64, request_id: String, allow: bool },
-    ConsentTimeout { run: u64, request_id: String },
+    Line {
+        run: u64,
+        read: Read,
+    },
+    ReadyTimeout {
+        run: u64,
+    },
+    Restart {
+        run: u64,
+    },
+    Switch {
+        epoch: u64,
+        result: Result<bool, GatewayFailure>,
+    },
+    Enrolled {
+        run: u64,
+        result: Result<String, GatewayFailure>,
+    },
+    RetryEnrol {
+        run: u64,
+    },
+    Ticket {
+        run: u64,
+        result: Result<ComputerTicket, GatewayFailure>,
+    },
+    TicketDue {
+        run: u64,
+    },
+    Consent {
+        run: u64,
+        request_id: String,
+        allow: bool,
+    },
+    ConsentTimeout {
+        run: u64,
+        request_id: String,
+    },
     Poll,
 }
 
@@ -258,11 +283,8 @@ fn later(tx: &mpsc::UnboundedSender<Input>, delay: Duration, input: Input) {
 impl Actor {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Input>) {
         while let Some(input) = rx.recv().await {
-            let shutdown = self.handle(input);
+            self.handle(input);
             self.publish();
-            if let Some(done) = shutdown {
-                let _ = done.send(());
-            }
         }
         self.end_broker();
     }
@@ -298,9 +320,9 @@ impl Actor {
         self.restart_pending = false;
     }
 
-    fn handle(&mut self, input: Input) -> Option<oneshot::Sender<()>> {
+    fn handle(&mut self, input: Input) {
         match input {
-            Input::Command(command) => return self.command(command),
+            Input::Command(command) => self.command(command),
             Input::Line { run, read } => self.line(run, read),
             Input::ReadyTimeout { run } => {
                 if self.current(run).is_some_and(|b| b.ready_at.is_none()) {
@@ -336,8 +358,14 @@ impl Actor {
                 run,
                 request_id,
                 allow,
-            } => self.answer(run, &request_id, if allow { Answer::Allow } else { Answer::Deny }),
-            Input::ConsentTimeout { run, request_id } => self.answer(run, &request_id, Answer::Deny),
+            } => self.answer(
+                run,
+                &request_id,
+                if allow { Answer::Allow } else { Answer::Deny },
+            ),
+            Input::ConsentTimeout { run, request_id } => {
+                self.answer(run, &request_id, Answer::Deny)
+            }
             Input::Poll => {
                 let session = self.deps.gateway.as_ref().and_then(|g| g.session());
                 if session != self.session && self.session.is_some() {
@@ -347,10 +375,9 @@ impl Actor {
             }
         }
         self.reconcile();
-        None
     }
 
-    fn command(&mut self, command: Command) -> Option<oneshot::Sender<()>> {
+    fn command(&mut self, command: Command) {
         match command {
             Command::Sync {
                 workspace_id,
@@ -391,20 +418,7 @@ impl Actor {
                 self.reset();
                 self.read_switch();
             }
-            Command::Shutdown(done) => {
-                self.opt_in_off_for_exit();
-                self.reconcile();
-                return Some(done);
-            }
         }
-        self.reconcile();
-        None
-    }
-
-    /// At exit the broker ends; nothing starts again.
-    fn opt_in_off_for_exit(&mut self) {
-        self.workspace = None;
-        self.end_broker();
     }
 
     fn change_scope(&mut self, workspace: Option<String>, session: Option<u64>) {
@@ -487,8 +501,7 @@ impl Actor {
         tokio::spawn(async move {
             let mut input = input;
             while let Some(line) = lines.recv().await {
-                if input.write_all(line.as_bytes()).await.is_err() || input.flush().await.is_err()
-                {
+                if input.write_all(line.as_bytes()).await.is_err() || input.flush().await.is_err() {
                     return;
                 }
             }
@@ -523,7 +536,11 @@ impl Actor {
         };
         broker.send(hello);
         self.broker = Some(broker);
-        later(&self.tx, self.cfg.ready_timeout, Input::ReadyTimeout { run });
+        later(
+            &self.tx,
+            self.cfg.ready_timeout,
+            Input::ReadyTimeout { run },
+        );
     }
 
     /// Ends the running broker, if any: `shutdown`, stdin closed, and after a grace period
@@ -616,11 +633,14 @@ impl Actor {
             BrokerEvent::Error { code } if ready_at.is_none() => {
                 let reason = match code.as_str() {
                     "unsupported_platform" => Unavailable::UnsupportedPlatform,
-                    "provider_unavailable" => Unavailable::ProviderUnavailable,
+                    "provider_unavailable" => Unavailable::NoDesktopAccess,
                     "capability_off" => Unavailable::CapabilityOff,
                     _ => Unavailable::Failed,
                 };
-                eprintln!("Computer Use: the broker refused to start ({})", code_text(&code));
+                eprintln!(
+                    "Computer Use: the broker refused to start ({})",
+                    code_text(&code)
+                );
                 self.fail_before_ready(reason);
             }
             // Nothing but `ready` or `error` is expected before `ready`.
@@ -715,7 +735,11 @@ impl Actor {
             Err(failure) => {
                 eprintln!("Computer Use: enrolment failed; trying again");
                 self.view.not_connected = Some(NotConnected::ServerUnavailable);
-                later(&self.tx, self.retry_delay(failure), Input::RetryEnrol { run });
+                later(
+                    &self.tx,
+                    self.retry_delay(failure),
+                    Input::RetryEnrol { run },
+                );
             }
         }
     }
@@ -795,7 +819,9 @@ impl Actor {
             Err(SocketRefused::Insecure) => None,
         };
         let Some(line) = line else {
-            eprintln!("Computer Use: the Gateway's socket is not secure, so the device is not connected");
+            eprintln!(
+                "Computer Use: the Gateway's socket is not secure, so the device is not connected"
+            );
             self.view.not_connected = Some(NotConnected::InsecureSocket);
             return;
         };
@@ -904,7 +930,10 @@ impl Actor {
 
 /// A broker error code for the log: only the contract's code alphabet, never other text.
 fn code_text(code: &str) -> &str {
-    if !code.is_empty() && code.len() <= 32 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+    if !code.is_empty()
+        && code.len() <= 32
+        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    {
         code
     } else {
         "an unknown error"

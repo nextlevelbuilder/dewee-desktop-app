@@ -98,8 +98,8 @@ pub fn public_key() -> HostLine {
 pub fn connect(ws_url: &str, relay_key: &Secret, device_id: &str) -> Option<HostLine> {
     let key = relay_key.expose();
     let url_ok = ws_url.len() <= MAX_WS_URL_BYTES && ws_url.bytes().all(|b| b.is_ascii_graphic());
-    let key_ok = (1..=MAX_RELAY_KEY_BYTES).contains(&key.len())
-        && key.bytes().all(|b| b.is_ascii_graphic());
+    let key_ok =
+        (1..=MAX_RELAY_KEY_BYTES).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
     if !url_ok || !key_ok || !valid_id(device_id) {
         return None;
     }
@@ -194,13 +194,22 @@ pub struct ConsentRequest {
 /// A message from the broker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrokerEvent {
-    Ready { broker_version: String },
-    PublicKey { key: String },
+    Ready {
+        broker_version: String,
+    },
+    PublicKey {
+        key: String,
+    },
     State(BrokerState),
     ConsentRequest(ConsentRequest),
-    Activity { action: String, at_ms: u64 },
+    Activity {
+        action: String,
+        at_ms: u64,
+    },
     NeedTicket,
-    Error { code: String },
+    Error {
+        code: String,
+    },
     /// A message of a type this host does not know, or one it could not read.
     Unknown,
 }
@@ -344,16 +353,18 @@ mod tests {
                 key: "ed25519:AA==".into()
             }
         );
-        let BrokerEvent::State(state) = p(json!({"type": "state", "relay": "attached", "stopped": false, "paused": true,
+        let BrokerEvent::State(state) = p(
+            json!({"type": "state", "relay": "attached", "stopped": false, "paused": true,
             "active_grant": {"grant_id": "g-1", "agent_id": "a-1", "mode": {"access": "control", "presence": "foreground"},
-            "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9}}))
-        else {
+            "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9}}),
+        ) else {
             panic!("state")
         };
         assert_eq!(state.relay, Relay::Attached);
         assert!(state.paused && !state.stopped);
         assert_eq!(state.active_grant.unwrap().agent_id, "a-1");
-        let BrokerEvent::ConsentRequest(c) = p(json!({"type": "consent_request", "request_id": "req-1",
+        let BrokerEvent::ConsentRequest(c) =
+            p(json!({"type": "consent_request", "request_id": "req-1",
             "agent_name": "Bot", "mode": {"access": "observe", "presence": "background"},
             "resource": "desktop:dev-1", "actions": ["screen.capture"]}))
         else {
@@ -361,7 +372,9 @@ mod tests {
         };
         assert_eq!((c.request_id.as_str(), c.reason), ("req-1", None));
         assert_eq!(
-            p(json!({"type": "activity", "command_id": "c", "action": "pointer.click", "at_ms": 5})),
+            p(
+                json!({"type": "activity", "command_id": "c", "action": "pointer.click", "at_ms": 5})
+            ),
             BrokerEvent::Activity {
                 action: "pointer.click".into(),
                 at_ms: 5
@@ -377,8 +390,10 @@ mod tests {
         assert_eq!(p(json!({"type": "later"})), BrokerEvent::Unknown);
         assert_eq!(parse_broker_line(b"not json"), BrokerEvent::Unknown);
         assert_eq!(
-            p(json!({"type": "consent_request", "request_id": "a b", "agent_name": "x",
-                "mode": {"access": "observe", "presence": "background"}, "resource": "r", "actions": []})),
+            p(
+                json!({"type": "consent_request", "request_id": "a b", "agent_name": "x",
+                "mode": {"access": "observe", "presence": "background"}, "resource": "r", "actions": []})
+            ),
             BrokerEvent::Unknown
         );
     }

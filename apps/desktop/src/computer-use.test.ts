@@ -1,4 +1,3 @@
-import type { Availability } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { COMPUTER_USE_EVENT, createComputerUseHost, followWorkspace } from "./computer-use";
 
@@ -43,7 +42,14 @@ describe("the host's Computer Use", () => {
   it("reads anything it does not know as unavailable or leaves it out", async () => {
     const host = bridge({ ...RUNNING, status: "unavailable", unavailable: "something-new", notConnected: "nope", relay: "x" });
     const cu = await createComputerUseHost(host);
-    expect(cu.view()).toEqual({ optIn: true, serverSwitch: "on", status: "unavailable", unavailable: "failed", stopped: false, paused: false });
+    expect(cu.view()).toEqual({
+      optIn: true,
+      serverSwitch: "on",
+      status: "unavailable",
+      unavailable: "failed",
+      stopped: false,
+      paused: false,
+    });
   });
 
   it("passes on the opt-in, stop, resume and try again, and nothing that answers consent", async () => {
@@ -65,16 +71,20 @@ describe("the host's Computer Use", () => {
 });
 
 describe("following the open workspace", () => {
-  function map(initial: Availability) {
+  type Live = "live" | "gated";
+
+  function map(initial: Live) {
     let availability = initial;
     const listeners = new Set<() => void>();
     return {
       get: () => availability,
       subscribe(listener: () => void) {
         listeners.add(listener);
-        return () => listeners.delete(listener);
+        return () => {
+          listeners.delete(listener);
+        };
       },
-      set(next: Availability) {
+      set(next: Live) {
         availability = next;
         for (const l of listeners) l();
       },
@@ -84,7 +94,12 @@ describe("following the open workspace", () => {
   it("names the workspace only while Computer Use is live there, and none otherwise", async () => {
     const host = bridge(RUNNING);
     const caps = map("gated");
-    const stop = followWorkspace(host, caps, async () => "ws_acme", () => "en");
+    const stop = followWorkspace(
+      host,
+      caps,
+      async () => "ws_acme",
+      () => "en",
+    );
     caps.set("live");
     await vi.waitFor(() => expect(host.calls).toHaveLength(2));
     caps.set("live");
@@ -104,7 +119,12 @@ describe("following the open workspace", () => {
   it("names none when no workspace is open", async () => {
     const host = bridge(RUNNING);
     const caps = map("live");
-    followWorkspace(host, caps, () => Promise.reject(new Error("no workspace")), () => "vi");
+    followWorkspace(
+      host,
+      caps,
+      () => Promise.reject(new Error("no workspace")),
+      () => "vi",
+    );
     await vi.waitFor(() => expect(host.calls).toEqual([["computer_use_sync", { workspaceId: null, locale: "vi" }]]));
   });
 });

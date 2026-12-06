@@ -29,7 +29,10 @@ class TestHost implements ComputerUseHost {
   retry = vi.fn();
 }
 
-function mount(node: ReactNode, { host, platform = "desktop", locale = "en" }: { host?: ComputerUseHost; platform?: Platform; locale?: Locale }) {
+function mount(
+  node: ReactNode,
+  { host, platform = "desktop", locale = "en" }: { host?: ComputerUseHost; platform?: Platform; locale?: Locale },
+) {
   const runtime: Runtime = {
     platform,
     demo: false,
@@ -165,7 +168,13 @@ describe("reading the host's view", () => {
         status: "running",
         stopped: false,
         paused: false,
-        activeGrant: { agentId: "a", mode: { access: "observe", presence: "background" }, resource: "r", actions: ["x", 1], expiresAtMs: 5 },
+        activeGrant: {
+          agentId: "a",
+          mode: { access: "observe", presence: "background" },
+          resource: "r",
+          actions: ["x", 1],
+          expiresAtMs: 5,
+        },
         lastActivity: { action: "pointer.click", atMs: 4 },
         relayKey: "never shown",
       }),

@@ -2808,12 +2808,20 @@ async fn enrols_the_install_key_and_fetches_a_relay_key_for_that_device() {
     assert_eq!(ticket.ws_url, None);
 
     // A device id that could name another path never leaves the host.
-    let bad = h.manager.computer_ticket("ws_acme", "a/b").await.unwrap_err();
+    let bad = h
+        .manager
+        .computer_ticket("ws_acme", "a/b")
+        .await
+        .unwrap_err();
     assert_eq!(bad.code, "INVALID_REQUEST");
 
     // Switched off: the codes say so, in fixed words.
     h.server.with(|s| s.gateway_on = false);
-    let off = h.manager.computer_ticket("ws_acme", &device).await.unwrap_err();
+    let off = h
+        .manager
+        .computer_ticket("ws_acme", &device)
+        .await
+        .unwrap_err();
     assert_eq!(off.code, "NOT_IMPLEMENTED");
     assert_eq!(off.message, "The server refused the Computer Use request.");
     assert_eq!(

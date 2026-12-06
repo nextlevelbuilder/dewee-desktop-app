@@ -175,7 +175,10 @@ impl Prompter for DialogPrompter {
             .message(prompt.message)
             .title(prompt.title)
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(prompt.allow, prompt.deny))
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                prompt.allow,
+                prompt.deny,
+            ))
             .show(done);
     }
 }
@@ -201,18 +204,34 @@ mod tests {
 
     #[test]
     fn says_who_asks_for_what_and_keeps_the_agents_words_apart() {
-        let p = prompt(&request(Some("Fill in\nthe form")), Locale::En, "Ctrl+Shift+.");
+        let p = prompt(
+            &request(Some("Fill in\nthe form")),
+            Locale::En,
+            "Ctrl+Shift+.",
+        );
         assert_eq!(p.title, "Allow Computer Use?");
-        assert!(p.message.starts_with("BillingBot asks to use this computer."), "{}", p.message);
-        assert!(p.message.contains("It wants to: pointer.click, keyboard.type."));
+        assert!(
+            p.message
+                .starts_with("BillingBot asks to use this computer."),
+            "{}",
+            p.message
+        );
+        assert!(p
+            .message
+            .contains("It wants to: pointer.click, keyboard.type."));
         assert!(p.message.contains("takes over the screen"));
         assert!(p
             .message
             .contains("The agent says (its own words, not checked by Dewee): Fill in the form"));
         assert!(p.message.contains("Ctrl+Shift+."));
-        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Allow", "Don’t allow"));
+        assert_eq!(
+            (p.allow.as_str(), p.deny.as_str()),
+            ("Allow", "Don’t allow")
+        );
         let vi = prompt(&request(None), Locale::Vi, "Ctrl+Shift+.");
-        assert!(vi.message.starts_with("BillingBot xin sử dụng máy tính này."));
+        assert!(vi
+            .message
+            .starts_with("BillingBot xin sử dụng máy tính này."));
         assert!(!vi.message.contains("Agent nói"));
     }
 
@@ -220,7 +239,9 @@ mod tests {
     fn untrusted_text_is_bounded_and_plain() {
         let long = "a".repeat(1000);
         let p = prompt(&request(Some(&long)), Locale::En, "k");
-        assert!(p.message.contains(&format!("{}…", "a".repeat(MAX_REASON_CHARS))));
+        assert!(p
+            .message
+            .contains(&format!("{}…", "a".repeat(MAX_REASON_CHARS))));
         assert!(!p.message.contains(&"a".repeat(MAX_REASON_CHARS + 1)));
         assert_eq!(plain("a\u{200B}b\u{2066}c\td", 10), "abc d");
         assert_eq!(Locale::parse(Some("vi")), Locale::Vi);

@@ -12,8 +12,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, BufRead
 use super::view::Unavailable;
 use super::wire::MAX_LINE_BYTES;
 
-/// The beta app's identifier (`tauri.beta.conf.json`).
-const BETA_IDENTIFIER: &str = "sh.dewee.desktop.beta";
+/// The suffix of the beta app's identifier (`tauri.beta.conf.json`).
+const BETA_SUFFIX: &str = ".beta";
 /// The stable channel's broker.
 pub const STABLE_SIDECAR: &str = "dewee-device-broker";
 /// The beta channel's broker.
@@ -21,7 +21,7 @@ pub const BETA_SIDECAR: &str = "dewee-device-broker-beta";
 
 /// The broker's name for this app's channel: beta's for the beta app, else stable's.
 pub fn sidecar_name(identifier: &str) -> &'static str {
-    if identifier == BETA_IDENTIFIER {
+    if identifier.ends_with(BETA_SUFFIX) {
         BETA_SIDECAR
     } else {
         STABLE_SIDECAR
@@ -43,7 +43,7 @@ pub fn sidecar_path(exe: &Path, identifier: &str) -> Option<PathBuf> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     /// macOS, with its version when it could be read.
-    MacOs(Option<(u32, u32)>),
+    Mac(Option<(u32, u32)>),
     Linux,
     Other,
 }
@@ -52,7 +52,7 @@ impl Os {
     /// This computer.
     pub fn current() -> Self {
         if cfg!(target_os = "macos") {
-            Os::MacOs(macos_version())
+            Os::Mac(macos_version())
         } else if cfg!(target_os = "linux") {
             Os::Linux
         } else {
@@ -64,8 +64,8 @@ impl Os {
     /// macOS version is left to the broker, which refuses what it cannot run.
     pub fn hello_platform(self) -> Result<&'static str, Unavailable> {
         match self {
-            Os::MacOs(Some(version)) if version < (12, 3) => Err(Unavailable::MacosTooOld),
-            Os::MacOs(_) => Ok("macos"),
+            Os::Mac(Some(version)) if version < (12, 3) => Err(Unavailable::MacosTooOld),
+            Os::Mac(_) => Ok("macos"),
             Os::Linux => Ok("linux"),
             Os::Other => Err(Unavailable::UnsupportedPlatform),
         }
@@ -74,8 +74,7 @@ impl Os {
 
 /// The macOS version, from the system's own version file.
 fn macos_version() -> Option<(u32, u32)> {
-    let plist =
-        std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
+    let plist = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
     parse_product_version(&plist)
 }
 
@@ -218,7 +217,10 @@ mod tests {
     #[test]
     fn names_the_broker_of_each_channel() {
         assert_eq!(sidecar_name("sh.dewee.desktop"), "dewee-device-broker");
-        assert_eq!(sidecar_name("sh.dewee.desktop.beta"), "dewee-device-broker-beta");
+        assert_eq!(
+            sidecar_name("sh.dewee.desktop.beta"),
+            "dewee-device-broker-beta"
+        );
         assert_eq!(sidecar_name("example.fork.desktop"), "dewee-device-broker");
         let exe = Path::new("/Applications/Dewee Beta.app/Contents/MacOS/dewee-desktop");
         let path = sidecar_path(exe, "sh.dewee.desktop.beta").unwrap();
@@ -232,17 +234,17 @@ mod tests {
 
     #[test]
     fn starts_only_on_macos_12_3_and_later_and_on_linux() {
-        assert_eq!(Os::MacOs(Some((12, 3))).hello_platform(), Ok("macos"));
-        assert_eq!(Os::MacOs(Some((14, 0))).hello_platform(), Ok("macos"));
+        assert_eq!(Os::Mac(Some((12, 3))).hello_platform(), Ok("macos"));
+        assert_eq!(Os::Mac(Some((14, 0))).hello_platform(), Ok("macos"));
         assert_eq!(
-            Os::MacOs(Some((12, 2))).hello_platform(),
+            Os::Mac(Some((12, 2))).hello_platform(),
             Err(Unavailable::MacosTooOld)
         );
         assert_eq!(
-            Os::MacOs(Some((11, 7))).hello_platform(),
+            Os::Mac(Some((11, 7))).hello_platform(),
             Err(Unavailable::MacosTooOld)
         );
-        assert_eq!(Os::MacOs(None).hello_platform(), Ok("macos"));
+        assert_eq!(Os::Mac(None).hello_platform(), Ok("macos"));
         assert_eq!(Os::Linux.hello_platform(), Ok("linux"));
         assert_eq!(
             Os::Other.hello_platform(),
@@ -285,7 +287,8 @@ mod tests {
         assert_eq!(read_line(&mut out).await, Read::End);
         let mut long: Output = Box::new(BufReader::new(std::io::Cursor::new(vec![
             b'a';
-            MAX_LINE_BYTES * 2
+            MAX_LINE_BYTES
+                * 2
         ])));
         assert_eq!(read_line(&mut long).await, Read::TooLong);
     }

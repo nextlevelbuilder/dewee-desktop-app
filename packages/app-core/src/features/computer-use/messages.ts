@@ -44,12 +44,14 @@ export const computerUseMessages = defineMessages({
     "unavailable.ended-early": "Computer Use could not start on this computer. On Linux it needs glibc 2.39 and PipeWire 1.0 or later.",
     "unavailable.no-answer": "Computer Use did not start in time. If your system asked to share the screen, answer it, then try again.",
     "unavailable.capability-off": "Computer Use is not available in this build yet.",
-    "unavailable.provider-unavailable": "Dewee cannot see or control the screen. Check screen recording and accessibility permissions, then try again.",
+    "unavailable.provider-unavailable":
+      "Dewee cannot see or control the screen. Check screen recording and accessibility permissions, then try again.",
     "unavailable.failed": "Computer Use could not start.",
     "unavailable.kept-ending": "Computer Use stopped working, so Dewee turned it off for now.",
     "notConnected.no-socket-configured": "Not connected: your server has no public Gateway address set up for Computer Use.",
     "notConnected.insecure-socket": "Not connected: your server’s Gateway address is not secure.",
-    "notConnected.enrolment-refused": "Not connected: this device could not be added. Remove an old device in your workspace, then try again.",
+    "notConnected.enrolment-refused":
+      "Not connected: this device could not be added. Remove an old device in your workspace, then try again.",
     "notConnected.secure-store": "Not connected: the system’s secure storage is not available.",
     "notConnected.server-unavailable": "Not connected: the server cannot be reached. Dewee keeps trying.",
     relayConnecting: "Connecting…",
@@ -103,7 +105,8 @@ export const computerUseMessages = defineMessages({
     "unavailable.ended-early": "Không khởi động được điều khiển máy tính trên máy này. Trên Linux cần glibc 2.39 và PipeWire 1.0 trở lên.",
     "unavailable.no-answer": "Điều khiển máy tính không khởi động kịp. Nếu hệ thống hỏi chia sẻ màn hình, hãy trả lời rồi thử lại.",
     "unavailable.capability-off": "Bản này chưa có điều khiển máy tính.",
-    "unavailable.provider-unavailable": "Dewee không xem hoặc điều khiển được màn hình. Hãy kiểm tra quyền ghi màn hình và trợ năng, rồi thử lại.",
+    "unavailable.provider-unavailable":
+      "Dewee không xem hoặc điều khiển được màn hình. Hãy kiểm tra quyền ghi màn hình và trợ năng, rồi thử lại.",
     "unavailable.failed": "Không khởi động được điều khiển máy tính.",
     "unavailable.kept-ending": "Điều khiển máy tính bị lỗi liên tục nên Dewee tạm tắt.",
     "notConnected.no-socket-configured": "Chưa kết nối: máy chủ chưa đặt địa chỉ Gateway công khai cho điều khiển máy tính.",
