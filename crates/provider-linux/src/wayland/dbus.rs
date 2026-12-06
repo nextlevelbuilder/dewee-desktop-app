@@ -326,24 +326,22 @@ fn start(
         .as_ref()
         .and_then(|proxy| create_shortcuts_session(&conn, proxy).ok());
     // Watched before binding, so no change to the binding can be missed.
-    let watcher = Connection::session()
-        .map_err(bus)
-        .and_then(|watch_conn| {
-            watch(
-                watch_conn,
-                session.clone(),
-                shortcuts_session.clone(),
-                Arc::clone(&closed),
-                Arc::clone(&hotkey),
-                on_stop,
-            )
-        })
-        .map_err(|e| {
-            if let Some(s) = &shortcuts_session {
-                close_session(&conn, s);
-            }
-            close_on_error(e)
-        })?;
+    // On the connection that created the sessions: the portal sends their signals to it
+    // alone.
+    let watcher = watch(
+        conn.clone(),
+        session.clone(),
+        shortcuts_session.clone(),
+        Arc::clone(&closed),
+        Arc::clone(&hotkey),
+        on_stop,
+    )
+    .map_err(|e| {
+        if let Some(s) = &shortcuts_session {
+            close_session(&conn, s);
+        }
+        close_on_error(e)
+    })?;
     let shortcuts_session = match (&shortcuts, shortcuts_session) {
         (Some(proxy), Some(s)) => match bind_stop_hotkey(&conn, proxy, &s) {
             Some(trigger) => {
@@ -473,9 +471,9 @@ fn signal(
     }
 }
 
-/// Reads the portal's signals on a bus connection of its own, on one thread, and runs the
-/// stop callback on another, so a slow callback never holds the signals up. Dropping it
-/// closes its connection, which ends the reading thread, and waits for that thread.
+/// Reads the portal's signals on one thread and runs the stop callback on another, so a
+/// slow callback never holds them up. Dropping it closes the connection, which ends the
+/// reading thread, and waits for that thread.
 struct Watcher {
     conn: Connection,
     thread: Option<JoinHandle<()>>,
@@ -490,7 +488,8 @@ impl Drop for Watcher {
     }
 }
 
-/// Starts watching, on `conn`, the stop hotkey's `Activated` and `ShortcutsChanged` and
+/// Starts watching, on `conn`, which must be the connection that created the sessions (the
+/// portal sends their signals to it alone), the stop hotkey's `Activated` and `ShortcutsChanged` and
 /// `Closed` for either session. Once the connection ends, the session counts as closed
 /// and the hotkey as unbound: nothing more can be seen, so nothing more may be sent.
 fn watch(
@@ -738,27 +737,35 @@ mod tests {
 
     const REMOTE: &str = "/org/freedesktop/portal/desktop/session/1_7/dewee_session_1_0";
     const KEYS: &str = "/org/freedesktop/portal/desktop/session/1_7/dewee_shortcuts_1_1";
+    const ME: &str = ":1.7";
 
     fn path(p: &str) -> OwnedObjectPath {
         OwnedObjectPath::try_from(p).unwrap()
     }
 
-    fn activated(session: &str, id: &str) -> Message {
+    /// The portal sends its signals to the connection that created the session, `to`.
+    fn activated(to: &str, session: &str, id: &str) -> Message {
         Message::signal(DESKTOP_PATH, GLOBAL_SHORTCUTS, "Activated")
+            .unwrap()
+            .destination(to.to_owned())
             .unwrap()
             .build(&(path(session), id, 7u64, HashMap::<&str, Value<'_>>::new()))
             .unwrap()
     }
 
-    fn changed(session: &str, trigger: Option<&'static str>) -> Message {
+    fn changed(to: &str, session: &str, trigger: Option<&'static str>) -> Message {
         Message::signal(DESKTOP_PATH, GLOBAL_SHORTCUTS, "ShortcutsChanged")
+            .unwrap()
+            .destination(to.to_owned())
             .unwrap()
             .build(&(path(session), vec![shortcut(STOP_SHORTCUT_ID, trigger)]))
             .unwrap()
     }
 
-    fn closed(session: &str) -> Message {
+    fn closed(to: &str, session: &str) -> Message {
         Message::signal(session, SESSION, "Closed")
+            .unwrap()
+            .destination(to.to_owned())
             .unwrap()
             .build(&(HashMap::<&str, Value<'_>>::new(),))
             .unwrap()
@@ -768,25 +775,31 @@ mod tests {
     fn portal_signals_are_read_for_the_backend_s_own_sessions_only() {
         let (remote, keys) = (path(REMOTE), path(KEYS));
         let read = |m: Message| signal(&m, &remote, Some(&keys));
-        assert_eq!(read(activated(KEYS, STOP_SHORTCUT_ID)), Some(Signal::Stop));
-        assert_eq!(read(activated(KEYS, "other")), None);
-        assert_eq!(read(activated(REMOTE, STOP_SHORTCUT_ID)), None);
         assert_eq!(
-            read(changed(KEYS, Some("Super+Escape"))),
+            read(activated(ME, KEYS, STOP_SHORTCUT_ID)),
+            Some(Signal::Stop)
+        );
+        assert_eq!(read(activated(ME, KEYS, "other")), None);
+        assert_eq!(read(activated(ME, REMOTE, STOP_SHORTCUT_ID)), None);
+        assert_eq!(
+            read(changed(ME, KEYS, Some("Super+Escape"))),
             Some(Signal::Hotkey(Some("Super+Escape".into())))
         );
-        assert_eq!(read(changed(KEYS, Some(""))), Some(Signal::Hotkey(None)));
-        assert_eq!(read(changed(KEYS, None)), Some(Signal::Hotkey(None)));
-        assert_eq!(read(changed(REMOTE, Some("Super+Escape"))), None);
-        assert_eq!(read(closed(REMOTE)), Some(Signal::SessionClosed));
-        assert_eq!(read(closed(KEYS)), Some(Signal::Hotkey(None)));
         assert_eq!(
-            read(closed("/org/freedesktop/portal/desktop/session/1_7/x")),
+            read(changed(ME, KEYS, Some(""))),
+            Some(Signal::Hotkey(None))
+        );
+        assert_eq!(read(changed(ME, KEYS, None)), Some(Signal::Hotkey(None)));
+        assert_eq!(read(changed(ME, REMOTE, Some("Super+Escape"))), None);
+        assert_eq!(read(closed(ME, REMOTE)), Some(Signal::SessionClosed));
+        assert_eq!(read(closed(ME, KEYS)), Some(Signal::Hotkey(None)));
+        assert_eq!(
+            read(closed(ME, "/org/freedesktop/portal/desktop/session/1_7/x")),
             None
         );
         // Without a hotkey session, no hotkey signal is anyone's.
         assert_eq!(
-            signal(&activated(KEYS, STOP_SHORTCUT_ID), &remote, None),
+            signal(&activated(ME, KEYS, STOP_SHORTCUT_ID), &remote, None),
             None
         );
     }
@@ -823,8 +836,10 @@ mod tests {
             let closed_flag = Arc::new(AtomicBool::new(false));
             let hotkey = Arc::new(Mutex::new(HotkeyState::default()));
             let (tx, rx) = mpsc::channel();
+            let owner = Connection::session().unwrap();
+            let me = owner.unique_name().unwrap().to_string();
             let watcher = watch(
-                Connection::session().unwrap(),
+                owner,
                 path(REMOTE),
                 Some(path(KEYS)),
                 Arc::clone(&closed_flag),
@@ -835,17 +850,17 @@ mod tests {
             )
             .unwrap();
             let name = watcher.conn.unique_name().unwrap().to_owned();
-            emit(changed(KEYS, Some("Super+Escape")));
+            emit(changed(&me, KEYS, Some("Super+Escape")));
             eventually("the trigger is read", || {
                 lock(&hotkey).trigger.as_deref() == Some("Super+Escape")
             });
-            emit(activated(KEYS, STOP_SHORTCUT_ID));
+            emit(activated(&me, KEYS, STOP_SHORTCUT_ID));
             rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            emit(changed(KEYS, None));
+            emit(changed(&me, KEYS, None));
             eventually("the lost trigger is seen", || {
                 lock(&hotkey).trigger.is_none()
             });
-            emit(closed(REMOTE));
+            emit(closed(&me, REMOTE));
             eventually("the closed session is seen", || {
                 closed_flag.load(Ordering::SeqCst)
             });
