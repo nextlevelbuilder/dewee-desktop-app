@@ -1156,15 +1156,16 @@ mod linux {
             capture: capture_id,
             at: PixelPoint { x: 0, y: 0 },
         };
+        println!("selftest: watch the pointer: it moves to the middle of the first shared screen");
         let moved = p
             .preflight(&move_to)
             .and_then(|()| p.perform(&move_to, &[middle], &FocusConstraint::Device));
         out.push((
             "pointer.move on the whole computer",
             match moved {
-                Ok(_) if p.backend().cursor() == Some(middle) => {
-                    Outcome::Pass(format!("to the middle of the first screen, {middle:?}"))
-                }
+                Ok(_) if p.backend().cursor() == Some(middle) => Outcome::Pass(format!(
+                    "the portal took the move to {middle:?}; check the pointer is there"
+                )),
                 other => Outcome::Fail(format!("{other:?}")),
             },
         ));
@@ -1209,6 +1210,22 @@ mod linux {
                 },
             ));
         }
+        // The lock state is read anew each time: locking now must refuse input.
+        println!("selftest: lock the screen now (within 30 s), then unlock it");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut locked = false;
+        while Instant::now() < deadline && !locked {
+            locked = p.preflight(&move_to) == Err(ProviderError::ScreenLocked);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        out.push((
+            "screen lock",
+            if locked {
+                Outcome::Pass("input refused as screen_locked while locked".into())
+            } else {
+                Outcome::Fail("input was never refused as screen_locked within 30 s".into())
+            },
+        ));
         out
     }
 

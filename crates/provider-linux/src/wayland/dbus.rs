@@ -168,7 +168,12 @@ where
     T::try_from(results.get(key)?.try_clone().ok()?).ok()
 }
 
+/// The session handle in `CreateSession`'s results: a string in the portal's
+/// specification, an object path in some implementations; either is accepted.
 fn session_handle(results: &Results) -> Result<OwnedObjectPath, ConnectError> {
+    if let Some(path) = result::<OwnedObjectPath>(results, "session_handle") {
+        return Ok(path);
+    }
     let handle: String = result(results, "session_handle")
         .ok_or_else(|| ConnectError::Portal("no session handle".into()))?;
     OwnedObjectPath::try_from(handle).map_err(|e| ConnectError::Portal(e.to_string()))
@@ -290,14 +295,19 @@ pub fn connect(
     )
     .map_err(close_on_error)?;
 
+    // Read anew on every call: a cached property would only follow `PropertiesChanged`,
+    // which logind sends from the session's own path, not from `auto`.
     let logind = Connection::system().ok().and_then(|system| {
-        Proxy::new(
-            &system,
-            "org.freedesktop.login1",
-            "/org/freedesktop/login1/session/auto",
-            "org.freedesktop.login1.Session",
-        )
-        .ok()
+        zbus::blocking::proxy::Builder::<Proxy<'static>>::new(&system)
+            .destination("org.freedesktop.login1")
+            .ok()?
+            .path("/org/freedesktop/login1/session/auto")
+            .ok()?
+            .interface("org.freedesktop.login1.Session")
+            .ok()?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .ok()
     });
     let portal = DbusPortal {
         conn,
@@ -416,11 +426,12 @@ fn watch(
 }
 
 impl DbusPortal {
-    fn notify<B>(&self, method: &str, body: &B) -> Result<(), PortalError>
+    /// Sends an input call; once the session is closed, only a release is still tried.
+    fn notify<B>(&self, method: &str, body: &B, release: bool) -> Result<(), PortalError>
     where
         B: serde::Serialize + zbus::zvariant::DynamicType,
     {
-        if self.session_closed() {
+        if !release && self.session_closed() {
             return Err(PortalError("the remote desktop session is closed".into()));
         }
         self.remote
@@ -468,24 +479,24 @@ impl Portal for DbusPortal {
 
     fn pointer_motion_absolute(&self, node: u32, x: f64, y: f64) -> Result<(), PortalError> {
         let body = (&self.session, Self::options(), node, x, y);
-        self.notify("NotifyPointerMotionAbsolute", &body)
+        self.notify("NotifyPointerMotionAbsolute", &body, false)
     }
 
     fn pointer_button(&self, button: i32, pressed: bool) -> Result<(), PortalError> {
         let body = (&self.session, Self::options(), button, u32::from(pressed));
-        self.notify("NotifyPointerButton", &body)
+        self.notify("NotifyPointerButton", &body, !pressed)
     }
 
     fn pointer_axis_discrete(&self, axis: u32, steps: i32) -> Result<(), PortalError> {
         let body = (&self.session, Self::options(), axis, steps);
-        self.notify("NotifyPointerAxisDiscrete", &body)
+        self.notify("NotifyPointerAxisDiscrete", &body, false)
     }
 
     fn keyboard_keysym(&self, keysym: u32, pressed: bool) -> Result<(), PortalError> {
         let keysym =
             i32::try_from(keysym).map_err(|_| PortalError("keysym out of range".into()))?;
         let body = (&self.session, Self::options(), keysym, u32::from(pressed));
-        self.notify("NotifyKeyboardKeysym", &body)
+        self.notify("NotifyKeyboardKeysym", &body, !pressed)
     }
 }
 
@@ -546,6 +557,25 @@ mod tests {
             Some("t")
         );
         assert!(streams(&HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_session_handle_is_read_as_a_string_or_an_object_path() {
+        let path = "/org/freedesktop/portal/desktop/session/1_42/dewee_session_7_0";
+        let as_string: Results =
+            HashMap::from([("session_handle".to_owned(), owned(Value::from(path)))]);
+        let object = ObjectPath::try_from(path).unwrap();
+        let as_path: Results =
+            HashMap::from([("session_handle".to_owned(), owned(Value::from(object)))]);
+        for results in [as_string, as_path] {
+            assert_eq!(session_handle(&results).unwrap().as_str(), path);
+        }
+        assert!(session_handle(&HashMap::new()).is_err());
+        let bad: Results = HashMap::from([(
+            "session_handle".to_owned(),
+            owned(Value::from("not a path")),
+        )]);
+        assert!(session_handle(&bad).is_err());
     }
 
     #[test]
