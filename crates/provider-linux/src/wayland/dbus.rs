@@ -75,6 +75,8 @@ pub enum ConnectError {
     TimedOut,
     /// The person shared no screen, or allowed neither keyboard nor pointer.
     NothingShared,
+    /// The PipeWire library or service is older than the provider runs with.
+    PipeWireTooOld(String),
 }
 
 impl fmt::Display for ConnectError {
@@ -87,6 +89,7 @@ impl fmt::Display for ConnectError {
             Self::NothingShared => {
                 f.write_str("no screen was shared, or neither keyboard nor pointer was allowed")
             }
+            Self::PipeWireTooOld(e) => f.write_str(e),
         }
     }
 }
@@ -348,28 +351,40 @@ type Capture = Result<super::pipewire::Capturer, String>;
 #[cfg(not(feature = "wayland-capture"))]
 type Capture = Result<std::convert::Infallible, String>;
 
-/// Opens the session's PipeWire remote and starts reading the `shared` streams.
+/// Opens the session's PipeWire remote and starts reading the `shared` streams. `Err`
+/// refuses the whole session: the PipeWire service is older than the provider runs
+/// with, or its version cannot be read. Streams that fail once the service is accepted
+/// only leave the session without captures.
 #[cfg(feature = "wayland-capture")]
-fn open_capture(screen_cast: &Proxy<'_>, session: &OwnedObjectPath, shared: &[Stream]) -> Capture {
+fn open_capture(
+    screen_cast: &Proxy<'_>,
+    session: &OwnedObjectPath,
+    shared: &[Stream],
+) -> Result<Capture, String> {
+    use super::pipewire::{Capturer, Remote, StartError};
     let options: HashMap<&str, Value<'_>> = HashMap::new();
     let fd: zbus::zvariant::OwnedFd = screen_cast
         .call("OpenPipeWireRemote", &(session, options))
-        .map_err(|e| format!("the portal did not open PipeWire: {e}"))?;
+        .map_err(|e| {
+            format!("the portal did not open PipeWire, so its version cannot be read: {e}")
+        })?;
     let nodes: Vec<u32> = shared.iter().map(|s| s.node).collect();
-    let capturer = super::pipewire::Capturer::start(
-        super::pipewire::Remote::Portal(fd.into()),
-        nodes.clone(),
-    )?;
-    // Each stream's first frame, all within one deadline, so the displays' scale is known
-    // before they are first listed and stays the same after; a stream with none yet is
-    // read later.
-    capturer.wait_first(&nodes);
-    Ok(capturer)
+    match Capturer::start(Remote::Portal(fd.into()), nodes.clone()) {
+        Ok(capturer) => {
+            // Each stream's first frame, all within one deadline, so the displays' scale
+            // is known before they are first listed and stays the same after; a stream
+            // with none yet is read later.
+            capturer.wait_first(&nodes);
+            Ok(Ok(capturer))
+        }
+        Err(StartError::Refused(why)) => Err(why),
+        Err(StartError::Failed(why)) => Ok(Err(why)),
+    }
 }
 
 #[cfg(not(feature = "wayland-capture"))]
-fn open_capture(_: &Proxy<'_>, _: &OwnedObjectPath, _: &[Stream]) -> Capture {
-    Err("built without the wayland-capture feature".into())
+fn open_capture(_: &Proxy<'_>, _: &OwnedObjectPath, _: &[Stream]) -> Result<Capture, String> {
+    Ok(Err("built without the wayland-capture feature".into()))
 }
 
 impl fmt::Debug for DbusPortal {
@@ -532,10 +547,23 @@ pub fn connect(
     restore: Option<RestoreToken>,
     on_stop: impl Fn() + Send + 'static,
 ) -> Result<(WaylandSystem<DbusPortal>, Option<RestoreToken>), ConnectError> {
+    // Before the portal, so no dialog is shown for a session that cannot run.
+    #[cfg(feature = "wayland-capture")]
+    crate::pipewire_version::require_loaded_library().map_err(ConnectError::PipeWireTooOld)?;
     let conn = session_bus(METHOD_TIMEOUT).map_err(bus)?;
     start(&conn, restore, on_stop).inspect_err(|_| {
         // Ends any thread still waiting on an unanswered request.
         let _ = conn.clone().close();
+    })
+}
+
+/// Ends the session when PipeWire was refused (`opened` is `Err`): `close` closes the
+/// portal session and the connect fails. Otherwise the session goes on, with captures
+/// or, when only the streams failed, without them.
+fn end_if_refused<T>(opened: Result<T, String>, close: impl FnOnce()) -> Result<T, ConnectError> {
+    opened.map_err(|why| {
+        close();
+        ConnectError::PipeWireTooOld(why)
     })
 }
 
@@ -606,8 +634,11 @@ fn start(
     }
     let new_token = result::<String>(&started, "restore_token").map(RestoreToken::new);
     let clipboard_enabled = result::<bool>(&started, "clipboard_enabled").unwrap_or(false);
-    // Captures are optional: without them, input still works.
-    let capture = open_capture(&screen_cast, &session, &shared);
+    // Captures are optional: without them, input still works. A PipeWire service that is
+    // too old, or whose version cannot be read, ends the session instead.
+    let capture = end_if_refused(open_capture(&screen_cast, &session, &shared), || {
+        close_session(&conn, &session)
+    })?;
 
     let closed = Arc::new(AtomicBool::new(false));
     let hotkey = Arc::new(Mutex::new(HotkeyState::default()));
@@ -1103,6 +1134,45 @@ impl Portal for DbusPortal {
 
 #[cfg(test)]
 mod tests {
+    /// Whether PipeWire lets the portal session go on.
+    mod pipewire_gate {
+        use super::super::{end_if_refused, ConnectError};
+        use std::cell::Cell;
+
+        fn gate(opened: Result<&str, String>) -> (Result<&str, ConnectError>, bool) {
+            let closed = Cell::new(false);
+            let result = end_if_refused(opened, || closed.set(true));
+            (result, closed.get())
+        }
+
+        #[test]
+        fn a_refused_service_closes_the_session_and_fails() {
+            for why in [
+                "the PipeWire service is version 0.3.48; 1.0.0 or later is needed",
+                "the PipeWire service did not answer in time",
+                "the PipeWire service answered without reporting its version",
+                "the PipeWire service's version cannot be read: connection refused",
+            ] {
+                let (result, closed) = gate(Err(why.into()));
+                assert!(closed, "the portal session was left open: {why}");
+                match result {
+                    Err(ConnectError::PipeWireTooOld(said)) => assert_eq!(said, why),
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+
+        #[test]
+        fn an_accepted_service_keeps_the_session_with_or_without_captures() {
+            // `Ok` holds the capture, or why only the streams failed.
+            for opened in ["captures", "the streams failed"] {
+                let (result, closed) = gate(Ok(opened));
+                assert_eq!(result.ok(), Some(opened));
+                assert!(!closed);
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

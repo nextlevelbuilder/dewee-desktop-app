@@ -64,6 +64,8 @@ pub enum X11Error {
     NoXTest,
     /// The connection failed while starting.
     Connection(String),
+    /// The PipeWire library is older than the provider runs with.
+    PipeWireTooOld(String),
 }
 
 impl fmt::Display for X11Error {
@@ -72,6 +74,7 @@ impl fmt::Display for X11Error {
             Self::Connect(e) => write!(f, "cannot connect to the X display: {e}"),
             Self::NoXTest => f.write_str("the X server has no XTEST extension"),
             Self::Connection(e) => write!(f, "the X connection failed: {e}"),
+            Self::PipeWireTooOld(e) => f.write_str(e),
         }
     }
 }
@@ -207,6 +210,9 @@ impl X11System {
     /// calls `on_stop`. When the hotkey cannot be registered (another client has it), the
     /// backend still observes and captures, but every input is refused.
     pub fn connect(on_stop: impl Fn() + Send + 'static) -> Result<Self, X11Error> {
+        // The broker links one PipeWire for both sessions, and supports one minimum.
+        #[cfg(feature = "wayland-capture")]
+        crate::pipewire_version::require_loaded_library().map_err(X11Error::PipeWireTooOld)?;
         let conn = Conn::open()?;
         let hotkey = StopHotkey::register(on_stop).ok();
         let takeover = takeover::Watch::start();
