@@ -28,8 +28,9 @@ use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, Permission, ProviderError,
     TakeoverSupport, WindowInfo,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::time::{Duration, Instant};
 
 /// The token with which the portal restores the person's earlier approval without asking
 /// again. It is handed only to the host, to store; it is never printed or logged, so it
@@ -104,6 +105,19 @@ pub struct RawFrame {
     pub data: Vec<u8>,
 }
 
+/// A frame to wait for: one numbered above `seq`, until `until`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewerThan {
+    /// The number of the stream's latest frame when the last input was sent.
+    pub seq: u64,
+    /// When to stop waiting and take the latest frame: the screen did not change.
+    pub until: Instant,
+}
+
+/// How long after an input a capture waits for the screen to show it. A stream sends a
+/// frame only when the screen changes, so no newer frame by then means it did not.
+pub const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(300);
+
 /// The devices the person allowed in the RemoteDesktop session: the portal's bit flags.
 pub mod devices {
     /// The keyboard.
@@ -146,10 +160,11 @@ pub trait Portal {
     /// The shared screens' streams can be read: built with `wayland-capture`, and the
     /// portal's PipeWire remote was opened.
     fn can_capture(&self) -> bool;
-    /// The latest frame of stream `node`, waiting a short while for the first one. A
-    /// stream sends a frame only when the screen changes, so the latest may be older than
-    /// the last input.
-    fn frame(&self, node: u32) -> Result<RawFrame, PortalError>;
+    /// The latest frame of stream `node`, waiting a short while for the first one, and
+    /// with `newer`, until `newer.until` for one numbered above `newer.seq`.
+    fn frame(&self, node: u32, newer: Option<NewerThan>) -> Result<RawFrame, PortalError>;
+    /// The number of stream `node`'s latest frame, counting from 1; 0 before the first.
+    fn frame_seq(&self, node: u32) -> u64;
     /// The pixel size of the latest frame of stream `node`, without waiting.
     fn frame_size(&self, node: u32) -> Option<(u32, u32)>;
 }
@@ -173,6 +188,8 @@ pub struct WaylandSystem<P: Portal> {
     buttons_down: BTreeSet<MouseButton>,
     /// Where this backend last put the pointer; the portal does not tell.
     cursor: Option<OsPoint>,
+    /// Each stream's latest frame number when the last input was sent, and when that was.
+    last_input: Option<(HashMap<u32, u64>, Instant)>,
 }
 
 impl<P: Portal> WaylandSystem<P> {
@@ -185,6 +202,7 @@ impl<P: Portal> WaylandSystem<P> {
             keys_down: BTreeSet::new(),
             buttons_down: BTreeSet::new(),
             cursor: None,
+            last_input: None,
         }
     }
 
@@ -249,9 +267,14 @@ impl<P: Portal> WaylandSystem<P> {
     /// The pixels of `area`, in logical points relative to stream `s`, at the resolution
     /// of its frames, black where it lies off the stream.
     fn read(&self, s: &Stream, area: Bounds) -> Result<Rgb, ProviderError> {
+        // After an input, a frame that shows it, if the screen changes in time.
+        let newer = self.last_input.as_ref().map(|(seqs, at)| NewerThan {
+            seq: seqs.get(&s.node).copied().unwrap_or(0),
+            until: *at + SETTLE_AFTER_INPUT,
+        });
         let f = self
             .portal
-            .frame(s.node)
+            .frame(s.node, newer)
             .map_err(|_| ProviderError::TargetGone)?;
         let mut image = Rgb::black(f.width, f.height);
         image
@@ -442,6 +465,13 @@ impl<P: Portal> Backend for WaylandSystem<P> {
                 dewee_desktop_control::Permission::RemoteDesktopPortal,
             ));
         }
+        // Taken before the event goes out, so any frame after it counts as newer.
+        let seqs = self
+            .streams
+            .iter()
+            .map(|s| (s.node, self.portal.frame_seq(s.node)))
+            .collect();
+        self.last_input = Some((seqs, Instant::now()));
         match event {
             InputEvent::PointerMove { at } => {
                 let (node, (x, y)) = self

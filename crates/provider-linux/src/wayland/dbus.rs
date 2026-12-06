@@ -6,7 +6,9 @@
 //! from an earlier approval lets the portal skip it. The token is passed in and handed
 //! back only to the host; nothing here prints or logs it.
 
-use super::{devices, Portal, PortalError, RawFrame, RestoreToken, Stream, WaylandSystem};
+use super::{
+    devices, NewerThan, Portal, PortalError, RawFrame, RestoreToken, Stream, WaylandSystem,
+};
 use crate::LinuxProvider;
 use std::collections::HashMap;
 use std::fmt;
@@ -122,7 +124,7 @@ fn open_capture(screen_cast: &Proxy<'_>, session: &OwnedObjectPath, shared: &[St
     // Each stream's first frame, so the displays' scale is known before they are first
     // listed and stays the same after; a stream with none yet is read later.
     for node in nodes {
-        let _ = capturer.frame(node);
+        let _ = capturer.frame(node, None);
     }
     Ok(capturer)
 }
@@ -669,13 +671,23 @@ impl Portal for DbusPortal {
     }
 
     #[cfg(feature = "wayland-capture")]
-    fn frame(&self, node: u32) -> Result<RawFrame, PortalError> {
+    fn frame(&self, node: u32, newer: Option<NewerThan>) -> Result<RawFrame, PortalError> {
         let capturer = self.capture.as_ref().map_err(|e| PortalError(e.clone()))?;
-        capturer.frame(node).map_err(PortalError)
+        capturer.frame(node, newer).map_err(PortalError)
+    }
+
+    #[cfg(feature = "wayland-capture")]
+    fn frame_seq(&self, node: u32) -> u64 {
+        self.capture.as_ref().map_or(0, |c| c.frame_seq(node))
     }
 
     #[cfg(not(feature = "wayland-capture"))]
-    fn frame(&self, _node: u32) -> Result<RawFrame, PortalError> {
+    fn frame_seq(&self, _node: u32) -> u64 {
+        0
+    }
+
+    #[cfg(not(feature = "wayland-capture"))]
+    fn frame(&self, _node: u32, _newer: Option<NewerThan>) -> Result<RawFrame, PortalError> {
         Err(PortalError(
             "built without the wayland-capture feature".into(),
         ))

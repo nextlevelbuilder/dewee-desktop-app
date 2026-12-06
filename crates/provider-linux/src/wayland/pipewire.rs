@@ -3,7 +3,7 @@
 //! DMA-BUF format modifiers are offered, and once a format is agreed the stream is told it
 //! may use memory buffers only, so frames are read without `unsafe` code.
 
-use super::RawFrame;
+use super::{NewerThan, RawFrame};
 use crate::image::PixelLayout;
 use pipewire as pw;
 use pw::spa;
@@ -28,6 +28,8 @@ const START: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 struct Frames {
     latest: HashMap<u32, RawFrame>,
+    /// Each stream's count of frames so far: the latest one's number.
+    seq: HashMap<u32, u64>,
     /// Why a stream can no longer be read.
     failed: HashMap<u32, String>,
 }
@@ -44,8 +46,53 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     fn store(&self, node: u32, frame: RawFrame) {
-        lock(&self.frames).latest.insert(node, frame);
+        let mut frames = lock(&self.frames);
+        frames.latest.insert(node, frame);
+        *frames.seq.entry(node).or_insert(0) += 1;
+        drop(frames);
         self.arrived.notify_all();
+    }
+
+    /// The number of stream `node`'s latest frame; 0 before the first.
+    fn seq(&self, node: u32) -> u64 {
+        lock(&self.frames).seq.get(&node).copied().unwrap_or(0)
+    }
+
+    /// The latest frame of stream `node`, waiting until `first` for the first one. With
+    /// `newer`, a frame numbered `newer.seq` or lower is returned only once `newer.until`
+    /// has passed with none newer: the stream sends a frame only when the screen changes,
+    /// so none newer means the screen stayed as it was.
+    fn wait(
+        &self,
+        node: u32,
+        first: Instant,
+        newer: Option<NewerThan>,
+    ) -> Result<RawFrame, String> {
+        let mut frames = lock(&self.frames);
+        loop {
+            if let Some(why) = frames.failed.get(&node) {
+                return Err(why.clone());
+            }
+            let until = match frames.latest.get(&node) {
+                None => first,
+                Some(frame) => match newer {
+                    Some(n) if frames.seq.get(&node).copied().unwrap_or(0) <= n.seq => n.until,
+                    _ => return Ok(frame.clone()),
+                },
+            };
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return match frames.latest.get(&node) {
+                    Some(frame) => Ok(frame.clone()),
+                    None => Err("no frame arrived from the stream".into()),
+                };
+            }
+            frames = self
+                .arrived
+                .wait_timeout(frames, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     fn fail(&self, node: u32, why: String) {
@@ -109,28 +156,15 @@ impl Capturer {
         }
     }
 
-    /// The latest frame of stream `node`, waiting up to [`FIRST_FRAME`] for the first.
-    pub(crate) fn frame(&self, node: u32) -> Result<RawFrame, String> {
-        let deadline = Instant::now() + FIRST_FRAME;
-        let mut frames = lock(&self.shared.frames);
-        loop {
-            if let Some(why) = frames.failed.get(&node) {
-                return Err(why.clone());
-            }
-            if let Some(frame) = frames.latest.get(&node) {
-                return Ok(frame.clone());
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err("no frame arrived from the stream".into());
-            }
-            frames = self
-                .shared
-                .arrived
-                .wait_timeout(frames, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
+    /// The latest frame of stream `node`, waiting up to [`FIRST_FRAME`] for the first,
+    /// and with `newer`, until `newer.until` for one numbered above `newer.seq`.
+    pub(crate) fn frame(&self, node: u32, newer: Option<NewerThan>) -> Result<RawFrame, String> {
+        self.shared.wait(node, Instant::now() + FIRST_FRAME, newer)
+    }
+
+    /// The number of stream `node`'s latest frame; 0 before the first.
+    pub(crate) fn frame_seq(&self, node: u32) -> u64 {
+        self.shared.seq(node)
     }
 
     /// The pixel size of the latest frame of stream `node`, without waiting.
@@ -430,6 +464,59 @@ fn run(
 mod tests {
     use super::*;
 
+    fn pixel(value: u8) -> RawFrame {
+        RawFrame {
+            width: 1,
+            height: 1,
+            stride: 4,
+            layout: layout(VideoFormat::BGRx).unwrap(),
+            data: vec![value; 4],
+        }
+    }
+
+    #[test]
+    fn a_capture_after_input_waits_for_a_newer_frame_until_its_deadline() {
+        let shared = Arc::new(Shared::default());
+        shared.store(7, pixel(1));
+        let mark = NewerThan {
+            seq: shared.seq(7),
+            until: Instant::now() + Duration::from_secs(5),
+        };
+        // The screen changes after the input: the capture shows the change.
+        let painter = Arc::clone(&shared);
+        let paint = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            painter.store(7, pixel(2));
+        });
+        let started = Instant::now();
+        assert_eq!(shared.wait(7, started, Some(mark)).unwrap(), pixel(2));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        paint.join().unwrap();
+        // Once newer, no more waiting.
+        let started = Instant::now();
+        assert_eq!(shared.wait(7, started, Some(mark)).unwrap(), pixel(2));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(shared.wait(7, started, None).unwrap(), pixel(2));
+    }
+
+    #[test]
+    fn a_screen_that_did_not_change_is_captured_as_it_was_once_the_deadline_passes() {
+        let shared = Shared::default();
+        shared.store(7, pixel(1));
+        let wait = Duration::from_millis(150);
+        let mark = NewerThan {
+            seq: shared.seq(7),
+            until: Instant::now() + wait,
+        };
+        let started = Instant::now();
+        assert_eq!(shared.wait(7, started, Some(mark)).unwrap(), pixel(1));
+        let waited = started.elapsed();
+        assert!(waited >= wait - Duration::from_millis(5) && waited < wait * 5);
+        // No frame at all is still a failure once the first one's deadline passes.
+        let none = shared.wait(8, Instant::now(), Some(mark));
+        assert!(none.is_err());
+    }
+
     #[test]
     fn every_offered_format_unpacks_to_its_colours() {
         // One pixel, red 0x11, green 0x22, blue 0x33, in each format's byte order.
@@ -471,7 +558,7 @@ mod tests {
             .parse()
             .unwrap();
         let capturer = Capturer::start(Remote::Default, vec![node]).unwrap();
-        let frame = capturer.frame(node).unwrap();
+        let frame = capturer.frame(node, None).unwrap();
         assert!(frame.width > 0 && frame.height > 0);
         assert!(frame.data.len() >= frame.stride * frame.height as usize);
         assert_eq!(capturer.frame_size(node), Some((frame.width, frame.height)));

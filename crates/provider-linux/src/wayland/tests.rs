@@ -27,6 +27,10 @@ struct State {
     motions_before_failure: Cell<Option<usize>>,
     /// The streams' latest frames; captures are available only when set.
     frames: RefCell<Option<std::collections::HashMap<u32, RawFrame>>>,
+    /// Each stream's latest frame number.
+    seqs: RefCell<std::collections::HashMap<u32, u64>>,
+    /// The frames asked for, each with the newer frame it waits for.
+    frames_asked: RefCell<Vec<(u32, Option<NewerThan>)>>,
 }
 
 /// A portal recording every call, shared with the test after the backend took it.
@@ -76,13 +80,17 @@ impl Portal for FakePortal {
     fn can_capture(&self) -> bool {
         self.0.frames.borrow().is_some()
     }
-    fn frame(&self, node: u32) -> Result<RawFrame, PortalError> {
+    fn frame(&self, node: u32, newer: Option<NewerThan>) -> Result<RawFrame, PortalError> {
+        self.0.frames_asked.borrow_mut().push((node, newer));
         self.0
             .frames
             .borrow()
             .as_ref()
             .and_then(|f| f.get(&node).cloned())
             .ok_or_else(|| PortalError("no frame".into()))
+    }
+    fn frame_seq(&self, node: u32) -> u64 {
+        self.0.seqs.borrow().get(&node).copied().unwrap_or(0)
     }
     fn frame_size(&self, node: u32) -> Option<(u32, u32)> {
         let frames = self.0.frames.borrow();
@@ -614,4 +622,49 @@ fn text_with_a_character_that_cannot_be_typed_is_refused_before_any_is_typed() {
         Err(ProviderError::UnsupportedAction)
     );
     assert!(calls(&state).is_empty());
+}
+
+#[test]
+fn a_capture_after_input_asks_for_a_frame_newer_than_the_input_for_a_short_while() {
+    let (mut w, state) = screens();
+    let display = request(CaptureSource::Display(7), (0.0, 0.0, 2.0, 2.0), (2, 2));
+    // No input yet: the latest frame, with no wait.
+    w.capture(&display).unwrap();
+    assert_eq!(
+        state
+            .frames_asked
+            .borrow_mut()
+            .drain(..)
+            .collect::<Vec<_>>(),
+        [(7, None)]
+    );
+
+    state.seqs.borrow_mut().extend([(7, 41), (9, 3)]);
+    let before = std::time::Instant::now();
+    w.post(&InputEvent::PointerMove { at: at(1.0, 1.0) })
+        .unwrap();
+    let after = std::time::Instant::now();
+    // Frames that came after the input do not move the mark: only the next input does.
+    state.seqs.borrow_mut().insert(7, 42);
+    w.capture(&display).unwrap();
+    w.capture(&request(
+        CaptureSource::Display(9),
+        (0.0, 0.0, 2.0, 2.0),
+        (2, 2),
+    ))
+    .unwrap();
+    let asked = state
+        .frames_asked
+        .borrow_mut()
+        .drain(..)
+        .collect::<Vec<_>>();
+    let marks: Vec<(u32, u64)> = asked
+        .iter()
+        .map(|(node, newer)| (*node, newer.expect("waits after input").seq))
+        .collect();
+    assert_eq!(marks, [(7, 41), (9, 3)]);
+    for (_, newer) in asked {
+        let until = newer.unwrap().until;
+        assert!(until >= before + SETTLE_AFTER_INPUT && until <= after + SETTLE_AFTER_INPUT);
+    }
 }
