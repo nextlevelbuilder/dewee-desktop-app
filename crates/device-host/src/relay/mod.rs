@@ -120,7 +120,12 @@ pub enum RelayEvent {
     /// A new policy epoch.
     PolicyEpoch(u64),
     /// The installation's lease generation, from a fence or a control state answer.
-    Generation(u64),
+    Generation {
+        /// The Gateway's generation.
+        generation: u64,
+        /// The lane the Gateway applied, named only by a control state answer.
+        lane: Option<LaneReport>,
+    },
     /// The socket ended; the relay opens a new one after a backoff.
     Offline,
     /// The Gateway refused the relay key; the relay ended.

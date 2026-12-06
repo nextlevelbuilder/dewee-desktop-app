@@ -362,8 +362,11 @@ impl Link {
                 ))
             });
         let Some((tenant_id, principal_id)) = identity else {
+            // A Gateway that accepts the socket without naming the key's member did not
+            // recognise the key (a development Gateway without auth answers this way), so
+            // retrying with the same key cannot attach: ask the host for a new one.
             log("the connect answer names no tenant and member");
-            return Err(End::Retry { attached: false });
+            return Err(End::NeedTicket);
         };
 
         *ids += 1;
@@ -598,7 +601,13 @@ impl Link {
                 }
             }
             Pending::ControlState => match wire::body::<wire::ControlStateResponse>(payload) {
-                Some(r) => self.post(session, RelayEvent::Generation(r.lease.generation)),
+                Some(r) => self.post(
+                    session,
+                    RelayEvent::Generation {
+                        generation: r.lease.generation,
+                        lane: Some(r.lease.state),
+                    },
+                ),
                 None => {
                     log("the control state answer does not parse");
                     true
@@ -637,9 +646,13 @@ impl Link {
                 _ => true,
             },
             Some(names::LEASE_FENCED) => match wire::body::<wire::LeaseFencedEvent>(payload) {
-                Some(e) if ours(&e.device_id) => {
-                    self.post(session, RelayEvent::Generation(e.lease_generation))
-                }
+                Some(e) if ours(&e.device_id) => self.post(
+                    session,
+                    RelayEvent::Generation {
+                        generation: e.lease_generation,
+                        lane: None,
+                    },
+                ),
                 _ => true,
             },
             _ => true,

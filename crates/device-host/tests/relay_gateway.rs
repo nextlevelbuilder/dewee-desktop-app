@@ -864,6 +864,51 @@ fn stop_takeover_and_resume_are_reported_as_the_control_state() {
 }
 
 #[test]
+fn a_stop_the_gateway_never_applied_is_reported_after_reconnecting() {
+    let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
+
+    // The stop is sent, but the socket ends before the Gateway answers it, and the person
+    // resumes while the relay is offline.
+    broker.host(json!({"type": "stop", "scope": "all"}));
+    let state = peer.expect("computer.control.state");
+    assert_eq!(state["params"]["state"], "stopped");
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    broker.host(json!({"type": "resume"}));
+
+    // The Gateway still holds a running lease, so the stop is reported before the resume.
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    let state = peer.expect("computer.control.state");
+    assert_eq!(
+        state["params"],
+        json!({"device_id": DEVICE, "state": "stopped"})
+    );
+    peer.ok(
+        &state,
+        json!({"lease": {"generation": GENERATION + 1, "state": "stopped"}}),
+    );
+    let state = peer.expect("computer.control.state");
+    assert_eq!(
+        state["params"],
+        json!({"device_id": DEVICE, "state": "running"})
+    );
+    peer.ok(
+        &state,
+        json!({"lease": {"generation": GENERATION + 1, "state": "running"}}),
+    );
+
+    // Once applied, the stop is not reported again on the next attach.
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION + 1, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.quiet(Duration::from_millis(1_200));
+    broker.finish();
+}
+
+#[test]
 fn a_refused_relay_key_asks_the_host_for_a_new_one() {
     let mut broker = Broker::start(FakeProvider::default());
     let gateway = Gateway::new();
@@ -873,6 +918,18 @@ fn a_refused_relay_key_asks_the_host_for_a_new_one() {
     peer.fail(&connect, "UNAUTHORIZED");
     broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
     // The relay does not try the refused key again.
+    assert!(gateway.try_accept(Duration::from_millis(500)).is_none());
+
+    // A Gateway that accepts the socket without naming the key's member did not recognise
+    // the key either.
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    let connect = peer.expect("connect");
+    peer.ok(
+        &connect,
+        json!({"protocol": 3, "role": "operator", "user_id": ""}),
+    );
+    broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
     assert!(gateway.try_accept(Duration::from_millis(500)).is_none());
 
     // A new ticket attaches; when the key then expires, the heartbeat is refused and the

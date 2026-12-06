@@ -135,7 +135,8 @@ pub struct Host<P: DesktopProvider, W: Write> {
     relay_state: RelayState,
     /// The lane state the Gateway was last told, or reported at attach.
     reported_lane: LaneReport,
-    /// The device was stopped since the Gateway was last told so.
+    /// The device was stopped and the Gateway has not yet answered that it applied a
+    /// stop. Sending the stop is not enough: the socket can end before the Gateway reads it.
     stop_unreported: bool,
     grant_creates: Vec<GrantCreate>,
 }
@@ -335,11 +336,11 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         let (Some(relay), Some(session)) = (&self.relay, &self.session) else {
             return;
         };
-        if self.stop_unreported && lane != LaneReport::Stopped {
+        // A stop not yet applied, and not yet sent on this session, goes first.
+        if self.stop_unreported && self.reported_lane != LaneReport::Stopped {
             relay.send(session.id, Outbound::ControlState(LaneReport::Stopped));
             self.reported_lane = LaneReport::Stopped;
         }
-        self.stop_unreported = false;
         if lane != self.reported_lane {
             relay.send(session.id, Outbound::ControlState(lane));
             self.reported_lane = lane;
@@ -390,6 +391,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
         self.session = Some(s);
         self.reported_lane = a.lease.state;
+        if a.lease.state == LaneReport::Stopped {
+            self.stop_unreported = false;
+        }
         if let Some(relay) = self.relay.as_ref().filter(|r| r.link() == link) {
             for create in std::mem::take(&mut self.grant_creates) {
                 relay.send(session, Outbound::GrantCreate(create));
@@ -498,7 +502,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 }
                 Ok(())
             }
-            RelayEvent::Generation(generation) => {
+            RelayEvent::Generation { generation, lane } => {
+                if lane == Some(LaneReport::Stopped) {
+                    self.stop_unreported = false;
+                }
                 if let Err(e) = self.broker.adopt_lease_generation(generation) {
                     eprintln!(
                         "dewee-device-broker: relay: lease generation went back from {} to {}",
