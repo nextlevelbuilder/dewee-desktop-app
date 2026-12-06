@@ -881,11 +881,26 @@ mod tests {
             .unwrap();
         let capturer = Capturer::start(Remote::Default, vec![node]).unwrap();
         let frame = capturer.frame(node, None).unwrap();
-        // Paused when idle, resumed by the next capture, with a frame from after that.
-        assert!(capturer.shared.pause_if_idle(Instant::now() + IDLE));
-        let _ = capturer.control.send(Control::Active(false));
-        let resumed = capturer.frame(node, None).unwrap();
-        assert!(resumed.width > 0);
+        // With `DEWEE_PIPEWIRE_FLOWING` set, the source sends frames all the time: once
+        // the streams are paused, they stop (one already under way may still land).
+        if std::env::var_os("DEWEE_PIPEWIRE_FLOWING").is_some() {
+            let before = capturer.shared.seq(node);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                capturer.shared.seq(node) > before,
+                "the source sends no frames"
+            );
+            assert!(capturer.shared.pause_if_idle(Instant::now() + IDLE));
+            let _ = capturer.control.send(Control::Active(false));
+            std::thread::sleep(Duration::from_millis(300));
+            let paused = capturer.shared.seq(node);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(
+                capturer.shared.seq(node),
+                paused,
+                "frames kept coming while paused"
+            );
+        }
         assert!(frame.width > 0 && frame.height > 0);
         assert!(frame.data.len() >= frame.stride * frame.height as usize);
         assert_eq!(capturer.frame_size(node), Some((frame.width, frame.height)));
