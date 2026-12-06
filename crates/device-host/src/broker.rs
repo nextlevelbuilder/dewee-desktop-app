@@ -643,8 +643,9 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
-        // Refused `busy` (try again later): it runs once the consent is answered, denied
-        // or timed out.
+        // Refused `busy` (try again later). The refusal is remembered by command id, so the
+        // same command sent again is still refused; a new command runs once the consent
+        // has ended (allowed, denied or timed out).
         let consent_pending = self.input_waits_for_consent(parsed.command());
         let result = match (&self.connection, &self.device_id) {
             _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
