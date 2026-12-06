@@ -6,8 +6,8 @@ use crate::action::{
 };
 use crate::capture::{CaptureTransform, OsPoint};
 use crate::provider::{
-    ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, Frame, ProviderError,
-    ProviderInfo, TakeoverSupport, WindowInfo,
+    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo,
+    FocusConstraint, Frame, ProviderError, ProviderInfo, TakeoverSupport, WindowInfo,
 };
 use dewee_device_broker::{Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -36,8 +36,14 @@ pub struct FakeProvider {
     pub apps: Vec<AppInfo>,
     /// Cursor position in global OS coordinates.
     pub cursor: (f64, f64),
-    /// Text typed into the focused window, per window.
+    /// Text typed, per chunk of at most [`FAKE_TYPE_CHUNK`] characters, with the window
+    /// that had focus when it was typed.
     pub typed: Vec<(WindowId, String)>,
+    /// Input events sent so far: typed chunks, key and button presses, pointer moves.
+    pub input_events: usize,
+    /// When set, keyboard focus moves to this window once this many input events have been
+    /// sent in total, once: the person or another app switching focus mid-action.
+    pub focus_moves: Option<(usize, WindowId)>,
     /// Clipboard text.
     pub clipboard: String,
     /// Keys and buttons currently held.
@@ -144,6 +150,8 @@ impl Default for FakeProvider {
             ],
             cursor: (0.0, 0.0),
             typed: Vec::new(),
+            input_events: 0,
+            focus_moves: None,
             clipboard: String::new(),
             held: BTreeSet::new(),
             performed: Vec::new(),
@@ -161,6 +169,9 @@ impl Default for FakeProvider {
         }
     }
 }
+
+/// The most characters the fake types as one input event.
+pub const FAKE_TYPE_CHUNK: usize = 20;
 
 fn button_name(b: Button) -> &'static str {
     match b {
@@ -190,10 +201,65 @@ impl FakeProvider {
     }
 
     fn focused(&self) -> Option<WindowId> {
-        self.windows
-            .iter()
-            .find(|w| w.focused)
-            .map(|w| w.id.clone())
+        self.focused_window().map(|w| w.id.clone())
+    }
+
+    fn focused_window(&self) -> Option<&WindowInfo> {
+        self.windows.iter().find(|w| w.focused)
+    }
+
+    /// Counts one input event sent, and moves focus when the script says so.
+    fn sent(&mut self) {
+        self.input_events += 1;
+        if let Some((after, _)) = &self.focus_moves {
+            if self.input_events >= *after {
+                if let Some((_, to)) = self.focus_moves.take() {
+                    for w in &mut self.windows {
+                        w.focused = w.id == to;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fails unless `allowed`, releasing everything held: nothing happened yet unless
+    /// `started`.
+    fn check(&mut self, allowed: bool, started: bool) -> Result<(), ProviderError> {
+        if allowed {
+            return Ok(());
+        }
+        self.held.clear();
+        Err(if started {
+            ProviderError::FailedAfterStart
+        } else {
+            ProviderError::TargetGone
+        })
+    }
+
+    /// Checks that keyboard input may land in the focused window now.
+    fn check_focus(&mut self, focus: &FocusConstraint, started: bool) -> Result<(), ProviderError> {
+        let allowed = focus.allows(self.focused_window());
+        self.check(allowed, started)
+    }
+
+    /// Checks that pointer input at `p` lands in a window `focus` allows.
+    fn check_point(
+        &mut self,
+        focus: &FocusConstraint,
+        p: Option<&OsPoint>,
+        started: bool,
+    ) -> Result<(), ProviderError> {
+        let p = p.ok_or(ProviderError::TargetGone)?;
+        let allowed = focus.allows(topmost_window_at(&self.windows, *p));
+        self.check(allowed, started)
+    }
+
+    /// The app owning the window `focus` names, if it names one that exists.
+    fn constrained_app(&self, focus: &FocusConstraint) -> Option<AppId> {
+        match focus {
+            FocusConstraint::Window(id) => self.window(id).ok().map(|w| w.app.clone()),
+            _ => None,
+        }
     }
 
     fn press(&mut self, held: Held) -> Result<(), ProviderError> {
@@ -205,9 +271,18 @@ impl FakeProvider {
         Ok(())
     }
 
-    fn press_modifiers(&mut self, modifiers: &[Modifier]) -> Result<(), ProviderError> {
-        for m in modifiers {
+    /// Presses each modifier, checking keyboard focus before each one; `started` says
+    /// whether input was already sent.
+    fn press_modifiers(
+        &mut self,
+        focus: &FocusConstraint,
+        modifiers: &[Modifier],
+        started: bool,
+    ) -> Result<(), ProviderError> {
+        for (i, m) in modifiers.iter().enumerate() {
+            self.check_focus(focus, started || i > 0)?;
             self.press(Held::Key(format!("{m:?}")))?;
+            self.sent();
         }
         Ok(())
     }
@@ -330,6 +405,7 @@ impl DesktopProvider for FakeProvider {
         &mut self,
         action: &DesktopAction,
         points: &[OsPoint],
+        focus: &FocusConstraint,
     ) -> Result<ActionOutput, ProviderError> {
         self.performed.push(action.name());
         Ok(match action {
@@ -354,40 +430,72 @@ impl DesktopProvider for FakeProvider {
             DesktopAction::Wait { .. } => ActionOutput::Done,
             DesktopAction::ClipboardRead => ActionOutput::Text(self.clipboard.clone()),
             DesktopAction::PointerMove { .. } | DesktopAction::PointerScroll { .. } => {
+                self.check_point(focus, points.first(), false)?;
                 self.move_to(points.first())?;
+                self.sent();
                 ActionOutput::Done
             }
             DesktopAction::PointerClick {
                 button, modifiers, ..
             } => {
+                self.check_point(focus, points.first(), false)?;
+                if !modifiers.is_empty() {
+                    self.check_focus(focus, false)?;
+                }
                 self.move_to(points.first())?;
-                self.press_modifiers(modifiers)?;
+                self.sent();
+                self.press_modifiers(focus, modifiers, true)?;
+                self.check_point(focus, points.first(), true)?;
                 self.press(Held::Button(button_name(*button)))?;
+                self.sent();
                 self.held.clear();
                 ActionOutput::Done
             }
             DesktopAction::PointerDrag { .. } => {
+                // Both ends first: a drop on another app's window is input there.
+                self.check_point(focus, points.first(), false)?;
+                self.check_point(focus, points.get(1), false)?;
                 self.move_to(points.first())?;
+                self.sent();
                 self.press(Held::Button("left"))?;
+                self.sent();
+                self.check_point(focus, points.get(1), true)?;
                 self.move_to(points.get(1))?;
+                self.sent();
                 self.held.remove(&Held::Button("left"));
                 ActionOutput::Done
             }
             DesktopAction::TypeText { text } => {
-                let w = self.focused().ok_or(ProviderError::TargetGone)?;
-                self.typed.push((w, text.clone()));
+                if self.focused().is_none() {
+                    return Err(ProviderError::TargetGone);
+                }
+                let chars: Vec<char> = text.chars().collect();
+                for (i, chunk) in chars.chunks(FAKE_TYPE_CHUNK).enumerate() {
+                    self.check_focus(focus, i > 0)?;
+                    let w = self.focused().ok_or(ProviderError::FailedAfterStart)?;
+                    self.typed.push((w, chunk.iter().collect()));
+                    self.sent();
+                }
                 ActionOutput::Done
             }
             DesktopAction::KeyPress { combo } => {
-                self.press_modifiers(&combo.modifiers)?;
-                if let Some(Key::Char(c)) = combo.key {
-                    let w = self.focused().ok_or(ProviderError::TargetGone)?;
-                    self.typed.push((w, format!("<{c}>")));
+                self.check_focus(focus, false)?;
+                self.press_modifiers(focus, &combo.modifiers, false)?;
+                if let Some(key) = combo.key {
+                    self.check_focus(focus, !combo.modifiers.is_empty())?;
+                    if let Key::Char(c) = key {
+                        let w = self.focused().ok_or(ProviderError::TargetGone)?;
+                        self.typed.push((w, format!("<{c}>")));
+                    }
+                    self.sent();
                 }
                 self.held.retain(|h| !matches!(h, Held::Key(_)));
                 ActionOutput::Done
             }
             DesktopAction::OpenApp { app } => {
+                if !focus.allows_app(app, self.constrained_app(focus).as_ref()) {
+                    return Err(ProviderError::TargetGone);
+                }
                 let a = self
                     .apps
                     .iter_mut()
@@ -397,7 +505,8 @@ impl DesktopProvider for FakeProvider {
                 ActionOutput::Done
             }
             DesktopAction::FocusApp { app } => {
-                if !self.apps.iter().any(|a| &a.id == app && a.running) {
+                let allowed = focus.allows_app(app, self.constrained_app(focus).as_ref());
+                if !allowed || !self.apps.iter().any(|a| &a.id == app && a.running) {
                     return Err(ProviderError::TargetGone);
                 }
                 for a in &mut self.apps {
@@ -406,7 +515,9 @@ impl DesktopProvider for FakeProvider {
                 ActionOutput::Done
             }
             DesktopAction::FocusWindow { window } => {
-                self.window(window)?;
+                if !focus.allows(Some(self.window(window)?)) {
+                    return Err(ProviderError::TargetGone);
+                }
                 for w in &mut self.windows {
                     w.focused = &w.id == window;
                 }

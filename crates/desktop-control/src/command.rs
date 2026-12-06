@@ -2,7 +2,8 @@
 
 use crate::action::{AppId, DesktopAction, DisplayId, WindowId};
 use dewee_device_protocol::{
-    parse_command, Access, CommandEnvelope, FailureCode, Presence, ResourceRef, TargetId,
+    parse_command, Access, CommandEnvelope, FailureCode, ParsedCommand, Presence, ResourceRef,
+    TargetId,
 };
 
 /// Checks a parsed envelope against the action table and its mode, with the contract's
@@ -70,9 +71,7 @@ fn is_target(target: &TargetId) -> bool {
 
 /// Parses a command from the wire and checks it with [`check_command`]. Envelope refusals
 /// keep their own codes (`unsupported_version`, `invalid_command`).
-pub fn parse_desktop_command(
-    bytes: &[u8],
-) -> Result<(CommandEnvelope, DesktopAction), FailureCode> {
+pub fn parse_desktop_command(bytes: &[u8]) -> Result<(ParsedCommand, DesktopAction), FailureCode> {
     let cmd = parse_command(bytes).map_err(|e| e.code)?;
     let action = check_command(&cmd)?;
     Ok((cmd, action))

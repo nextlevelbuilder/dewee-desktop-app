@@ -272,7 +272,7 @@ impl fmt::Debug for Redacted {
 
 /// PROPOSAL: the device received and accepted a command for processing. An ACK says
 /// nothing about the result, and a missing result after an ACK is an unknown outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ack {
     /// Protocol version.
@@ -285,13 +285,15 @@ pub struct Ack {
 }
 
 /// PROPOSAL: the definite outcome of a command.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+///
+/// Read by hand, not by a derive: serde buffers an internally tagged enum's content
+/// past [`crate::strict`] and accepts it in array form. Encoded only by
+/// [`crate::OutgoingMessage`].
+#[derive(Clone, PartialEq)]
 pub enum Outcome {
     /// The action completed. `output` is opaque and bounded; `Debug` never prints it.
     Succeeded {
         /// Opaque action output.
-        #[serde(default, deserialize_with = "unique_object")]
         output: Map<String, Value>,
     },
     /// The action did not complete, for a stable reason.
@@ -314,7 +316,7 @@ impl fmt::Debug for Outcome {
 }
 
 /// PROPOSAL: the definite result of a command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
     /// Protocol version.
@@ -340,10 +342,22 @@ pub enum UnknownReason {
     BrokerRestarted,
 }
 
+impl UnknownReason {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ResultLost => "result_lost",
+            Self::DeadlinePassed => "deadline_passed",
+            Self::ConnectionLost => "connection_lost",
+            Self::BrokerRestarted => "broker_restarted",
+        }
+    }
+}
+
 /// PROPOSAL: nobody can say whether the command took effect. It must be reconciled
 /// against the target before anything on the same resource runs again, and it is never
 /// replayed automatically.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutcomeUnknown {
     /// Protocol version.
@@ -357,8 +371,10 @@ pub struct OutcomeUnknown {
 
 /// PROPOSAL: a message from a device about a command. Three distinct kinds; an ACK is
 /// never a result, and an unknown outcome is never a failure.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+///
+/// Read by hand, not by a derive, like [`Outcome`]. It does not implement `Serialize`: a
+/// device sends only an [`crate::OutgoingMessage`].
+#[derive(Debug, Clone, PartialEq)]
 pub enum DeviceMessage {
     /// Received, not yet settled.
     Ack(Ack),
@@ -383,6 +399,77 @@ impl DeviceMessage {
             Self::Ack(m) => m.v,
             Self::Result(m) => m.v,
             Self::OutcomeUnknown(m) => m.v,
+        }
+    }
+}
+
+/// Reads an internally tagged enum: a JSON object, with no key repeated at any depth, whose
+/// `tag` names the variant. Returns the variant name and the other fields, which the caller
+/// reads through [`content`], so the variant's content refuses the array form at any depth
+/// as everything read through [`crate::strict`] does.
+fn tagged<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    tag: &'static str,
+) -> Result<(String, Map<String, Value>), D::Error> {
+    let mut map = unique_object(d)?;
+    match map.remove(tag) {
+        Some(Value::String(name)) => Ok((name, map)),
+        Some(_) => Err(serde::de::Error::custom(format_args!(
+            "{tag} is not a string"
+        ))),
+        None => Err(serde::de::Error::missing_field(tag)),
+    }
+}
+
+/// Reads a tagged variant's content strictly.
+fn content<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+    fields: Map<String, Value>,
+) -> Result<T, E> {
+    crate::strict::from_value(Value::Object(fields)).map_err(E::custom)
+}
+
+/// The content of [`Outcome::Succeeded`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Succeeded {
+    #[serde(default, deserialize_with = "unique_object")]
+    output: Map<String, Value>,
+}
+
+/// The content of [`Outcome::Failed`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Failed {
+    code: FailureCode,
+}
+
+impl<'de> Deserialize<'de> for Outcome {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (status, fields) = tagged(d, "status")?;
+        match status.as_str() {
+            "succeeded" => {
+                content::<Succeeded, _>(fields).map(|s| Self::Succeeded { output: s.output })
+            }
+            "failed" => content::<Failed, _>(fields).map(|f| Self::Failed { code: f.code }),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["succeeded", "failed"],
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DeviceMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (kind, fields) = tagged(d, "kind")?;
+        match kind.as_str() {
+            "ack" => content(fields).map(Self::Ack),
+            "result" => content(fields).map(Self::Result),
+            "outcome_unknown" => content(fields).map(Self::OutcomeUnknown),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["ack", "result", "outcome_unknown"],
+            )),
         }
     }
 }
@@ -516,16 +603,90 @@ fn gate(bytes: &[u8], limit: usize) -> Result<Value, ProtocolError> {
     Ok(value)
 }
 
+/// A command as it arrived, parsed and validated by [`parse_command`], which is the only
+/// way to make one. Its fields are read through [`std::ops::Deref`] and cannot be changed,
+/// so a result built from it ([`crate::OutgoingMessage`]) answers exactly the command that
+/// arrived.
+///
+/// ```
+/// let bytes = br#"{"v":1,"command_id":"cmd-1","trace_id":"trace-1","tenant_id":"ws-1",
+///   "principal_id":"user-1","device_id":"dev-1","target_id":"screen","grant_id":"grant-1",
+///   "agent_id":"agent-1","session_id":"sess-1",
+///   "mode":{"access":"observe","presence":"background"},"resource":"desktop:dev-1",
+///   "action":"displays.list","args":{},"policy_epoch":7,"lease_generation":0,
+///   "issued_at_ms":1000,"deadline_ms":31000}"#;
+/// let cmd = dewee_device_protocol::parse_command(bytes).unwrap();
+/// assert_eq!(cmd.action.as_str(), "displays.list");
+/// ```
+///
+/// It cannot be built, copied or changed outside this crate:
+///
+/// ```compile_fail
+/// fn build(c: dewee_device_protocol::CommandEnvelope) -> dewee_device_protocol::ParsedCommand {
+///     dewee_device_protocol::ParsedCommand { command: c }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn copy(c: &dewee_device_protocol::ParsedCommand) -> dewee_device_protocol::ParsedCommand {
+///     c.clone()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// let c: dewee_device_protocol::ParsedCommand = Default::default();
+/// ```
+///
+/// ```compile_fail
+/// let c: dewee_device_protocol::ParsedCommand = serde_json::from_str("{}").unwrap();
+/// ```
+///
+/// ```compile_fail
+/// fn change(c: &mut dewee_device_protocol::ParsedCommand) {
+///     c.command_id = dewee_device_protocol::CommandId::new("other").unwrap();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn change(c: &mut dewee_device_protocol::ParsedCommand) {
+///     c.command_mut().action = dewee_device_protocol::ActionName::new("files.write").unwrap();
+/// }
+/// ```
+#[derive(Debug, PartialEq)]
+pub struct ParsedCommand {
+    command: CommandEnvelope,
+}
+
+impl ParsedCommand {
+    /// The command.
+    pub fn command(&self) -> &CommandEnvelope {
+        &self.command
+    }
+
+    /// The command as a plain envelope, which no longer builds a result.
+    pub fn into_envelope(self) -> CommandEnvelope {
+        self.command
+    }
+}
+
+impl std::ops::Deref for ParsedCommand {
+    type Target = CommandEnvelope;
+
+    fn deref(&self) -> &CommandEnvelope {
+        &self.command
+    }
+}
+
 /// Parses and validates a command at the system boundary. Use it, not direct
 /// deserialization, for untrusted input: its errors are fixed text, while serde's own
 /// errors may quote the input.
-pub fn parse_command(bytes: &[u8]) -> Result<CommandEnvelope, ProtocolError> {
+pub fn parse_command(bytes: &[u8]) -> Result<ParsedCommand, ProtocolError> {
     gate(bytes, MAX_MESSAGE_BYTES)?;
     // Read the bytes again into the typed shape, which refuses duplicate keys; the
     // generic value read by `gate` keeps only the last of them.
     let raw: RawCommand =
         crate::strict::from_slice(bytes).map_err(|_| ProtocolError::invalid("command shape"))?;
-    CommandEnvelope::try_from(raw)
+    CommandEnvelope::try_from(raw).map(|command| ParsedCommand { command })
 }
 
 /// Parses and validates a device message at the system boundary.
@@ -631,6 +792,58 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn unknown_reasons_read_back_from_their_wire_names() {
+        for r in [
+            UnknownReason::ResultLost,
+            UnknownReason::DeadlinePassed,
+            UnknownReason::ConnectionLost,
+            UnknownReason::BrokerRestarted,
+        ] {
+            assert_eq!(serde_json::to_value(r).unwrap(), r.as_str());
+        }
+    }
+
+    #[test]
+    fn tagged_messages_and_their_content_refuse_the_array_form() {
+        let id = "0193a5b0-7000-4000-8000-000000000c06";
+        let parse = |v: Value| parse_device_message(v.to_string().as_bytes());
+        let ok = json!({"kind": "result", "v": 1, "command_id": id,
+            "outcome": {"status": "succeeded", "output": {"text": "x"}}});
+        assert!(parse(ok).is_ok());
+        for bad in [
+            // The outcome as an array, tag first.
+            json!({"kind": "result", "v": 1, "command_id": id,
+                "outcome": ["succeeded", {"text": "x"}]}),
+            json!({"kind": "result", "v": 1, "command_id": id, "outcome": ["failed", "stopped"]}),
+            // The whole message as an array, tag first.
+            json!(["result", 1, id, {"status": "failed", "code": "stopped"}]),
+            json!(["ack", 1, id, 5]),
+            json!(["outcome_unknown", 1, id, "result_lost"]),
+            // A tagged message whose content is a struct in array form.
+            json!({"kind": "ack", "v": 1, "command_id": id, "received_at_ms": [5]}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+        // Read directly, not only at the boundary.
+        let outcome: Result<Outcome, _> = crate::strict::from_value(json!(["failed", "stopped"]));
+        assert!(outcome.is_err());
+        let msg: Result<DeviceMessage, _> = crate::strict::from_value(json!(["ack", 1, id, 5]));
+        assert!(msg.is_err());
+        let msg: Result<DeviceMessage, _> = crate::strict::from_value(json!({"kind": "result",
+            "v": 1, "command_id": id, "outcome": ["failed", "stopped"]}));
+        assert!(msg.is_err());
+        // A tag given twice is refused, as before.
+        let twice = format!(
+            r#"{{"kind":"ack","kind":"ack","v":1,"command_id":"{id}","received_at_ms":5}}"#
+        );
+        assert!(parse_device_message(twice.as_bytes()).is_err());
+        let twice = format!(
+            r#"{{"kind":"result","v":1,"command_id":"{id}","outcome":{{"status":"failed","status":"failed","code":"stopped"}}}}"#
+        );
+        assert!(parse_device_message(twice.as_bytes()).is_err());
+    }
+
     pub(crate) fn command_json() -> Value {
         json!({
             "v": 1,
@@ -655,7 +868,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn command() -> CommandEnvelope {
-        parse_command(command_json().to_string().as_bytes()).unwrap()
+        parse_command(command_json().to_string().as_bytes())
+            .unwrap()
+            .into_envelope()
     }
 
     fn with(mut v: Value, key: &str, value: Value) -> Vec<u8> {
@@ -681,7 +896,7 @@ pub(crate) mod tests {
     fn round_trips() {
         let cmd = command();
         let again = parse_command(serde_json::to_string(&cmd).unwrap().as_bytes()).unwrap();
-        assert_eq!(cmd, again);
+        assert_eq!(cmd, *again);
     }
 
     #[test]
@@ -824,7 +1039,7 @@ pub(crate) mod tests {
         );
         let cmd = parse_command(nested.as_bytes()).unwrap();
         let plain: Value = serde_json::from_str(&nested).unwrap();
-        assert_eq!(Value::Object(cmd.args), plain["args"]);
+        assert_eq!(Value::Object(cmd.args.clone()), plain["args"]);
     }
 
     #[test]
