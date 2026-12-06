@@ -773,6 +773,10 @@ fn a_fence_makes_earlier_grants_stale_and_a_lower_generation_changes_nothing() {
         "computer.lease.fenced",
         json!({"device_id": DEVICE, "lease_generation": GENERATION, "reason": "stopped"}),
     );
+    // The host learns that grants at the Gateway's generation will not run.
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "grant_failed" && l["code"] == "lease_behind" && l.get("request_id").is_none()
+    });
     let current = grant(
         &mut broker,
         &mut peer,
@@ -1295,6 +1299,75 @@ fn events_before_the_attach_answer_are_bounded() {
         peer.ok(&result, json!({}));
     }
     peer.quiet(Duration::from_millis(800));
+    broker.finish();
+}
+
+/// Relays a grant request, allows it in the host and returns the unanswered
+/// `computer.grant.create`.
+fn allowed(broker: &mut Broker, peer: &mut Peer, request_id: &str) -> Value {
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": request_id, "agent_id": "agent-1",
+               "agent_name": "Research assistant", "session_id": "sess-1",
+               "mode": {"access": "control", "presence": "foreground"},
+               "resource": "desktop:dev-1", "actions": ["displays.list"]}),
+    );
+    broker.expect(&mut Some(&mut *peer), |l| {
+        l["type"] == "consent_request" && l["request_id"] == request_id
+    });
+    broker.host(
+        json!({"type": "consent", "request_id": request_id, "answer": "allow",
+                       "lifetime_s": 600}),
+    );
+    peer.expect("computer.grant.create")
+}
+
+fn grant_not_created(request_id: &'static str) -> impl Fn(&Value) -> bool {
+    move |l| {
+        l["type"] == "grant_failed"
+            && l["code"] == "grant_not_created"
+            && l["request_id"] == request_id
+    }
+}
+
+#[test]
+fn an_approval_that_does_not_take_effect_is_reported_to_the_host() {
+    let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
+    let created = |create: &Value, consent_id: &str, generation: u64| {
+        let issued = now();
+        json!({"grant": {
+            "grant_id": "g-1", "device_id": DEVICE, "agent_id": "agent-1",
+            "session_id": "sess-1", "mode": create["params"]["mode"],
+            "resource": "desktop:dev-1", "actions": ["displays.list"],
+            "consent_id": consent_id, "policy_epoch": EPOCH, "lease_generation": generation,
+            "issued_at_ms": issued, "expires_at_ms": issued + 600_000,
+        }})
+    };
+
+    // The Gateway refuses to create the grant.
+    let create = allowed(&mut broker, &mut peer, "req-1");
+    peer.fail(&create, "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-1"));
+
+    // It answers with a grant for another consent.
+    let create = allowed(&mut broker, &mut peer, "req-2");
+    peer.ok(&create, created(&create, "cns-another", GENERATION));
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-2"));
+
+    // The grant store refuses the grant it created, at a generation already passed.
+    let create = allowed(&mut broker, &mut peer, "req-3");
+    let consent_id = create["params"]["consent_id"].as_str().unwrap().to_owned();
+    peer.ok(&create, created(&create, &consent_id, GENERATION - 1));
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-3"));
+
+    // A new socket attaches at a generation lower than the device's own.
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION - 1, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "grant_failed" && l["code"] == "lease_behind" && l.get("request_id").is_none()
+    });
     broker.finish();
 }
 

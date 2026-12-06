@@ -123,6 +123,9 @@ pub enum RelayEvent {
     GrantRequest(Vec<u8>),
     /// The Gateway created a grant from this device's consent.
     GrantCreated(Box<WireGrant>),
+    /// The Gateway refused `computer.grant.create` for this consent id, or answered it
+    /// with a grant that does not match the consent.
+    GrantNotCreated(String),
     /// A grant ended.
     GrantRevoked(GrantId),
     /// A new policy epoch.

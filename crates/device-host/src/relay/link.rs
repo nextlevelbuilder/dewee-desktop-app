@@ -703,9 +703,9 @@ impl Link {
                     log(&format!("heartbeat refused: {code}"));
                     Err(End::Retry { attached: true })
                 }
-                Pending::GrantCreate { .. } => {
+                Pending::GrantCreate { consent_id } => {
                     log(&format!("grant creation refused: {code}"));
-                    Ok(true)
+                    Ok(self.post(session, RelayEvent::GrantNotCreated(consent_id)))
                 }
                 Pending::DeviceMessage => {
                     log(&format!("device message refused: {code}"));
@@ -730,7 +730,7 @@ impl Link {
                     }
                     _ => {
                         log("the created grant does not answer the consent");
-                        true
+                        self.post(session, RelayEvent::GrantNotCreated(consent_id))
                     }
                 }
             }

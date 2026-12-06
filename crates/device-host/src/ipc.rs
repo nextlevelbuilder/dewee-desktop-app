@@ -447,6 +447,29 @@ impl ErrorCode {
     }
 }
 
+/// Why something the person approved did not take effect (`grant_failed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantFailure {
+    /// The person allowed a request, but the Gateway refused to create the grant, or the
+    /// grant it created does not match the consent or was refused by the grant store. No
+    /// command runs under it; the host can offer to ask again.
+    GrantNotCreated,
+    /// The Gateway reported a lease generation lower than the device's own, which the
+    /// grant store refused: grants at the Gateway's generation do not run until the
+    /// person approves access again.
+    LeaseBehind,
+}
+
+impl GrantFailure {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GrantNotCreated => "grant_not_created",
+            Self::LeaseBehind => "lease_behind",
+        }
+    }
+}
+
 /// A message to the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrokerMessage {
@@ -470,6 +493,14 @@ pub enum BrokerMessage {
     Activity(Activity),
     /// The relay key expired or the socket closed; the host fetches a new one.
     NeedTicket,
+    /// An approval did not take effect. `request_id` names the consent request the
+    /// person answered, when the failure belongs to one.
+    GrantFailed {
+        /// The answered consent request, for `grant_not_created`.
+        request_id: Option<RequestId>,
+        /// Why.
+        code: GrantFailure,
+    },
     /// Something failed. The message is fixed text and carries no secret.
     Error {
         /// The stable code.
@@ -548,6 +579,13 @@ impl BrokerMessage {
                 })),
             ),
             Self::NeedTicket => Self::typed("need_ticket", Map::new()),
+            Self::GrantFailed { request_id, code } => {
+                let mut body = object(json!({ "code": code.as_str() }));
+                if let Some(id) = request_id {
+                    body.insert("request_id".into(), Value::String(id.as_str().to_owned()));
+                }
+                Self::typed("grant_failed", body)
+            }
             Self::Error { code, message } => Self::typed(
                 "error",
                 object(json!({ "code": code.as_str(), "message": message })),
@@ -905,6 +943,20 @@ mod tests {
         assert_eq!(
             line(BrokerMessage::NeedTicket),
             json!({"type": "need_ticket"})
+        );
+        assert_eq!(
+            line(BrokerMessage::GrantFailed {
+                request_id: Some(RequestId::new("req-1").unwrap()),
+                code: GrantFailure::GrantNotCreated,
+            }),
+            json!({"type": "grant_failed", "request_id": "req-1", "code": "grant_not_created"})
+        );
+        assert_eq!(
+            line(BrokerMessage::GrantFailed {
+                request_id: None,
+                code: GrantFailure::LeaseBehind,
+            }),
+            json!({"type": "grant_failed", "code": "lease_behind"})
         );
         assert_eq!(
             line(IpcError::UnknownType.reply()),
