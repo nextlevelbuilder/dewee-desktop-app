@@ -75,6 +75,8 @@ pub enum ConnectError {
     TimedOut,
     /// The person shared no screen, or allowed neither keyboard nor pointer.
     NothingShared,
+    /// The PipeWire library or service is older than the provider runs with.
+    PipeWireTooOld(String),
 }
 
 impl fmt::Display for ConnectError {
@@ -87,6 +89,7 @@ impl fmt::Display for ConnectError {
             Self::NothingShared => {
                 f.write_str("no screen was shared, or neither keyboard nor pointer was allowed")
             }
+            Self::PipeWireTooOld(e) => f.write_str(e),
         }
     }
 }
@@ -532,6 +535,9 @@ pub fn connect(
     restore: Option<RestoreToken>,
     on_stop: impl Fn() + Send + 'static,
 ) -> Result<(WaylandSystem<DbusPortal>, Option<RestoreToken>), ConnectError> {
+    // Before the portal, so no dialog is shown for a session that cannot run.
+    #[cfg(feature = "wayland-capture")]
+    crate::pipewire_version::require_loaded_library().map_err(ConnectError::PipeWireTooOld)?;
     let conn = session_bus(METHOD_TIMEOUT).map_err(bus)?;
     start(&conn, restore, on_stop).inspect_err(|_| {
         // Ends any thread still waiting on an unanswered request.
@@ -606,8 +612,17 @@ fn start(
     }
     let new_token = result::<String>(&started, "restore_token").map(RestoreToken::new);
     let clipboard_enabled = result::<bool>(&started, "clipboard_enabled").unwrap_or(false);
-    // Captures are optional: without them, input still works.
+    // Captures are optional: without them, input still works. A PipeWire service older
+    // than the provider runs with ends the session instead.
     let capture = open_capture(&screen_cast, &session, &shared);
+    #[cfg(feature = "wayland-capture")]
+    if let Ok(capturer) = &capture {
+        crate::pipewire_version::require_reported(
+            "the PipeWire service",
+            capturer.service_version(),
+        )
+        .map_err(|e| close_on_error(ConnectError::PipeWireTooOld(e)))?;
+    }
 
     let closed = Arc::new(AtomicBool::new(false));
     let hotkey = Arc::new(Mutex::new(HotkeyState::default()));

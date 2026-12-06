@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 const FIRST_FRAME: Duration = Duration::from_secs(3);
 /// How long starting may take.
 const START: Duration = Duration::from_secs(5);
+/// How long the PipeWire service has to report its version, within [`START`].
+const SERVICE_ANSWER: Duration = Duration::from_secs(2);
 /// The most frames a second asked of each stream.
 const MAX_FRAMES_PER_SECOND: u32 = 10;
 /// How long the streams run with no capture and no input before they are paused.
@@ -225,6 +227,8 @@ pub(crate) struct Capturer {
     shared: Arc<Shared>,
     control: pw::channel::Sender<Control>,
     thread: Option<JoinHandle<()>>,
+    /// The version the PipeWire service reported; empty when it reported none in time.
+    service: String,
 }
 
 impl std::fmt::Debug for Capturer {
@@ -238,7 +242,7 @@ impl Capturer {
     pub(crate) fn start(remote: Remote, nodes: Vec<u32>) -> Result<Self, String> {
         let shared = Arc::new(Shared::new(Instant::now()));
         let (control, control_rx) = pw::channel::channel::<Control>();
-        let (ready, started) = mpsc::channel::<Result<(), String>>();
+        let (ready, started) = mpsc::channel::<Result<String, String>>();
         let reader = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("dewee-pipewire".into())
@@ -249,10 +253,11 @@ impl Capturer {
             })
             .map_err(|e| e.to_string())?;
         match started.recv_timeout(START) {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(service)) => Ok(Self {
                 shared,
                 control,
                 thread: Some(thread),
+                service,
             }),
             Ok(Err(e)) => {
                 let _ = thread.join();
@@ -264,6 +269,12 @@ impl Capturer {
                 Err("PipeWire did not start in time".into())
             }
         }
+    }
+
+    /// The version the PipeWire service reported when the streams started; empty when it
+    /// reported none in time.
+    pub(crate) fn service_version(&self) -> &str {
+        &self.service
     }
 
     /// Notes a capture or input, resuming the streams if they were paused.
@@ -565,13 +576,48 @@ fn error(e: pw::Error) -> String {
     e.to_string()
 }
 
+/// What the PipeWire service reports as its version, read in one round trip, or an empty
+/// string when it does not answer within [`SERVICE_ANSWER`].
+fn service_version(
+    main_loop: &pw::main_loop::MainLoopRc,
+    core: &pw::core::CoreRc,
+) -> Result<String, String> {
+    let version = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let pending = core.sync(0).map_err(error)?;
+    let (seen, answered) = (std::rc::Rc::clone(&version), main_loop.clone());
+    // The service sends its info as soon as the client connects, so it arrives before
+    // the answer to the sync sent after that.
+    let _listener = core
+        .add_listener_local()
+        .info(move |info| {
+            guarded(|| *seen.borrow_mut() = info.version().to_owned());
+        })
+        .done(move |id, seq| {
+            guarded(|| {
+                if id == pw::core::PW_ID_CORE && seq == pending {
+                    answered.quit();
+                }
+            });
+        })
+        .register();
+    let late = main_loop.clone();
+    let timer = main_loop.loop_().add_timer(move |_| late.quit());
+    timer
+        .update_timer(Some(SERVICE_ANSWER), None)
+        .into_sync_result()
+        .map_err(|e| e.to_string())?;
+    main_loop.run();
+    let reported = version.borrow().clone();
+    Ok(reported)
+}
+
 /// The reading thread: connects, starts one stream per node and runs until told to quit.
 fn run(
     remote: Remote,
     nodes: &[u32],
     shared: &Arc<Shared>,
     control: pw::channel::Receiver<Control>,
-    ready: &mpsc::Sender<Result<(), String>>,
+    ready: &mpsc::Sender<Result<String, String>>,
 ) -> Result<(), String> {
     pw::init();
     let main_loop = pw::main_loop::MainLoopRc::new(None).map_err(error)?;
@@ -591,6 +637,7 @@ fn run(
         Remote::Default => context.connect_rc(None),
     }
     .map_err(error)?;
+    let service = service_version(&main_loop, &core)?;
     let capped = format_param(true)?;
     let any_rate = format_param(false)?;
     let buffers = buffers_param()?;
@@ -688,7 +735,7 @@ fn run(
         .update_timer(Some(IDLE_CHECK), Some(IDLE_CHECK))
         .into_sync_result()
         .map_err(|e| e.to_string())?;
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(Ok(service));
     main_loop.run();
     for (stream, _) in &streams {
         let _ = stream.disconnect();
@@ -953,6 +1000,11 @@ mod tests {
             .parse()
             .unwrap();
         let capturer = Capturer::start(Remote::Default, vec![node]).unwrap();
+        crate::pipewire_version::require_reported(
+            "the PipeWire service",
+            capturer.service_version(),
+        )
+        .unwrap();
         let frame = capturer.frame(node, None).unwrap();
         // With `DEWEE_PIPEWIRE_FLOWING` set, the source sends frames all the time: once
         // the streams are paused, they stop (one already under way may still land).
