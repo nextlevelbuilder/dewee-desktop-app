@@ -45,7 +45,7 @@ pub use capture::{
 };
 pub use command::{check_command, parse_desktop_command};
 #[cfg(any(test, feature = "fake"))]
-pub use fake::{FakeProvider, Held, FAKE_TYPE_CHUNK};
+pub use fake::{FakeProvider, Held, LiveDisplays, FAKE_TYPE_CHUNK};
 pub use grant_create::{
     parse_grant_create, GrantCreate, MAX_CONSENT_ID_LEN, MAX_CONTROL_GRANT_TTL_SECONDS,
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
