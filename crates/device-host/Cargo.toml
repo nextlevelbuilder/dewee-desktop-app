@@ -24,7 +24,9 @@ dewee-device-protocol = { path = "../protocol" }
 dewee-device-broker = { path = "../device-broker", features = ["file-journal"] }
 dewee-desktop-control = { path = "../desktop-control" }
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value` keeps a Gateway payload's bytes, so the strict readers see exactly what was
+# sent (a repeated member is refused there, not dropped by an intermediate parse).
+serde_json = { workspace = true, features = ["raw_value"] }
 # The install key: Ed25519, already in the lockfile through the protocol crate's tests.
 ed25519-dalek = "2"
 # Standard padded base64 for keys, signatures and capture images.
@@ -37,6 +39,12 @@ zeroize = { version = "1", features = ["serde"] }
 # system libdbus dynamically: building needs libdbus-1-dev and pkg-config, and the
 # packages depend on the libdbus runtime library.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+# The Gateway relay: a blocking WebSocket client on a thread of its own (no async runtime),
+# over rustls with the OS's certificate verifier and the aws-lc-rs provider (post-quantum key
+# exchange), with the desktop host's features.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+rustls-platform-verifier = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dewee-provider-macos = { path = "../provider-macos" }

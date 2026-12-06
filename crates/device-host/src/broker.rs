@@ -16,9 +16,9 @@ use dewee_desktop_control::{
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
-    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, Grant, GrantError,
-    GrantStore, JournalError, LaneState, LoadOutcome, Policy, Resolved, Risk, StopLane,
-    StoreJournal, TargetState,
+    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, GenerationWentBack,
+    Grant, GrantError, GrantStore, JournalError, LaneState, LoadOutcome, Policy, Resolved, Risk,
+    StopLane, StoreJournal, TargetState,
 };
 use dewee_device_protocol::{
     parse_command, Access, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
@@ -33,6 +33,18 @@ use std::sync::{Arc, Mutex};
 /// The most grant requests waiting for the person's answer. A new one beyond it replaces
 /// the oldest, whose prompt the host then no longer can answer.
 pub const MAX_PENDING_CONSENTS: usize = 8;
+
+/// How long a consent request stays pending without an answer: the Gateway's own grant
+/// request lifetime, after which it no longer creates the grant either.
+pub const CONSENT_REQUEST_TTL_MS: u64 = 120_000;
+
+/// A grant request waiting for the person's answer in the consent prompt.
+#[derive(Debug)]
+struct PendingConsent {
+    request: GrantRequest,
+    /// Broker time after which it has ended unanswered.
+    until_ms: u64,
+}
 /// How many answered control commands are remembered, so one sent again is answered with
 /// its first outcome instead of acting twice. Observe commands are not remembered: they
 /// have no effect, so one sent again runs again, and no capture is kept in memory.
@@ -210,9 +222,14 @@ pub struct Broker<P: DesktopProvider> {
     switch: StopSwitch,
     device_id: Option<DeviceId>,
     connection: Option<Connection>,
-    pending: VecDeque<GrantRequest>,
+    /// While any is pending, no input action runs: an agent must never answer the consent
+    /// prompt itself by clicking or typing into it.
+    pending: VecDeque<PendingConsent>,
     grants: Vec<Grant>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
+    /// The installation's lease generation last adopted from the Gateway, adopted again
+    /// when a resume opens the store afresh.
+    installation_generation: Option<u64>,
     /// The target of an authority context outside a command run; the session replaces it
     /// with the command's own target at the effect.
     no_target: TargetState,
@@ -272,6 +289,7 @@ impl<P: DesktopProvider> Broker<P> {
             pending: VecDeque::new(),
             grants: Vec::new(),
             answered: VecDeque::new(),
+            installation_generation: None,
             no_target,
         };
         Ok((broker, outcome))
@@ -338,6 +356,10 @@ impl<P: DesktopProvider> Broker<P> {
                 self.store = store;
                 self.window = window;
                 self.switch.set_device_lane(self.store.device_lane());
+                if let Some(generation) = self.installation_generation {
+                    // The new store starts below it; it cannot be lower.
+                    let _ = self.store.adopt_generation(generation);
+                }
             }
             LaneState::Paused => {
                 self.store.device_lane().resume();
@@ -401,10 +423,11 @@ impl<P: DesktopProvider> Broker<P> {
         if self.device_id.as_ref() != Some(&request.device_id) {
             return Err(FailureCode::WrongDevice);
         }
+        self.end_unanswered_consents();
         if self
             .pending
             .iter()
-            .any(|p| p.request_id == request.request_id)
+            .any(|p| p.request.request_id == request.request_id)
         {
             return Err(FailureCode::InvalidCommand);
         }
@@ -419,7 +442,8 @@ impl<P: DesktopProvider> Broker<P> {
             resource: request.resource.clone(),
             actions: request.actions.clone(),
         };
-        self.pending.push_back(request);
+        let until_ms = self.clock.now_ms().saturating_add(CONSENT_REQUEST_TTL_MS);
+        self.pending.push_back(PendingConsent { request, until_ms });
         Ok(prompt)
     }
 
@@ -432,10 +456,11 @@ impl<P: DesktopProvider> Broker<P> {
         answer: &ConsentAnswer,
     ) -> Result<Option<GrantCreate>, ConsentAnswerError> {
         self.sync_stop();
+        self.end_unanswered_consents();
         let index = self
             .pending
             .iter()
-            .position(|p| p.request_id == answer.request_id)
+            .position(|p| p.request.request_id == answer.request_id)
             .ok_or(ConsentAnswerError::UnknownRequest)?;
         if self.is_stopped() {
             return Err(ConsentAnswerError::Stopped);
@@ -446,11 +471,11 @@ impl<P: DesktopProvider> Broker<P> {
             Access::Observe => MAX_GRANT_TTL_SECONDS,
         };
         if answer.answer == Answer::Allow
-            && !(MIN_GRANT_TTL_SECONDS..=limit(&self.pending[index])).contains(&ttl)
+            && !(MIN_GRANT_TTL_SECONDS..=limit(&self.pending[index].request)).contains(&ttl)
         {
             return Err(ConsentAnswerError::Lifetime);
         }
-        let Some(request) = self.pending.remove(index) else {
+        let Some(PendingConsent { request, .. }) = self.pending.remove(index) else {
             return Err(ConsentAnswerError::UnknownRequest);
         };
         if answer.answer == Answer::Deny {
@@ -483,8 +508,26 @@ impl<P: DesktopProvider> Broker<P> {
     }
 
     /// The pending consent requests' ids, oldest first.
-    pub fn pending_consents(&self) -> Vec<RequestId> {
-        self.pending.iter().map(|p| p.request_id.clone()).collect()
+    pub fn pending_consents(&mut self) -> Vec<RequestId> {
+        self.end_unanswered_consents();
+        self.pending
+            .iter()
+            .map(|p| p.request.request_id.clone())
+            .collect()
+    }
+
+    /// Drops the consent requests whose time ran out unanswered.
+    fn end_unanswered_consents(&mut self) {
+        let now = self.clock.now_ms();
+        self.pending.retain(|p| now < p.until_ms);
+    }
+
+    /// True while a consent prompt waits for the person and `cmd` would press or move
+    /// input: the prompt is the person's alone to answer.
+    fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
+        self.end_unanswered_consents();
+        !self.pending.is_empty()
+            && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
     }
 
     /// A grant the Gateway created from the consent `consent_id`. The store accepts it
@@ -508,6 +551,38 @@ impl<P: DesktopProvider> Broker<P> {
     /// resource a grant was held on, so a grant or command issued before the stop is stale.
     pub fn lease_generation(&self, resource: &ResourceRef) -> u64 {
         self.store.generation(resource)
+    }
+
+    /// Adopts the installation's lease generation the Gateway reported, on attach or in a
+    /// fence. Every grant issued under an earlier generation stops authorizing. A lower
+    /// generation than the one adopted is refused and changes nothing.
+    pub fn adopt_lease_generation(&mut self, generation: u64) -> Result<(), GenerationWentBack> {
+        self.store.adopt_generation(generation)?;
+        self.installation_generation = Some(generation);
+        let store = &self.store;
+        self.grants
+            .retain(|g| g.lease_generation == store.generation(&g.resource));
+        Ok(())
+    }
+
+    /// Revokes every held grant not in `live`, the grants the Gateway says still
+    /// authorize after an attach. Returns how many it revoked.
+    pub fn retain_grants(&mut self, live: &[GrantId]) -> usize {
+        let ended: Vec<GrantId> = self
+            .grants
+            .iter()
+            .map(|g| g.grant_id.clone())
+            .filter(|id| !live.contains(id))
+            .collect();
+        for id in &ended {
+            self.revoke_grant(id);
+        }
+        ended.len()
+    }
+
+    /// The broker's clock, Unix milliseconds.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
     }
 
     /// Revokes a grant, as the Gateway asked. Returns whether it was held.
@@ -537,6 +612,26 @@ impl<P: DesktopProvider> Broker<P> {
         })))
     }
 
+    /// Refuses a received command the Gateway cancelled before it started: it never runs,
+    /// and its result is `failed` with `cancelled`. A control command's answer is
+    /// remembered like any other, so one sent again gets the same answer.
+    pub fn cancel_command(&mut self, pending: Box<PendingCommand>) -> OutgoingMessage {
+        let message = OutgoingMessage::failed(&pending.parsed, FailureCode::Cancelled);
+        self.remember(&pending.parsed, &message);
+        message
+    }
+
+    fn remember(&mut self, parsed: &ParsedCommand, message: &OutgoingMessage) {
+        if DesktopAction::access_of(parsed.action.as_str()) != Some(Access::Control) {
+            return;
+        }
+        if self.answered.len() >= ANSWERED_COMMANDS {
+            self.answered.pop_front();
+        }
+        self.answered
+            .push_back((parsed.command_id.clone(), message.clone()));
+    }
+
     /// Runs a received command through the control session and returns its result or
     /// `outcome_unknown`.
     pub fn run_command(
@@ -548,7 +643,12 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
+        // Refused `busy` (try again later). The refusal is remembered by command id, so the
+        // same command sent again is still refused; a new command runs once the consent
+        // has ended (allowed, denied or timed out).
+        let consent_pending = self.input_waits_for_consent(parsed.command());
         let result = match (&self.connection, &self.device_id) {
+            _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
             (Some(connection), Some(device_id)) => {
                 let ctx = self.context(connection, device_id);
                 self.session.run(Request {
@@ -591,13 +691,7 @@ impl<P: DesktopProvider> Broker<P> {
                 OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost)
             }
         };
-        if control {
-            if self.answered.len() >= ANSWERED_COMMANDS {
-                self.answered.pop_front();
-            }
-            self.answered
-                .push_back((parsed.command_id.clone(), message.clone()));
-        }
+        self.remember(&parsed, &message);
         CommandOutcome { message, activity }
     }
 
