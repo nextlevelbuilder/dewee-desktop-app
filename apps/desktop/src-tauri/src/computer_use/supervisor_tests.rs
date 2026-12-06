@@ -847,8 +847,9 @@ async fn a_ticket_without_a_secure_socket_leaves_the_device_not_connected() {
     assert_eq!(broker.recv().await["ws_url"], "ws://127.0.0.1:18790/ws");
 }
 
-/// Addresses a general URL parser reads as this computer, or as `wss://`, but the broker's
-/// rule refuses: the host refuses them as well, so the broker is never handed one.
+/// Addresses a general URL parser reads as this computer, or as `wss://`, and addresses with
+/// a fragment, which the broker's rule refuses: the host refuses them as well, so the broker
+/// is never handed one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gateway_address_the_brokers_rule_refuses_is_never_sent() {
     for ws_url in [
@@ -856,6 +857,9 @@ async fn a_gateway_address_the_brokers_rule_refuses_is_never_sent() {
         "ws://0x7f000001/ws",
         "WSS://gateway.example/ws",
         "ws://localhost:/ws",
+        // A fragment would reach the broker as given.
+        "wss://gateway.example/ws#x",
+        "wss://gateway.example/ws#",
     ] {
         let mut h = harness(Setup::default());
         h.server.lock().unwrap().ws_url = Some(ws_url);

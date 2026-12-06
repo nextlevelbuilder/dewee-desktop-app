@@ -80,8 +80,8 @@ mod tests {
         assert_eq!(check(Some(&long)), Err(SocketRefused::Insecure));
     }
 
-    /// Spellings a general URL parser would read as this computer or as `wss://`, which the
-    /// broker refuses: the host refuses them too, so they never reach the broker.
+    /// Spellings a general URL parser would read as this computer or as `wss://`, and any
+    /// fragment, which the broker refuses: the host refuses them too, so they never reach it.
     #[test]
     fn refuses_every_spelling_the_broker_refuses() {
         for url in [
@@ -91,6 +91,8 @@ mod tests {
             "Ws://localhost/ws",
             "ws://localhost:/ws",
             "wss://gateway.example:/ws",
+            "wss://gateway.example/ws#x",
+            "wss://gateway.example/ws#",
         ] {
             assert_eq!(check(Some(url)), Err(SocketRefused::Insecure), "{url}");
             assert_eq!(RelayUrl::parse(url), None, "{url}");

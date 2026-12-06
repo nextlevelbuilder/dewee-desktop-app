@@ -2,7 +2,8 @@
 //! loopback (`localhost`, `127.0.0.1` or `[::1]`) for a self-hosted Gateway in development.
 //! The host is compared exactly after parsing, so `ws://localhost.example`, a user-info
 //! prefix such as `ws://localhost@example` and any other spelling of an address are
-//! refused.
+//! refused. An address with a fragment (`#`, even an empty one) is refused too: a fragment
+//! means nothing to a socket, and the address is handed on exactly as given.
 //!
 //! Pure: no I/O, so the desktop host may link it to check an address before handing it
 //! to the broker, and both apply the same rule.
@@ -26,6 +27,10 @@ impl RelayUrl {
     /// the scheme must be spelled in lower case.
     pub fn parse(text: &str) -> Option<Self> {
         if text.is_empty() || !text.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+        // A fragment, which `Uri` would silently drop while `as_str` kept it.
+        if text.contains('#') {
             return None;
         }
         let tls = if text.starts_with("wss://") {
@@ -135,6 +140,11 @@ mod tests {
             "wss:///ws",
             "wss://a b/ws",
             "wss://gateway.example/ws\u{7f}",
+            "wss://gateway.example/ws#x",
+            "wss://gateway.example/ws#",
+            "wss://gateway.example#x",
+            "ws://localhost:18790/ws?a=1#f",
+            "ws://127.0.0.1/ws#",
         ] {
             assert_eq!(RelayUrl::parse(text), None, "{text:?}");
         }
