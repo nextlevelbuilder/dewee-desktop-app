@@ -309,6 +309,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             }
             Ok(())
         };
+        // The admission comes from the pass, which was decided under it.
         let outcome = execute_guarded(store, pass, &Desktop(cell), cmd, &ctx, |_grant| {
             perform(
                 &mut *cell.borrow_mut(),

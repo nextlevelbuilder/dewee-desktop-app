@@ -1,6 +1,8 @@
 //! A [`StoreJournal`] in one local file: one JSON record per line, fsynced on every write.
 
-use crate::journal::{JournalError, JournalRecord, LoadError, StoreJournal};
+use crate::journal::{
+    JournalError, JournalRecord, LoadError, StoreJournal, JOURNAL_FORMAT_VERSION,
+};
 use fs4::fs_std::FileExt as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -12,8 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 ///
 /// - **Format**: a first line naming the format version, `{"v":1}`, then one JSON record
 ///   per line. A journal naming another version fails the load as
-///   [`LoadError::UnsupportedVersion`]: it was written by a newer broker, and it is neither
-///   read nor written over. A first line that is not a version line is corruption.
+///   [`LoadError::UnsupportedVersion`] (a newer broker's, or a version none writes, such as
+///   0), and it is neither read nor written over. A first line that is not a version line is corruption.
 /// - **Append**: one line per record, then `fsync`. A crash mid-write leaves at most a cut
 ///   off last line; [`StoreJournal::load`] drops it and truncates the file to the last
 ///   whole record, so the next append starts on a clean line.
@@ -100,7 +102,7 @@ impl FileJournal {
 }
 
 /// The format version this journal writes and reads.
-const VERSION: u64 = 1;
+const VERSION: u64 = JOURNAL_FORMAT_VERSION;
 
 /// The journal's first line.
 #[derive(serde::Deserialize)]
@@ -439,9 +441,16 @@ mod tests {
             std::fs::write(dir.journal(), first).unwrap();
             assert_eq!(j.load(), Err(LoadError::Corrupt { line: 1 }));
         }
-        // Another version: a newer broker's journal.
-        std::fs::write(dir.journal(), b"{\"v\":2}\n\"running\"\n").unwrap();
-        assert_eq!(j.load(), Err(LoadError::UnsupportedVersion { version: 2 }));
+        // Another version: a newer broker's journal, or one no broker writes.
+        for v in [2u64, 0] {
+            std::fs::write(dir.journal(), format!("{{\"v\":{v}}}\n\"running\"\n")).unwrap();
+            let e = j.load().unwrap_err();
+            assert_eq!(e, LoadError::UnsupportedVersion { version: v });
+            assert_eq!(
+                e.to_string(),
+                format!("journal format version {v} is not supported; this broker reads version 1")
+            );
+        }
     }
 
     #[test]
