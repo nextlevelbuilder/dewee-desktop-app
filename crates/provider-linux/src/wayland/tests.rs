@@ -762,11 +762,11 @@ fn an_area_covers_every_frame_pixel_it_touches_at_fractional_and_double_scale() 
         position: (0, 0),
         size: (4, 2),
     };
-    let area = Bounds {
-        x: 1,
-        y: 1,
-        width: 1,
-        height: 1,
+    let area = OsRect {
+        x: 1.0,
+        y: 1.0,
+        width: 1.0,
+        height: 1.0,
     };
     // At 1.5 the point at (1, 1) spans frame pixels 1.5 to 3.0: pixels 1 and 2 each way.
     // At 2.0 it spans pixels 2 and 3.
@@ -782,4 +782,95 @@ fn an_area_covers_every_frame_pixel_it_touches_at_fractional_and_double_scale() 
         assert_eq!((rgb.width, rgb.height), (size, size), "{frame_size:?}");
         assert_eq!(rgb.data[..3], colour(corner, corner, 7), "{frame_size:?}");
     }
+}
+
+#[test]
+fn a_fractional_area_is_scaled_as_real_numbers_before_it_is_rounded() {
+    let area = |x, y, width, height| OsRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let px = |x, y, width, height| Bounds {
+        x,
+        y,
+        width,
+        height,
+    };
+    // Rounded to whole points first, (0.5, 0.5, 1, 1) would become (1, 1, 1, 1): pixels
+    // 2 and 3 at double scale. Scaled first it spans pixels 1.0 to 3.0.
+    assert_eq!(
+        pixel_area(area(0.5, 0.5, 1.0, 1.0), 2.0, 2.0),
+        Some(px(1, 1, 2, 2))
+    );
+    // 0.4 to 1.6 points at 1.5 is 0.6 to 2.4 pixels: pixels 0, 1 and 2.
+    assert_eq!(
+        pixel_area(area(0.4, 0.4, 1.2, 1.2), 1.5, 1.5),
+        Some(px(0, 0, 3, 3))
+    );
+    // At one pixel per point a fractional area still covers every point it touches.
+    assert_eq!(
+        pixel_area(area(-0.5, 2.25, 3.0, 0.5), 1.0, 1.0),
+        Some(px(-1, 2, 4, 1))
+    );
+    // A part of a point is not lost to rounding.
+    assert_eq!(
+        pixel_area(area(3.0, 3.0, 0.2, 0.2), 1.0, 1.0),
+        Some(px(3, 3, 1, 1))
+    );
+    for empty in [
+        area(1.0, 1.0, 0.0, 1.0),
+        area(1.0, 1.0, 1.0, -1.0),
+        area(f64::NAN, 1.0, 1.0, 1.0),
+        area(1.0, 1.0, f64::INFINITY, 1.0),
+    ] {
+        assert_eq!(pixel_area(empty, 2.0, 2.0), None, "{empty:?}");
+    }
+
+    let stream = Stream {
+        node: 7,
+        position: (0, 0),
+        size: (4, 2),
+    };
+    let (w, state) = screens();
+    state
+        .frames
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .insert(7, frame(7, 8, 4));
+    let rgb = w.read(&stream, area(0.5, 0.5, 1.0, 1.0)).unwrap();
+    assert_eq!((rgb.width, rgb.height), (2, 2));
+    assert_eq!(rgb.data[..3], colour(1, 1, 7));
+}
+
+#[test]
+fn a_capture_of_a_fractional_area_keeps_every_point_it_touches() {
+    let (mut w, _) = screens();
+    // Points (0.5, 0.5) to (1.5, 1.5) of node 7 are its pixels 1.0 to 3.0 each way.
+    let png_bytes = w
+        .capture(&request(
+            CaptureSource::Display(7),
+            (0.5, 0.5, 1.0, 1.0),
+            (2, 2),
+        ))
+        .unwrap();
+    let (width, height, rgb) = pixels(&png_bytes);
+    assert_eq!((width, height), (2, 2));
+    assert_eq!(rgb[..3], colour(1, 1, 7));
+    assert_eq!(rgb[rgb.len() - 3..], colour(2, 2, 7));
+    // Points 3.5 to 4.5 across the screen touch node 7's last point and node 9's first:
+    // rounded to whole points first, they would have been node 9's alone.
+    let png_bytes = w
+        .capture(&request(
+            CaptureSource::Screen(Vec::new()),
+            (3.5, 0.0, 1.0, 2.0),
+            (2, 2),
+        ))
+        .unwrap();
+    let (width, height, rgb) = pixels(&png_bytes);
+    assert_eq!((width, height), (2, 2));
+    assert_eq!(rgb[2], 7, "node 7 on the left");
+    assert_eq!(rgb[3..6], colour(0, 0, 9));
 }
