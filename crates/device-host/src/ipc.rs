@@ -1,0 +1,900 @@
+//! The private IPC contract between the desktop host and the broker: one JSON object per
+//! line on the broker's stdin and stdout, each with a `type` field.
+//!
+//! The host's messages are read strictly: a line over [`MAX_LINE_BYTES`], anything that is
+//! not one JSON object, an unknown `type`, a missing, repeated or unknown member, or a
+//! value out of its bounds is an [`IpcError`], and the broker answers it with an `error`
+//! and ends. Error messages are fixed text and never echo what was read, so a relay key
+//! sent in a malformed line is not repeated back.
+
+use dewee_device_protocol::{
+    strict, ActionName, AgentId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
+};
+use serde::de::IgnoredAny;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::fmt;
+use std::io::{self, BufRead, Read};
+use std::path::PathBuf;
+use zeroize::Zeroizing;
+
+/// The longest line either side sends, in bytes, without its line break.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+/// The longest `build` name, which also names the secure-store service.
+pub const MAX_BUILD_CHARS: usize = 128;
+/// The longest `ws_url`.
+pub const MAX_WS_URL_BYTES: usize = 2048;
+/// The longest relay key.
+pub const MAX_RELAY_KEY_BYTES: usize = 4096;
+/// The longest `data_dir`, in bytes.
+pub const MAX_DATA_DIR_BYTES: usize = 4096;
+
+/// Why a host line was refused. Each one ends the broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpcError {
+    /// The line is longer than [`MAX_LINE_BYTES`].
+    LineTooLong,
+    /// The line is not one JSON object of a known shape, or a value is out of bounds.
+    Malformed,
+    /// The `type` names no host message.
+    UnknownType,
+    /// Reading stdin failed.
+    Read,
+}
+
+impl IpcError {
+    /// The error code and the fixed message the broker answers with.
+    pub fn reply(self) -> BrokerMessage {
+        let (code, message) = match self {
+            Self::LineTooLong => (ErrorCode::LineTooLong, "line too long"),
+            Self::Malformed => (ErrorCode::Malformed, "malformed message"),
+            Self::UnknownType => (ErrorCode::UnknownType, "unknown message type"),
+            Self::Read => (ErrorCode::Malformed, "input could not be read"),
+        };
+        BrokerMessage::error(code, message)
+    }
+}
+
+impl fmt::Display for IpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::LineTooLong => "line too long",
+            Self::Malformed => "malformed message",
+            Self::UnknownType => "unknown message type",
+            Self::Read => "input could not be read",
+        })
+    }
+}
+
+impl std::error::Error for IpcError {}
+
+/// Reads one line of at most [`MAX_LINE_BYTES`] (not counting its `\n` or `\r\n`), never
+/// buffering more than one byte past the limit. `Ok(None)` at the end of input. A last
+/// line without a line break is still a line.
+pub fn read_line(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, IpcError> {
+    let mut line = Vec::new();
+    // The limit, its line break (up to two bytes) and one byte to tell an over-long line.
+    let cap = (MAX_LINE_BYTES + 3) as u64;
+    let read = input
+        .by_ref()
+        .take(cap)
+        .read_until(b'\n', &mut line)
+        .map_err(|_| IpcError::Read)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    let ended = line.last() == Some(&b'\n');
+    if ended {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    if line.len() > MAX_LINE_BYTES || (!ended && read as u64 == cap) {
+        return Err(IpcError::LineTooLong);
+    }
+    Ok(Some(line))
+}
+
+/// A relay key: the short-lived ticket with which the broker opens the Gateway socket. It
+/// is never logged or echoed: it has no `Display`, its `Debug` shows nothing of it, and it
+/// is cleared from memory when dropped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayKey(Zeroizing<String>);
+
+impl RelayKey {
+    /// The key itself, for the relay to present.
+    pub fn secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RelayKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RelayKey(..)")
+    }
+}
+
+/// `hello`: the first message, once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hello {
+    /// This build's identifier, such as `app.dewee.desktop.beta`: 1 to
+    /// [`MAX_BUILD_CHARS`] ASCII letters, digits, `.`, `-` or `_`. It also names the
+    /// secure-store service that holds this build's install key.
+    pub build: String,
+    /// The host's OS, `macos` or `linux`; it must be the broker's own.
+    pub platform: String,
+    /// An absolute directory the broker keeps its grant journal in, created if missing.
+    pub data_dir: PathBuf,
+    /// The server switch: the open workspace's capabilities report Computer Use `on`.
+    pub server_switch_on: bool,
+    /// The person opted in to Computer Use on this device.
+    pub device_opt_in: bool,
+}
+
+/// `connect`: where and how the relay attaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connect {
+    /// The Gateway socket, `wss://` only.
+    pub ws_url: String,
+    /// The relay key the host fetched for this installation.
+    pub relay_key: RelayKey,
+    /// This installation's enrolled id.
+    pub device_id: DeviceId,
+}
+
+/// The person's answer in the native consent prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// Grant what was asked.
+    Allow,
+    /// Refuse it.
+    Deny,
+}
+
+/// `consent`: the answer to a `consent_request`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentAnswer {
+    /// The request answered.
+    pub request_id: RequestId,
+    /// Allow or deny.
+    pub answer: Answer,
+    /// The grant's lifetime in seconds, when the person chose one.
+    pub lifetime_s: Option<u64>,
+}
+
+/// A message from the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostMessage {
+    /// Starts the broker for this build.
+    Hello(Hello),
+    /// Asks for the install public key.
+    PublicKey,
+    /// Hands the relay its socket, key and device id.
+    Connect(Connect),
+    /// The person's consent answer.
+    Consent(ConsentAnswer),
+    /// The person pressed stop; `scope` is `all`.
+    Stop,
+    /// The person resumed.
+    Resume,
+    /// Ends the broker.
+    Shutdown,
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HelloWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    build: String,
+    platform: String,
+    data_dir: String,
+    server_switch_on: bool,
+    device_opt_in: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    ws_url: String,
+    relay_key: Zeroizing<String>,
+    device_id: DeviceId,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsentWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    request_id: RequestId,
+    answer: Answer,
+    #[serde(default)]
+    lifetime_s: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StopScope {
+    All,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    #[allow(dead_code)]
+    scope: StopScope,
+}
+
+fn body<T: serde::de::DeserializeOwned>(line: &[u8]) -> Result<T, IpcError> {
+    strict::from_slice(line).map_err(|_| IpcError::Malformed)
+}
+
+fn valid_build(build: &str) -> bool {
+    (1..=MAX_BUILD_CHARS).contains(&build.len())
+        && build
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// Parses one host line. The `type` is read first, then the whole line as that message,
+/// refusing unknown and repeated members.
+pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
+    if line.len() > MAX_LINE_BYTES {
+        return Err(IpcError::LineTooLong);
+    }
+    let tag: Tag = body(line)?;
+    match tag.kind.as_str() {
+        "hello" => {
+            let w: HelloWire = body(line)?;
+            let data_dir = PathBuf::from(&w.data_dir);
+            if !valid_build(&w.build)
+                || !matches!(w.platform.as_str(), "macos" | "linux" | "windows")
+                || w.data_dir.is_empty()
+                || w.data_dir.len() > MAX_DATA_DIR_BYTES
+                || w.data_dir.contains('\0')
+                || !data_dir.is_absolute()
+            {
+                return Err(IpcError::Malformed);
+            }
+            Ok(HostMessage::Hello(Hello {
+                build: w.build,
+                platform: w.platform,
+                data_dir,
+                server_switch_on: w.server_switch_on,
+                device_opt_in: w.device_opt_in,
+            }))
+        }
+        "public_key" => body::<Empty>(line).map(|_| HostMessage::PublicKey),
+        "connect" => {
+            let w: ConnectWire = body(line)?;
+            let url_ok = w.ws_url.len() <= MAX_WS_URL_BYTES
+                && w.ws_url
+                    .strip_prefix("wss://")
+                    .is_some_and(|rest| !rest.is_empty())
+                && w.ws_url.bytes().all(|b| b.is_ascii_graphic());
+            let key_ok = (1..=MAX_RELAY_KEY_BYTES).contains(&w.relay_key.len())
+                && w.relay_key.bytes().all(|b| b.is_ascii_graphic());
+            if !url_ok || !key_ok {
+                return Err(IpcError::Malformed);
+            }
+            Ok(HostMessage::Connect(Connect {
+                ws_url: w.ws_url,
+                relay_key: RelayKey(w.relay_key),
+                device_id: w.device_id,
+            }))
+        }
+        "consent" => {
+            let w: ConsentWire = body(line)?;
+            Ok(HostMessage::Consent(ConsentAnswer {
+                request_id: w.request_id,
+                answer: w.answer,
+                lifetime_s: w.lifetime_s,
+            }))
+        }
+        "stop" => body::<StopWire>(line).map(|_| HostMessage::Stop),
+        "resume" => body::<Empty>(line).map(|_| HostMessage::Resume),
+        "shutdown" => body::<Empty>(line).map(|_| HostMessage::Shutdown),
+        _ => Err(IpcError::UnknownType),
+    }
+}
+
+/// The relay's connection to the Gateway, as the host shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayState {
+    /// Opening the socket or attaching.
+    Connecting,
+    /// Attached; commands can arrive.
+    Attached,
+    /// Not connected.
+    Offline,
+}
+
+impl RelayState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Attached => "attached",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+/// The grant the host shows as active: the most recently issued one that has not expired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveGrant {
+    /// The grant.
+    pub grant_id: GrantId,
+    /// The agent it is for.
+    pub agent_id: AgentId,
+    /// Its mode.
+    pub mode: Mode,
+    /// Its resource.
+    pub resource: ResourceRef,
+    /// Its actions.
+    pub actions: Vec<ActionName>,
+    /// When it expires, Unix milliseconds on the broker's clock.
+    pub expires_at_ms: u64,
+}
+
+/// `state`: where the broker stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateReport {
+    /// The relay's connection.
+    pub relay: RelayState,
+    /// The person stopped the device; only `resume` starts it again, under new consent.
+    pub stopped: bool,
+    /// The device lane is paused because the person took over the mouse or keyboard;
+    /// `resume` continues.
+    pub paused: bool,
+    /// The active grant, if any.
+    pub active_grant: Option<ActiveGrant>,
+}
+
+/// `consent_request`: what the native consent prompt shows. `reason` is the agent's own
+/// words, untrusted, and is shown as plain text apart from the trusted fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentRequest {
+    /// The pending request; the answer names it.
+    pub request_id: RequestId,
+    /// The agent's name as the Gateway knows it.
+    pub agent_name: String,
+    /// The agent's explanation, if any.
+    pub reason: Option<String>,
+    /// Requested access and presence.
+    pub mode: Mode,
+    /// Requested resource.
+    pub resource: ResourceRef,
+    /// Requested actions.
+    pub actions: Vec<ActionName>,
+}
+
+/// `activity`: a command reached the provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activity {
+    /// The command.
+    pub command_id: String,
+    /// Its action.
+    pub action: ActionName,
+    /// When it ran, Unix milliseconds on the broker's clock.
+    pub at_ms: u64,
+}
+
+/// The stable codes of `error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// A host line that is not a valid message. The broker ends.
+    Malformed,
+    /// A host message of an unknown type. The broker ends.
+    UnknownType,
+    /// A host line over the limit. The broker ends.
+    LineTooLong,
+    /// A message out of order: anything before `hello`, or a second `hello`. The broker
+    /// ends.
+    Unexpected,
+    /// This OS has no provider, or `hello` named another OS. The broker ends.
+    UnsupportedPlatform,
+    /// This build is not a beta against a non-production issuer, or the server switch or
+    /// the device opt-in is off in `hello`. The broker ends without starting anything.
+    CapabilityOff,
+    /// The grant journal could not be opened or written.
+    StateUnavailable,
+    /// The desktop provider could not start. The broker ends.
+    ProviderUnavailable,
+    /// The OS secure store failed, or holds an install key the broker cannot read.
+    SecureStore,
+    /// A consent answer for no pending request.
+    UnknownRequest,
+    /// The consent could not be recorded, or its lifetime is out of bounds.
+    ConsentFailed,
+    /// The device is stopped; resume first.
+    Stopped,
+}
+
+impl ErrorCode {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Malformed => "malformed",
+            Self::UnknownType => "unknown_type",
+            Self::LineTooLong => "line_too_long",
+            Self::Unexpected => "unexpected",
+            Self::UnsupportedPlatform => "unsupported_platform",
+            Self::CapabilityOff => "capability_off",
+            Self::StateUnavailable => "state_unavailable",
+            Self::ProviderUnavailable => "provider_unavailable",
+            Self::SecureStore => "secure_store",
+            Self::UnknownRequest => "unknown_request",
+            Self::ConsentFailed => "consent_failed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+/// A message to the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrokerMessage {
+    /// The broker is running this provider, which supports `actions`.
+    Ready {
+        /// This broker's version.
+        broker_version: String,
+        /// The provider's actions, by wire name.
+        actions: Vec<String>,
+    },
+    /// The install public key, `ed25519:` and standard padded base64.
+    PublicKey {
+        /// The key.
+        key: String,
+    },
+    /// Where the broker stands.
+    State(StateReport),
+    /// Ask the person.
+    ConsentRequest(ConsentRequest),
+    /// A command ran.
+    Activity(Activity),
+    /// The relay key expired or the socket closed; the host fetches a new one.
+    NeedTicket,
+    /// Something failed. The message is fixed text and carries no secret.
+    Error {
+        /// The stable code.
+        code: ErrorCode,
+        /// A fixed description.
+        message: &'static str,
+    },
+}
+
+impl BrokerMessage {
+    /// An `error`.
+    pub fn error(code: ErrorCode, message: &'static str) -> Self {
+        Self::Error { code, message }
+    }
+
+    fn typed(kind: &str, mut body: Map<String, Value>) -> Value {
+        body.insert("type".into(), Value::String(kind.into()));
+        Value::Object(body)
+    }
+
+    /// The message as a JSON value.
+    pub fn to_value(&self) -> Value {
+        let object = |v: Value| match v {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        match self {
+            Self::Ready {
+                broker_version,
+                actions,
+            } => Self::typed(
+                "ready",
+                object(json!({ "broker_version": broker_version, "actions": actions })),
+            ),
+            Self::PublicKey { key } => Self::typed("public_key", object(json!({ "key": key }))),
+            Self::State(s) => {
+                let mut body = object(json!({
+                    "relay": s.relay.as_str(),
+                    "stopped": s.stopped,
+                    "paused": s.paused,
+                }));
+                if let Some(g) = &s.active_grant {
+                    body.insert(
+                        "active_grant".into(),
+                        json!({
+                            "grant_id": g.grant_id,
+                            "agent_id": g.agent_id,
+                            "mode": g.mode,
+                            "resource": g.resource,
+                            "actions": g.actions,
+                            "expires_at_ms": g.expires_at_ms,
+                        }),
+                    );
+                }
+                Self::typed("state", body)
+            }
+            Self::ConsentRequest(c) => {
+                let mut body = object(json!({
+                    "request_id": c.request_id,
+                    "agent_name": c.agent_name,
+                    "mode": c.mode,
+                    "resource": c.resource,
+                    "actions": c.actions,
+                }));
+                if let Some(reason) = &c.reason {
+                    body.insert("reason".into(), Value::String(reason.clone()));
+                }
+                Self::typed("consent_request", body)
+            }
+            Self::Activity(a) => Self::typed(
+                "activity",
+                object(json!({
+                    "command_id": a.command_id,
+                    "action": a.action,
+                    "at_ms": a.at_ms,
+                })),
+            ),
+            Self::NeedTicket => Self::typed("need_ticket", Map::new()),
+            Self::Error { code, message } => Self::typed(
+                "error",
+                object(json!({ "code": code.as_str(), "message": message })),
+            ),
+        }
+    }
+
+    /// The message as one line, with its `\n`.
+    pub fn to_line(&self) -> String {
+        let mut line = self.to_value().to_string();
+        line.push('\n');
+        line
+    }
+}
+
+/// Writes `message` as one line and flushes it. A line over [`MAX_LINE_BYTES`] is never
+/// written: it fails with [`io::ErrorKind::InvalidData`], and the broker ends. Every
+/// text a message carries from the Gateway is bounded when it is read (an agent's name and
+/// reason by [`dewee_desktop_control::parse_grant_request`]), so this does not happen.
+pub fn write_message(out: &mut impl io::Write, message: &BrokerMessage) -> io::Result<()> {
+    let line = message.to_line();
+    if line.len() - 1 > MAX_LINE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message over the line limit",
+        ));
+    }
+    out.write_all(line.as_bytes())?;
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dewee_device_protocol::{Access, Presence};
+    use std::io::Cursor;
+
+    fn parse(v: Value) -> Result<HostMessage, IpcError> {
+        parse_host_message(v.to_string().as_bytes())
+    }
+
+    fn hello() -> Value {
+        let dir = std::env::temp_dir();
+        json!({
+            "type": "hello",
+            "build": "app.dewee.desktop.beta",
+            "platform": "linux",
+            "data_dir": dir.to_str().unwrap(),
+            "server_switch_on": true,
+            "device_opt_in": true,
+        })
+    }
+
+    fn connect() -> Value {
+        json!({
+            "type": "connect",
+            "ws_url": "wss://gateway.example/ws",
+            "relay_key": "rk-secret-value",
+            "device_id": "dev-1",
+        })
+    }
+
+    fn with(mut v: Value, key: &str, value: Value) -> Value {
+        v[key] = value;
+        v
+    }
+
+    fn without(mut v: Value, key: &str) -> Value {
+        v.as_object_mut().unwrap().remove(key);
+        v
+    }
+
+    #[test]
+    fn every_host_message_parses() {
+        let HostMessage::Hello(h) = parse(hello()).unwrap() else {
+            panic!("hello")
+        };
+        assert_eq!(h.build, "app.dewee.desktop.beta");
+        assert_eq!(h.platform, "linux");
+        assert!(h.server_switch_on && h.device_opt_in);
+
+        assert_eq!(
+            parse(json!({"type": "public_key"})).unwrap(),
+            HostMessage::PublicKey
+        );
+        let HostMessage::Connect(c) = parse(connect()).unwrap() else {
+            panic!("connect")
+        };
+        assert_eq!(c.ws_url, "wss://gateway.example/ws");
+        assert_eq!(c.relay_key.secret(), "rk-secret-value");
+        assert_eq!(c.device_id.as_str(), "dev-1");
+
+        let consent =
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow", "lifetime_s": 600});
+        assert_eq!(
+            parse(consent).unwrap(),
+            HostMessage::Consent(ConsentAnswer {
+                request_id: RequestId::new("req-1").unwrap(),
+                answer: Answer::Allow,
+                lifetime_s: Some(600),
+            })
+        );
+        let deny = json!({"type": "consent", "request_id": "req-1", "answer": "deny"});
+        let HostMessage::Consent(d) = parse(deny).unwrap() else {
+            panic!("consent")
+        };
+        assert_eq!((d.answer, d.lifetime_s), (Answer::Deny, None));
+
+        assert_eq!(
+            parse(json!({"type": "stop", "scope": "all"})).unwrap(),
+            HostMessage::Stop
+        );
+        assert_eq!(
+            parse(json!({"type": "resume"})).unwrap(),
+            HostMessage::Resume
+        );
+        assert_eq!(
+            parse(json!({"type": "shutdown"})).unwrap(),
+            HostMessage::Shutdown
+        );
+    }
+
+    #[test]
+    fn malformed_and_unknown_messages_are_refused() {
+        let malformed = Err(IpcError::Malformed);
+        for bad in [
+            json!([]),
+            json!("hello"),
+            json!({}),
+            json!({"type": 7}),
+            json!({"type": "public_key", "extra": 1}),
+            json!({"type": "resume", "now": true}),
+            json!({"type": "stop"}),
+            json!({"type": "stop", "scope": "agent"}),
+            with(hello(), "build", json!("")),
+            with(hello(), "build", json!("a b")),
+            with(hello(), "build", json!("x".repeat(MAX_BUILD_CHARS + 1))),
+            with(hello(), "platform", json!("plan9")),
+            with(hello(), "data_dir", json!("relative/dir")),
+            with(hello(), "data_dir", json!("")),
+            with(hello(), "server_switch_on", json!("yes")),
+            without(hello(), "device_opt_in"),
+            with(connect(), "ws_url", json!("ws://gateway.example/ws")),
+            with(connect(), "ws_url", json!("https://gateway.example/ws")),
+            with(connect(), "ws_url", json!("wss://")),
+            with(connect(), "ws_url", json!("wss://a b")),
+            with(connect(), "relay_key", json!("")),
+            with(connect(), "relay_key", json!("has space")),
+            with(
+                connect(),
+                "relay_key",
+                json!("k".repeat(MAX_RELAY_KEY_BYTES + 1)),
+            ),
+            with(connect(), "device_id", json!("dev 1")),
+            without(connect(), "relay_key"),
+            json!({"type": "consent", "request_id": "req-1", "answer": "maybe"}),
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow", "lifetime_s": -1}),
+            json!({"type": "consent", "answer": "allow"}),
+        ] {
+            assert_eq!(parse(bad.clone()), malformed, "{bad}");
+        }
+        for bad in [
+            &b"not json"[..],
+            b"{\"type\":\"resume\"} trailing",
+            b"{\"type\":\"resume\",\"type\":\"shutdown\"}",
+            b"{\"type\":\"consent\",\"request_id\":\"a\",\"request_id\":\"b\",\"answer\":\"deny\"}",
+            b"",
+        ] {
+            assert_eq!(parse_host_message(bad), malformed);
+        }
+        assert_eq!(parse(json!({"type": "grant"})), Err(IpcError::UnknownType));
+        assert_eq!(parse(json!({"type": "Hello"})), Err(IpcError::UnknownType));
+    }
+
+    #[test]
+    fn the_relay_key_is_never_shown() {
+        let HostMessage::Connect(c) = parse(connect()).unwrap() else {
+            panic!("connect")
+        };
+        let shown = format!("{:?} {:?}", c, HostMessage::Connect(c.clone()));
+        assert!(!shown.contains("rk-secret-value"), "{shown}");
+        assert!(shown.contains("RelayKey(..)"));
+        // A malformed line that carries a key gets a fixed message back.
+        let bad = with(connect(), "extra", json!(1));
+        let err = parse(bad).unwrap_err();
+        assert!(!err.reply().to_line().contains("rk-secret-value"));
+    }
+
+    #[test]
+    fn lines_are_bounded() {
+        let ok = format!("{}\n", "a".repeat(MAX_LINE_BYTES));
+        let mut input = Cursor::new(ok.into_bytes());
+        assert_eq!(
+            read_line(&mut input).unwrap().unwrap().len(),
+            MAX_LINE_BYTES
+        );
+        assert_eq!(read_line(&mut input), Ok(None));
+
+        let crlf = format!("{}\r\n", "a".repeat(MAX_LINE_BYTES));
+        let mut input = Cursor::new(crlf.into_bytes());
+        assert_eq!(
+            read_line(&mut input).unwrap().unwrap().len(),
+            MAX_LINE_BYTES
+        );
+
+        let long = format!("{}\n", "a".repeat(MAX_LINE_BYTES + 1));
+        let mut input = Cursor::new(long.into_bytes());
+        assert_eq!(read_line(&mut input), Err(IpcError::LineTooLong));
+
+        let endless = vec![b'a'; MAX_LINE_BYTES * 4];
+        let mut input = Cursor::new(endless);
+        assert_eq!(read_line(&mut input), Err(IpcError::LineTooLong));
+        // No more than the limit and its slack was taken from the input.
+        assert!(input.position() <= (MAX_LINE_BYTES + 3) as u64);
+
+        let mut input = Cursor::new(b"{\"type\":\"resume\"}\nlast".to_vec());
+        assert_eq!(
+            read_line(&mut input).unwrap().unwrap(),
+            b"{\"type\":\"resume\"}"
+        );
+        assert_eq!(read_line(&mut input).unwrap().unwrap(), b"last");
+        assert_eq!(read_line(&mut input), Ok(None));
+
+        assert_eq!(
+            parse_host_message(&vec![b' '; MAX_LINE_BYTES + 1]),
+            Err(IpcError::LineTooLong)
+        );
+    }
+
+    #[test]
+    fn no_line_over_the_limit_is_written() {
+        let mut out = Vec::new();
+        let at_limit = BrokerMessage::PublicKey {
+            key: "k".repeat(MAX_LINE_BYTES - r#"{"key":"","type":"public_key"}"#.len()),
+        };
+        write_message(&mut out, &at_limit).unwrap();
+        assert_eq!(out.len(), MAX_LINE_BYTES + 1);
+        let mut out = Vec::new();
+        let over = BrokerMessage::PublicKey {
+            key: "k".repeat(MAX_LINE_BYTES),
+        };
+        let err = write_message(&mut out, &over).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn every_broker_message_has_its_shape() {
+        let mode = Mode {
+            access: Access::Control,
+            presence: Presence::Foreground,
+        };
+        let line = |m: BrokerMessage| -> Value {
+            let text = m.to_line();
+            assert!(text.ends_with('\n') && !text[..text.len() - 1].contains('\n'));
+            serde_json::from_str(&text).unwrap()
+        };
+        assert_eq!(
+            line(BrokerMessage::Ready {
+                broker_version: "0.0.0".into(),
+                actions: vec!["screen.capture".into()],
+            }),
+            json!({"type": "ready", "broker_version": "0.0.0", "actions": ["screen.capture"]})
+        );
+        assert_eq!(
+            line(BrokerMessage::PublicKey {
+                key: "ed25519:AAAA".into()
+            }),
+            json!({"type": "public_key", "key": "ed25519:AAAA"})
+        );
+        assert_eq!(
+            line(BrokerMessage::State(StateReport {
+                relay: RelayState::Offline,
+                stopped: true,
+                paused: false,
+                active_grant: None,
+            })),
+            json!({"type": "state", "relay": "offline", "stopped": true, "paused": false})
+        );
+        assert_eq!(
+            line(BrokerMessage::State(StateReport {
+                relay: RelayState::Attached,
+                stopped: false,
+                paused: false,
+                active_grant: Some(ActiveGrant {
+                    grant_id: GrantId::new("g-1").unwrap(),
+                    agent_id: AgentId::new("agent-1").unwrap(),
+                    mode,
+                    resource: ResourceRef::new("desktop:dev-1").unwrap(),
+                    actions: vec![ActionName::new("screen.capture").unwrap()],
+                    expires_at_ms: 9,
+                }),
+            })),
+            json!({"type": "state", "relay": "attached", "stopped": false, "paused": false,
+                "active_grant": {"grant_id": "g-1", "agent_id": "agent-1",
+                    "mode": {"access": "control", "presence": "foreground"},
+                    "resource": "desktop:dev-1", "actions": ["screen.capture"],
+                    "expires_at_ms": 9}})
+        );
+        assert_eq!(
+            line(BrokerMessage::State(StateReport {
+                relay: RelayState::Connecting,
+                stopped: false,
+                paused: true,
+                active_grant: None,
+            }))["relay"],
+            "connecting"
+        );
+        let request = ConsentRequest {
+            request_id: RequestId::new("req-1").unwrap(),
+            agent_name: "Research assistant".into(),
+            reason: Some("Fill in the form".into()),
+            mode,
+            resource: ResourceRef::new("desktop:dev-1").unwrap(),
+            actions: vec![ActionName::new("pointer.click").unwrap()],
+        };
+        assert_eq!(
+            line(BrokerMessage::ConsentRequest(request.clone())),
+            json!({"type": "consent_request", "request_id": "req-1",
+                "agent_name": "Research assistant", "reason": "Fill in the form",
+                "mode": {"access": "control", "presence": "foreground"},
+                "resource": "desktop:dev-1", "actions": ["pointer.click"]})
+        );
+        let no_reason = line(BrokerMessage::ConsentRequest(ConsentRequest {
+            reason: None,
+            ..request
+        }));
+        assert!(no_reason.get("reason").is_none());
+        assert_eq!(
+            line(BrokerMessage::Activity(Activity {
+                command_id: "cmd-1".into(),
+                action: ActionName::new("pointer.click").unwrap(),
+                at_ms: 5,
+            })),
+            json!({"type": "activity", "command_id": "cmd-1", "action": "pointer.click", "at_ms": 5})
+        );
+        assert_eq!(
+            line(BrokerMessage::NeedTicket),
+            json!({"type": "need_ticket"})
+        );
+        assert_eq!(
+            line(IpcError::UnknownType.reply()),
+            json!({"type": "error", "code": "unknown_type", "message": "unknown message type"})
+        );
+        assert_eq!(line(IpcError::LineTooLong.reply())["code"], "line_too_long");
+        assert_eq!(line(IpcError::Malformed.reply())["code"], "malformed");
+    }
+}

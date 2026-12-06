@@ -17,6 +17,7 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
     SCStreamErrorCode,
 };
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -60,15 +61,16 @@ fn screenshot(
     let (tx, rx) = mpsc::channel::<Result<CFRetained<CGImage>, ProviderError>>();
     let on_content = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
-            // SAFETY: ScreenCaptureKit passes valid content or null, alive for this call.
-            let Some(content) = (unsafe { content.as_ref() }) else {
-                let _ = tx.send(Err(sck_error(error)));
-                return;
-            };
-            // SAFETY: the content's display and window lists are immutable snapshots, and
-            // reading an id has no precondition.
-            let filter =
-                unsafe {
+            // A panic must not unwind into ScreenCaptureKit.
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                // SAFETY: ScreenCaptureKit passes valid content or null, alive for this call.
+                let Some(content) = (unsafe { content.as_ref() }) else {
+                    let _ = tx.send(Err(sck_error(error)));
+                    return;
+                };
+                // SAFETY: the content's display and window lists are immutable snapshots, and
+                // reading an id has no precondition.
+                let filter = unsafe {
                     match shot {
                         Shot::Display(id) => content
                             .displays()
@@ -93,34 +95,38 @@ fn screenshot(
                             }),
                     }
                 };
-            let Some(filter) = filter else {
-                let _ = tx.send(Err(ProviderError::TargetGone));
-                return;
-            };
-            let done = tx.clone();
-            let on_image = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
-                let image = std::ptr::NonNull::new(image).map(|image| {
-                    // SAFETY: ScreenCaptureKit passes a valid CGImage for this call; it is
-                    // retained here to outlive it.
-                    unsafe { CFRetained::retain(image) }
+                let Some(filter) = filter else {
+                    let _ = tx.send(Err(ProviderError::TargetGone));
+                    return;
+                };
+                let done = tx.clone();
+                let on_image = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+                    // A panic must not unwind into ScreenCaptureKit.
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        let image = std::ptr::NonNull::new(image).map(|image| {
+                            // SAFETY: ScreenCaptureKit passes a valid CGImage for this call; it is
+                            // retained here to outlive it.
+                            unsafe { CFRetained::retain(image) }
+                        });
+                        let _ = done.send(image.ok_or_else(|| sck_error(error)));
+                    }));
                 });
-                let _ = done.send(image.ok_or_else(|| sck_error(error)));
-            });
-            // SAFETY: the configuration is new and owned here; the sizes and the source
-            // rectangle are plain values; the filter and configuration outlive the call,
-            // which copies what it needs, and the handler block is retained by it.
-            unsafe {
-                let config = SCStreamConfiguration::new();
-                config.setWidth(width);
-                config.setHeight(height);
-                config.setSourceRect(cg_rect(rect));
-                config.setShowsCursor(false);
-                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-                    &filter,
-                    &config,
-                    Some(&on_image),
-                );
-            }
+                // SAFETY: the configuration is new and owned here; the sizes and the source
+                // rectangle are plain values; the filter and configuration outlive the call,
+                // which copies what it needs, and the handler block is retained by it.
+                unsafe {
+                    let config = SCStreamConfiguration::new();
+                    config.setWidth(width);
+                    config.setHeight(height);
+                    config.setSourceRect(cg_rect(rect));
+                    config.setShowsCursor(false);
+                    SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                        &filter,
+                        &config,
+                        Some(&on_image),
+                    );
+                }
+            }));
         },
     );
     // SAFETY: the handler block matches the signature ScreenCaptureKit calls and is

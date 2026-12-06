@@ -1,0 +1,610 @@
+//! The broker core: one control session over one OS provider, the grant store with its
+//! journal and stop lanes, the consent window, and the install identity's connection.
+//!
+//! Every command goes through [`ControlSession::run`], which admits it on the store's
+//! stop lanes, checks enablement, policy and the grant, and checks the lanes and the grant
+//! again at the effect. A grant enters the store only through [`Broker::accept_grant`],
+//! which needs a consent minted in [`Broker::answer_consent`] from the person's answer in
+//! the native prompt. So with no consented grant, or with the device stopped, every
+//! command is refused; nothing here reaches the provider another way.
+
+use crate::ipc::{ActiveGrant, Answer, ConsentAnswer, ConsentRequest};
+use crate::output::encode_output;
+use dewee_desktop_control::{
+    parse_grant_request, Clock, ControlSession, DesktopAction, DesktopProvider, Enablement,
+    GrantCreate, GrantRequest, Received, Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS,
+    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+};
+use dewee_device_broker::{
+    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, Grant, GrantError,
+    GrantStore, JournalError, LaneState, LoadOutcome, Policy, Resolved, Risk, StopLane,
+    StoreJournal, TargetState,
+};
+use dewee_device_protocol::{
+    parse_command, Access, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
+    OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef, TargetId, TenantId,
+    UnknownReason,
+};
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The most grant requests waiting for the person's answer. A new one beyond it replaces
+/// the oldest, whose prompt the host then no longer can answer.
+pub const MAX_PENDING_CONSENTS: usize = 8;
+/// How many answered control commands are remembered, so one sent again is answered with
+/// its first outcome instead of acting twice. Observe commands are not remembered: they
+/// have no effect, so one sent again runs again, and no capture is kept in memory.
+pub const ANSWERED_COMMANDS: usize = 256;
+/// The grant lifetime used when the person picked none: one hour, the longest a
+/// foreground control grant may have.
+pub const DEFAULT_GRANT_TTL_SECONDS: u64 = MAX_CONTROL_GRANT_TTL_SECONDS;
+
+struct StopInner {
+    /// Given to the provider: it ends a long action between two input events once this
+    /// lane is not running. Paused on every stop and resumed on resume, as a stopped lane
+    /// never runs again.
+    interrupt: Arc<StopLane>,
+    /// The current store's device lane.
+    device: Mutex<Arc<StopLane>>,
+    /// A stop that has not reached the store yet.
+    tripped: AtomicBool,
+    on_trip: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The stop control, for the OS stop hotkey and anything else that must stop the broker
+/// from another thread. [`StopSwitch::trip`] stops dispatch at once without any lock on
+/// the store; the broker then completes the device stop (revoking every grant and
+/// releasing held input) before it handles anything else.
+#[derive(Clone)]
+pub struct StopSwitch(Arc<StopInner>);
+
+impl fmt::Debug for StopSwitch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StopSwitch")
+            .field("tripped", &self.0.tripped.load(Ordering::SeqCst))
+            .finish()
+    }
+}
+
+impl StopSwitch {
+    /// A switch that calls `on_trip` after each trip, from the tripping thread, for
+    /// example to wake the broker's loop.
+    pub fn new(on_trip: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(StopInner {
+            interrupt: Arc::new(StopLane::new()),
+            device: Mutex::new(Arc::new(StopLane::new())),
+            tripped: AtomicBool::new(false),
+            on_trip: Box::new(on_trip),
+        }))
+    }
+
+    /// The lane to give the provider's `interrupt_on`.
+    pub fn interrupt_lane(&self) -> Arc<StopLane> {
+        Arc::clone(&self.0.interrupt)
+    }
+
+    /// Stops dispatch now: the provider's interrupt lane and the store's device lane.
+    pub fn trip(&self) {
+        self.0.interrupt.pause();
+        self.device_lane().stop();
+        self.0.tripped.store(true, Ordering::SeqCst);
+        (self.0.on_trip)();
+    }
+
+    fn device_lane(&self) -> Arc<StopLane> {
+        Arc::clone(&self.0.device.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn set_device_lane(&self, lane: &Arc<StopLane>) {
+        *self.0.device.lock().unwrap_or_else(|e| e.into_inner()) = Arc::clone(lane);
+    }
+
+    fn take_trip(&self) -> bool {
+        self.0.tripped.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// What the verified Gateway connection says. The relay sets it after attaching; until
+/// then every command is refused with `capability_off`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    /// The connection's tenant.
+    pub tenant_id: TenantId,
+    /// The connection's principal.
+    pub principal_id: PrincipalId,
+    /// The effective policy the Gateway sent; its epoch is the current one.
+    pub policy: Policy,
+    /// Computer Use as negotiated on the connection: false when the Gateway's flag is
+    /// off, its kill switch is on, or the tenant narrowed it away.
+    pub capability_enabled: bool,
+}
+
+/// What the relay knows about one command beyond its envelope.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandInputs<'a> {
+    /// The Gateway's verified risk classification.
+    pub gateway_risk: Risk,
+    /// A verified human approval for this exact command, if any.
+    pub approval: Option<&'a Approval>,
+    /// True when an approved session grant covers this exact resource and action.
+    pub within_session_grant: bool,
+}
+
+/// A command received and acknowledged, not yet run.
+#[derive(Debug)]
+pub struct PendingCommand {
+    parsed: ParsedCommand,
+    received: Received,
+    ack: OutgoingMessage,
+}
+
+impl PendingCommand {
+    /// The ACK to send now, before the command runs.
+    pub fn ack(&self) -> &OutgoingMessage {
+        &self.ack
+    }
+
+    /// The command.
+    pub fn command(&self) -> &CommandEnvelope {
+        self.parsed.command()
+    }
+}
+
+/// What [`Broker::receive_command`] decided.
+#[derive(Debug)]
+pub enum Inbound {
+    /// A new command: send its ACK, then run it.
+    Fresh(Box<PendingCommand>),
+    /// A control command answered before: send this, its first outcome, again. It does
+    /// not run.
+    Repeat(OutgoingMessage),
+}
+
+/// A command's outcome.
+#[derive(Debug)]
+pub struct CommandOutcome {
+    /// The result or `outcome_unknown` to send.
+    pub message: OutgoingMessage,
+    /// What the host shows, when the command reached the provider.
+    pub activity: Option<crate::ipc::Activity>,
+}
+
+/// Why a consent answer produced no grant request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentAnswerError {
+    /// No pending request has this id.
+    UnknownRequest,
+    /// The device is stopped.
+    Stopped,
+    /// The lifetime is outside the bounds of the requested mode.
+    Lifetime,
+    /// The consent could not be minted.
+    NotMinted(ConsentError),
+    /// The resulting grant request does not pass the Gateway's checks.
+    Invalid(FailureCode),
+}
+
+impl fmt::Display for ConsentAnswerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownRequest => f.write_str("no pending consent request with this id"),
+            Self::Stopped => f.write_str("the device is stopped"),
+            Self::Lifetime => f.write_str("grant lifetime out of bounds"),
+            Self::NotMinted(e) => write!(f, "consent not minted: {e}"),
+            Self::Invalid(code) => write!(f, "grant request invalid: {code}"),
+        }
+    }
+}
+
+impl std::error::Error for ConsentAnswerError {}
+
+/// The broker core over provider `P`.
+pub struct Broker<P: DesktopProvider> {
+    session: ControlSession<P>,
+    store: GrantStore,
+    journal: Arc<dyn StoreJournal>,
+    window: ConsentWindow,
+    clock: Clock,
+    switch: StopSwitch,
+    device_id: Option<DeviceId>,
+    connection: Option<Connection>,
+    pending: VecDeque<GrantRequest>,
+    grants: Vec<Grant>,
+    answered: VecDeque<(CommandId, OutgoingMessage)>,
+    /// The target of an authority context outside a command run; the session replaces it
+    /// with the command's own target at the effect.
+    no_target: TargetState,
+}
+
+impl<P: DesktopProvider> fmt::Debug for Broker<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Broker")
+            .field("device_id", &self.device_id)
+            .field("stopped", &self.is_stopped())
+            .field("pending", &self.pending.len())
+            .field("grants", &self.grants.len())
+            .finish()
+    }
+}
+
+/// The store, its consent window and its device lane, opened on `journal`.
+fn open_store(
+    journal: &Arc<dyn StoreJournal>,
+    now_ms: u64,
+) -> Result<(GrantStore, ConsentWindow, LoadOutcome), JournalError> {
+    let (mut store, outcome) = GrantStore::open(Arc::clone(journal), now_ms)?;
+    let window = store
+        .consent_window()
+        .ok_or_else(|| JournalError("consent window already taken".into()))?;
+    Ok((store, window, outcome))
+}
+
+impl<P: DesktopProvider> Broker<P> {
+    /// The broker over `provider`, with its store on `journal`, under `enablement`.
+    /// `switch` is the stop control the OS hotkey trips; give the provider its
+    /// [`StopSwitch::interrupt_lane`]. Reports how the journal loaded; the host logs
+    /// anything but a clean load.
+    pub fn open(
+        provider: P,
+        journal: Arc<dyn StoreJournal>,
+        enablement: Enablement,
+        clock: Clock,
+        switch: StopSwitch,
+    ) -> Result<(Self, LoadOutcome), JournalError> {
+        let no_target = TargetState {
+            target_id: TargetId::new("screen")
+                .map_err(|_| JournalError("no placeholder target".into()))?,
+            resolved: Resolved::Missing,
+        };
+        let (store, window, outcome) = open_store(&journal, clock.now_ms())?;
+        switch.set_device_lane(store.device_lane());
+        let broker = Self {
+            session: ControlSession::new(provider, enablement),
+            store,
+            journal,
+            window,
+            clock,
+            switch,
+            device_id: None,
+            connection: None,
+            pending: VecDeque::new(),
+            grants: Vec::new(),
+            answered: VecDeque::new(),
+            no_target,
+        };
+        Ok((broker, outcome))
+    }
+
+    /// The provider's actions, by wire name.
+    pub fn actions(&self) -> Vec<&'static str> {
+        self.session.provider().info().actions
+    }
+
+    /// The control session's provider.
+    pub fn session(&self) -> &ControlSession<P> {
+        &self.session
+    }
+
+    /// The installation id the host enrolled, from `connect`.
+    pub fn set_device_id(&mut self, device_id: DeviceId) {
+        self.device_id = Some(device_id);
+    }
+
+    /// The installation id, once set.
+    pub fn device_id(&self) -> Option<&DeviceId> {
+        self.device_id.as_ref()
+    }
+
+    /// Sets or clears the verified connection. Clearing it refuses every later command.
+    pub fn set_connection(&mut self, connection: Option<Connection>) {
+        self.connection = connection;
+    }
+
+    /// Completes a stop the switch started from another thread. Returns whether there was
+    /// one, so the caller reports the new state.
+    pub fn sync_stop(&mut self) -> bool {
+        if self.switch.take_trip() {
+            self.stop();
+            return true;
+        }
+        false
+    }
+
+    /// The device stop: dispatch ends at once, every grant is revoked, held input is
+    /// released and pending consent prompts are dropped. Only [`Broker::resume`] starts
+    /// the device again, and then only grants the person consents to afresh run.
+    pub fn stop(&mut self) {
+        self.switch.0.interrupt.pause();
+        self.store.stop_device();
+        self.session.halt();
+        self.pending.clear();
+        self.grants.clear();
+    }
+
+    /// Resumes after a takeover pause or a stop. A stopped device lane never runs again,
+    /// so after a stop the store is closed and opened afresh on the same journal, with no
+    /// grants and a new consent window: work continues only under new consent. If the
+    /// store cannot be opened again, the broker stays stopped.
+    pub fn resume(&mut self) -> Result<(), JournalError> {
+        self.sync_stop();
+        match self.store.device_lane().state() {
+            LaneState::Stopped => {
+                let now = self.clock.now_ms();
+                // A failed clean shutdown only makes the next load stricter.
+                let _ = self.store.shutdown(now);
+                let (store, window, _) = open_store(&self.journal, now)?;
+                self.store = store;
+                self.window = window;
+                self.switch.set_device_lane(self.store.device_lane());
+            }
+            LaneState::Paused => {
+                self.store.device_lane().resume();
+            }
+            LaneState::Running => {}
+        }
+        self.switch.0.interrupt.resume();
+        Ok(())
+    }
+
+    /// True while the device lane is stopped.
+    pub fn is_stopped(&self) -> bool {
+        self.store.device_lane().state() == LaneState::Stopped
+    }
+
+    /// True while the device lane is paused by a takeover.
+    pub fn is_paused(&self) -> bool {
+        self.store.device_lane().state() == LaneState::Paused
+    }
+
+    /// The most recently issued grant that has not expired.
+    pub fn active_grant(&self) -> Option<ActiveGrant> {
+        let now = self.clock.now_ms();
+        self.grants
+            .iter()
+            .filter(|g| g.expires_at_ms > now)
+            .max_by_key(|g| g.issued_at_ms)
+            .map(|g| ActiveGrant {
+                grant_id: g.grant_id.clone(),
+                agent_id: g.agent_id.clone(),
+                mode: g.mode,
+                resource: g.resource.clone(),
+                actions: g.actions.iter().cloned().collect(),
+                expires_at_ms: g.expires_at_ms,
+            })
+    }
+
+    fn context(&self, connection: &Connection, device_id: &DeviceId) -> AuthorityContext {
+        let now = self.clock.now_ms();
+        AuthorityContext {
+            tenant_id: connection.tenant_id.clone(),
+            principal_id: connection.principal_id.clone(),
+            device_id: device_id.clone(),
+            policy_epoch: connection.policy.epoch,
+            now_ms: now,
+            received_at_ms: now,
+            target: self.no_target.clone(),
+            capability_enabled: connection.capability_enabled,
+        }
+    }
+
+    /// An agent's grant request from the Gateway, as the consent prompt the host shows.
+    /// Refused while stopped, for another installation, or when it does not pass the
+    /// Gateway's own checks.
+    pub fn consent_request(&mut self, bytes: &[u8]) -> Result<ConsentRequest, FailureCode> {
+        self.sync_stop();
+        if self.is_stopped() {
+            return Err(FailureCode::Stopped);
+        }
+        let request = parse_grant_request(bytes)?;
+        if self.device_id.as_ref() != Some(&request.device_id) {
+            return Err(FailureCode::WrongDevice);
+        }
+        if self
+            .pending
+            .iter()
+            .any(|p| p.request_id == request.request_id)
+        {
+            return Err(FailureCode::InvalidCommand);
+        }
+        if self.pending.len() >= MAX_PENDING_CONSENTS {
+            self.pending.pop_front();
+        }
+        let prompt = ConsentRequest {
+            request_id: request.request_id.clone(),
+            agent_name: request.agent_name.clone(),
+            reason: request.reason.clone(),
+            mode: request.mode,
+            resource: request.resource.clone(),
+            actions: request.actions.clone(),
+        };
+        self.pending.push_back(request);
+        Ok(prompt)
+    }
+
+    /// The person's answer. A denial drops the request and returns `None`. An allow mints
+    /// a consent for exactly what was asked, for the chosen lifetime (else
+    /// [`DEFAULT_GRANT_TTL_SECONDS`]), and returns the `computer.grant.create` the relay
+    /// sends; the grant the Gateway sends back then goes to [`Broker::accept_grant`].
+    pub fn answer_consent(
+        &mut self,
+        answer: &ConsentAnswer,
+    ) -> Result<Option<GrantCreate>, ConsentAnswerError> {
+        self.sync_stop();
+        let index = self
+            .pending
+            .iter()
+            .position(|p| p.request_id == answer.request_id)
+            .ok_or(ConsentAnswerError::UnknownRequest)?;
+        if self.is_stopped() {
+            return Err(ConsentAnswerError::Stopped);
+        }
+        let ttl = answer.lifetime_s.unwrap_or(DEFAULT_GRANT_TTL_SECONDS);
+        let limit = |r: &GrantRequest| match r.mode.access {
+            Access::Control => MAX_CONTROL_GRANT_TTL_SECONDS,
+            Access::Observe => MAX_GRANT_TTL_SECONDS,
+        };
+        if answer.answer == Answer::Allow
+            && !(MIN_GRANT_TTL_SECONDS..=limit(&self.pending[index])).contains(&ttl)
+        {
+            return Err(ConsentAnswerError::Lifetime);
+        }
+        let Some(request) = self.pending.remove(index) else {
+            return Err(ConsentAnswerError::UnknownRequest);
+        };
+        if answer.answer == Answer::Deny {
+            return Ok(None);
+        }
+        let scope = ConsentScope {
+            agent: request.agent_id.clone(),
+            session: request.session_id.clone(),
+            resource: request.resource.clone(),
+            mode: request.mode,
+            actions: request.actions.iter().cloned().collect(),
+            max_ttl_ms: ttl.saturating_mul(1000),
+        };
+        let consent = self
+            .store
+            .mint_consent(&self.window, scope, self.clock.now_ms())
+            .map_err(ConsentAnswerError::NotMinted)?;
+        let create = GrantCreate {
+            device_id: request.device_id,
+            agent_id: request.agent_id,
+            session_id: request.session_id,
+            mode: request.mode,
+            resource: request.resource,
+            actions: request.actions,
+            ttl_seconds: ttl,
+            consent_id: consent.as_str().to_owned(),
+        };
+        create.check().map_err(ConsentAnswerError::Invalid)?;
+        Ok(Some(create))
+    }
+
+    /// The pending consent requests' ids, oldest first.
+    pub fn pending_consents(&self) -> Vec<RequestId> {
+        self.pending.iter().map(|p| p.request_id.clone()).collect()
+    }
+
+    /// A grant the Gateway created from the consent `consent_id`. The store accepts it
+    /// only through a consent it minted and only no broader than that consent; see
+    /// [`GrantStore::insert`].
+    pub fn accept_grant(&mut self, grant: Grant, consent_id: &str) -> Result<(), GrantError> {
+        self.sync_stop();
+        let (Some(connection), Some(device_id)) = (&self.connection, &self.device_id) else {
+            return Err(GrantError::Refused(FailureCode::CapabilityOff));
+        };
+        let ctx = self.context(connection, device_id);
+        self.store.insert(grant.clone(), consent_id, &ctx)?;
+        self.grants.retain(|g| g.grant_id != grant.grant_id);
+        self.grants.push(grant);
+        let now = self.clock.now_ms();
+        self.grants.retain(|g| g.expires_at_ms > now);
+        Ok(())
+    }
+
+    /// The current lease generation of `resource`. A device stop advances it for every
+    /// resource a grant was held on, so a grant or command issued before the stop is stale.
+    pub fn lease_generation(&self, resource: &ResourceRef) -> u64 {
+        self.store.generation(resource)
+    }
+
+    /// Revokes a grant, as the Gateway asked. Returns whether it was held.
+    pub fn revoke_grant(&mut self, grant_id: &GrantId) -> bool {
+        self.grants.retain(|g| &g.grant_id != grant_id);
+        self.store.revoke(grant_id)
+    }
+
+    /// Receives a command: stamps it, parses it and builds its ACK. A command answered
+    /// before is not run again. A command that does not parse is refused with its code
+    /// and gets no ACK.
+    pub fn receive_command(&mut self, bytes: &[u8]) -> Result<Inbound, FailureCode> {
+        let received = self.clock.receive();
+        let parsed = parse_command(bytes).map_err(|e| e.code)?;
+        if let Some((_, message)) = self
+            .answered
+            .iter()
+            .find(|(id, _)| id == &parsed.command_id)
+        {
+            return Ok(Inbound::Repeat(message.clone()));
+        }
+        let ack = OutgoingMessage::ack(&parsed, received.at_ms());
+        Ok(Inbound::Fresh(Box::new(PendingCommand {
+            parsed,
+            received,
+            ack,
+        })))
+    }
+
+    /// Runs a received command through the control session and returns its result or
+    /// `outcome_unknown`.
+    pub fn run_command(
+        &mut self,
+        pending: Box<PendingCommand>,
+        inputs: CommandInputs<'_>,
+    ) -> CommandOutcome {
+        self.sync_stop();
+        let PendingCommand {
+            parsed, received, ..
+        } = *pending;
+        let result = match (&self.connection, &self.device_id) {
+            (Some(connection), Some(device_id)) => {
+                let ctx = self.context(connection, device_id);
+                self.session.run(Request {
+                    cmd: parsed.command(),
+                    received: &received,
+                    ctx: &ctx,
+                    store: &self.store,
+                    policy: &connection.policy,
+                    approval: inputs.approval,
+                    gateway_risk: inputs.gateway_risk,
+                    within_session_grant: inputs.within_session_grant,
+                })
+            }
+            _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
+        };
+        let at_ms = self.clock.now_ms();
+        // An unknown action is refused before any effect, like an observation.
+        let control = DesktopAction::access_of(parsed.action.as_str()) == Some(Access::Control);
+        let activity =
+            matches!(result, Ok(_) | Err(RunError::OutcomeUnknown)).then(|| crate::ipc::Activity {
+                command_id: parsed.command_id.as_str().to_owned(),
+                action: parsed.action.clone(),
+                at_ms,
+            });
+        let message = match result {
+            Ok(output) => match encode_output(&output, at_ms)
+                .ok_or(())
+                .and_then(|map| OutgoingMessage::succeeded(&parsed, map).map_err(|_| ()))
+            {
+                Ok(message) => message,
+                // An observation that cannot be encoded had no effect; anything else may
+                // have, so its outcome is unknown.
+                Err(()) if !control => {
+                    OutgoingMessage::failed(&parsed, FailureCode::ProviderFailed)
+                }
+                Err(()) => OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost),
+            },
+            Err(RunError::Refused(code)) => OutgoingMessage::failed(&parsed, code),
+            Err(RunError::OutcomeUnknown) => {
+                OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost)
+            }
+        };
+        if control {
+            if self.answered.len() >= ANSWERED_COMMANDS {
+                self.answered.pop_front();
+            }
+            self.answered
+                .push_back((parsed.command_id.clone(), message.clone()));
+        }
+        CommandOutcome { message, activity }
+    }
+
+    /// Ends the broker: releases held input and records a clean shutdown in the journal.
+    pub fn shutdown(&mut self) -> Result<(), JournalError> {
+        self.sync_stop();
+        self.session.halt();
+        self.store.shutdown(self.clock.now_ms())
+    }
+}
