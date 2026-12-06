@@ -1033,23 +1033,20 @@ fn a_refused_relay_key_asks_the_host_for_a_new_one() {
 
 #[test]
 fn refused_keys_are_spaced_by_the_backoff_until_an_attach() {
-    // Backoff 300 ms doubling to 600 ms, less up to 20% jitter.
+    // Backoff 300 ms doubling to 1200 ms, less up to 20% jitter.
     let mut broker = Broker::with_backoff(
         FakeProvider::default(),
         Duration::from_millis(300),
-        Duration::from_millis(600),
+        Duration::from_millis(1_200),
     );
     let key = broker.public_key();
     let gateway = Gateway::new();
-    // The host answers every `need_ticket` with a new key at once; the relay still waits.
     // The Gateway refuses the key, or (`memberless`) accepts the socket without naming the
-    // key's member, as a development Gateway without auth does.
-    let refused_after = |broker: &mut Broker, memberless: bool| -> Duration {
-        let asked = Instant::now();
-        broker.connect(&gateway.url());
-        let mut peer = gateway.accept();
-        let waited = asked.elapsed();
+    // key's member, as a development Gateway without auth does. Returns when the refusal
+    // was sent: the next attempt can only come later than the backoff measured from it.
+    let refuse = |broker: &mut Broker, peer: &mut Peer, memberless: bool| -> Instant {
         let connect = peer.expect("connect");
+        let refused_at = Instant::now();
         if memberless {
             peer.ok(
                 &connect,
@@ -1058,33 +1055,87 @@ fn refused_keys_are_spaced_by_the_backoff_until_an_attach() {
         } else {
             peer.fail(&connect, "UNAUTHORIZED");
         }
-        broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
-        waited
+        broker.expect(&mut Some(peer), |l| l["type"] == "need_ticket");
+        refused_at
     };
-    let first = refused_after(&mut broker, false);
-    assert!(first < Duration::from_millis(200), "{first:?}");
-    let second = refused_after(&mut broker, true);
-    assert!(second >= Duration::from_millis(200), "{second:?}");
-    let third = refused_after(&mut broker, true);
-    assert!(third >= Duration::from_millis(440), "{third:?}");
-    let fourth = refused_after(&mut broker, false);
-    assert!(fourth >= Duration::from_millis(440), "{fourth:?}");
+    // The host answers every `need_ticket` with a new key at once; the relay still waits.
+    let next_attempt = |broker: &mut Broker, since: Instant| -> (Peer, Duration) {
+        broker.connect(&gateway.url());
+        let peer = gateway.accept();
+        (peer, since.elapsed())
+    };
 
-    // An attach resets it: the next refusal waits the shortest backoff again.
-    std::thread::sleep(Duration::from_millis(600));
     broker.connect(&gateway.url());
     let mut peer = gateway.accept();
+    let refused = refuse(&mut broker, &mut peer, false);
+    let (mut peer, waited) = next_attempt(&mut broker, refused);
+    assert!(waited >= Duration::from_millis(240), "{waited:?}");
+    let refused = refuse(&mut broker, &mut peer, true);
+    let (mut peer, waited) = next_attempt(&mut broker, refused);
+    assert!(waited >= Duration::from_millis(480), "{waited:?}");
+    let refused = refuse(&mut broker, &mut peer, true);
+    let (mut peer, waited) = next_attempt(&mut broker, refused);
+    assert!(waited >= Duration::from_millis(960), "{waited:?}");
+    let refused = refuse(&mut broker, &mut peer, false);
+    let (mut peer, waited) = next_attempt(&mut broker, refused);
+    assert!(waited >= Duration::from_millis(960), "{waited:?}");
+
+    // An attach resets it: the next refusal waits only the shortest backoff again.
     peer.attach(&key, GENERATION, "running", json!([]));
     broker.expect(&mut Some(&mut peer), is_state("attached"));
     peer.answer_heartbeats = false;
     let heartbeat = peer.expect("computer.device.heartbeat");
+    let refused = Instant::now();
     peer.fail(&heartbeat, "UNAUTHORIZED");
     broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
-    let after_attach = refused_after(&mut broker, true);
+    let (mut peer, waited) = next_attempt(&mut broker, refused);
     assert!(
-        after_attach >= Duration::from_millis(200) && after_attach < Duration::from_millis(440),
-        "{after_attach:?}"
+        waited >= Duration::from_millis(240) && waited < Duration::from_millis(900),
+        "{waited:?}"
     );
+    refuse(&mut broker, &mut peer, true);
+    broker.finish();
+}
+
+#[test]
+fn input_is_refused_while_a_consent_prompt_is_open() {
+    let (mut broker, _gateway, mut peer, _key) = attached(FakeProvider::default());
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type", "displays.list"]),
+        GENERATION,
+    );
+    let send = |peer: &mut Peer, id: &str, action: &str, args: Value| {
+        run_command(
+            peer,
+            command(id, &grant_id, "control", action, args, EPOCH, GENERATION),
+        )
+    };
+
+    // Another agent asks for access: until the person answers, no input reaches the
+    // desktop, so the prompt cannot be answered by the agent's own clicks or keys.
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": "req-2", "agent_id": "agent-2",
+               "agent_name": "Another agent", "session_id": "sess-2",
+               "mode": {"access": "control", "presence": "foreground"},
+               "resource": "desktop:dev-1", "actions": ["pointer.click"]}),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "consent_request" && l["request_id"] == "req-2"
+    });
+    let outcome = send(&mut peer, "cmd-1", "keyboard.type", json!({"text": "hi"}));
+    refused(&outcome, "busy");
+    let outcome = send(&mut peer, "cmd-2", "displays.list", json!({}));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+
+    // Denied: input runs again under the grant the person gave.
+    broker.host(json!({"type": "consent", "request_id": "req-2", "answer": "deny"}));
+    let outcome = send(&mut peer, "cmd-3", "keyboard.type", json!({"text": "hi"}));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
     broker.finish();
 }
 
